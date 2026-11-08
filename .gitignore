@@ -32,6 +32,8 @@ flow_configs.json
 /data/okww/
 /data/reference/
 
+# 用户 2026-11-08 拍板**永不可进远端**——删掉本行前先想清楚。
+
 /data/*.sqlite3
 /data/*.sqlite3.*
 /data/*.bak*
