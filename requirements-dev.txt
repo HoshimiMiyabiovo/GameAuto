@@ -2,3 +2,4 @@
 #   uv pip install --python .venv/Scripts/python.exe -r requirements-dev.txt
 pytest>=8.0
 ruff>=0.5
+
