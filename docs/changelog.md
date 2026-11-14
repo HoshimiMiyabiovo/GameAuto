@@ -10,6 +10,7 @@
 
 ## 2026-11-14
 
+- AGENTS.md 记 git 推送代理坑：全局代理 127.0.0.1:7897 无监听时 push 必败，绕开法 `git -c http.proxy= -c https.proxy= push`（临时参数不动全局配置，直连实测可用）。
 - 回声猎区战后页面实机收口（提权接管白荆会话打出全套证据：A~D 清完、boss 19532 分贝、boss 阶梯+猎区分贝奖励全领，E 因编队缺坦克四连秒败未清）：`_echo_wait_battle_settled` 补三个实锤盲区——①胜利结算页「任务完成/关卡目标」（非拟合「作战完成/达成波次」，原实现干等 480s）→ `_echo_result_frame` 双词判定后点中心推进；②战败页「任务失败+推荐您」不自动消失（实机挂 8 分钟）→ 点空白推进且返回 `map_defeated`，`_echo_zone_fight_node` 如实报败「未收录」、`_echo_zone_run_content` 不写已清标记（战败假清=下次跳过=永久漏奖励）；③战斗目标横幅含「任务失败」，单词误报会把开场过场点没+假回图假清标记（会话两次实锤），战败判定必须与「推荐」同帧。workflow.db 假标记修正（E 移出 cleared，仅 A~D）。E 根因留档：队伍10 缺【轻卫/铁御】+ 刻印激励 0/10 → 战斗内只部署 1 人（toast 提示出战后备同调者），用户已手动重配编队待下批重试；boss「开始降噪」计分制/战后总结页/个人声量奖励阶梯/快速降噪等实测形态记入 04-game-flows（仅记录未自动化）。回归 club_activity 套件新增 [12] 四态 12 组 ALL PASS、py_compile/ruff 过，实机证据在 tmp_echo_takeover/（未跟踪）。
 - 修崩铁版本商店门控从上线起就读不到日历（11-14 日报复盘实锤：11-13 首跑实机成功三件全买完但标记版本号落成 `?`，11-14 日历缓存明明新鲜却走 CD 兜底跳过）：`_fetch_hsr_update_info` 传给 `get_update_info` 的键用错——"hsr" 是公告解析 key，日历映射表（注册表 app_key/game_key 生成）里没有它，恒得 None；改传 app_key `HonkaiStarRail` 并加防回归注释。task_meta 标记手工回填 `|2026-11-13` → `4.7|2026-11-13`（版本号从日历缓存取，门控复判「当前版本 4.7 已购」）——不回填的话修复落地后第一件事就是 `stored_ver=""` vs `4.7` 误判到期、同版本窗口内重复采购必然失败刷 ❌。套件补 [8]：stub 锁传入 key 必须在 `APP_KEY_TO_GAME` 里 + 真实日历探针取到 4.7。回归 `tests/suite_hsr_version_shop_20261112.py` 8 组 ALL PASS。
 
