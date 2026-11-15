@@ -8,8 +8,27 @@
 > （2025-02 萌芽 → 前身项目 → ok-* 脚本群 → 重构）归档到
 > [notes/ai-dev-history-202611.md](notes/ai-dev-history-202611.md)。
 
+## 2026-11-15
+
+
+
+
+- 绝区零邦布币商店接入月度自动化（用户「邦布币商店把邦布券买满，也是每月刷新，跟 zzz 每月商店一样」）：新增独立第三条月流程 `ZZZ_BANGBOO_MONTHLY`（`_EXTRA_MONTHLY_FLOWS` 第 2 条、独立 `monthly_flow:` 门控与 runner）——邦布券买满后整卡消失，塞进 `ZZZ_MONTHLY` 共用标记会让重跑死锁在先跑的那步、邦布币步永远轮不到（11-06 后勤拆分同因）。**只买邦布券×5**（用户拍板：特邀帮手礼盒/浓缩型冷却液/邦布系统控件/玛瑟尔改装原件四件独占商品只当页签特征指纹，「特邀帮手」礼盒卡片名带书名号会断 OCR 子串、特征词不写整名）；页签内容优先路径 + 实测 `tab_point_frac [0.8153,0.1483]` + 相邻页签中点兜底 + 邻页独占商品 `forbidden_texts` 第二道闸；邦布券模板从 11-15 实机截图裁图标区（避开 50% OFF 角标，折扣可能随版本变化）。购买逻辑零改动（复用 `monthly_exchange` 全链含采购证据/防假成功签名）。回归 `tests/suite_zzz_bangboo_monthly_20261115.py` 24 项 ALL PASS，split 套件隔离断言扩到 2 条附加流程。**未实机首跑**，随下次日常批次自动触发；失败会带证据落 flow_failures 供页签/坐标校准。
+- 补展示页 Markdown 渲染器（用户截图反馈表格与本地链接显示成原始文本）：`md()` 原先只处理标题/列表/引用/代码块/粗体/http 链接，全库 **909 条**含 `|---|---|` 的消息会以竖线原文显示，`file://`（3256 处）、相对路径、Windows 盘符链接裸露成长串，且 43 处 `javascript:` 链接有安全风险。现在 `md()` 按「连续竖线行 + 第二行分隔行」生成 `<table>`（支持 `:---`/`---:`/`:---:` 对齐，单元格内保留 code/加粗/链接），链接白名单只放行 http(s)/file，其余降级为带 title 的 `.pathref`；CSS 让表格按内容宽度排布、宽表可横向滚动。验证：抽取 `esc`+`md` 跑 16 项 node 单测全过（含代码块/列表/加粗回归）；headless Edge 探针在真实页面得到 7 张表 / 17 表头 / 107 单元格 / 0 处 `|---` 残留 / 0 个 javascript href / 展开按钮命中仍是 BUTTON；B64 与备份 sha 一致、526 会话两个数据块完整、页面主脚本 node --check、verify 通过。模板与页面各留 `.bak_20261115_pre_md`。
+
 ## 2026-11-14
 
+- Qoder 权益中心网络错误页自动刷新（用户拍板「网络不好，点刷新试试」）：连续三天（11-10 fail-safe 误触发 / 11-11 / 11-14 同样）QoderFlow 报「点击权益中心后未检测到活动页」→ WoolFlow 连带 failed。11-14 17:42 失败截图 OCR 实锤是网络错误页：「活动加载失败 / 请检查网络后重新加载。/ 重新加载」按钮——旧代码活动页等待循环只认领取/已领取模板，错误页上没有，干等 20s 判失败。`qoder_claim.open_campaign` 等待循环加 OCR 检测：命中 LOAD_FAIL_TEXTS（活动加载失败/请检查网络后重新加载）就点「重新加载」按钮（RELOAD_TEXTS 精确整块匹配，说明文字「请检查网络后重新加载。」含子串会先命中——首版 bug 被回归 [1]/[3] 抓到后改精确匹配），只点一次并续等 timeout，不无限循环。回归 `tests/suite_qoder_reload_20261114.py` 16 项（错误页点刷新/正常页不点/无按钮不点/只点一次/持续错误不循环/词表）ALL PASS，py_compile+ruff 过。**未实机验证**，下次 Qoder 定时任务才跑得到。
+
+
+
+
+
+
+
+
+
+ 写成真换行、纠偏计数在边界 flush 之前导致新任务开场报障记进上一段）。table 新增「模型 × 任务量」段：任务数（下限口径，频道快速连发小问询会并入相邻任务）+ 轻1-2/中3-8/重≥9 轮分桶 + 加权任务量（1/2/4）+ 含返工占比。首版结论：GLM-5.3-Flash 87 任务含 8 个重任务加权 142（重活承接者）、deepseek-1017 77 任务 57 轻（快问快答）、gpt-5.4 34 任务仅 1 重、hy4-free 32 任务 0 重——任务粒度印证「重活给 GLM/ZCode、快活给 Qoder/DS」。
 - baijing_daily.py 一次性按域拆分（5078 行 → 6 文件，用户拍板「一次性拆到位」）：基础设施 baijing_common.py（686 行，窗口/OCR/滚动/取证/遮挡关闭；符号引用矩阵里 _ocr_best_match 42 用户/_stopped 40 的公共底层）、场景识别与恢复 baijing_scene.py（747 行，SCENE_RULES 登记表 + recover_scene + _ensure_main_ui；恢复原语归底层避免与 tasklist 成环）、任务列表 baijing_tasklist.py（837 行，扫描/找行/领取/静态目录）、专项任务 baijing_task_handlers.py（1499 行，研发室/烙痕/茶憩/叶脉/阶段战斗/好友）、俱乐部+回声猎区 baijing_echo.py（1371 行，每日任务+节点链/boss/阶梯/分贝奖励，对 daily 零依赖防环）、主流程 baijing_daily.py（1110 行，零售礼包+process_task_list+run_baijing_daily_vision_flow + 过渡性 re-export facade，保 14 个测试套件与 shop/cat_exchange/fitting 零改动）。语义变化仅一处：MEMORY_LIST_MARKERS 第一处重复定义（被后一处覆盖的死代码）删除；三方共用常量上收 common（TASK_ROW_REGION/TASK_LIST_CORE_MARKERS/SCENE_OCR_MIN_CONF/TEMPLATE_*/_same_click_target），scene↔handlers 共享的烙痕详情三件套+TEA_SUMMARY_CLICK 归 scene（唯一定义点）。mock 类测试补丁目标迁移：club_activity→echo（111 patch）、memory 两套件→handlers 并补 common/scene 镜像桩、scene_registry→四模块 _mset、tea/battle 五套件加镜像块、daily_fixes/activity_panel 换透传 facade 对象（__getattr__ 按序找、__setattr__ 写所有持有者、__delattr__ no-op 兼容 mock），page_judgement 登记表两条 key 随迁。全量 pytest 除 okww 既有环境性失败（ok-script.log PermissionError，stash 验证与本次无关）外全绿，py_compile/ruff 过；需重启 GUI。
 - 回声猎区中央 boss 计分战 + 两处奖励领取固化进自动化（用户拍板「固化一下，以后不能天天手动打」）：`_echo_boss_and_map_rewards` 挂在节点链之后（用户口径 abcde→boss→boss 页左侧奖励→左下角奖励，分支层 result["boss"] 不连坐节点链状态）——`_echo_boss_fight` 开面板（点标题没面板再点图标，标题只弹「已收录」条）+ 战斗闸门（「重新降噪/快速降噪」在场或「本期最高分贝」≥顶档 9000 → 跳过只领奖励，重置期归零自动重开）+「开始降噪」→ 空编队「编队成员数量不足」弹窗自动点确认（OCR 精确+比例兜底）→ `_echo_boss_wait_settled` 处理 boss 专属收敛（作战完成点空白→总结页「出战队伍」点返回→回面板，地图先到先收）；`_echo_boss_claim_ladder` 声量阶梯 OCR 档位金额（x<0.20 列）按实测偏移 (+118,+20) 点图标、认不出走固定比例兜底、已领档幂等；`_echo_map_rewards_claim` 分贝奖励页双证据（标题+一键领取，防地图同名入口字样）后一键领取→关 X→回地图。回归 club_activity 套件新增 [13]~[17]（面板判定/分数读取/闸门/弹窗/阶梯偏移/奖励页/接线）17 组 ALL PASS、py_compile/ruff 过；**未实机验证**：闸门/弹窗/偏移按下次实跑取证校准，需重启 GUI。
 - 回声猎区节点 E 定位修复：17:38 实跑 OCR 明明读到「纯净回声·E」(0.98) 却报「节点 E 标签未定位」，根因是 `ECHO_NODE_REGION` 右界 0.66 把 E 标签中心（实拍 x≈0.667）滤在区外；放宽到 0.70（含住 E，避开常驻会员排名面板 ≈0.78；点节点才开的详情面板标题靠 y≥0.35 + 字母优先/5 标签兜底双防线兜住）。回归 club_activity 套件 [1] 断言翻新 + 新增 [9b] 区域过滤行为用例，ALL PASS、py_compile/ruff 过；下次实跑验证 E 真被打掉（编队缺轻卫/铁御会战败，见 4034 注释）。
@@ -18,6 +37,15 @@
 - 修崩铁版本商店门控从上线起就读不到日历（11-14 日报复盘实锤：11-13 首跑实机成功三件全买完但标记版本号落成 `?`，11-14 日历缓存明明新鲜却走 CD 兜底跳过）：`_fetch_hsr_update_info` 传给 `get_update_info` 的键用错——"hsr" 是公告解析 key，日历映射表（注册表 app_key/game_key 生成）里没有它，恒得 None；改传 app_key `HonkaiStarRail` 并加防回归注释。task_meta 标记手工回填 `|2026-11-13` → `4.7|2026-11-13`（版本号从日历缓存取，门控复判「当前版本 4.7 已购」）——不回填的话修复落地后第一件事就是 `stored_ver=""` vs `4.7` 误判到期、同版本窗口内重复采购必然失败刷 ❌。套件补 [8]：stub 锁传入 key 必须在 `APP_KEY_TO_GAME` 里 + 真实日历探针取到 4.7。回归 `tests/suite_hsr_version_shop_20261112.py` 8 组 ALL PASS。
 
 - TeleAgent（电信星辰超级智能体，Electron）每日领 100 积分接入薅羊毛集合（用户拍板「并入集合/跑完关掉/点左下角头像用户名稳定进入签到」）：`flow_configs` 双份新增 `TELEAGENT` 五步全 OCR 零模板流程（等主界面 → 点左下角 `user_` 前缀 → 等「积分余额」面板专属词确认弹层已开 → 点「立即领取」（optional_if_missing，已领态幂等跳过）→ 核验「今日已领」fail-closed；锚「积分余额」below+region y≤0.85 双闸，防误点主界面左下悬浮福利社卡片的同名「立即领取」）——TeleAgent 无本地领取日志，OCR「今日已领」是唯一成败判据（MINIMAX 弃假阳性模板同款思路）。接线：`WOOL_FLOW_KEYS` 追加 TELEAGENT（GUI 薅羊毛页/WebUI /flows/WoolFlow 集合/定时任务全自动获得）+ GUI/WebUI 两处显示名 meta + WoolFlow friendly_note；app_config flow_exe_paths 加 TeleAgent.exe 路径。窗口标题按 "TeleAgent" 过滤（同进程有桌面宠物悬浮窗）。回归 `tests/suite_teleagent_sign_20261114.py`（双份配置静态+接线锁）。**未实机验证**：OCR 认字/面板时序/悬浮卡片遮挡按首跑取证校准，需重启 GUI。
+
+
+
+
+
+
+
+
+
 
 ## 2026-11-13
 
