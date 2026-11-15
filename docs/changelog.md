@@ -15,6 +15,7 @@
 
 - 绝区零邦布币商店接入月度自动化（用户「邦布币商店把邦布券买满，也是每月刷新，跟 zzz 每月商店一样」）：新增独立第三条月流程 `ZZZ_BANGBOO_MONTHLY`（`_EXTRA_MONTHLY_FLOWS` 第 2 条、独立 `monthly_flow:` 门控与 runner）——邦布券买满后整卡消失，塞进 `ZZZ_MONTHLY` 共用标记会让重跑死锁在先跑的那步、邦布币步永远轮不到（11-06 后勤拆分同因）。**只买邦布券×5**（用户拍板：特邀帮手礼盒/浓缩型冷却液/邦布系统控件/玛瑟尔改装原件四件独占商品只当页签特征指纹，「特邀帮手」礼盒卡片名带书名号会断 OCR 子串、特征词不写整名）；页签内容优先路径 + 实测 `tab_point_frac [0.8153,0.1483]` + 相邻页签中点兜底 + 邻页独占商品 `forbidden_texts` 第二道闸；邦布券模板从 11-15 实机截图裁图标区（避开 50% OFF 角标，折扣可能随版本变化）。购买逻辑零改动（复用 `monthly_exchange` 全链含采购证据/防假成功签名）。回归 `tests/suite_zzz_bangboo_monthly_20261115.py` 24 项 ALL PASS，split 套件隔离断言扩到 2 条附加流程。**未实机首跑**，随下次日常批次自动触发；失败会带证据落 flow_failures 供页签/坐标校准。
 - 补展示页 Markdown 渲染器（用户截图反馈表格与本地链接显示成原始文本）：`md()` 原先只处理标题/列表/引用/代码块/粗体/http 链接，全库 **909 条**含 `|---|---|` 的消息会以竖线原文显示，`file://`（3256 处）、相对路径、Windows 盘符链接裸露成长串，且 43 处 `javascript:` 链接有安全风险。现在 `md()` 按「连续竖线行 + 第二行分隔行」生成 `<table>`（支持 `:---`/`---:`/`:---:` 对齐，单元格内保留 code/加粗/链接），链接白名单只放行 http(s)/file，其余降级为带 title 的 `.pathref`；CSS 让表格按内容宽度排布、宽表可横向滚动。验证：抽取 `esc`+`md` 跑 16 项 node 单测全过（含代码块/列表/加粗回归）；headless Edge 探针在真实页面得到 7 张表 / 17 表头 / 107 单元格 / 0 处 `|---` 残留 / 0 个 javascript href / 展开按钮命中仍是 BUTTON；B64 与备份 sha 一致、526 会话两个数据块完整、页面主脚本 node --check、verify 通过。模板与页面各留 `.bak_20261115_pre_md`。
+- 修 XM/CJ 换血抢跑把「下载中途」的新版 exe 当成已落地（#357）：脚本把新版 exe 下载到同目录（同名基础名 + 更高版本号），下载还没写完文件名就已可见，`self_update_swap` 只比版本号就认定新版已落地并杀掉正在下载的旧进程 → 下载中断 → 新版 exe 被截断（实测 PE 声明 23,666,688 字节 / 实际 16,660,480，缺 7.0MB）→ 启动报 WinError 193「不是有效的 Win32 应用程序」，08:08 整轮失败。新增 `_pe_file_complete()` 轻量完整性校验（MZ/PE 头 + 可选头魔术 + SizeOfImage>0 + 各节 PointerToRawData+SizeOfRawData ≤ 文件大小），作为 `_find_newer_script_exe` 的候选闸：换血等待与流程内检测（两处调用点）共用同一入口，截断候选直接跳过并继续轮询，旧进程得以把下载跑完。`suite_cj_script_update_20261107` 夹具从空文件改为最小自洽 PE，新增回归 `tests/suite_xm_script_update_truncated_20261115.py`。验证：新套件 14 项 ALL PASS、CJ 套件与 config_lock 套件 ALL PASS，ruff 全绿。
 
 ## 2026-11-14
 
@@ -27,6 +28,12 @@
 
 
 
+
+
+
+
+
+- 「F 盘锁写」结论修正（用户质疑「真的是杀软？」后逐层实验推翻昨夜判断）：火绒洗清嫌疑——HipsUser/SysAuto 规则无 python 相关、hips/log/user/applog/wlfile 全库字符串搜索零拦截记录（只有进程运行统计与 powershell 创建监视）、TPProt/TrustRegion 信任表空；签名论也被否（venv python 与 Python313 同为 Valid PSF 签名、哈希不同——venv 是 venvlauncher 复制件）。实证矩阵：venv python（E 盘 .venv 镜像）与 Git bash 写 F 盘全盘被拒（盘根/上级/兄弟目录全拒，范围=整盘），Python313（用户目录安装版）/cmd/powershell（C 盘 Windows 目录镜像）/Explorer 放行——拦截按进程镜像区分、错误码伪装成 ACL 拒绝。候选执行者为文件系统栈第三方内核驱动（sysdiag=火绒 / MiServiceDaemon=米哈游系游戏保护 / 其他，fltmc 需管理员无法枚举定性）。实用解法落地：写 F 盘一律走 Python313/cmd/powershell/Explorer，venv python 只读不写。
 
  写成真换行、纠偏计数在边界 flush 之前导致新任务开场报障记进上一段）。table 新增「模型 × 任务量」段：任务数（下限口径，频道快速连发小问询会并入相邻任务）+ 轻1-2/中3-8/重≥9 轮分桶 + 加权任务量（1/2/4）+ 含返工占比。首版结论：GLM-5.3-Flash 87 任务含 8 个重任务加权 142（重活承接者）、deepseek-1017 77 任务 57 轻（快问快答）、gpt-5.4 34 任务仅 1 重、hy4-free 32 任务 0 重——任务粒度印证「重活给 GLM/ZCode、快活给 Qoder/DS」。
 - baijing_daily.py 一次性按域拆分（5078 行 → 6 文件，用户拍板「一次性拆到位」）：基础设施 baijing_common.py（686 行，窗口/OCR/滚动/取证/遮挡关闭；符号引用矩阵里 _ocr_best_match 42 用户/_stopped 40 的公共底层）、场景识别与恢复 baijing_scene.py（747 行，SCENE_RULES 登记表 + recover_scene + _ensure_main_ui；恢复原语归底层避免与 tasklist 成环）、任务列表 baijing_tasklist.py（837 行，扫描/找行/领取/静态目录）、专项任务 baijing_task_handlers.py（1499 行，研发室/烙痕/茶憩/叶脉/阶段战斗/好友）、俱乐部+回声猎区 baijing_echo.py（1371 行，每日任务+节点链/boss/阶梯/分贝奖励，对 daily 零依赖防环）、主流程 baijing_daily.py（1110 行，零售礼包+process_task_list+run_baijing_daily_vision_flow + 过渡性 re-export facade，保 14 个测试套件与 shop/cat_exchange/fitting 零改动）。语义变化仅一处：MEMORY_LIST_MARKERS 第一处重复定义（被后一处覆盖的死代码）删除；三方共用常量上收 common（TASK_ROW_REGION/TASK_LIST_CORE_MARKERS/SCENE_OCR_MIN_CONF/TEMPLATE_*/_same_click_target），scene↔handlers 共享的烙痕详情三件套+TEA_SUMMARY_CLICK 归 scene（唯一定义点）。mock 类测试补丁目标迁移：club_activity→echo（111 patch）、memory 两套件→handlers 并补 common/scene 镜像桩、scene_registry→四模块 _mset、tea/battle 五套件加镜像块、daily_fixes/activity_panel 换透传 facade 对象（__getattr__ 按序找、__setattr__ 写所有持有者、__delattr__ no-op 兼容 mock），page_judgement 登记表两条 key 随迁。全量 pytest 除 okww 既有环境性失败（ok-script.log PermissionError，stash 验证与本次无关）外全绿，py_compile/ruff 过；需重启 GUI。
@@ -235,3 +242,10 @@
 - 修配置合并盲区：`_merge_defaults` 对 list 整体覆盖，旧 app_config.json 里已有的 launcher_options 会整体替换模板新列表——模板新增的选项在老配置上丢失（换机老用户 GUI 看不到 OneDragonDirect）。`settings/__init__.py apply_runtime_config` 在补新游戏后按 name 合并 launcher_options：模板有、配置无的补进去，配置已有的原样保留（用户路径不丢）。suite 第 [5] 组锁该行为（裸 _merge_defaults 复现丢失 → 补项后 Direct 回来且旧路径保留）。
 - 清 README / docs/项目说明文档 的归龙潮残留介绍（游戏已下线：games 注册表无模块、guilongchao_flow.py 已删、settings/__init__.py 显式 pop）。README 游戏列表删行 + 前置流程措辞 + runtime 模块介绍；docs 表格删行；foreground_flow_runner 模板词表里 9 个归龙潮死键（模板 png 已删、永不命中）一并清除；setup.py 注释去掉归龙潮。settings 的 pop 下线逻辑保留（防旧配置残留）。
 - 暖暖前置 NikkiLauncher 等主界面加副本退出兜底：`_wait_main` 的 OCR 分支新增 `INSTANCE_EXIT_TEXTS`（退出/离开/返回），限定右上角区域（ESC 旁）命中即按 ESC 退回一层再等主界面模板。背景：2026-11-08 实机暖暖重进游戏直接进上次副本（OCR 样本含「胜利/UID 网络栏/48米/剧情对话」等大世界特征），IconPageMainFeature 主界面模板不出现，死等 240s 超时 → 前置失败 → whimbox 没跑成（daily_progress nikki=failed）。旧逻辑只认登录页提示词+确认弹窗，副本里的退出标志无人处理。
+
+
+
+
+- ok-ww v3.8.3 并行试验版落地 `data/okww/gui-3.8.3-ws/`：复查实锤角色代码引擎未删、上游只摘了 config.py 的 `custom_tabs` 注册；恢复注册 + 工坊三函数改本地镜像优先（远端 cfokwwchar/okwwcharcode/char-code 仓库均已下线，用 11-04 全仓镜像裁剪出现役两队 6 轴的精简镜像）+ D 盘 v3.7.13 现役 custom_teams 原样迁入。离线探针四项全过、GUI 冒烟零 Traceback，与现役安装并行共存待人工点验（明细见 conventions/08-game-config.md「工坊复活」节）。
+- 一条龙的鸣潮脚本切到 ok-ww v3.8.3：在 `data/okww/ok-ww-v3.8.3/` 用现役 v1.4.81 壳拼出正规 pyappify 安装（working=补丁树/repo=纯 v3.8.3/内嵌 python 清 site-packages 后由 uv 重装 3.8.3 锁定依赖——pip 走清华 IPv6 会挂 CloseWait 空转），壳冒烟通过后由 `_okww_flip_appconfig_20261115.py` 切 app_config 四字段（双备份，D 盘 v3.7.13 未动随时回滚）。
+- ok-ww v3.8.3 转正验收通过：一条龙实跑鸣潮日常正常完成（任务完成标记 + 日志监控路径生效），D 盘 v3.7.13 退役为回滚备份。
