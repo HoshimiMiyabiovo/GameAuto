@@ -10,9 +10,24 @@
 
 ## 2026-11-17
 
+
+
 - 修薅羊毛窗口选择被置顶小窗劫持（用户贴三张失败截图问「这是点到哪里去了」）：实锤日志 `region=(1768, 928, 51, 79)` —— 选中并拿去识别的是 **Qoder Desktop Pet**（右下角 51×79 的置顶宠物窗），不是 Qoder 主窗口；在 51×79 区域里找 `qoder-权益中心.png`，模板图比整个区域还大（"needle dimension(s) exceed the haystack"），重试 16 次全败。同批 TELEAGENT/AStudio 报「目标窗口被遮挡约 100%」、TRAE 被 `'Agent [管理员]'` 遮挡，根子相同。`_choose_best_window_for_flow` 旧排序 `(是否前台, 关键词, 面积, 当前句柄)` 把「前台」放第一位，置顶宠物窗长期占据前台就被稳定选中，面积只在第三顺位救不回来。改为统一 `_flow_window_sort_key` = `(关键词, 面积, 前台, 当前句柄)`，并在标题关键词过滤**之前**先过 `_filter_flow_window_candidates` 尺寸门槛（200×120；小于阈值只在没有更大候选时回退使用，迷你模式应用不会没窗口可用）——顺序反了会让「标题含关键词的宠物窗」把不含关键词的真正主窗挤出候选。`_find_window_by_filters`（跨进程按进程名/标题找窗口）同款排序同源修。回归 `tests/suite_flow_window_pick_20261117.py` 16 项 ALL PASS，`pytest tests` 快回归 113 套件无 fail。
 
+
+
 - 薅羊毛集合新增「DuMate 每日福利」（DUMATE，第 8 个羊毛子流程）：用户口径「启动五秒后退出即可」——奖励随启动自动到账零点击，纯配置实现（无新内建模块）：`startup_wait_sec=5` 结构性保底等待 + 唯一 optional 观察步（OCR 认「DuMate」只留渲染证据不构成判据，认不出照常过）+ close true/true 跑完关进程；exe 走 flow_exe_paths，flow_configs 双份 + GUI/WebUI meta + friendly_note，astudio 套件末位锁移交 dumate；回归 tests/suite_dumate_wool_20261117.py ALL PASS。
+
+
+
+
+
+
+
+- 修脚本管理对绝区零（及星铁一条龙）漏报更新（用户「绝区零的脚本更新了，脚本管理没更新啊」）：三重根因——①版本行绑的 OneDragonBat 选项 launcher 一直为空（本机实际用 11-07 加的 OneDragonDirect 直连），路径解析只能报「未安装」；②OneDragon 系无版本号真值（version.py 占位 v0.0.0、exe 无版本资源、本地 clone 没拉过 tag，git describe fatal）；③绝区零安装是 git 快照（HEAD 2026-11-14 已新过 v2.6.1 的 11-08 发布），旧逻辑永远判不出有更新。`ScriptToolSpec` 新增 `git_commit_date` 版本源：本地版本=git HEAD 提交日期（UTC 点分），`fetch_release_with_assets` 带 `published_at` 入缓存，快照行改比「HEAD 日期 vs release 发布日期」，缺发布日期报新状态 `date_unknown`（两个 QML statusMeta 各加一行映射）不冒充已最新；zzz 行改绑 OneDragonDirect（安装器注册路径同步写它）、星铁一条龙同修（实机补报 v4.0.3：本地快照 2026.02.19）。`fetch_latest_release` 薄封装併入 `fetch_release_with_assets`（唯一调用方已直用）；套件 `_patch_check` 旧版还原函数从不真正还原顺手修。回归 suite_script_version_check_20261103 新增 8 项 ALL PASS，suite_tool_manager ALL PASS；实机验证（缓存重定向 .temp 不污染真实缓存/提醒额度）：绝区零=latest（本地 2026.11.13 vs v2.6.1）、星铁一条龙=update。
+- UI 全量去米黄换 Codex 风中性主题（用户甩主页截图「这个ui也太史了，能不能像codex那样做点干净清爽现代的ui」）：三处联动——①Main.qml 新增 HusTheme 全局引导（`installThemePrimaryColorBase #059669` 翡翠强调 + `installThemePrimaryRadiusBase 8` 统一圆角 + `installThemeColorTextBase/BgBase` 近黑文字/纯白底 + HusCard 发丝线 `#ececee`），整套 HuskarUI 控件颜色从基色派生一次生效；②QML 全树 77 个硬编码色值按映射表批量换装（18 个文件：米黄系→中性 zinc/灰阶，语义色→emerald/amber/red/blue 现代档；抽卡稀有度金 `#d4a017`、UP 橙 `#ffaa44` 属游戏语义色保留）；③新增 `components/Theme.qml` 单例（qmldir 注册）作手绘元素唯一色值源，AutomationView 任务行去隔行变色+逐行描边改「悬停高亮 + 发丝分隔线」（HoverHandler 不拦截子控件点击），行高 52→56，去 ⏰/⚠ emoji；StatusPanel/QueueItem 徽章同步，ui/theme.py PALETTE 同步新值（PaperTheme 兼容层未接线，仅作文档与 Flet/WebUI 回退参考）。回归 suite_script_version_check + suite_tool_manager 全部 ALL PASS（SetupWizard/ToolManager 离屏加载 + 接线断言覆盖改动），旧暖色残留审计 0。已知边界：其余 10 个页面只做了色值换装、结构未逐页精修，后续按页迭代；AutomationView 离屏单载在冷缓存下不可行（旧版亦然，非本次回归），视觉验收以用户重启 GUI 为准。
+- 修抽卡分析页卡池切换「点池名选不中」（用户「我要切换常驻跃迁，跟这四个字同高度的位置就点不了，其他地方才能点」）：卡池委托底层 `poolHover` MouseArea 负责整卡点击选中，但池名文字上又叠了一个只为 tooltip 悬停服务的 `poolNameHover` MouseArea——它没写点击处理却默认接收左键，把卡片上半截的点击全部吞掉，点击只能落在下半截抽数行。修复：`poolNameHover` 加 `acceptedButtons: Qt.NoButton`（悬停 tooltip 与手型光标不变，按键事件穿透到底层 poolHover），光标顺带从 IBeam 改 PointingHandCursor（整卡可点后 IBeam 误导）。全库同类写法排查：Wuwa/Nikki/终末地的 tooltip MouseArea 均在 5★ 历史行或详情标题下（无点击目标）无害，终末地卡池委托本就无此叠加。验证：GachaView 副本离屏实例化 Ready 零编译错误、委托树含双 MouseArea 结构符合预期；离屏合成鼠标事件进不到委托（QPA 冷缓存多轮探针实证，旧版同环境亦不可达），真实点击以用户重启 GUI 点池名验收。
+
 
 ## 2026-11-16
 
@@ -280,3 +295,13 @@
 - 修前台点击护栏（2026-11-17 薅羊毛实锤）：CrystalDiskMark（图吧工具箱，07:21 就已打开）全屏置顶压住流程窗口时，旧代码 `_click_window_local` 仍按屏幕坐标发点击，鼠标实际点到测速软件上；现在发点击前校验「目标窗口=前台」且「点击点归属目标 HWND」，不满足就零输入失败并日志点名前台窗口。新增 `tests/suite_click_guard_20261117.py`。
 - TeleAgent 每日领：冷启动的「检测到当前有可更新版本」弹窗会盖住左下角用户名（20:08 实拍三轮找不到 `user_`）；配置加可选的「关闭更新提示」步骤，只点「忽略」不自动更新，无弹窗 3s 后跳过。
 - 修鸣潮内置 okww 的日报判定：`ok_ww_daily_parser` 只认外置壳的 `DailyTask:Task completed`，而 module_mode(v3.8.3) 写的是 `DailyTask:Daily Task Completed`、且不逐子任务打完成行——今天 `is_all_success=True` 但 5 个子任务全是 pending、`progress_percent=0`。现同时认两种完成标记；任务切换时把上一项记 success；仅当出现整体成功标记才补齐 pending。实跑今日日志 5/5 success、100%；`suite_okww_module_20261104.py` 新增 [6] 与失败中途退出回归，`suite_daily_progress_script_failed_20261102.py` 全绿。
+- 修异环日常假 100%（用户问「真的 100 活跃度了吗」）：11-17 复盘实锤 `日常领取` success 时 roleHome 活跃度只有 30→50/100，ok-nte 自己的 AnomalyTask 还 OCR 到 `daily activity 0`；旧口径把「日常领取 success」直接等同当日完成，卡片显示已完成。`completion_state` 对 nte 增加活跃度数值否决：日常领取成功但 `活跃度.current < 100` 时回 pending（有失败项则 failed），不再判 completed；缺数值时保留旧兜底。`suite_nte_dayvalue_20261024.py` 同步新口径，ALL PASS。日常领取仍只作为「不复核改判/不烧重试」的保护，不再冒充满活跃度。
+
+
+
+
+
+> AI生成
+
+- 薅羊毛集合新增「秒悟每日登录送积分」（MEOO，首个 **CLI 型**子流程，无窗口无进程）：`meoo whoami` 触发当日登录 + `meoo account --json` 读 `points.totalGranted` 做证据门控（每日到账 +2,000 时该数递增；`daily_login.used` 是配额消耗口径不代表领取——实测 2026-11-18）；workflow.sqlite3 `meoo_login_bonus:last` 记最近值，增长→✅、持平→❌ fail-closed（批次重试自动补）。⚠️ 触发方式未实锤：注册当天无法判别 whoami 是否算登录（注册即首次登录，当日赠送疑似已随注册入账——model_credits quota 7000=默认 5000+2000），连续多日持平即校准信号。`meoo login --token` 实测不收 OAuth refresh token（要网页签发凭证），无法静默重登。接线：WOOL_FLOW_KEYS 末位、run_wool_flow_background 新增 runner 分发（runner=meoo 走专属 runner 且跳过关进程收尾）、双份配置 + flow_exe_paths（便携 Node 的 meoo.cmd，子进程 PATH 前置其目录——GUI 进程早于 PATH 变更启动）+ 两处显示名 + catalog。环境侧：便携 Node v22.20.0 装至 %LOCALAPPDATA%\Programs
+odejs（npmmirror，免 UAC），meoo CLI 0.5.8 已登录（OAuth）。回归 tests/suite_meoo_daily_login_20261118.py（到账判定六态/解析/双份配置/接线）ALL PASS。顺带修 ci 清单 weekly 重复行（前次 Edit 误插致 manifest 闸门红）。
