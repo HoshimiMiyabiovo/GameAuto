@@ -8,6 +8,12 @@
 > （2025-02 萌芽 → 前身项目 → ok-* 脚本群 → 重构）归档到
 > [notes/ai-dev-history-202611.md](notes/ai-dev-history-202611.md)。
 
+## 2026-11-17
+
+- 修薅羊毛窗口选择被置顶小窗劫持（用户贴三张失败截图问「这是点到哪里去了」）：实锤日志 `region=(1768, 928, 51, 79)` —— 选中并拿去识别的是 **Qoder Desktop Pet**（右下角 51×79 的置顶宠物窗），不是 Qoder 主窗口；在 51×79 区域里找 `qoder-权益中心.png`，模板图比整个区域还大（"needle dimension(s) exceed the haystack"），重试 16 次全败。同批 TELEAGENT/AStudio 报「目标窗口被遮挡约 100%」、TRAE 被 `'Agent [管理员]'` 遮挡，根子相同。`_choose_best_window_for_flow` 旧排序 `(是否前台, 关键词, 面积, 当前句柄)` 把「前台」放第一位，置顶宠物窗长期占据前台就被稳定选中，面积只在第三顺位救不回来。改为统一 `_flow_window_sort_key` = `(关键词, 面积, 前台, 当前句柄)`，并在标题关键词过滤**之前**先过 `_filter_flow_window_candidates` 尺寸门槛（200×120；小于阈值只在没有更大候选时回退使用，迷你模式应用不会没窗口可用）——顺序反了会让「标题含关键词的宠物窗」把不含关键词的真正主窗挤出候选。`_find_window_by_filters`（跨进程按进程名/标题找窗口）同款排序同源修。回归 `tests/suite_flow_window_pick_20261117.py` 16 项 ALL PASS，`pytest tests` 快回归 113 套件无 fail。
+
+- 薅羊毛集合新增「DuMate 每日福利」（DUMATE，第 8 个羊毛子流程）：用户口径「启动五秒后退出即可」——奖励随启动自动到账零点击，纯配置实现（无新内建模块）：`startup_wait_sec=5` 结构性保底等待 + 唯一 optional 观察步（OCR 认「DuMate」只留渲染证据不构成判据，认不出照常过）+ close true/true 跑完关进程；exe 走 flow_exe_paths，flow_configs 双份 + GUI/WebUI meta + friendly_note，astudio 套件末位锁移交 dumate；回归 tests/suite_dumate_wool_20261117.py ALL PASS。
+
 ## 2026-11-16
 
 - 修看门狗止损带崩整批（用户怒斥「一个任务带崩整个批次」）：11-16 鸣潮 ok-ww 启动卡死触发心跳看门狗，回调原先写批次级 `stop_current_task`，被 task_batch_runner 当成用户停止，把鸣潮判 stopped 后静默 break，后面 6 个游戏全没跑且没统一重试。现在看门狗只置任务级 `watchdog_aborted_task`，控制器等待循环统一看 `_task_abort_requested()`，`_settle_watchdog_abort` 在任务返回后收口为本任务失败并清标志，后续任务与重试照常；用户主动停止/FailSafe 仍整批终止。回归 `tests/suite_watchdog_task_scope_20261116.py` 24 项 ALL PASS。
@@ -267,3 +273,10 @@
 - CI 首轮 18 套件失败修复（run 43900307060 实锤逐个归因）：workflow 测试前从 example 拷贝 flow_configs.json（~14 个裸读实例配置的套件一并解决）；修 script_tool_installer 托管守卫真 bug——install_dir 未 resolve 就与 resolve 过的 parents 比较，Windows 8.3 短路径（CI 的 C:\Users\RUNNER~1）展开长名后永不相等、托管目录内安装被误判"托管目录之外"，两边都 resolve；9 个依赖 data/artifacts 本机取证文件/.venv/rapidocr 的套件改"缺失即 SKIP"（本地有文件时行为不变）；update_calendar [11] 重打固定公告桩（test_fallback_window 把 get_update_info 桩改成 None 不还原，CI 时钟下窗口兜底不建条目）；nikki_page_matrix 挪 ！ 排除（硬依赖未入库的 17 张实机截图矩阵）。
 - 修 GUI 退出漏杀 ok-ww 常驻 module runner（11-16 深夜实锤：GUI 22:53 退出，22:42 会话的 runner python 与鸣潮启动器残留过夜）：`AutomationController.shutdown_module_runtime()` = 停当前会话 + 扫杀孤儿 runner，`gui._cleanup_on_quit` 显式调用（quit 路径异常只记日志不抛）。回归 `tests/suite_module_runtime_shutdown_20261117.py`（调用序/异常吞/作用域/接线）。
 - CI 第二轮 3 套件残余修复 + 11-16 收口提交：suite_minimax_sign 两处硬编码 E:\ 绝对路径改 PROJECT_ROOT（作者本机路径泄漏）；suite_update_retry_crossday 日期推导从 astimezone() 本地时区钉死 +08:00——业务 _pending_update_retries 用 CN_TZ 判"今天"，UTC 16-24 点窗口里本地"今天"落后 CN 一天、应执行日恰好撞上 CN 今天误判"有未触发补跑"（CI 实锤）；suite_nte_reward_popup 取证图缺失改 SKIP；suite_motw_clear / suite_okww_module_pythonpath / suite_popup_dismisser 连同其 src 实现（看门狗止损单任务级 / MOTW 清除+CreateProcess / popup_dismisser / okww PYTHONPATH 剥离 / settings merge）与 test_suites.py 分层系统、conftest TEMP 修复一并收口提交（43cf3f0 漏 add 的 motw_clear 清单行导致 CI 漂移闸门 stale）。
+
+- CI 第五轮全绿收官（run 43911072106，三片 3.9/4.3/6.3 分钟）：末一个失败是 minimax_sign 假日志 write_text 撞 CI 全新 checkout 没有 data/artifacts 父目录，补 mkdir 解决。五轮迭代 18→3→3→1→0；期间揪出两个真 bug（script_tool_installer 托管守卫 8.3 短路径误判、crossday 套件本地时区与业务 CN_TZ 判日错位）。
+
+- 修 QML 页面内容只占左半边：12 个视图（每日进度/薅羊毛/抽卡/暖暖/鸣潮/终末地/塔吉多/脚本管理/磁盘管理/路径配置/WebUI 设置/点击录制）顶层 ScrollView 补 `contentWidth: availableWidth`——`ColumnLayout { width: parent.width }` 在 ScrollView 里会跟内容隐式宽度形成回环，窗口拉宽后列宽仍钉在 ~700px，右侧留一大片空白；固定内容宽后布局铺满。
+- 修前台点击护栏（2026-11-17 薅羊毛实锤）：CrystalDiskMark（图吧工具箱，07:21 就已打开）全屏置顶压住流程窗口时，旧代码 `_click_window_local` 仍按屏幕坐标发点击，鼠标实际点到测速软件上；现在发点击前校验「目标窗口=前台」且「点击点归属目标 HWND」，不满足就零输入失败并日志点名前台窗口。新增 `tests/suite_click_guard_20261117.py`。
+- TeleAgent 每日领：冷启动的「检测到当前有可更新版本」弹窗会盖住左下角用户名（20:08 实拍三轮找不到 `user_`）；配置加可选的「关闭更新提示」步骤，只点「忽略」不自动更新，无弹窗 3s 后跳过。
+- 修鸣潮内置 okww 的日报判定：`ok_ww_daily_parser` 只认外置壳的 `DailyTask:Task completed`，而 module_mode(v3.8.3) 写的是 `DailyTask:Daily Task Completed`、且不逐子任务打完成行——今天 `is_all_success=True` 但 5 个子任务全是 pending、`progress_percent=0`。现同时认两种完成标记；任务切换时把上一项记 success；仅当出现整体成功标记才补齐 pending。实跑今日日志 5/5 success、100%；`suite_okww_module_20261104.py` 新增 [6] 与失败中途退出回归，`suite_daily_progress_script_failed_20261102.py` 全绿。
