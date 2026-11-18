@@ -32,6 +32,7 @@
 
 
 
+- 对话标题脱敏规则落地（用户「以后 changelog 里对话标题脱敏」）：public 仓库的 changelog/conventions/套件夹具不写 AI 对话标题原文、正文片段、检索 query 原文（尤其健康/私人类），改用「某来源会话（N 条/M 字）」规模表述，套件夹具用编造中性文案；新增 01-workflow「隐私脱敏」节。两个抓取套件夹具已换中性文案并复跑 PASS；历史 changelog 条目里的标题原文按「以后」口径保留未回溯（彻底清除需 rewrite history + force push，要做说一声）。
 
 
 
