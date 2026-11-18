@@ -15,6 +15,7 @@
 | [07-operations.md](docs/conventions/07-operations.md) | 定时任务补跑、更新日历、薅羊毛、月度合成/周常 | 改调度与后台任务 |
 | [08-game-config.md](docs/conventions/08-game-config.md) | 第三方脚本刷本配置、flow_configs 本地/示例拆分 | 改刷本配置 |
 
+
 ## 游戏档案（插件式）
 
 包代码在 `src/game_auto/`（src 布局）。本目录各分篇里出现的包内路径

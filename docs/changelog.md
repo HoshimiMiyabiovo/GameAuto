@@ -10,6 +10,8 @@
 
 ## 2026-11-18
 
+- 修薅羊毛首次 OCR 冷加载卡 22 分钟 + 日志不落盘（用户 22:30 实跑反馈「应用启动成功但脚本没反应」）：实锤卡点是 TELEAGENT 步骤 1 的首次 OCR——22:30:47 进步骤、22:52:53 才创建 ONNX session，历史同机只要 3-6s；同时 `data/logs/auto_runner.log` 停在 21:16（AutomationController 懒加载、薅羊毛走 `run_wool_background → run_flow` 不经过 controller，`_init_logger` 从未执行，整段日志只在 WebUI 内存）。三处修：① `build_onnxocr_engine` 按阶段打耗时日志（CUDA DLL 注册 / onnxruntime 导入 / session 构建）并把引擎构建加锁；② 新增 `warmup_onnxocr_engine` + 薅羊毛批次入口后台预热，把冷加载前移，避免首个流程步骤阻塞；③ 新增 `services/logging_setup.ensure_file_log_handler`，GUI / 独立 WebUI 启动边界兜底挂文件 handler（QueueHandler 已接管、已挂 FileHandler、测试禁写三种情况幂等跳过）。回归 `tests/suite_ocr_warmup_log_20261118.py` ALL PASS，`pytest tests` 快回归 123 套件无 fail。
+
 - 修鸣潮 WuwaLauncher 被官方启动器「启动器版本更新」模态框卡死 40 分钟（用户贴 12:17 失败截图）：`krupdatereminderdlg` 是与启动器同 PID 的独立顶层窗，OCR 遮挡判据把它算 100% 遮挡 → 拒绝识别；步骤1 legacy 子串又会先命中标题「启动器版本更新」点空，后续「进入游戏」点击被模态框吞掉。`_window_obscured_ratio` 同 PID 顶层窗口不计遮挡（点击防护 11-17 已同口径放行），WuwaLauncher 步骤1 改 `ocr_match_mode=exact` 只点真正的「更新」按钮；回归 `tests/suite_wuwa_launcher_update_modal_20261118.py` ALL PASS。
 - 补齐签到凭证获取：QML 迁移后 GachaView 的「打开登录页/抓取 Cookie/扫码登录/执行签到」和 WuwaView 的「登录/刷新信息」全是无 onClicked 的死按钮，用户只能手抄 Cookie/Token。现接线米游社浏览器抓取（Edge/Chrome/Brave，`browser_cookie3` + COM 初始化）、App 扫码（`complete_qrcode_login`，stoken 回写且空值不覆盖旧 stoken）、手动签到（先同步保存输入框 Cookie 再签，结果写 tracker）；库街区补手机号+验证码登录（token/did 进 DPAPI，phone/source/roles 写配置，profile 不落明文）；塔吉多补密码登录/发送验证码/验证码登录（deviceid 留空自动生成，验证码登录不覆盖已有密码）。森空岛（终末地）仍只有手动 Token（无开放登录接口）；回归 `tests/suite_sign_credential_acquisition_20261118.py` ALL PASS。
 - 纠正「森空岛无登录接口」的错误说法：官方确实有手机号密码/短信/扫码登录（`as.hypergryph.com` 的 `token_by_phone_password`、`send_phone_code`+`token_by_phone_code`、`gen_scan/login`+`scan_status`+`token_by_scan_code`），只是自建登录要过数美 `dId` 设备指纹与 Geetest，之前没做不等于没有。新增不造指纹的等价路径：浏览器打开森空岛官网正常登录 → 读 `ACCOUNT` Cookie → `web-api.skland.com/account/info/hg` 换 token；EndfieldCenterView 加浏览器选择/打开登录页/从浏览器抓取 Token，回归 `tests/suite_sign_credential_acquisition_20261118.py` [8] ALL PASS。
@@ -24,6 +26,8 @@
 
 
 - 薅羊毛集合新增「DuMate 每日福利」（DUMATE，第 8 个羊毛子流程）：用户口径「启动五秒后退出即可」——奖励随启动自动到账零点击，纯配置实现（无新内建模块）：`startup_wait_sec=5` 结构性保底等待 + 唯一 optional 观察步（OCR 认「DuMate」只留渲染证据不构成判据，认不出照常过）+ close true/true 跑完关进程；exe 走 flow_exe_paths，flow_configs 双份 + GUI/WebUI meta + friendly_note，astudio 套件末位锁移交 dumate；回归 tests/suite_dumate_wool_20261117.py ALL PASS。
+
+
 
 
 
