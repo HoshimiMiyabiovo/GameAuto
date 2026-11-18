@@ -37,6 +37,7 @@
 
 
 - 对话标题脱敏规则落地（用户「以后 changelog 里对话标题脱敏」）：public 仓库的 changelog/conventions/套件夹具不写 AI 对话标题原文、正文片段、检索 query 原文（尤其健康/私人类），改用「某来源会话（N 条/M 字）」规模表述，套件夹具用编造中性文案；新增 01-workflow「隐私脱敏」节。两个抓取套件夹具已换中性文案并复跑 PASS；历史 changelog 条目里的标题原文按「以后」口径保留未回溯（彻底清除需 rewrite history + force push，要做说一声）。
+- 历史重写执行（用户确认 force push）：git filter-branch tree-filter（scrub.py，7 条替换规则）重写全部 91 提交，master 历史五个敏感串全归零；本地引用清扫（refs/original filter-branch 备份 / refs/synara 码道 checkpoint ×5 / origin 追踪引用）+ reflog expire + gc prune；备份 bundle 留 `.temp/gameauto-pre-rewrite-20261119.bundle`（含旧历史，确认无误后可删）；force push 后远端 master=新 SHA（旧 SHA 的 Actions 运行记录可能残留一段时间，彻底清缓存需联系 GitHub support）。重写前后抓取套件复跑 PASS。
 
 
 
