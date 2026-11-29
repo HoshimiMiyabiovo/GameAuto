@@ -40,11 +40,13 @@ def _normalize_pool_rows(rows: Iterable[Any]) -> PoolRows:
         if not isinstance(row, (list, tuple)) or len(row) < 2:
             continue
         normalized.append((str(row[0]), int(row[1])))
-    # 只按时间稳定排序，绝不在同秒内重排：tlog 返回行序为「批间新→旧、批内
-    # 保持开抽顺序」，这就是真实抽序（2026-11-29 对官方页实证：池 77 垫数 9、
-    # 五星位置逐项吻合；按 (time, item_id) 重排会把十连内部顺序打散，垫数
-    # 算成 16）。文件缓存保存的正是 API 行序，稳定排序后同秒内原序保留。
-    return sorted(normalized, key=lambda item: item[0])
+    # tlog 返回序 = 严格倒序时间轴：批间新→旧，同秒十连内部也是「后抽在前」
+    # （2026-11-29 与游戏内「共鸣详情」历史逐行核对实证：接口行序与游戏内
+    # 显示完全一致，用户按「上=新」数出的间隔才是真值）。整列反转即真实
+    # 抽序。此前无论按 (time, item_id) 重排还是稳定排序保留文件序，都会把
+    # 十连内部顺序搞反，造出 22/23 抽假间隔与「保底超 20」假象——真保底
+    # 就是 20，从未变过。
+    return list(reversed(normalized))
 
 
 def _normalize_pearpal_rows(rows: Iterable[Any]) -> PearpalRows:

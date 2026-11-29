@@ -133,3 +133,24 @@ QML 迁移后凭据获取按钮一度是死的（有按钮无 onClicked），只
   记录疑有约 180 天滚动期，明细之和小于 drawCount 时垫数估算只是上界。
 - **凭据红线沿用**：塔吉多 token/refresh_token/password/phone 全在 `tajiduo_sign`
   配置段（键名命中 manager 敏感清单自动 DPAPI），日志只打 uid/布尔值，凭据值永不进日志。
+
+### 米哈游抽卡 URL 协议事实（2026-11-29 实测，崩铁 2.54）
+
+- **记录页 URL 只落 data_1**：2.54+ 记录页换 UI（页面迁 `act.mihoyo.com/sr/event/xxx`，
+  e20260928wishrate 系，路径随活动变），带 authkey 的 URL 作为 Chromium blockfile
+  entry key 落进 `data_1`；响应体因 `Cache-Control: no-store` 不落盘。只扫 data_2
+  的旧写法从此全盲（原神/绝区零未验证，建议同口径处理）。
+- **新旧端点共用同一枚 authkey**：新端点 `getBlindBoxLog`（page/size/max_id 分页）
+  是 `getGachaLog` 的继任者；`auth_appid=webview_gacha` 的 key 在两个端点通用。
+  webview 活动页（回归活动/出率公示等）也带同源 webview_gacha key，光靠
+  auth_appid 区分不出记录页——靠探测 retcode 兜底，不要按 URL 路径猜。
+- **getAuthKey 铸 key 端点已下线**：`common/gacha_record/api/getAuthKey`、
+  `common/hkrpg_gacha_record/api/getAuthKey` 均 404（stoken+DS 签名正确也 404），
+  stoken 现铸 authkey 的社区老做法已死。内存读取路线被 mhyprot 拦（OpenProcess
+  winerror 5），代理抓包是剩余选项但成本高。
+- **缓存文件会被游戏独占**：记录页开着时 webview 独占 Cache_Data 文件，
+  外部读报 PermissionError；关掉记录页即释放。data_2 的 URL 按 offset
+  追加写（rfind 取最新），但环形覆盖后 offset 不再等价新鲜度，多候选 +
+  探测才是稳态。
+- **凭据红线**：authkey 等价于一段有效期的抽卡记录凭证，永不进日志/落库
+  （`sync_hoyo_gacha` 只落记录行，与「账号表不存 gachaUrl」同一口径）。

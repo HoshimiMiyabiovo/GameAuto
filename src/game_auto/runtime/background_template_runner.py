@@ -267,7 +267,7 @@ def run_nte_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
 
 
 def run_azur_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
-    """蓝色星原每月商店（星轨兑换→星轨回归：璀璨/纯粹/析光忆痕买满）。"""
+    """蓝色星原每月商店（星轨兑换→星轨回归：璀璨/析光忆痕买满；纯粹忆痕不买）。"""
     return _run_monthly_flow(logger, "AZUR_MONTHLY", "蓝色星原每月")
 
 

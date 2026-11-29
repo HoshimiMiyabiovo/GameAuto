@@ -45,30 +45,30 @@ def check(name, cond, detail=""):
 
 # ── 测试夹具 ────────────────────────────────────────────────────
 
-# 模仿池 77 的批结构（物品 ID 用假 ID，5★ 由 pearpal 稀有度表不可依赖，
-# hub 侧用 DB rank_type 判定；分析侧只验证顺序本身）：
-# 批 A(T1) 10 抽无五星；批 B(T2) 10 抽，五星在文件行序第 2 位（=第 12 抽）；
-# 批 C(T3) 10 抽无五星；批 D(T4) 10 抽，两个五星在文件行序第 1/9 位
-# （=第 41/49 抽）；其后 2 条单抽（第 51/52 抽）→ 垫 3。
-# 文件/API 顺序为 新→旧：T6, T5, D(10), C(10), B(10), A(10)。
-BATCH_A = [("2026-10-25 17:35:15", 100 + i) for i in range(10)]
-BATCH_B = [("2026-10-25 17:35:35", 200 + i) for i in range(10)]
-BATCH_B[1] = ("2026-10-25 17:35:35", 299)  # 五星（假ID 299）
-BATCH_C = [("2026-10-25 17:36:02", 300 + i) for i in range(10)]
-BATCH_D = [("2026-10-25 17:36:48", 400 + i) for i in range(10)]
-BATCH_D[0] = ("2026-10-25 17:36:48", 498)  # 五星1
-BATCH_D[8] = ("2026-10-25 17:36:48", 499)  # 五星2
-SINGLES = [
-    ("2026-10-25 18:00:01", 500),
-    ("2026-10-25 18:00:02", 501),
-]
-# API 文件序（新→旧，批内保持开抽顺序）
-FILE_ROWS = list(reversed(SINGLES)) + BATCH_D + BATCH_C + BATCH_B + BATCH_A
+# 真实抽序（旧→新）为基准，文件/API 序 = 整列反转（新→旧，同秒批内也是
+# 后抽在前——与游戏内「共鸣详情」显示逐行一致，2026-11-29 官方截图实证）。
+# 结构（物品 ID 用假 ID，hub 侧用 DB rank_type 判定）：
+# 批 A(T1) 10 抽无五星；批 B(T2) 10 抽，五星在开抽序第 7 位（=第 17 抽）；
+# 批 C(T3) 10 抽无五星；批 D(T4) 10 抽，两个五星在开抽序第 2/9 位
+# （=第 32/39 抽）；其后 2 条单抽（第 41/42 抽）→ 垫 3。
+TRUE_ORDER = (
+    [("2026-10-25 17:35:15", 100 + i) for i in range(10)]
+    + [("2026-10-25 17:35:35", 200 + i) for i in range(6)]
+    + [("2026-10-25 17:35:35", 299)]
+    + [("2026-10-25 17:35:35", 200 + i) for i in range(6, 9)]
+    + [("2026-10-25 17:36:02", 300 + i) for i in range(10)]
+    + [("2026-10-25 17:36:48", 400), ("2026-10-25 17:36:48", 498)]
+    + [("2026-10-25 17:36:48", 400 + i) for i in range(2, 8)]
+    + [("2026-10-25 17:36:48", 499), ("2026-10-25 17:36:48", 408)]
+    + [("2026-10-25 18:00:01", 500), ("2026-10-25 18:00:02", 501)]
+)
+# 文件/API 序 = 真序整列反转
+FILE_ROWS = list(reversed(TRUE_ORDER))
 FIVE_IDS = {"299", "498", "499"}
 
 
 def _gap_report(rows):
-    """按分析口径（时间升序、同秒保序）计算五星位置/间隔/垫数。"""
+    """按分析口径（整列反转 = 真实抽序）计算五星位置/间隔/垫数。"""
     from game_auto.gacha.nikki_resonance_analysis import _normalize_pool_rows
 
     ordered = _normalize_pool_rows(rows)
@@ -84,16 +84,23 @@ def main():
     )
     from game_auto.gacha.nikki_resonance_fetch import _read_store_file
 
-    print("[1] _normalize_pool_rows 稳定时间序（核心回归）")
+    print("[1] _normalize_pool_rows 整列反转=真实抽序（核心回归）")
     ordered, five_pos, gaps, pity = _gap_report(FILE_ROWS)
     check("总抽数", len(ordered) == 42, f"实际 {len(ordered)}")
     check("时间升序", [r[0] for r in ordered] == sorted(r[0] for r in ordered))
-    check("五星位置=真实抽序", five_pos == [12, 31, 39], f"实际 {five_pos}")
-    check("间隔", gaps == [12, 19, 8], f"实际 {gaps}")
+    check("反转复现真序", ordered == TRUE_ORDER, "反转结果与真序不一致")
+    check("五星位置=真实抽序", five_pos == [17, 32, 39], f"实际 {five_pos}")
+    check("间隔", gaps == [17, 15, 7], f"实际 {gaps}")
     check("垫数", pity == 3, f"实际 {pity}")
-    # 同秒批内保持文件序（API 行序=开抽顺序）：批 D 首行是五星1（文件行序第 1 位）
-    batch_d = [item for t, item in ordered if t == "2026-10-25 17:36:48"]
-    check("批内保序（批 D）", batch_d[:3] == [498, 401, 402], f"实际 {batch_d[:3]}")
+    # 同秒批内：文件序是「后抽在前」，反转后必须恢复开抽顺序（五星在第 7 位）
+    batch_b = [item for t, item in ordered if t == "2026-10-25 17:35:35"]
+    check("批内反转复原（批 B）", batch_b[6] == 299 and batch_b[:3] == [200, 201, 202], f"实际 {batch_b[:8]}")
+    # 回归守卫：旧「稳定排序保留文件序」做法会把五星排到第 13 位
+    from game_auto.gacha.nikki_resonance_analysis import _normalize_pool_rows as _npr
+    stale = sorted([list(r) for r in FILE_ROWS], key=lambda r: r[0])
+    stale_pos = [i + 1 for i, r in enumerate(stale) if str(r[1]) in FIVE_IDS]
+    check("旧做法确实会错位（守卫有意义）", stale_pos != [17, 32, 39], f"旧做法 {stale_pos}")
+
 
     print("[2] nikki_record_sort_key 数值序号键")
     scrambled = []
@@ -152,9 +159,9 @@ def main():
             "source_hash": "", "total_records": 0,
         })
         records = []
-        # 池 77：raw 逐抽行（同秒批，五星在批内第 9 位）→ 垫数按真实抽序
+        # 池 77：raw 逐抽行（同秒批，五星在开抽序第 7 位）→ 垫数按真实抽序
         ordinal = 0
-        for t, item in _normalize_order(FILE_ROWS):
+        for t, item in TRUE_ORDER:
             ordinal += 1
             records.append({
                 "record_id": f"nikki_1_77_{ordinal}",
@@ -240,7 +247,7 @@ def main():
         check("池77 垫数按真实抽序", pool77["current_pity"] == 3, f"实际 {pool77['current_pity']}")
         check(
             "池77 五星位置",
-            [item["draw_index"] for item in pool77["high_rarity_history"]] == [12, 31, 39],
+            [item["draw_index"] for item in pool77["high_rarity_history"]] == [17, 32, 39],
             f"实际 {[item['draw_index'] for item in pool77['high_rarity_history']]}",
         )
         pool59 = pools["往复于栖骨之畔"]
@@ -271,11 +278,6 @@ def main():
         return 1
     print("ALL PASS")
     return 0
-
-
-def _normalize_order(rows):
-    """测试辅助：把 API 文件序转成时间升序（同秒保序）。"""
-    return sorted(rows, key=lambda r: r[0])
 
 
 if __name__ == "__main__":

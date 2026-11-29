@@ -1,14 +1,17 @@
 """抽卡图鉴（名称 + 头像）与本地图片缓存。
 
-七个游戏里只有无限暖暖有文字图鉴层；本模块补上其余六款的名称/头像：
+七个游戏的名称/头像都在这里补齐（暖暖只有文字图鉴层，头像 URL 由
+item_id 直接拼出，不需要元数据抓取）：
   - 原神/星铁/绝区零：米哈游官方活动配置接口（按 item_id）
   - 原神补名字头像：米游社观测枢（抽卡记录 item_id 为空时按名字兜底）
   - 鸣潮：库街区 WIKI 图鉴（接口失败则无头像，不影响页面）
   - 终末地：官网干员页 + 社区武器表
   - 异环：NTE_Gacha_Exporter 名称表 + 官网立绘/头像
+  - 无限暖暖：gongeo.us CDN 部件图标（与名称/星级同源的社区数据站）
 
-铁律：24 小时缓存；抓取失败一律回退旧缓存；头像下载失败只影响图片，不让抽卡页报错。
-图片落盘后以 file:/// URI 交给 QML，避免 QML 每次走网络。
+铁律：元数据表（名称/图标 URL）24 小时刷新，抓取失败一律回退旧缓存；头像下载失败只影响图片，不让抽卡页报错。
+图标文件按 URL 哈希落盘、长期复用不重下（2026-11-29 用户拍板：已上线物品的图不会变，
+文件在就直接用，只有缺失才重新下载）；以 file:/// URI 交给 QML，避免 QML 每次走网络。
 """
 
 from __future__ import annotations
@@ -47,6 +50,10 @@ NTE_MAPS_PATH = "gh/Anong0u0/NTE_Gacha_Exporter@main/crates/nte-assets/resources
 # 环世全鉴（wiki.mysqil.com）：武器（弧盘）没有官网页签图，物品图标只能靠它——
 # /weapons /characters 列表页静态可解析，img alt 即物品名
 NTE_WIKI_BASE = "https://wiki.mysqil.com"
+# 无限暖暖部件头像：gongeo.us CDN（名称/星级同源的 dastrokes/gongeo.us-nikki-tracker
+# imageProvider 同款路径），URL 由 item_id 直接拼出、无需联网拉元数据；
+# 新部件未上架 CDN 时下载失败，自动退回文字头像。
+NIKKI_ICON_CDN = "https://cdn.gongeo.us/images/items/icons"
 ENDFIELD_SLUG_ALIAS = {
     "azrila": "alesh",
     "aglina": "gilberta",
@@ -527,11 +534,16 @@ class Catalog:
 
     # ── 查询 / 附加 ──
     def lookup(self, game_code: str, item_id: str, name: str) -> Optional[Dict[str, Any]]:
+        item_id = str(item_id or "")
+        name = str(name or "")
+        if game_code == "nikki":
+            # 暖暖部件头像 URL 由 item_id 直接拼出，不必为头像拉五源元数据
+            if re.fullmatch(r"\d{10}", item_id):
+                return {"name": name, "icon": f"{NIKKI_ICON_CDN}/{item_id}.png"}
+            return None
         meta = self.load()
         games = meta.get("games") or {}
         game = games.get(game_code) or {}
-        item_id = str(item_id or "")
-        name = str(name or "")
         candidates: List[Dict[str, Any]] = []
         if game_code in ("hk4e", "hkrpg", "nap"):
             if item_id and item_id in (game.get("by_id") or {}):
@@ -596,6 +608,7 @@ class Catalog:
                 suffix = candidate
                 break
         target = self.icon_dir / f"{digest}{suffix}"
+        # 长期缓存：已上线物品的图不会变，文件在即复用，不随 24h 元数据刷新重下
         if target.is_file() and target.stat().st_size > 0:
             return target.resolve().as_uri()
         try:
@@ -616,8 +629,6 @@ class Catalog:
 
     def attach_game(self, payload: Dict[str, Any]) -> None:
         game_code = str(payload.get("game_code") or "")
-        if game_code == "nikki":
-            return
         items: List[Dict[str, Any]] = []
         items.extend(payload.get("recent") or [])
         items.extend(payload.get("top_items") or [])
@@ -656,9 +667,15 @@ class Catalog:
                 url = str(item.get("icon_url") or "")
                 if url and icon_jobs.get(url):
                     item["icon_path"] = icon_jobs[url]
+        if game_code == "nikki":
+            # 暖暖头像不依赖五源元数据（lookup 里已直接拼 URL）：不联网刷新
+            # 图鉴表，只读已有缓存供「图鉴更新」指标卡显示
+            meta = self._memory or self._read_cache() or {}
+        else:
+            meta = self.load()
         payload["catalog"] = {
-            "updated_at": int(self.load().get("updated_at") or 0),
-            "errors": list(self.load().get("errors") or [])[:8],
+            "updated_at": int(meta.get("updated_at") or 0),
+            "errors": list(meta.get("errors") or [])[:8],
         }
 
 

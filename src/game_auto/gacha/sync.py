@@ -135,7 +135,20 @@ def find_game_install_root(game_key: str) -> Optional[Path]:
 
 # ── 米哈游：webCaches → API URL ────────────────────────────────
 
+# 缓存字节流里的 URL 形态：可打印 ASCII 连续段（[!-z] 即 0x21~0x7A，
+# 与 HoYo.Gacha 的口径一致），authkey/mihoyo 域名等条件在翻译层再过滤。
+_HOYO_URL_RE = re.compile(rb"https://[!-z]+")
+# 候选上限：正常情况缓存里只有 1~2 枚 key，活动页多几枚，封顶防异常缓存拖慢探测。
+_CANDIDATE_LIMIT = 8
+
+
 def _cache_files(install_root: Path, game_code: str) -> List[Path]:
+    """收集各版本目录下全部 Chromium blockfile（data_0~data_4），按 mtime 新→旧。
+
+    旧版只扫 data_2；崩铁 2.54+ 实测把记录页带 authkey 的 URL 写进了
+    data_1（no-store 只是不缓存响应体，URL 作为 entry key 仍会落盘），
+    所以必须把整个 Cache_Data 目录纳入。
+    """
     files: List[Tuple[float, Path]] = []
     for relative in HOYO_GAMES[game_code]["cache_dirs"]:
         root = install_root / relative
@@ -144,10 +157,14 @@ def _cache_files(install_root: Path, game_code: str) -> List[Path]:
         for entry in root.iterdir():
             if not entry.is_dir():
                 continue
-            data2 = entry / "Cache" / "Cache_Data" / "data_2"
-            if data2.is_file():
+            cache_data = entry / "Cache" / "Cache_Data"
+            if not cache_data.is_dir():
+                continue
+            for data_file in cache_data.glob("data_*"):
+                if not data_file.is_file():
+                    continue
                 try:
-                    files.append((data2.stat().st_mtime, data2))
+                    files.append((data_file.stat().st_mtime, data_file))
                 except OSError:
                     pass
     files.sort(key=lambda item: item[0], reverse=True)
@@ -166,39 +183,81 @@ def api_url_from_web_url(game_code: str, web_url: str) -> str:
     return ""
 
 
-def extract_hoyo_api_url(install_root: Path, game_code: str) -> str:
+def _hoyo_url_to_api(game_code: str, url: str) -> str:
+    """把缓存里的带 authkey 链接翻译成本游戏 getGachaLog API 地址；翻译不了返回空串。
+
+    三种形态：
+    ① 已是官方接口直链（缓存里抓到过 getGachaLog 完整 URL）；
+    ② 旧版记录页（webstatic/gs 的 e20211215gacha 系列，走前缀映射）；
+    ③ 新版记录页（2026-09 换 UI 后页面迁到 act.mihoyo.com/sr/event/xxx，
+       路径随活动变化，只能按「米哈游域名 + auth_appid=webview_gacha」兜底识别；
+       新端点 getBlindBoxLog 与 getGachaLog 共用同一枚 webview_gacha authkey，
+       key 有效时用 getGachaLog 端点仍能拉全量记录）。
+    """
+    if "/api/getGachaLog" in url:
+        return clean_hoyo_api_url(url)
+    mapped = api_url_from_web_url(game_code, url)
+    if mapped:
+        return mapped
+    from urllib.parse import parse_qsl, urlsplit
+
+    parts = urlsplit(url)
+    if "authkey=" not in parts.query:
+        return ""
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    if query.get("auth_appid") != "webview_gacha":
+        # badge authKey 等其他 auth_appid 的 key 不是抽卡 key，过滤掉
+        return ""
+    # 海外域名换海外端点；prefixes 元组约定 CN 在前、oversea 在后
+    prefixes = HOYO_GAMES[game_code]["prefixes"]
+    api = prefixes[-1][1] if "hoyoverse.com" in parts.netloc.lower() else prefixes[0][1]
+    return clean_hoyo_api_url(f"{api}?{parts.query}")
+
+
+def extract_hoyo_api_url_candidates(install_root: Path, game_code: str) -> List[str]:
+    """从缓存文件提取全部可翻译的抽卡 API 候选，按新鲜度排序去重。
+
+    排序口径：文件 mtime 新→旧，同文件内 offset 大→小（Chromium 追加写，
+    越靠后越新）。返回的是 clean 过的 API 地址，仍可能含过期 key，
+    由 sync_hoyo_gacha 逐个探测挑选。authkey 原文永不进日志（02 篇红线）。
+    """
     files = _cache_files(install_root, game_code)
     if not files:
         raise GachaSyncError(
             "没有找到游戏网页缓存，请先在游戏里打开一次「抽卡记录」页面",
             need_action="open_gacha_history",
         )
+    candidates: List[str] = []
+    seen: set = set()
     for file_path in files:
         try:
             buffer = file_path.read_bytes()
         except OSError:
             continue
-        best: Optional[Tuple[int, str]] = None
-        for prefix, _api in HOYO_GAMES[game_code]["prefixes"]:
-            needle = prefix.encode("utf-8")
-            index = buffer.rfind(needle)
-            if index < 0:
-                continue
-            end = index
-            while end < len(buffer) and buffer[end] not in (0, 0x22, 0x0A, 0x0D):
-                end += 1
-            url = buffer[index:end].decode("utf-8", errors="ignore")
-            if best is None or index > best[0]:
-                best = (index, url)
-        if best is None:
-            continue
-        api = api_url_from_web_url(game_code, best[1])
-        if api:
-            return api
-    raise GachaSyncError(
-        "缓存里没有找到抽卡链接，请重新打开游戏抽卡记录页面",
-        need_action="open_gacha_history",
-    )
+        hits: List[Tuple[int, str]] = []
+        for match in _HOYO_URL_RE.finditer(buffer):
+            url = match.group(0).decode("utf-8", errors="ignore")
+            if "authkey=" in url and ("mihoyo.com" in url or "hoyoverse.com" in url):
+                hits.append((match.start(), url))
+        hits.sort(key=lambda item: -item[0])
+        for _offset, url in hits:
+            api = _hoyo_url_to_api(game_code, url)
+            if api and api not in seen:
+                seen.add(api)
+                candidates.append(api)
+                if len(candidates) >= _CANDIDATE_LIMIT:
+                    return candidates
+    if not candidates:
+        raise GachaSyncError(
+            "缓存里没有找到抽卡链接，请重新打开游戏抽卡记录页面",
+            need_action="open_gacha_history",
+        )
+    return candidates
+
+
+def extract_hoyo_api_url(install_root: Path, game_code: str) -> str:
+    """兼容入口：返回最优候选（不联网验证，探测由 sync_hoyo_gacha 负责）。"""
+    return extract_hoyo_api_url_candidates(install_root, game_code)[0]
 
 
 def clean_hoyo_api_url(raw: str) -> str:
@@ -207,7 +266,8 @@ def clean_hoyo_api_url(raw: str) -> str:
     parts = urlsplit(raw)
     query = [
         (key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
-        if key not in ("gacha_type", "real_gacha_type", "page", "size", "end_id")
+        # max_id 是新版记录页（getBlindBoxLog）的分页参数，getGachaLog 不认，一并剥离
+        if key not in ("gacha_type", "real_gacha_type", "page", "size", "end_id", "max_id")
     ]
     return urlunsplit((parts.scheme, parts.netloc, parts.path, _urlencode(query), parts.fragment))
 
@@ -249,9 +309,29 @@ def sync_hoyo_gacha(game_code: str, install_root: Optional[Path] = None) -> Dict
     root = install_root or find_game_install_root(game_code)
     if root is None:
         raise GachaSyncError("没有找到游戏安装目录，请先在「路径配置」里检测游戏")
-    api = clean_hoyo_api_url(extract_hoyo_api_url(root, game_code))
     types = HOYO_GAMES[game_code]["types"]
-    first = _hoyo_fetch_page(api, game_code, types[0], 1, "0")
+    # 缓存里可能同时躺着新旧格式、多枚历史 key（webview 活动页也带同源
+    # authkey），逐个探测到 retcode=0 为止。限流(partial)和网络类错误
+    # (need_action 为空)不能吞掉换 key——换 key 重试只会加重限流/掩盖真因。
+    api = ""
+    first: List[Dict[str, Any]] = []
+    probe_requests = 0
+    for candidate in extract_hoyo_api_url_candidates(root, game_code):
+        try:
+            first = _hoyo_fetch_page(candidate, game_code, types[0], 1, "0")
+        except GachaSyncError as exc:
+            probe_requests += 1
+            if exc.partial or not exc.need_action:
+                raise
+            continue
+        api = candidate
+        probe_requests += 1
+        break
+    if not api:
+        raise GachaSyncError(
+            "抽卡链接已过期，请重新打开一次游戏内的抽卡记录页面",
+            need_action="open_gacha_history",
+        )
     uid = str(first[0].get("uid") or "") if first else ""
     if not uid:
         # 新账号第一页可能为空：再试一个类型拿 uid
@@ -268,7 +348,7 @@ def sync_hoyo_gacha(game_code: str, install_root: Optional[Path] = None) -> Dict
 
     rows: List[Dict[str, Any]] = []
     seen: set = set()
-    requests = 0
+    requests = probe_requests  # 候选探测阶段已经花掉的请求数
     partial = False
     warning = ""
     for index, gacha_type in enumerate(types):

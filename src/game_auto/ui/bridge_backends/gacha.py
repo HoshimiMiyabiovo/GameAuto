@@ -307,7 +307,7 @@ def _load_nikki_gacha_backend(bridge):
                     i + 1 for i, (_, item) in enumerate(raw_rows)
                     if str(_nikki_rarity(item) or "") == "5"
                 ]
-                # raw 池也补 5★ 垫数/平均间隔（records_by_pool 已是真实抽序）
+                # raw 池也补 5★ 垫数/平均间隔（records_by_pool 已是真实时间序）
                 five_gaps = (
                     [five_positions[0]] + [b - a for a, b in zip(five_positions, five_positions[1:])]
                     if five_positions else []

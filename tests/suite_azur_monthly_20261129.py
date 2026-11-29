@@ -61,9 +61,9 @@ def test_config():
         check(f"{path} 买满模式", step.get("buy_mode") == "max")
         check(f"{path} 底部导航拖动", isinstance(step.get("nav_drag"), dict))
         check(f"{path} 页签内容校验", step.get("tab_content_markers"))
-        check(f"{path} 三件忆痕",
+        check(f"{path} 两件忆痕（纯粹忆痕不买，2026-11-29 拍板）",
               [it.get("name") for it in step.get("items") or []]
-              == ["璀璨忆痕", "纯粹忆痕", "析光忆痕"],
+              == ["璀璨忆痕", "析光忆痕"],
               step.get("items"))
         check(f"{path} 购买证据标签", (step.get("purchase_verify") or {}).get("labels") == ["本月限购"])
         check(f"{path} MAX 坐标", step.get("quantity_max_point_frac"))

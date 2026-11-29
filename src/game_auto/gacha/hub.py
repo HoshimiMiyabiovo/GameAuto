@@ -765,7 +765,8 @@ def _build_nikki(db, uid: str) -> Dict[str, Any]:
         if pool_id in GACHA_POOLS:
             raw_rows_by_pool[pool_id].append((row, raw))
 
-    # 每池选源：tlog 逐抽行带时间且间隔精确（API 行序=真实抽序）；pearpal 的
+    # 每池选源：tlog 逐抽行带时间且间隔精确（接口行序为严格倒序，反转后即
+    # 真实抽序，见 _normalize_pool_rows）；pearpal 的
     # pool_cnt 是全生命周期序位，覆盖面比 tlog 留存窗口广——老池逐抽记录被
     # tlog 服务端清掉、常驻池被窗口截尾时，只有 pearpal 有完整数据。覆盖面
     # 打平或 tlog 更广时优先 tlog。
@@ -1228,7 +1229,7 @@ def build_high_rarity_records(
     payload["partial"] = bool(partial)
     if partial:
         payload["note"] = "存在仅含 Pearpal 摘要（只有 4/5★ 事件）的卡池，这些池没有逐抽明细。"
-    if catalog is not None and game_code != "nikki":
+    if catalog is not None:
         try:
             catalog.attach_game({
                 "game_code": game_code,

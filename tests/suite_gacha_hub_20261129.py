@@ -307,7 +307,11 @@ def test_record_tags():
 
 def test_hoyo_cache():
     print("[3] 米哈游 webCaches")
-    from game_auto.gacha.sync import api_url_from_web_url, extract_hoyo_api_url
+    from game_auto.gacha.sync import (
+        api_url_from_web_url,
+        extract_hoyo_api_url,
+        extract_hoyo_api_url_candidates,
+    )
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -323,6 +327,119 @@ def test_hoyo_cache():
         check("提取 API URL", api.startswith("https://public-operation-hkrpg.mihoyo.com/"), api)
         check("保留 authkey", "authkey=XYZ" in api, api)
         check("web→api 映射", api_url_from_web_url("nap", "https://webstatic.mihoyo.com/nap/event/e20230424gacha/x?y=1") != "")
+
+        # 2.54+ 新版记录页：URL 落在 data_1、host 换成 act.mihoyo.com、
+        # 路径不再带 gacha 字样（e20260928wishrate 系），且带 max_id 分页参数
+        fresh = (
+            "https://act.mihoyo.com/sr/event/e20260928wishrate-abcdef/index.html"
+            "?authkey_ver=1&sign_type=2&auth_appid=webview_gacha&lang=zh-cn&plat_type=pc"
+            "&page=1&size=20&max_id=0&game_biz=hkrpg_cn&authkey=FRESH"
+        )
+        data1 = cache.parent / "data_1"
+        data1.write_bytes(b"\x00junk " + fresh.encode() + b"\x00tail")
+        os.utime(data1, (time.time() + 10, time.time() + 10))
+        api2 = extract_hoyo_api_url(root, "hkrpg")
+        check(
+            "data_1 新格式可提取",
+            api2.startswith("https://public-operation-hkrpg.mihoyo.com/") and "authkey=FRESH" in api2,
+            api2,
+        )
+        check("新格式分页参数剥离", "max_id=" not in api2 and "page=" not in api2, api2)
+
+        # 官方接口直链（缓存里出现过完整 getGachaLog URL）直接作为候选
+        direct = (
+            "https://public-operation-hkrpg.mihoyo.com/common/hkrpg_gacha_record/api/getGachaLog"
+            "?authkey_ver=1&auth_appid=webview_gacha&lang=zh-cn&authkey=XYZ"
+            "&gacha_type=1&page=1&size=20&end_id=0"
+        )
+        data3 = cache.parent / "data_3"
+        data3.write_bytes(b"\x00" + direct.encode() + b"\x00")
+        os.utime(data3, (time.time() + 20, time.time() + 20))
+        candidates = extract_hoyo_api_url_candidates(root, "hkrpg")
+        check(
+            "接口直链候选",
+            candidates and candidates[0].startswith("https://public-operation-hkrpg.mihoyo.com/")
+            and "page=" not in candidates[0],
+            candidates[:1],
+        )
+
+        # badge authKey 等 auth_appid != webview_gacha 的链接不能混进候选
+        badge = (
+            "https://api-takumi.mihoyo.com/common/badge/v1/login/authKey"
+            "?auth_appid=badge&authkey=BADKEY&lang=zh-cn"
+        )
+        (cache.parent / "data_0").write_bytes(b"\x00" + badge.encode() + b"\x00")
+        candidates2 = extract_hoyo_api_url_candidates(root, "hkrpg")
+        check("非抽卡 auth_appid 被过滤", all("authkey=BADKEY" not in c for c in candidates2), candidates2)
+
+
+def test_hoyo_sync_probe():
+    print("[3b] 米哈游候选探测")
+    from unittest import mock
+
+    import game_auto.gacha.sync as sync_mod
+
+    def _fake_fetch_factory(behavior):
+        calls = []
+
+        def fake_fetch(api, game_code, gacha_type, page, end_id):
+            calls.append(api)
+            mode = behavior(api)
+            if mode == "expired":
+                raise sync_mod.GachaSyncError(
+                    "抽卡链接已过期，请重新打开一次游戏内的抽卡记录页面",
+                    need_action="open_gacha_history",
+                )
+            if mode == "network":
+                raise sync_mod.GachaSyncError("网络错误: 模拟断网")
+            if page == 1:
+                return [{
+                    "id": "100", "uid": "9001", "gacha_type": "11",
+                    "name": "测试角色", "item_type": "角色", "rank_type": "5",
+                    "time": "2026-11-18 21:43:33",
+                }]
+            return []
+
+        return fake_fetch, calls
+
+    stale_api = (
+        "https://public-operation-hkrpg.mihoyo.com/common/hkrpg_gacha_record/api/getGachaLog"
+        "?authkey=STALE&auth_appid=webview_gacha&lang=zh-cn&plat_type=pc&game_biz=hkrpg_cn"
+    )
+    fresh_api = stale_api.replace("STALE", "FRESH")
+
+    # 场景 A：第一枚候选过期 → 自动落到下一枚继续同步
+    fetch, calls = _fake_fetch_factory(lambda api: "expired" if "STALE" in api else "ok")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "StarRail_Data" / "webCaches" / "2.0.0.0" / "Cache" / "Cache_Data" / "data_2"
+        cache.parent.mkdir(parents=True)
+        # 同一文件里 offset 大（更新）的放 STALE：验证最新候选过期后
+        # 探测会落到旧候选继续，而不是整体报「链接已过期」
+        cache.write_bytes(
+            b"\x00" + fresh_api.encode() + b"\x00" + stale_api.encode() + b"\x00"
+        )
+        with mock.patch.object(sync_mod, "_hoyo_fetch_page", fetch), \
+                mock.patch.object(sync_mod.time, "sleep", lambda *_: None):
+            result = sync_mod.sync_hoyo_gacha("hkrpg", install_root=root)
+    check("过期候选自动跳过", result["ok"] and len(result["rows"]) == 1, result.get("warning"))
+    check("先试新候选再试旧候选", calls[0] == stale_api and fresh_api in calls, calls[:3])
+    check("探测请求计入 requests", result["requests"] >= 2, result["requests"])
+
+    # 场景 B：网络错误不能被候选循环吞掉、换成「过期」话术
+    fetch2, _ = _fake_fetch_factory(lambda api: "network")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "StarRail_Data" / "webCaches" / "2.0.0.0" / "Cache" / "Cache_Data" / "data_2"
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(b"\x00" + fresh_api.encode() + b"\x00")
+        with mock.patch.object(sync_mod, "_hoyo_fetch_page", fetch2), \
+                mock.patch.object(sync_mod.time, "sleep", lambda *_: None):
+            try:
+                sync_mod.sync_hoyo_gacha("hkrpg", install_root=root)
+                check("网络错误原样抛出", False, "没有抛异常")
+            except sync_mod.GachaSyncError as exc:
+                check("网络错误原样抛出", "网络错误" in str(exc), str(exc))
 
 
 def test_wuwa_log():
@@ -401,6 +518,44 @@ def test_catalog():
         }
         catalog.attach_game(payload)
         check("附加 icon_url", payload["recent"][0].get("icon_url") == "https://x/15301.png", payload["recent"][0])
+
+        # 暖暖头像：URL 由 item_id 直接拼出（gongeo.us CDN），不拉五源元数据
+        nikki_payload = {
+            "game_code": "nikki",
+            "recent": [{"name": "如海不尽", "item_id": "2020200526"}],
+            "pools": [],
+            "top_items": [],
+        }
+        catalog.attach_game(nikki_payload)
+        check(
+            "暖暖头像 URL 拼接",
+            nikki_payload["recent"][0].get("icon_url")
+            == "https://cdn.gongeo.us/images/items/icons/2020200526.png",
+            nikki_payload["recent"][0],
+        )
+        check("暖暖无 item_id 无图标", catalog.lookup("nikki", "", "如海不尽") is None)
+
+        calls = {"n": 0}
+
+        def counting_fetch():
+            calls["n"] += 1
+            raise RuntimeError("boom")
+
+        cold = Catalog(cache_dir / "nikki_cold", fetchers={"hoyo": counting_fetch}, download_icons=False)
+        cold_payload = {
+            "game_code": "nikki",
+            "recent": [{"name": "如海不尽", "item_id": "2020200526"}],
+            "pools": [],
+            "top_items": [],
+        }
+        cold.attach_game(cold_payload)
+        check("暖暖头像不触发五源抓取", calls["n"] == 0, calls)
+        check(
+            "冷缓存暖暖 icon_url",
+            cold_payload["recent"][0].get("icon_url")
+            == "https://cdn.gongeo.us/images/items/icons/2020200526.png",
+            cold_payload["recent"][0],
+        )
 
         failing = Catalog(cache_dir, fetchers={"hoyo": lambda: (_ for _ in ()).throw(RuntimeError("boom"))})
         restored = failing.load(force=True)
@@ -578,6 +733,7 @@ def main():
     test_hub_payload()
     test_record_tags()
     test_hoyo_cache()
+    test_hoyo_sync_probe()
     test_wuwa_log()
     test_endfield_log()
     test_catalog()
