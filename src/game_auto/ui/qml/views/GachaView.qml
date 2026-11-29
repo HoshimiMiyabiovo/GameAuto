@@ -5,45 +5,129 @@ import QtQuick.Dialogs
 import HuskarUI.Basic
 import "../components"
 
-// HoYo Gacha Analysis + MiHoYo Sign view
+// 统一抽卡记录：原神 / 星铁 / 绝区零 / 鸣潮 / 终末地 / 无限暖暖 / 异环
 Item {
     id: root
+    objectName: "gachaView"
     readonly property real fs: Application.window ? Application.window.fontScale : 1
 
-    property var accounts: []
-    property var analysis: ({})
-    property string selectedGameLabel: "原神"
+    property var hub: ({})
+    property string selectedGame: "hk4e"
     property string selectedUid: ""
 
-    // 页面激活标志：仅在页面可见时创建 delegate，避免 width=0 时创建后不更新
+    property var fallbackGames: [
+        { code: "hk4e", label: "原神", high_label: "5★", record_count: 0 },
+        { code: "hkrpg", label: "星穹铁道", high_label: "5★", record_count: 0 },
+        { code: "nap", label: "绝区零", high_label: "S级", record_count: 0 },
+        { code: "wuwa", label: "鸣潮", high_label: "5★", record_count: 0 },
+        { code: "endfield", label: "终末地", high_label: "6★", record_count: 0 },
+        { code: "nikki", label: "无限暖暖", high_label: "5★", record_count: 0 },
+        { code: "nte", label: "异环", high_label: "5★", record_count: 0 }
+    ]
+
+    readonly property var gameDefs: (hub.games && hub.games.length > 0) ? hub.games : fallbackGames
+    readonly property var overview: hub.overview || ({})
+    readonly property var pools: hub.pools || []
+    readonly property var recent: hub.recent || []
+    readonly property var topItems: hub.top_items || []
+    readonly property var luckHead: (hub.luck && hub.luck.headline) ? hub.luck.headline : ({})
+    readonly property string highLabel: hub.high_label || "5★"
     readonly property bool pageActive: bridge.currentView === "gacha"
 
     Component.onCompleted: {
-        bridge.loadGachaAccounts(root.selectedGameLabel)
+        bridge.loadGachaHub(root.selectedGame)
         bridge.loadCredentials()
     }
 
+    function categoryLabel(cat) {
+        if (cat === "character") return "角色"
+        if (cat === "weapon") return "武器"
+        if (cat === "standard") return "常驻"
+        if (cat === "bangboo") return "邦布"
+        if (cat === "outfit") return "套装"
+        return cat || "其他"
+    }
+
+    function categoryColor(cat) {
+        if (cat === "weapon") return "#d97706"
+        if (cat === "standard") return "#2563eb"
+        if (cat === "bangboo") return "#7c3aed"
+        if (cat === "outfit") return "#db2777"
+        return "#16a34a"
+    }
+
+    function fmtTime(value) {
+        var text = String(value || "")
+        return text.length > 16 ? text.substring(0, 16) : text
+    }
+
+    function applyHub(h) {
+        root.hub = h || ({})
+        uidModel.clear()
+        var accounts = root.hub.accounts || []
+        for (var i = 0; i < accounts.length; i++) {
+            uidModel.append({
+                label: accounts[i].uid + "  (" + (accounts[i].total_records || 0) + " 条)",
+                uid: String(accounts[i].uid || "")
+            })
+        }
+        var uid = String(root.hub.uid || "")
+        var index = -1
+        for (var j = 0; j < uidModel.count; j++) {
+            if (String(uidModel.get(j).uid) === uid) { index = j; break }
+        }
+        uidSelect.currentIndex = index
+        root.selectedUid = uid
+        if (root.hub.game_code) root.selectedGame = root.hub.game_code
+        root.updateDisplay()
+    }
+
+    function updateDisplay() {
+        var ov = root.overview
+        totalCard.value = ov.total_pulls || 0
+        highCard.value = ov.high_rarity_count || 0
+        rateCard.value = ov.high_rarity_rate || "0%"
+        avgCard.value = ov.average_pity || 0
+        pityCard.value = ov.current_pity || 0
+        var from = ov.earliest_time ? root.fmtTime(ov.earliest_time).substring(0, 10) : ""
+        var to = ov.latest_time ? root.fmtTime(ov.latest_time).substring(0, 10) : ""
+        rangeCard.value = from && to ? (from.substring(0, 7) + " ~ " + to.substring(0, 7)) : (ov.latest_import ? root.fmtTime(ov.latest_import).substring(0, 10) : "-")
+        rangeCard.note = ov.latest_import ? ("最近导入 " + root.fmtTime(ov.latest_import)) : "等待导入"
+
+        totalCard.note = "账号 " + (ov.account_count || 0) + " 个 · 导入 " + (ov.import_count || 0) + " 次"
+        highCard.note = root.highLabel + " 出货"
+        rateCard.note = "每 100 抽"
+        avgCard.note = "按出金记录计算"
+        pityCard.note = "当前最大垫数"
+
+        if (luckHead.win_rate_text && luckHead.win_rate_text !== "-") {
+            luckCard.value = luckHead.win_rate_text
+            luckCard.note = luckHead.state_text || ""
+        } else {
+            luckCard.value = "-"
+            luckCard.note = "该游戏暂不统计歪率"
+        }
+        var catalog = root.hub.catalog || ({})
+        catalogCard.value = catalog.updated_at ? root.fmtTime(new Date(catalog.updated_at * 1000).toISOString()).replace("T", " ") : "-"
+        catalogCard.note = (catalog.errors && catalog.errors.length > 0)
+            ? ("图鉴有 " + catalog.errors.length + " 项更新失败")
+            : "头像/名称图鉴"
+    }
+
+    function selectGame(code) {
+        if (root.selectedGame === code && String(root.hub.game_code || "") === code) return
+        root.selectedGame = code
+        root.selectedUid = ""
+        uidModel.clear()
+        bridge.loadGachaHub(code)
+    }
+
+    ListModel { id: uidModel }
+
     Connections {
         target: bridge
-        function onGachaAccountsChanged(jsonStr) {
-            try { root.accounts = JSON.parse(jsonStr || "[]") } catch(e) { root.accounts = [] }
-            uidSelectModel.clear()
-            for (var i = 0; i < root.accounts.length; i++) {
-                var acc = root.accounts[i]
-                uidSelectModel.append({
-                    label: acc.uid + " (" + acc.total_records + "条)",
-                    uid: acc.uid
-                })
-            }
-            if (root.accounts.length > 0 && !root.selectedUid) {
-                root.selectedUid = root.accounts[0].uid
-                uidSelect.currentIndex = 0
-                bridge.loadGachaAnalysis(root.selectedGameLabel, root.selectedUid)
-            }
-        }
-        function onGachaAnalysisChanged(jsonStr) {
-            try { root.analysis = JSON.parse(jsonStr || "{}") } catch(e) { root.analysis = ({}) }
-            root.updateDisplay()
+        function onGachaHubChanged(jsonStr) {
+            try { root.applyHub(JSON.parse(jsonStr || "{}")) } catch (e) { root.applyHub({}) }
         }
         function onCredentialsChanged(jsonStr) {
             try {
@@ -73,58 +157,73 @@ Item {
                     mihoyoDeviceStatus.text = "未绑定"
                     mihoyoDeviceStatus.color = "#71717a"
                 }
-            } catch(e) { /* ignore */ }
+
+                var eg = creds.endfield_gacha || {}
+                if (eg.token) endfieldGachaTokenInput.text = eg.token
+                if (eg.uid) endfieldGachaUidInput.text = eg.uid
+                if (eg.server_id) endfieldGachaServerInput.text = eg.server_id
+                var egProvider = eg.provider || "hypergryph"
+                for (var i = 0; i < endfieldGachaProviderSelect.model.count; i++) {
+                    if (endfieldGachaProviderSelect.model.get(i).value === egProvider) {
+                        endfieldGachaProviderSelect.currentIndex = i
+                        break
+                    }
+                }
+
+                var wuwaGacha = creds.wuwa_gacha || {}
+                if (wuwaGacha.link) wuwaManualLinkInput.text = wuwaGacha.link
+            } catch (e) { /* ignore */ }
         }
     }
 
-    function updateDisplay() {
-        var ov = root.analysis.overview || {}
-        var pity = root.analysis.pity || {}
-        totalCard.value = ov.total_pulls || "-"
-        fiveStarCard.value = ov.high_rarity_count || "-"
-        avgPityCard.value = ov.high_rarity_rate || "-"
-        rateCard.value = ov.latest_import ? ov.latest_import.substring(0, 10) : "-"
-        totalCard.note = ov.earliest_time ? ("从 " + ov.earliest_time.substring(0, 10)) : "等待导入"
-        fiveStarCard.note = ov.latest_time ? ("至 " + ov.latest_time.substring(0, 10)) : "等待导入"
-        avgPityCard.note = pity.avg_pity != null ? ("平均保底 " + pity.avg_pity) : "等待导入"
-        rateCard.note = pity.current_pity != null ? ("当前 " + pity.current_pity + " 抽") : "等待导入"
-        // UP 歪率 / 大保底 / 保底预测（gacha.luck_analysis headline）
-        var luck = root.analysis.luck || {}
-        var head = luck.headline || {}
-        if (head.win_rate_text && head.win_rate_text !== "-") {
-            luckCard.value = head.win_rate_text
-            var noteParts = [head.state_text || ""]
-            if (head.expected_pulls != null) {
-                noteParts.push("距下个金期望 " + head.expected_pulls + " 抽 / 最坏 " + head.worst_case + " 抽")
-            }
-            luckCard.note = noteParts.filter(function (s) { return s !== "" }).join(" · ")
-        } else {
-            luckCard.value = "-"
-            luckCard.note = head.expected_pulls != null
-                ? ("限定池暂无五星 · 距下个金期望 " + head.expected_pulls + " 抽")
-                : "等待导入"
-        }
-    }
-
+    // ── 文件选择器 ──
     FileDialog {
-        id: fileDialog
+        id: hoyoFileDialog
         title: "选择 UIGF JSON 文件"
         nameFilters: ["JSON 文件 (*.json)", "所有文件 (*)"]
         onAccepted: {
-            var path = fileDialog.selectedFile.toString().replace("file:///", "")
-            gachaPathInput.text = path
+            var path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\/\//, ""))
             bridge.importGachaFile(path)
         }
     }
-
     FileDialog {
-        id: hgDbDialog
-        title: "选择 HoYo.Gacha 数据库文件（exe 运行目录下的 HoYo.Gacha.v1.db）"
+        id: hoyoDbDialog
+        title: "选择 HoYo.Gacha 数据库（HoYo.Gacha.v1.db）"
         nameFilters: ["SQLite 数据库 (*.db)", "所有文件 (*)"]
         onAccepted: {
-            var raw = hgDbDialog.selectedFile.toString().replace(/^file:\/\/\//, "")
-            var path = decodeURIComponent(raw)
-            bridge.importHoyogachaDb(path, root.selectedGameLabel)
+            var path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\/\//, ""))
+            bridge.importHoyogachaDb(path, root.hub.label || root.selectedGame)
+        }
+    }
+    FileDialog {
+        id: wuwaFileDialog
+        title: "选择 WutheringWavesTool 的 pool.json（可多选）"
+        nameFilters: ["JSON 文件 (*.json)", "所有文件 (*)"]
+        fileMode: FileDialog.OpenFiles
+        onAccepted: {
+            var paths = []
+            for (var i = 0; i < selectedFiles.length; i++) {
+                paths.push(decodeURIComponent(selectedFiles[i].toString().replace(/^file:\/\/\//, "")))
+            }
+            bridge.importWuwaGachaFromJson(JSON.stringify(paths))
+        }
+    }
+    FileDialog {
+        id: endfieldFileDialog
+        title: "选择终末地抽卡 JSON 文件"
+        nameFilters: ["JSON 文件 (*.json)", "所有文件 (*)"]
+        onAccepted: {
+            var path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\/\//, ""))
+            bridge.importEndfieldGacha(path)
+        }
+    }
+    FileDialog {
+        id: nteFileDialog
+        title: "选择异环 NTE_Gacha_Exporter 导出的 JSON"
+        nameFilters: ["JSON 文件 (*.json)", "所有文件 (*)"]
+        onAccepted: {
+            var path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\/\//, ""))
+            bridge.importNteGacha(path)
         }
     }
 
@@ -137,437 +236,171 @@ Item {
             width: parent.width
             spacing: 14
 
-            // HoYo Gacha section
+            // ── 顶部：游戏 + 账号 ──
             HusCard {
                 Layout.fillWidth: true
-                title: "🎲 HoYo 抽卡分析"
                 padding: 16
 
                 contentItem: ColumnLayout {
                     spacing: 12
 
-                    // File input row
-                    RowLayout {
-                        spacing: 10
-                        HusInput {
-                            id: gachaPathInput
-                            Layout.fillWidth: true
-                            placeholderText: "选择 UIGF JSON 文件..."
-                            readOnly: true
-                        }
-                        HusButton {
-                            text: "浏览"
-                            type: HusButton.Type_Outlined
-                            onClicked: fileDialog.open()
-                        }
-                        HusButton {
-                            text: "分析"
-                            type: HusButton.Type_Primary
-                            onClicked: {
-                                if (gachaPathInput.text.length > 0) {
-                                    bridge.importGachaFile(gachaPathInput.text)
-                                }
+                    HusText {
+                        text: "抽卡记录"
+                        font.pixelSize: Math.round(18 * root.fs)
+                        font.bold: true
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Repeater {
+                            model: root.gameDefs
+                            delegate: HusButton {
+                                required property var modelData
+                                text: modelData.label + (modelData.record_count > 0 ? " · " + modelData.record_count : "")
+                                type: root.selectedGame === modelData.code ? HusButton.Type_Primary : HusButton.Type_Outlined
+                                onClicked: root.selectGame(modelData.code)
                             }
                         }
                     }
 
-                    // HoYo.Gacha 本地库直读（免导出 JSON）
                     RowLayout {
+                        Layout.fillWidth: true
                         spacing: 10
+                        HusText { text: "账号:"; font.pixelSize: Math.round(14 * root.fs) }
+                        HusSelect {
+                            id: uidSelect
+                            Layout.preferredWidth: 260
+                            clearEnabled: false
+                            model: uidModel
+                            currentIndex: -1
+                            onActivated: {
+                                if (currentIndex >= 0 && currentIndex < uidModel.count) {
+                                    root.selectedUid = String(uidModel.get(currentIndex).uid)
+                                    bridge.loadGachaHubAnalysis(root.selectedGame, root.selectedUid)
+                                }
+                            }
+                        }
+                        HusButton {
+                            text: "刷新"
+                            type: HusButton.Type_Text
+                            onClicked: bridge.loadGachaHub(root.selectedGame)
+                        }
                         HusText {
-                            text: "已有 HoYo.Gacha？直接读它的数据库，三端（原神/星铁/绝区零）一次全进："
+                            text: (root.hub.accounts || []).length > 0
+                                  ? ("UID " + (root.selectedUid || "-") + " · " + (root.hub.overview && root.hub.overview.total_pulls || 0) + " 抽")
+                                  : "暂无记录"
                             font.pixelSize: Math.round(12 * root.fs)
                             color: "#71717a"
                             Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                        }
-                        HusButton {
-                            text: "选择 HoYo.Gacha 数据库"
-                            type: HusButton.Type_Outlined
-                            onClicked: hgDbDialog.open()
-                        }
-                    }
-
-                    // Game selector
-                    RowLayout {
-                        spacing: 8
-                        HusText { text: "游戏:"; font.pixelSize: Math.round(14 * root.fs) }
-                        HusSelect {
-                            id: gameSelect
-                            clearEnabled: false
-                            model: ListModel {
-                                ListElement { label: "原神" }
-                                ListElement { label: "星穹铁道" }
-                                ListElement { label: "绝区零" }
-                            }
-                            currentIndex: 0
-                            onActivated: {
-                                root.selectedGameLabel = gameSelect.model.get(currentIndex).label
-                                root.selectedUid = ""
-                                bridge.loadGachaAccounts(root.selectedGameLabel)
-                            }
-                        }
-                        HusText { text: "UID:"; font.pixelSize: Math.round(14 * root.fs) }
-                        HusSelect {
-                            id: uidSelect
-                            clearEnabled: false
-                            model: ListModel { id: uidSelectModel }
-                            currentIndex: -1
-                            onActivated: {
-                                if (currentIndex >= 0 && currentIndex < uidSelectModel.count) {
-                                    root.selectedUid = uidSelectModel.get(currentIndex).uid
-                                    bridge.loadGachaAnalysis(root.selectedGameLabel, root.selectedUid)
-                                }
-                            }
-                        }
-                        HusButton {
-                            text: "刷新列表"
-                            type: HusButton.Type_Text
-                            onClicked: bridge.loadGachaAccounts(root.selectedGameLabel)
+                            elide: Text.ElideRight
                         }
                     }
 
                     HusText {
-                        text: root.accounts.length === 0
-                              ? "暂无已导入的抽卡记录，请选择 UIGF JSON 文件导入。"
-                              : "已加载 " + root.accounts.length + " 个账号，选择 UID 查看分析。"
-                        font.pixelSize: Math.round(13 * root.fs)
-                        color: "#71717a"
+                        visible: !!root.hub.error
+                        text: root.hub.error || ""
+                        color: "#b04b44"
+                        font.pixelSize: Math.round(12 * root.fs)
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true
                     }
+                }
+            }
 
-                    // Overview KPI 大卡片行
-                    RowLayout {
-                        spacing: 14
-                        Layout.fillWidth: true
-                        visible: !!root.analysis.overview
+            // ── KPI ──
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                GachaMetricCard { id: totalCard; title: "总抽数"; value: "0"; note: "等待导入"; Layout.fillWidth: true }
+                GachaMetricCard { id: highCard; title: "出金数"; value: "0"; note: "等待导入"; Layout.fillWidth: true }
+                GachaMetricCard { id: rateCard; title: "出货率"; value: "0%"; note: "等待导入"; Layout.fillWidth: true }
+                GachaMetricCard { id: avgCard; title: "平均出金"; value: "0"; note: "等待导入"; Layout.fillWidth: true }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                GachaMetricCard { id: pityCard; title: "当前垫数"; value: "0"; note: "等待导入"; Layout.fillWidth: true }
+                GachaMetricCard { id: luckCard; title: "UP 歪率"; value: "-"; note: "等待导入"; Layout.fillWidth: true }
+                GachaMetricCard { id: rangeCard; title: "记录范围"; value: "-"; note: "等待导入"; Layout.fillWidth: true }
+                GachaMetricCard { id: catalogCard; title: "图鉴更新"; value: "-"; note: "头像/名称图鉴"; Layout.fillWidth: true }
+            }
 
-                        GachaMetricCard { id: totalCard; title: "总抽数"; value: "-"; note: "等待导入"; Layout.fillWidth: true }
-                        GachaMetricCard { id: fiveStarCard; title: "5★ 数"; value: "-"; note: "等待导入"; Layout.fillWidth: true }
-                        GachaMetricCard { id: avgPityCard; title: "出货率"; value: "-"; note: "等待导入"; Layout.fillWidth: true }
-                        GachaMetricCard { id: rateCard; title: "最近导入"; value: "-"; note: "等待导入"; Layout.fillWidth: true }
-                        GachaMetricCard { id: luckCard; title: "UP 歪率"; value: "-"; note: "等待导入"; Layout.fillWidth: true }
+            // ── 卡池垫数 ──
+            HusCard {
+                Layout.fillWidth: true
+                padding: 16
+                visible: root.pools.length > 0
+
+                contentItem: ColumnLayout {
+                    spacing: 10
+                    HusText {
+                        text: "卡池垫数"
+                        font.pixelSize: Math.round(18 * root.fs)
+                        font.bold: true
                     }
-
-                    HusEmpty {
+                    Flow {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 160
-                        visible: !root.analysis.overview
-                        description: "请先导入抽卡数据或选择 UID"
-                    }
+                        spacing: 10
+                        Repeater {
+                            model: root.pools
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: 220
+                                height: 82
+                                radius: 8
+                                color: "#fafafa"
+                                border.color: "#e4e4e7"
+                                border.width: 1
 
-                    // ── 卡池详情区：左卡池列表 + 右详情 ──
-                    HusCard {
-                        Layout.fillWidth: true
-                        visible: (root.analysis.pools || []).length > 0
-                        padding: 18
-                        title: "📊 卡池详情"
-
-                        contentItem: RowLayout {
-                            spacing: 14
-
-                            // ── 左侧：卡池列表 ──
-                            ColumnLayout {
-                                Layout.preferredWidth: 220
-                                Layout.fillHeight: true
-                                spacing: 8
-
-                                // 背景板：池子少时列表内容不满，浅底让空白区有边界感
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    color: "#fafafa"
-                                    radius: 8
-                                    border.color: "#e4e4e7"
-                                    border.width: 1
-
-                                ListView {
-                                    id: hoyoPoolListView
+                                ColumnLayout {
                                     anchors.fill: parent
-                                    anchors.margins: 4
-                                    clip: true
+                                    anchors.margins: 10
                                     spacing: 4
-                                    model: root.analysis.pools || []
-                                    currentIndex: hoyoPoolListView.selectedPool
-
-                                    property int selectedPool: 0
-                                    property var currentPool: (root.analysis.pools || [])[hoyoPoolListView.selectedPool] || ({})
-
-                                    delegate: Rectangle {
-                                        width: hoyoPoolListView.width
-                                        height: 60
-                                        required property var modelData
-                                        required property int index
-                                        color: hoyoPoolListView.selectedPool === index ? "#ecfdf5" : (poolHover.containsMouse ? "#fafafa" : "transparent")
-                                        radius: 6
-                                        border.width: hoyoPoolListView.selectedPool === index ? 2 : 0
-                                        border.color: "#10b981"
-
-                                        MouseArea {
-                                            id: poolHover
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: hoyoPoolListView.selectedPool = index
-                                        }
-
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: 8
-                                            spacing: 2
-
-                                            HusText {
-                                                text: modelData.pool_name || "?"
-                                                font.pixelSize: Math.round(14 * root.fs)
-                                                font.bold: hoyoPoolListView.selectedPool === index
-                                                color: "#27272a"
-                                                Layout.fillWidth: true
-                                                elide: Text.ElideRight
-                                                ToolTip.text: modelData.pool_name || ""
-                                                ToolTip.visible: poolNameHover.containsMouse && (modelData.pool_name || "").length > 10
-                                                ToolTip.delay: 200
-                                                MouseArea {
-                                                    id: poolNameHover
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    // 2026-11-17 修复：这个 MouseArea 只为 tooltip 悬停服务，
-                                                    // 默认 acceptedButtons 会吞掉点击，导致点池名（卡片上半截）
-                                                    // 无法切换卡池、只有点下半截抽数行才生效（用户实测）。
-                                                    // NoButton = 不接任何按键事件，点击穿透到底层 poolHover，
-                                                    // containsMouse 悬停跟踪不受影响。
-                                                    acceptedButtons: Qt.NoButton
-                                                }
-                                            }
-                                            RowLayout {
-                                                spacing: 6
-                                                HusText {
-                                                    text: (modelData.total_pulls || 0) + " 抽"
-                                                    font.pixelSize: Math.round(12 * root.fs)
-                                                    color: "#71717a"
-                                                }
-                                                HusText {
-                                                    text: "· 5★: " + (modelData.high_rarity_count || 0)
-                                                    font.pixelSize: Math.round(12 * root.fs)
-                                                    color: "#dc2626"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }   // ListView
-                                }   // 背景 Rectangle
-
-                                HusText {
-                                    text: {
-                                        var n = (root.analysis.pools || []).length
-                                        return n > 0 ? ("共 " + n + " 个卡池，点击查看详情") : "暂无卡池数据"
-                                    }
-                                    font.pixelSize: Math.round(11 * root.fs)
-                                    color: "#a1a1aa"
-                                    wrapMode: Text.Wrap
-                                    Layout.fillWidth: true
-                                }
-                            }
-
-                            // ── 右侧：详情 ──
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                spacing: 12
-
-                                // 卡池标题 + 总抽数
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 12
-
-                                    HusText {
-                                        text: hoyoPoolListView.currentPool.pool_name || "—"
-                                        font.pixelSize: Math.round(22 * root.fs)
-                                        font.bold: true
-                                        color: "#27272a"
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                        ToolTip.text: hoyoPoolListView.currentPool.pool_name || ""
-                                        ToolTip.visible: titleHover.containsMouse && (hoyoPoolListView.currentPool.pool_name || "").length > 12
-                                        ToolTip.delay: 300
-                                        MouseArea {
-                                            id: titleHover
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.IBeamCursor
-                                        }
-                                    }
-                                    HusText {
-                                        text: (hoyoPoolListView.currentPool.total_pulls || 0)
-                                        font.pixelSize: Math.round(36 * root.fs)
-                                        font.bold: true
-                                        color: "#16a34a"
-                                    }
-                                    HusText {
-                                        text: "抽"
-                                        font.pixelSize: Math.round(14 * root.fs)
-                                        color: "#71717a"
-                                        Layout.alignment: Qt.AlignBottom
-                                        Layout.bottomMargin: 6
-                                    }
-                                }
-
-                                // 关键指标横向卡片
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    height: 70
-                                    color: "#ffffff"
-                                    radius: 8
-                                    border.color: "#e4e4e7"
-                                    border.width: 1
-
                                     RowLayout {
-                                        anchors.fill: parent
-                                        anchors.margins: 12
-                                        spacing: 0
-
-                                        ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        HusText {
+                                            text: modelData.pool_name || "?"
+                                            font.pixelSize: Math.round(13 * root.fs)
+                                            font.bold: true
                                             Layout.fillWidth: true
-                                            spacing: 2
-                                            HusText { text: "5★ 数"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.alignment: Qt.AlignHCenter }
-                                            HusText {
-                                                text: (hoyoPoolListView.currentPool.high_rarity_count || 0)
-                                                font.pixelSize: Math.round(22 * root.fs); font.bold: true; color: "#dc2626"
-                                                Layout.alignment: Qt.AlignHCenter
-                                            }
+                                            elide: Text.ElideRight
                                         }
-                                        Rectangle { width: 1; height: 40; color: "#e4e4e7" }
-
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 2
-                                            HusText { text: "出货率"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.alignment: Qt.AlignHCenter }
+                                        Rectangle {
+                                            width: 36; height: 18; radius: 9
+                                            color: root.categoryColor(modelData.category)
                                             HusText {
-                                                text: (hoyoPoolListView.currentPool.high_rarity_rate || "0%")
-                                                font.pixelSize: Math.round(20 * root.fs); font.bold: true; color: "#16a34a"
-                                                Layout.alignment: Qt.AlignHCenter
-                                            }
-                                        }
-                                        Rectangle { width: 1; height: 40; color: "#e4e4e7" }
-
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 2
-                                            HusText { text: "当前保底"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.alignment: Qt.AlignHCenter }
-                                            HusText {
-                                                text: (hoyoPoolListView.currentPool.current_pity || 0) + " / 90"
-                                                font.pixelSize: Math.round(18 * root.fs); font.bold: true; color: "#d97706"
-                                                Layout.alignment: Qt.AlignHCenter
+                                                anchors.centerIn: parent
+                                                text: root.categoryLabel(modelData.category)
+                                                color: "#ffffff"
+                                                font.pixelSize: Math.round(10 * root.fs)
                                             }
                                         }
                                     }
-                                }
-
-                                // 5★ 出货历史标题
-                                HusText {
-                                    text: "5★ 出货历史 (最新在前，共 " + (hoyoPoolListView.currentPool.high_rarity_history || []).length + " 条)"
-                                    font.pixelSize: Math.round(15 * root.fs)
-                                    font.bold: true
-                                    color: "#27272a"
-                                    Layout.topMargin: 6
-                                }
-
-                                // 5★ 出货历史 — Flet 风格横向行卡片列表
-                                ListView {
-                                    id: hoyoFiveStarList
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: Math.min((hoyoPoolListView.currentPool.high_rarity_history || []).length, 60) * 42 + 10
-                                    visible: root.pageActive && (hoyoPoolListView.currentPool.high_rarity_history || []).length > 0
-                                    clip: true
-                                    interactive: true
-                                    spacing: 4
-
-                                    // 倒序：最新在前；页面未激活时不创建 delegate
-                                    model: {
-                                        if (!root.pageActive) return []
-                                        var list = (hoyoPoolListView.currentPool.high_rarity_history || []).slice(0)
-                                        return list.reverse()
+                                    HusText {
+                                        text: "当前 " + (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90) + " 抽"
+                                        font.pixelSize: Math.round(13 * root.fs)
+                                        color: root.categoryColor(modelData.category)
+                                        font.bold: true
                                     }
-
-                                    delegate: Rectangle {
-                                        width: hoyoFiveStarList.width
-                                        height: 38
-                                        required property var modelData
-                                        color: "#fafafa"
-                                        radius: 6
-                                        border.color: "#e4e4e7"
-                                        border.width: 1
-
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 10
-                                            anchors.rightMargin: 10
-                                            spacing: 8
-
-                                            // 时间 (muted, 固定窄宽度)
-                                            HusText {
-                                                text: (modelData.time || "").substring(0, 16)
-                                                font.pixelSize: Math.round(12 * root.fs); color: "#999"
-                                                Layout.preferredWidth: 110
-                                            }
-                                            // 5★ 标签
-                                            HusText {
-                                                text: "5★"
-                                                font.pixelSize: Math.round(12 * root.fs); font.bold: true; color: "#d4a017"
-                                                Layout.preferredWidth: 30
-                                            }
-                                            // 名字 (金色粗体, 可 tooltip, 固定宽度+elide)
-                                            HusText {
-                                                text: modelData.name || "?"
-                                                font.pixelSize: Math.round(14 * root.fs); font.bold: true; color: "#d4a017"
-                                                Layout.preferredWidth: 120
-                                                elide: Text.ElideRight
-                                                ToolTip.text: modelData.name || ""
-                                                ToolTip.visible: hoyoNameHover.containsMouse
-                                                ToolTip.delay: 200
-                                                MouseArea {
-                                                    id: hoyoNameHover
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.IBeamCursor
-                                                }
-                                            }
-                                            // 第几抽 (绿色, 固定宽度, 确保优先显示)
-                                            HusText {
-                                                text: modelData.pity ? ("第 " + modelData.pity + " 抽") : ""
-                                                font.pixelSize: Math.round(13 * root.fs); color: "#16a34a"; font.bold: true
-                                                Layout.minimumWidth: 70
-                                                Layout.preferredWidth: 80
-                                                horizontalAlignment: Text.AlignRight
-                                            }
-                                            // 卡池名 (muted, 可 tooltip, fillWidth 放最后)
-                                            HusText {
-                                                text: modelData.pool_name ? "[" + modelData.pool_name + "]" : ""
-                                                font.pixelSize: Math.round(12 * root.fs); color: "#999"
-                                                Layout.fillWidth: true
-                                                Layout.minimumWidth: 0
-                                                elide: Text.ElideRight
-                                                ToolTip.text: modelData.pool_name || ""
-                                                ToolTip.visible: hoyoBannerHover.containsMouse
-                                                ToolTip.delay: 200
-                                                MouseArea {
-                                                    id: hoyoBannerHover
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.IBeamCursor
-                                                }
-                                            }
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 5
+                                        radius: 3
+                                        color: "#e4e4e7"
+                                        Rectangle {
+                                            width: parent.width * Math.min(1, (modelData.current_pity || 0) / Math.max(1, modelData.pity_cap || 90))
+                                            height: parent.height
+                                            radius: 3
+                                            color: root.categoryColor(modelData.category)
                                         }
                                     }
-                                }
-
-                                HusText {
-                                    visible: (hoyoPoolListView.currentPool.high_rarity_history || []).length === 0
-                                    text: "该卡池暂无 5★ 出货记录"
-                                    font.pixelSize: Math.round(14 * root.fs); color: "#999"
-                                    Layout.topMargin: 20
-                                    Layout.alignment: Qt.AlignHCenter
+                                    HusText {
+                                        text: (modelData.total_pulls || 0) + " 抽 · 出金 " + (modelData.high_rarity_count || 0)
+                                        font.pixelSize: Math.round(11 * root.fs)
+                                        color: "#71717a"
+                                    }
                                 }
                             }
                         }
@@ -575,14 +408,388 @@ Item {
                 }
             }
 
-            // MiHoYo Sign section
+            // ── 卡池统计 ──
             HusCard {
                 Layout.fillWidth: true
-                title: "✅ 米游社签到"
+                padding: 16
+                visible: root.pools.length > 0
+
+                contentItem: ColumnLayout {
+                    spacing: 4
+                    HusText {
+                        text: "卡池统计"
+                        font.pixelSize: Math.round(18 * root.fs)
+                        font.bold: true
+                        Layout.bottomMargin: 6
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        HusText { text: "卡池"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.fillWidth: true }
+                        HusText { text: "抽数"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                        HusText { text: "出金"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
+                        HusText { text: "出货率"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                        HusText { text: "均价"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                        HusText { text: "当前垫"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
+                    }
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(root.pools.length, 12) * 46
+                        clip: true
+                        interactive: root.pools.length > 12
+                        model: root.pools
+                        spacing: 4
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: ListView.view ? ListView.view.width : 0
+                            height: 42
+                            radius: 6
+                            color: "#fafafa"
+                            border.color: "#e4e4e7"
+                            border.width: 1
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 8
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Rectangle {
+                                        width: 34; height: 18; radius: 9
+                                        color: root.categoryColor(modelData.category)
+                                        HusText {
+                                            anchors.centerIn: parent
+                                            text: root.categoryLabel(modelData.category)
+                                            color: "#ffffff"
+                                            font.pixelSize: Math.round(10 * root.fs)
+                                        }
+                                    }
+                                    HusText {
+                                        text: modelData.pool_name || "?"
+                                        font.pixelSize: Math.round(13 * root.fs)
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                                HusText { text: modelData.total_pulls || 0; font.pixelSize: Math.round(13 * root.fs); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                                HusText { text: modelData.high_rarity_count || 0; font.pixelSize: Math.round(13 * root.fs); color: "#d4a017"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
+                                HusText { text: modelData.high_rarity_rate || "0%"; font.pixelSize: Math.round(13 * root.fs); color: "#16a34a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                                HusText { text: modelData.average_pity || 0; font.pixelSize: Math.round(13 * root.fs); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                                HusText { text: (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90); font.pixelSize: Math.round(13 * root.fs); color: "#d97706"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 最近获得 ──
+            HusCard {
+                Layout.fillWidth: true
+                padding: 16
+                visible: root.pools.length > 0
+
+                contentItem: ColumnLayout {
+                    spacing: 10
+                    HusText {
+                        text: "最近获得"
+                        font.pixelSize: Math.round(18 * root.fs)
+                        font.bold: true
+                    }
+                    HusText {
+                        visible: root.recent.length === 0
+                        text: "暂无出金记录"
+                        font.pixelSize: Math.round(13 * root.fs)
+                        color: "#71717a"
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Repeater {
+                            model: root.recent
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: 250
+                                height: 78
+                                radius: 8
+                                color: "#ffffff"
+                                border.color: "#e4e4e7"
+                                border.width: 1
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    spacing: 10
+                                    Rectangle {
+                                        width: 54; height: 54; radius: 27
+                                        color: root.categoryColor(modelData.category)
+                                        clip: true
+                                        HusText {
+                                            anchors.centerIn: parent
+                                            text: (modelData.name || "?").charAt(0)
+                                            color: "#ffffff"
+                                            font.pixelSize: Math.round(20 * root.fs)
+                                            font.bold: true
+                                        }
+                                        Image {
+                                            anchors.fill: parent
+                                            source: modelData.icon_path || modelData.icon_url || ""
+                                            visible: (modelData.icon_path || modelData.icon_url || "") !== ""
+                                            fillMode: Image.PreserveAspectCrop
+                                            asynchronous: true
+                                            cache: true
+                                        }
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 3
+                                        HusText {
+                                            text: modelData.name || "?"
+                                            font.pixelSize: Math.round(14 * root.fs)
+                                            font.bold: true
+                                            color: "#d4a017"
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+                                        RowLayout {
+                                            spacing: 6
+                                            Rectangle {
+                                                width: badgeText.implicitWidth + 12
+                                                height: 19
+                                                radius: 9
+                                                color: "#fef3c7"
+                                                HusText {
+                                                    id: badgeText
+                                                    anchors.centerIn: parent
+                                                    text: (modelData.pity || 0) + " 抽"
+                                                    font.pixelSize: Math.round(11 * root.fs)
+                                                    font.bold: true
+                                                    color: "#b45309"
+                                                }
+                                            }
+                                            HusText {
+                                                text: modelData.pool_name || ""
+                                                font.pixelSize: Math.round(11 * root.fs)
+                                                color: "#71717a"
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                        HusText {
+                                            text: modelData.time_label || root.fmtTime(modelData.time) || "—"
+                                            font.pixelSize: Math.round(11 * root.fs)
+                                            color: "#a1a1aa"
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 数据源 / 导入 ──
+            HusCard {
+                Layout.fillWidth: true
                 padding: 16
 
                 contentItem: ColumnLayout {
+                    spacing: 10
+
+                    HusText {
+                        text: "数据源与导入"
+                        font.pixelSize: Math.round(18 * root.fs)
+                        font.bold: true
+                    }
+
+                    // 米哈游
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: root.selectedGame === "hk4e" || root.selectedGame === "hkrpg" || root.selectedGame === "nap"
+                        HusText {
+                            text: "米哈游三款：优先从游戏 webCaches 自动同步（先在游戏里打开一次抽卡记录页刷新链接）；也可以导入 UIGF JSON 或直接读 HoYo.Gacha 本地库。"
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: "#71717a"
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                        RowLayout {
+                            spacing: 8
+                            HusButton { text: "导入 UIGF JSON"; type: HusButton.Type_Outlined; onClicked: hoyoFileDialog.open() }
+                            HusButton { text: "读 HoYo.Gacha 库"; type: HusButton.Type_Outlined; onClicked: hoyoDbDialog.open() }
+                            HusButton {
+                                text: "从游戏缓存同步"
+                                type: HusButton.Type_Primary
+                                onClicked: bridge.syncHoyoGacha(root.selectedGame)
+                            }
+                        }
+                    }
+
+                    // 鸣潮
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: root.selectedGame === "wuwa"
+                        HusText {
+                            text: "鸣潮：在游戏里打开「抽卡记录 → 分享 → 复制链接」后，日志里会自动出现链接；也可以直接粘贴链接或导入 WutheringWavesTool 的 pool.json。"
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: "#71717a"
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                        RowLayout {
+                            spacing: 8
+                            HusButton {
+                                text: "从客户端日志同步"
+                                type: HusButton.Type_Primary
+                                onClicked: {
+                                    bridge.saveCredential("wuwa_gacha", "link", wuwaManualLinkInput.text)
+                                    bridge.syncWuwaGacha()
+                                }
+                            }
+                            HusButton { text: "导入 pool.json"; type: HusButton.Type_Outlined; onClicked: wuwaFileDialog.open() }
+                        }
+                        CredentialInput {
+                            id: wuwaManualLinkInput
+                            Layout.fillWidth: true
+                            placeholderText: "可选：手动粘贴鸣潮分享链接..."
+                            onEditingFinished: bridge.saveCredential("wuwa_gacha", "link", text)
+                        }
+                    }
+
+                    // 终末地
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: root.selectedGame === "endfield"
+                        HusText {
+                            text: "终末地：优先从 HGWebview.log 自动读取 Token；读不到时填长期 token + UID 走官方接口。两种方式都会补齐角色池与武器池。"
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: "#71717a"
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                        RowLayout {
+                            spacing: 8
+                            HusButton { text: "日志自动同步"; type: HusButton.Type_Primary; onClicked: bridge.syncEndfieldGachaAuto() }
+                            HusButton { text: "导入 JSON"; type: HusButton.Type_Outlined; onClicked: endfieldFileDialog.open() }
+                        }
+                        CredentialInput {
+                            id: endfieldGachaTokenInput
+                            Layout.fillWidth: true
+                            placeholderText: "终末地长期 token（仅本地保存）..."
+                            onEditingFinished: bridge.saveCredential("endfield_gacha", "token", text)
+                        }
+                        RowLayout {
+                            spacing: 8
+                            HusInput {
+                                id: endfieldGachaUidInput
+                                Layout.preferredWidth: 220
+                                placeholderText: "UID"
+                                onEditingFinished: bridge.saveCredential("endfield_gacha", "uid", text)
+                            }
+                            HusInput {
+                                id: endfieldGachaServerInput
+                                Layout.preferredWidth: 120
+                                placeholderText: "server_id"
+                                text: "1"
+                                onEditingFinished: bridge.saveCredential("endfield_gacha", "server_id", text)
+                            }
+                            HusSelect {
+                                id: endfieldGachaProviderSelect
+                                Layout.preferredWidth: 130
+                                clearEnabled: false
+                                model: ListModel {
+                                    ListElement { label: "国服"; value: "hypergryph" }
+                                    ListElement { label: "国际服"; value: "gryphline" }
+                                }
+                                currentIndex: 0
+                                onActivated: bridge.saveCredential("endfield_gacha", "provider", model.get(currentIndex).value)
+                            }
+                            HusButton {
+                                text: "Token 同步"
+                                type: HusButton.Type_Outlined
+                                onClicked: {
+                                    bridge.saveCredential("endfield_gacha", "token", endfieldGachaTokenInput.text)
+                                    bridge.saveCredential("endfield_gacha", "uid", endfieldGachaUidInput.text)
+                                    bridge.saveCredential("endfield_gacha", "server_id", endfieldGachaServerInput.text)
+                                    bridge.fetchEndfieldGachaByToken()
+                                }
+                            }
+                        }
+                    }
+
+                    // 无限暖暖
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: root.selectedGame === "nikki"
+                        HusText {
+                            text: "无限暖暖：这里读取数据库里已抓到的共鸣记录；新的在线抓取请到「无限暖暖共鸣」页执行，完成后这里会自动刷新。"
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: "#71717a"
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                        HusButton {
+                            text: "刷新数据库"
+                            type: HusButton.Type_Primary
+                            onClicked: bridge.loadNikkiGacha()
+                        }
+                    }
+
+                    // 异环
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: root.selectedGame === "nte"
+                        HusText {
+                            text: "异环：没有公开抽卡接口，请用 NTE_Gacha_Exporter 导出 JSON 后在这里导入；名称与头像会按导出器图鉴和官网素材自动补齐。"
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: "#71717a"
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                        HusButton {
+                            text: "导入 NTE_Gacha_Exporter JSON"
+                            type: HusButton.Type_Primary
+                            onClicked: nteFileDialog.open()
+                        }
+                    }
+
+                    HusText {
+                        text: {
+                            var catalog = root.hub.catalog || {}
+                            if (!catalog.updated_at) return "图鉴尚未初始化，首次加载会自动拉取；失败时会回退旧缓存。"
+                            var errors = catalog.errors || []
+                            return "图鉴已缓存（24h）；" + (errors.length > 0 ? ("更新失败 " + errors.length + " 项，已用旧缓存。") : "头像/名称自动更新。")
+                        }
+                        font.pixelSize: Math.round(11 * root.fs)
+                        color: "#a1a1aa"
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
+            // ── 米游社签到（保留原卡片）──
+            HusCard {
+                Layout.fillWidth: true
+                padding: 16
+                visible: root.selectedGame === "hk4e" || root.selectedGame === "hkrpg" || root.selectedGame === "nap"
+
+                contentItem: ColumnLayout {
                     spacing: 12
+
+                    HusText {
+                        text: "米游社签到"
+                        font.pixelSize: Math.round(18 * root.fs)
+                        font.bold: true
+                    }
 
                     CredentialInput {
                         id: mihoyoCookieInput
@@ -659,14 +866,13 @@ Item {
                         }
                     }
 
-                    // ── 设备指纹绑定（可选，降低便笺查询 1034 风控）──
                     HusText {
-                        text: "📱 设备指纹绑定（可选）"
+                        text: "设备指纹绑定（可选，降低米游社便笺查询 1034 风控）"
                         font.pixelSize: Math.round(14 * root.fs)
                         font.bold: true
                     }
                     HusText {
-                        text: "粘贴 copy-device-info APK 复制的字段集合（或抓包得到的 {\"fp\":…,\"device_id\":…}），程序自动识别字段并绑定，降低米游社便笺查询触发风控 (1034) 的概率。"
+                        text: "粘贴 copy-device-info APK 复制的字段集合，程序自动识别并保存；留空不影响签到。"
                         font.pixelSize: Math.round(12 * root.fs)
                         color: "#71717a"
                         wrapMode: Text.Wrap
@@ -676,7 +882,6 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.round(76 * root.fs)
                         clip: true
-
                         TextArea {
                             id: mihoyoDeviceInput
                             wrapMode: TextArea.Wrap
@@ -690,7 +895,6 @@ Item {
                     RowLayout {
                         spacing: 10
                         Layout.fillWidth: true
-
                         HusButton {
                             text: "识别并保存"
                             type: HusButton.Type_Primary
@@ -710,12 +914,6 @@ Item {
                             color: "#71717a"
                             Layout.fillWidth: true
                         }
-                    }
-
-                    HusText {
-                        text: "签到状态: 等待操作"
-                        font.pixelSize: Math.round(12 * root.fs)
-                        color: "#71717a"
                     }
                 }
             }

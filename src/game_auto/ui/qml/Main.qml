@@ -204,7 +204,7 @@ HusWindow {
                         { key: "disk_manager",    label: "磁盘管理",       iconSource: HusIcon.HddOutlined },
                         { key: "wool",             label: "薅羊毛集合",     iconSource: HusIcon.WalletOutlined },
                         { key: "daily",            label: "每日进度",       iconSource: HusIcon.CalendarOutlined },
-                        { key: "gacha",            label: "HoYo 抽卡分析",  iconSource: HusIcon.GiftOutlined },
+                        { key: "gacha",            label: "抽卡记录",      iconSource: HusIcon.GiftOutlined },
                         { key: "nikki",            label: "无限暖暖共鸣",   iconSource: HusIcon.StarOutlined },
                         { key: "wuwa",             label: "鸣潮专项",       iconSource: HusIcon.ThunderboltOutlined },
                         { key: "tajiduo",          label: "塔吉多签到",     iconSource: HusIcon.CheckCircleOutlined },

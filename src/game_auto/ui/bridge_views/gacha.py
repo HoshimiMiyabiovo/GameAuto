@@ -79,6 +79,55 @@ class GachaView:
         """加载无限暖暖抽卡数据（从数据库）。"""
         threading.Thread(target=self._load_nikki_gacha_backend, daemon=True).start()
 
+    @Slot(str)
+    def loadGachaHub(self, game_code: str):
+        """统一抽卡页：加载指定游戏账号并展示默认 UID。"""
+        threading.Thread(
+            target=self._load_gacha_hub_backend,
+            args=(game_code or "hk4e", ""),
+            daemon=True,
+        ).start()
+
+    @Slot(str, str)
+    def loadGachaHubAnalysis(self, game_code: str, uid: str):
+        """统一抽卡页：切换 UID 后重新装配。"""
+        threading.Thread(
+            target=self._load_gacha_hub_backend,
+            args=(game_code or "hk4e", uid or ""),
+            daemon=True,
+        ).start()
+
+    @Slot(str)
+    def importNteGacha(self, file_path: str):
+        """导入异环 NTE_Gacha_Exporter 导出的 JSON。"""
+        if not file_path:
+            self._request_toast("请先选择异环抽卡 JSON 文件", "#b04b44")
+            return
+        threading.Thread(
+            target=self._import_nte_gacha_backend,
+            args=(file_path,),
+            daemon=True,
+        ).start()
+
+    @Slot(str)
+    def syncHoyoGacha(self, game_code: str):
+        """从游戏 webCaches 同步米哈游抽卡记录。"""
+        threading.Thread(
+            target=self._sync_hoyo_gacha_backend,
+            args=(game_code or "hk4e",),
+            daemon=True,
+        ).start()
+
+    @Slot()
+    def syncWuwaGacha(self):
+        """从鸣潮客户端日志 / 手动分享链接同步抽卡记录。"""
+        threading.Thread(target=self._sync_wuwa_gacha_backend, daemon=True).start()
+
+    @Slot()
+    def syncEndfieldGachaAuto(self):
+        """从终末地 HGWebview.log 自动读取 u8_token 并同步。"""
+        threading.Thread(target=self._sync_endfield_gacha_auto_backend, daemon=True).start()
+
     @Slot()
     def loadWuwaGacha(self):
         """加载鸣潮抽卡数据（从数据库）。"""
@@ -547,6 +596,26 @@ class GachaView:
         from ..bridge_backends.gacha import _load_nikki_gacha_backend as _impl
         return _impl(self, *args, **kwargs)
 
+    def _load_gacha_hub_backend(self, *args, **kwargs):
+        from ..bridge_backends.gacha import _load_gacha_hub_backend as _impl
+        return _impl(self, *args, **kwargs)
+
+    def _import_nte_gacha_backend(self, *args, **kwargs):
+        from ..bridge_backends.gacha import _import_nte_gacha_backend as _impl
+        return _impl(self, *args, **kwargs)
+
+    def _sync_hoyo_gacha_backend(self, *args, **kwargs):
+        from ..bridge_backends.gacha import _sync_hoyo_gacha_backend as _impl
+        return _impl(self, *args, **kwargs)
+
+    def _sync_wuwa_gacha_backend(self, *args, **kwargs):
+        from ..bridge_backends.gacha import _sync_wuwa_gacha_backend as _impl
+        return _impl(self, *args, **kwargs)
+
+    def _sync_endfield_gacha_auto_backend(self, *args, **kwargs):
+        from ..bridge_backends.gacha import _sync_endfield_gacha_auto_backend as _impl
+        return _impl(self, *args, **kwargs)
+
     def _load_wuwa_daily_backend(self, *args, **kwargs):
         from ..bridge_backends.gacha import _load_wuwa_daily_backend as _impl
         return _impl(self, *args, **kwargs)
@@ -587,6 +656,7 @@ class GachaView:
         "skendfield_sign",
         "endfield_protocol",
         "endfield_gacha",
+        "wuwa_gacha",
         "nikki",
     )
 

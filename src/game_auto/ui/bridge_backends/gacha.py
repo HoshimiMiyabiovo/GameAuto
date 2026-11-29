@@ -197,6 +197,7 @@ def _import_gacha_backend(bridge, file_path: str):
         bridge.emit_event("toast", message=f"导入完成: {total_count} 条", color="#2f7d4a")
         # 自动刷新账号列表
         bridge._load_gacha_accounts_backend(game_code)
+        bridge._load_gacha_hub_backend(game_code, "")
     except Exception as exc:
         logger.exception("[Bridge] 导入抽卡文件失败")
         bridge.emit_event("status", title="导入失败", body=str(exc), tone=TONE_DANGER)
@@ -222,6 +223,7 @@ def _import_hoyogacha_db_backend(bridge, db_path: str, game_label: str):
         bridge.emit_event("toast", message=f"导入完成: {total_count} 条", color="#2f7d4a")
         # 只刷新当前选中游戏的账号列表（切游戏下拉会自动加载其它游戏）
         bridge._load_gacha_accounts_backend(refresh_code)
+        bridge._load_gacha_hub_backend(refresh_code, "")
     except Exception as exc:
         logger.exception("[Bridge] HoYo.Gacha 数据库导入失败")
         bridge.emit_event("status", title="导入失败", body=str(exc), tone=TONE_DANGER)
@@ -373,6 +375,7 @@ def _load_nikki_gacha_backend(bridge):
 
         bridge.emit_event("nikki_gacha", overview=overview, pools=pools, uid=uid)
         logger.info("[Bridge] 暖暖抽卡分析完成: uid=%s pools=%d", uid, len(pools))
+        bridge._load_gacha_hub_backend("nikki", uid)
     except Exception as exc:
         logger.exception("[Bridge] 加载暖暖抽卡失败")
         bridge.emit_event("toast", message=f"加载失败: {exc}", color="#b04b44")
@@ -605,6 +608,7 @@ def _import_wuwa_gacha_from_json_backend(bridge, file_paths_json: str):
 
         # 触发加载刷新 UI
         bridge._load_wuwa_gacha_backend()
+        bridge._load_gacha_hub_backend("wuwa", uid)
     except Exception as exc:
         logger.exception("[Bridge] 鸣潮抽卡 pool.json 导入失败")
         bridge.emit_event(
@@ -679,6 +683,7 @@ def _load_endfield_gacha_backend(bridge, file_path: str):
         bridge.emit_event("endfield_gacha", overview=overview, pools=pools, history=history)
         bridge.emit_event("toast", message=f"导入完成: {len(records)} 条", color="#2f7d4a")
         logger.info("[Bridge] 终末地抽卡分析完成: records=%d pools=%d", len(records), len(pools))
+        bridge._load_gacha_hub_backend("endfield", uid)
     except Exception as exc:
         logger.exception("[Bridge] 加载终末地抽卡失败")
         bridge.emit_event("toast", message=f"分析失败: {exc}", color="#b04b44")
@@ -768,6 +773,260 @@ def _load_endfield_db_backend(bridge):
     except Exception as exc:
         logger.exception("[Bridge] 从数据库加载终末地抽卡失败")
         bridge.emit_event("toast", message=f"加载失败: {exc}", color="#b04b44")
+
+
+def _gacha_catalog():
+    """惰性拿图鉴单例；图鉴模块异常时返回 None，抽卡页照常出数据。"""
+    try:
+        from ...gacha.catalog import get_catalog
+        return get_catalog()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[Bridge] 图鉴服务不可用: %s", exc)
+        return None
+
+
+def _load_gacha_hub_backend(bridge, game_code: str, uid: str = ""):
+    """统一抽卡页：装配七款游戏共用的 payload。"""
+    try:
+        from ...gacha.hub import build_hub_payload
+
+        db = bridge._get_preference_db()
+        payload = build_hub_payload(
+            db, game_code or "hk4e", uid or "", catalog=_gacha_catalog(),
+        )
+        bridge.emit_event("gacha_hub", payload=payload)
+        logger.info(
+            "[Bridge] 统一抽卡页加载完成: game=%s uid=%s pools=%d recent=%d",
+            payload.get("game_code"), payload.get("uid"),
+            len(payload.get("pools") or []), len(payload.get("recent") or []),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[Bridge] 统一抽卡页加载失败")
+        bridge.emit_event("toast", message=f"抽卡数据加载失败: {exc}", color="#b04b44")
+
+
+def _import_nte_gacha_backend(bridge, file_path: str):
+    """导入异环 NTE_Gacha_Exporter JSON 并刷新统一抽卡页。"""
+    try:
+        from ...gacha.nte_analysis import (
+            extract_uid,
+            load_nte_export,
+            nte_to_db_records,
+        )
+
+        bridge.emit_event("toast", message="正在解析异环抽卡文件...", color="#295d86")
+        records = load_nte_export(file_path)
+        uid = extract_uid(records)
+        db_rows = nte_to_db_records(records, uid)
+
+        db = bridge._get_preference_db()
+        import_id = db.start_gacha_import({
+            "game_code": "nte",
+            "uid": uid,
+            "source_path": file_path,
+            "source_hash": "",
+            "uigf_version": "",
+            "export_app": "NTE_Gacha_Exporter",
+            "export_app_version": "",
+            "export_timestamp": "",
+            "lang": "zh-cn",
+            "timezone": "UTC+8",
+            "total_records": len(db_rows),
+            "notes": "异环导出 JSON 导入",
+        })
+        stats = db.upsert_gacha_records("nte", uid, import_id, db_rows)
+        bridge.emit_event(
+            "toast",
+            message=(
+                f"异环抽卡导入完成：共 {stats['total_count']} 条 "
+                f"(新增 {stats['inserted_count']}, 更新 {stats['updated_count']})"
+            ),
+            color="#2f7d4a",
+        )
+        logger.info(
+            "[Bridge] 异环抽卡导入完成: uid=%s total=%d inserted=%d updated=%d",
+            uid, stats["total_count"], stats["inserted_count"], stats["updated_count"],
+        )
+        bridge._load_gacha_hub_backend("nte", uid)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[Bridge] 异环抽卡导入失败")
+        bridge.emit_event("toast", message=f"异环抽卡导入失败: {exc}", color="#b04b44")
+
+
+def _save_synced_gacha_rows(
+    bridge,
+    game_code: str,
+    uid: str,
+    rows: List[Dict[str, Any]],
+    *,
+    source: str,
+    export_app: str,
+    notes: str,
+) -> Dict[str, int]:
+    db = bridge._get_preference_db()
+    if game_code == "endfield":
+        bridge._migrate_endfield_uids_to(db, uid)
+    import_id = db.start_gacha_import({
+        "game_code": game_code,
+        "uid": uid,
+        "source_path": source,
+        "source_hash": "",
+        "uigf_version": "",
+        "export_app": export_app,
+        "export_app_version": "",
+        "export_timestamp": "",
+        "lang": "zh-cn",
+        "timezone": "UTC+8",
+        "total_records": len(rows),
+        "notes": notes,
+    })
+    return db.upsert_gacha_records(game_code, uid, import_id, rows)
+
+
+def _sync_hoyo_gacha_backend(bridge, game_code: str):
+    """从游戏 webCaches 同步米哈游抽卡记录。"""
+    try:
+        from ...gacha import sync as gacha_sync
+
+        game_code = game_code if game_code in ("hk4e", "hkrpg", "nap") else "hk4e"
+        label = {"hk4e": "原神", "hkrpg": "星铁", "nap": "绝区零"}.get(game_code, game_code)
+        bridge.emit_event("toast", message=f"正在从 {label} 游戏缓存同步抽卡记录...", color="#295d86")
+        result = gacha_sync.sync_hoyo_gacha(game_code)
+        rows = result["rows"]
+        uid = str(result["uid"])
+        stats = _save_synced_gacha_rows(
+            bridge, game_code, uid, rows,
+            source=f"webcache:{game_code}",
+            export_app="mihoyo webcache",
+            notes="webCaches authkey 同步",
+        )
+        if result.get("partial"):
+            bridge.emit_event(
+                "toast",
+                message=(
+                    f"{label}抽卡已同步一部分（新增 {stats['inserted_count']} 条）。"
+                    f"{result.get('warning') or '接口限流，稍后再试。'}"
+                ),
+                color="#b66f1f",
+            )
+        else:
+            bridge.emit_event(
+                "toast",
+                message=(
+                    f"{label}抽卡同步完成：共 {stats['total_count']} 条 "
+                    f"(新增 {stats['inserted_count']}, 更新 {stats['updated_count']})"
+                ),
+                color="#2f7d4a",
+            )
+        logger.info(
+            "[Bridge] %s 抽卡 webCache 同步完成: uid=%s total=%d inserted=%d partial=%s",
+            label, uid, stats["total_count"], stats["inserted_count"], result.get("partial"),
+        )
+        bridge._load_gacha_hub_backend(game_code, uid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[Bridge] 米哈游抽卡同步失败: %s", exc)
+        bridge.emit_event("toast", message=f"同步失败: {exc}", color="#b04b44")
+
+
+def _sync_wuwa_gacha_backend(bridge):
+    """从鸣潮 Client 日志 / 手动分享链接同步抽卡记录。"""
+    try:
+        from ...gacha import sync as gacha_sync
+        from ...settings import manager as cfg_manager
+
+        cfg = cfg_manager.load(force=True)
+        manual_link = str((cfg.get("wuwa_gacha") or {}).get("link") or "").strip()
+        bridge.emit_event("toast", message="正在从鸣潮客户端日志同步抽卡记录...", color="#295d86")
+        result = gacha_sync.sync_wuwa_gacha(manual_link=manual_link)
+        rows = result["rows"]
+        uid = str(result["uid"])
+        if not rows:
+            bridge.emit_event(
+                "toast",
+                message=result.get("warning") or "鸣潮抽卡同步没有拿到记录",
+                color="#b66f1f",
+            )
+            return
+        stats = _save_synced_gacha_rows(
+            bridge, "wuwa", uid, rows,
+            source="client-log:share-link",
+            export_app="Wuwa share link",
+            notes="Client 日志分享链接同步",
+        )
+        bridge.emit_event(
+            "toast",
+            message=(
+                f"鸣潮抽卡同步完成：共 {stats['total_count']} 条 "
+                f"(新增 {stats['inserted_count']}, 更新 {stats['updated_count']})"
+            ),
+            color="#2f7d4a",
+        )
+        logger.info(
+            "[Bridge] 鸣潮抽卡同步完成: uid=%s total=%d inserted=%d",
+            uid, stats["total_count"], stats["inserted_count"],
+        )
+        bridge._load_gacha_hub_backend("wuwa", uid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[Bridge] 鸣潮抽卡同步失败: %s", exc)
+        bridge.emit_event("toast", message=f"同步失败: {exc}", color="#b04b44")
+
+
+def _sync_endfield_gacha_auto_backend(bridge):
+    """从 HGWebview.log 自动读取 u8_token 同步终末地抽卡记录。"""
+    try:
+        from ...gacha import sync as gacha_sync
+        from ...settings import manager as cfg_manager
+
+        bridge.emit_event("toast", message="正在读取终末地日志 Token 并同步抽卡记录...", color="#295d86")
+        result = gacha_sync.sync_endfield_gacha_from_log()
+        uid = str(result.get("uid") or "").strip()
+        cfg = cfg_manager.load(force=True)
+        saved_uid = str((cfg.get("endfield_gacha") or {}).get("uid") or "").strip()
+        if not uid:
+            uid = saved_uid
+        if not uid:
+            raise RuntimeError("终末地日志 Token 可用，但解析不到 UID；请在下方填写 UID 后用「Token 同步」")
+        rows: List[Dict[str, Any]] = []
+        for row in result.get("rows") or []:
+            record_id = str(row.get("record_id") or "")
+            if not record_id:
+                continue
+            rows.append({
+                "record_id": f"endfield_{uid}_{record_id}",
+                "gacha_type": str(row.get("gacha_type") or ""),
+                "uigf_gacha_type": str(row.get("uigf_gacha_type") or ""),
+                "item_id": str(row.get("item_id") or ""),
+                "name": str(row.get("name") or ""),
+                "item_type": str(row.get("item_type") or ""),
+                "rank_type": str(row.get("rank_type") or ""),
+                "count": 1,
+                "time": str(row.get("time") or ""),
+                "lang": "zh-cn",
+                "timezone": "UTC+8",
+                "raw_json": json.dumps(row, ensure_ascii=False, default=str),
+            })
+        stats = _save_synced_gacha_rows(
+            bridge, "endfield", uid, rows,
+            source="log:HGWebview",
+            export_app="ef-webview (log token)",
+            notes="HGWebview.log u8_token 同步",
+        )
+        bridge.emit_event(
+            "toast",
+            message=(
+                f"终末地抽卡同步完成：共 {stats['total_count']} 条 "
+                f"(新增 {stats['inserted_count']}, 更新 {stats['updated_count']})"
+            ),
+            color="#2f7d4a",
+        )
+        logger.info(
+            "[Bridge] 终末地抽卡日志同步完成: uid=%s total=%d inserted=%d",
+            uid, stats["total_count"], stats["inserted_count"],
+        )
+        bridge._load_gacha_hub_backend("endfield", uid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[Bridge] 终末地抽卡日志同步失败: %s", exc)
+        bridge.emit_event("toast", message=f"同步失败: {exc}", color="#b04b44")
 
 
 def _fetch_endfield_gacha_by_token_backend(bridge):
@@ -889,6 +1148,7 @@ def _fetch_endfield_gacha_by_token_backend(bridge):
             ),
             color="#2f7d4a",
         )
+        bridge._load_gacha_hub_backend("endfield", uid)
     except Exception as exc:
         # EndfieldGachaError 与其他异常都走这里，避免 NameError（import 失败时
         # except 子句引用未定义的名字会再次抛错）

@@ -1,0 +1,694 @@
+"""抽卡记录自动取数。
+
+三条来源，全部只读本机文件 + 调官方同源接口，不抓包、不逆向二进制：
+
+1. 米哈游三款：游戏 webCaches 里的抽卡记录页 URL → getGachaLog 分页
+2. 鸣潮：Client*.log（ELog XOR）里的分享链接 → gacha/record/query
+3. 终末地：HGWebview.log 里的 ef-webview 链接 → record/char + record/weapon
+
+所有函数只返回标准化记录 / 摘要；落库由 bridge 负责。测试可只调纯解析函数。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+LOGGER = logging.getLogger("GameAutomation")
+
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+CN_TZ = timezone(timedelta(hours=8))
+REQUEST_GAP = 0.4
+
+# game_key -> app_key（app_config.json 的 apps 键）
+HOYO_APP_KEYS = {
+    "hk4e": "GenshinImpact",
+    "hkrpg": "HonkaiStarRail",
+    "nap": "ZenlessZoneZero",
+}
+HOYO_GAMES = {
+    "hk4e": {
+        "types": (100, 200, 301, 302, 400, 500),
+        "cache_dirs": ("YuanShen_Data/webCaches", "GenshinImpact_Data/webCaches"),
+        "prefixes": (
+            ("https://webstatic.mihoyo.com/hk4e/event/e20190909gacha",
+             "https://public-operation-hk4e.mihoyo.com/gacha_info/api/getGachaLog"),
+            ("https://gs.hoyoverse.com/genshin/event/e20190909gacha",
+             "https://public-operation-hk4e-sg.hoyoverse.com/gacha_info/api/getGachaLog"),
+        ),
+    },
+    "hkrpg": {
+        "types": (1, 2, 11, 12),
+        "cache_dirs": ("StarRail_Data/webCaches",),
+        "prefixes": (
+            ("https://webstatic.mihoyo.com/hkrpg/event/e20211215gacha",
+             "https://public-operation-hkrpg.mihoyo.com/common/hkrpg_gacha_record/api/getGachaLog"),
+            ("https://gs.hoyoverse.com/hkrpg/event/e20211215gacha",
+             "https://public-operation-hkrpg-sg.hoyoverse.com/common/hkrpg_gacha_record/api/getGachaLog"),
+        ),
+    },
+    "nap": {
+        "types": (1, 2, 3, 5, 102, 103),
+        "cache_dirs": ("ZenlessZoneZero_Data/webCaches",),
+        "prefixes": (
+            ("https://webstatic.mihoyo.com/nap/event/e20230424gacha",
+             "https://public-operation-nap.mihoyo.com/common/gacha_record/api/getGachaLog"),
+            ("https://gs.hoyoverse.com/nap/event/e20230424gacha",
+             "https://public-operation-nap-sg.hoyoverse.com/common/gacha_record/api/getGachaLog"),
+        ),
+    },
+}
+
+
+class GachaSyncError(RuntimeError):
+    def __init__(self, message: str, *, need_action: str = "", partial: bool = False):
+        super().__init__(message)
+        self.need_action = need_action
+        self.partial = partial
+
+
+def _http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    body: Optional[Dict[str, Any]] = None,
+    headers: Optional[Dict[str, str]] = None,
+    timeout: int = 30,
+) -> Dict[str, Any]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = Request(url, data=data, method=method)
+    req.add_header("User-Agent", UA)
+    req.add_header("Accept", "application/json")
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read())
+    except HTTPError as exc:
+        raw = exc.read()
+        try:
+            return json.loads(raw)
+        except Exception:
+            raise GachaSyncError(f"HTTP {exc.code}: {raw[:200].decode(errors='replace')}") from exc
+    except URLError as exc:
+        raise GachaSyncError(f"网络错误: {exc}") from exc
+
+
+def find_game_install_root(game_key: str) -> Optional[Path]:
+    """从 app_config.json 的 game.exe_path / _discovery 反推安装根目录。"""
+    app_key = HOYO_APP_KEYS.get(game_key) or {
+        "wuwa": "WutheringWaves",
+        "endfield": "ArknightsEndfield",
+        "nte": "NevernessToEverness",
+        "nikki": "InfinityNikki",
+    }.get(game_key, "")
+    if not app_key:
+        return None
+    try:
+        from ..settings import manager as cfg_manager
+        cfg = cfg_manager.load(force=True)
+    except Exception:
+        return None
+    app = (cfg.get("apps") or {}).get(app_key) or {}
+    game = app.get("game") if isinstance(app.get("game"), dict) else {}
+    discovery = app.get("_discovery") if isinstance(app.get("_discovery"), dict) else {}
+    exe = str(game.get("exe_path") or discovery.get("game_exe_path") or "").strip()
+    if not exe:
+        return None
+    path = Path(exe)
+    return path.parent if path.name else None
+
+
+# ── 米哈游：webCaches → API URL ────────────────────────────────
+
+def _cache_files(install_root: Path, game_code: str) -> List[Path]:
+    files: List[Tuple[float, Path]] = []
+    for relative in HOYO_GAMES[game_code]["cache_dirs"]:
+        root = install_root / relative
+        if not root.is_dir():
+            continue
+        for entry in root.iterdir():
+            if not entry.is_dir():
+                continue
+            data2 = entry / "Cache" / "Cache_Data" / "data_2"
+            if data2.is_file():
+                try:
+                    files.append((data2.stat().st_mtime, data2))
+                except OSError:
+                    pass
+    files.sort(key=lambda item: item[0], reverse=True)
+    return [path for _, path in files]
+
+
+def api_url_from_web_url(game_code: str, web_url: str) -> str:
+    for web_prefix, api in HOYO_GAMES[game_code]["prefixes"]:
+        if web_url.startswith(web_prefix):
+            query = web_url[len(web_prefix):]
+            index = query.find("?")
+            if index >= 0:
+                return api + query[index:]
+    if "/api/getGachaLog" in web_url:
+        return web_url
+    return ""
+
+
+def extract_hoyo_api_url(install_root: Path, game_code: str) -> str:
+    files = _cache_files(install_root, game_code)
+    if not files:
+        raise GachaSyncError(
+            "没有找到游戏网页缓存，请先在游戏里打开一次「抽卡记录」页面",
+            need_action="open_gacha_history",
+        )
+    for file_path in files:
+        try:
+            buffer = file_path.read_bytes()
+        except OSError:
+            continue
+        best: Optional[Tuple[int, str]] = None
+        for prefix, _api in HOYO_GAMES[game_code]["prefixes"]:
+            needle = prefix.encode("utf-8")
+            index = buffer.rfind(needle)
+            if index < 0:
+                continue
+            end = index
+            while end < len(buffer) and buffer[end] not in (0, 0x22, 0x0A, 0x0D):
+                end += 1
+            url = buffer[index:end].decode("utf-8", errors="ignore")
+            if best is None or index > best[0]:
+                best = (index, url)
+        if best is None:
+            continue
+        api = api_url_from_web_url(game_code, best[1])
+        if api:
+            return api
+    raise GachaSyncError(
+        "缓存里没有找到抽卡链接，请重新打开游戏抽卡记录页面",
+        need_action="open_gacha_history",
+    )
+
+
+def clean_hoyo_api_url(raw: str) -> str:
+    from urllib.parse import parse_qsl, urlencode as _urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(raw)
+    query = [
+        (key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key not in ("gacha_type", "real_gacha_type", "page", "size", "end_id")
+    ]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, _urlencode(query), parts.fragment))
+
+
+def _hoyo_fetch_page(api: str, game_code: str, gacha_type: int, page: int, end_id: str) -> List[Dict[str, Any]]:
+    from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode as _urlencode
+
+    parts = urlsplit(api)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    if game_code == "nap":
+        query["real_gacha_type"] = str(gacha_type)
+    else:
+        query["gacha_type"] = str(gacha_type)
+    query["page"] = str(page)
+    query["size"] = "20"
+    query["end_id"] = str(end_id)
+    url = urlunsplit((parts.scheme, parts.netloc, parts.path, _urlencode(query), parts.fragment))
+    payload = _http_json(url, headers={"Referer": "https://webstatic.mihoyo.com/"})
+    code = payload.get("retcode")
+    message = str(payload.get("message") or "")
+    if code != 0:
+        if code == 2001 or re.search(r"visit too frequently|too many requests|请求过于频繁", message, re.I):
+            raise GachaSyncError(
+                "抽卡接口被限流了（visit too frequently）。等十来分钟再同步，重复点只会让冷却更长。",
+                partial=True,
+            )
+        if code in (-100, -101, 10001):
+            raise GachaSyncError(
+                "抽卡链接已过期，请重新打开一次游戏内的抽卡记录页面",
+                need_action="open_gacha_history",
+            )
+        raise GachaSyncError(message or f"抽卡接口错误 {code}")
+    return list((payload.get("data") or {}).get("list") or [])
+
+
+def sync_hoyo_gacha(game_code: str, install_root: Optional[Path] = None) -> Dict[str, Any]:
+    if game_code not in HOYO_GAMES:
+        raise GachaSyncError(f"不支持的游戏: {game_code}")
+    root = install_root or find_game_install_root(game_code)
+    if root is None:
+        raise GachaSyncError("没有找到游戏安装目录，请先在「路径配置」里检测游戏")
+    api = clean_hoyo_api_url(extract_hoyo_api_url(root, game_code))
+    types = HOYO_GAMES[game_code]["types"]
+    first = _hoyo_fetch_page(api, game_code, types[0], 1, "0")
+    uid = str(first[0].get("uid") or "") if first else ""
+    if not uid:
+        # 新账号第一页可能为空：再试一个类型拿 uid
+        for gacha_type in types[1:]:
+            probe = _hoyo_fetch_page(api, game_code, gacha_type, 1, "0")
+            if probe:
+                uid = str(probe[0].get("uid") or "")
+                break
+    if not uid:
+        raise GachaSyncError(
+            "最近六个月内没有抽卡记录，或抽卡链接已过期；请重新打开游戏抽卡记录页面",
+            need_action="open_gacha_history",
+        )
+
+    rows: List[Dict[str, Any]] = []
+    seen: set = set()
+    requests = 0
+    partial = False
+    warning = ""
+    for index, gacha_type in enumerate(types):
+        page = 1
+        end_id = "0"
+        seeded = first if index == 0 else []
+        while page <= 200:
+            try:
+                items = seeded if page == 1 and seeded else _hoyo_fetch_page(api, game_code, gacha_type, page, end_id)
+            except GachaSyncError as exc:
+                if exc.partial:
+                    partial = True
+                    warning = str(exc)
+                    break
+                raise
+            requests += 1
+            if not items:
+                break
+            for item in items:
+                record_id = str(item.get("id") or "")
+                if not record_id or record_id in seen:
+                    continue
+                seen.add(record_id)
+                rows.append({
+                    "record_id": record_id,
+                    "uid": str(item.get("uid") or uid),
+                    "gacha_type": str(item.get("gacha_type") or gacha_type),
+                    "uigf_gacha_type": str(item.get("gacha_type") or gacha_type),
+                    "item_id": str(item.get("item_id") or ""),
+                    "name": str(item.get("name") or ""),
+                    "item_type": str(item.get("item_type") or ""),
+                    "rank_type": str(item.get("rank_type") or ""),
+                    "count": 1,
+                    "time": str(item.get("time") or "").replace("T", " ").replace("Z", ""),
+                    "lang": "zh-cn",
+                    "timezone": "UTC+8",
+                    "raw_json": json.dumps(item, ensure_ascii=False),
+                })
+            last_id = str(items[-1].get("id") or "")
+            if len(items) < 20 or not last_id:
+                break
+            end_id = last_id
+            page += 1
+            time.sleep(REQUEST_GAP)
+        if partial:
+            break
+    if not rows:
+        raise GachaSyncError(
+            "抽卡链接可用，但最近没有可读取的记录",
+            need_action="open_gacha_history",
+        )
+    rows.sort(key=lambda row: (row["time"], row["record_id"]))
+    return {
+        "ok": True,
+        "game": game_code,
+        "uid": uid,
+        "rows": rows,
+        "requests": requests,
+        "partial": partial,
+        "warning": warning,
+    }
+
+
+# ── 鸣潮：ELog 解密 + 分享链接 ─────────────────────────────────
+
+ELOG_KEY_EVEN = 0xA5
+ELOG_KEY_ODD = 0xEF
+WUWA_LINK_RE = re.compile(
+    r"https://aki-gm-resources(?:-oversea)?\.aki-game\.(?:net|com)/aki/gacha/index\.html#/record[^\s\"']*"
+)
+WUWA_QUERY_API = "https://gmserver-api.aki-game2.com/gacha/record/query"
+WUWA_QUERY_API_OVERSEA = "https://gmserver-api-oversea.aki-game.net/gacha/record/query"
+WUWA_POOL_NAMES = {
+    1: "角色活动", 2: "武器活动", 3: "角色常驻", 4: "武器常驻",
+    5: "新手唤取", 6: "新手自选", 7: "感恩定向唤取", 8: "角色新旅",
+    9: "武器新旅", 10: "角色联动唤取", 11: "武器联动唤取",
+}
+
+
+def wuwa_logs_dir(install_root: Path) -> Path:
+    return install_root / "Client" / "Saved" / "Logs"
+
+
+def decrypt_elog(buffer: bytes) -> bytes:
+    out = bytearray(len(buffer))
+    for index, value in enumerate(buffer):
+        out[index] = value ^ (ELOG_KEY_ODD if (value & 1) == 0 else ELOG_KEY_EVEN)
+    return bytes(out)
+
+
+def read_wuwa_logs_text(install_root: Path) -> Tuple[str, int, int]:
+    directory = wuwa_logs_dir(install_root)
+    if not directory.is_dir():
+        raise GachaSyncError(
+            "没有找到鸣潮客户端日志目录（先在游戏里打开一次「抽卡记录」页面）",
+            need_action="open_wuwa_share",
+        )
+    logs = sorted(
+        (path for path in directory.iterdir() if re.match(r"^Client.*\.log$", path.name, re.I)),
+        key=lambda path: path.name,
+    )
+    if not logs:
+        raise GachaSyncError("鸣潮日志目录里没有 Client 日志文件", need_action="open_wuwa_share")
+    parts: List[str] = []
+    decoded = 0
+    skipped = 0
+    for path in logs:
+        raw = path.read_bytes()
+        if raw.startswith(b"\xef\xbb\xbf"):
+            text = raw.decode("utf-8", errors="replace")
+        else:
+            text = decrypt_elog(raw).decode("utf-8", errors="replace")
+            if "\ufffd" in text:
+                skipped += 1
+                continue
+        decoded += 1
+        parts.append(text)
+    return "\n".join(parts), decoded, skipped
+
+
+def extract_wuwa_links(text: str) -> List[str]:
+    return [match.group(0) for match in WUWA_LINK_RE.finditer(text or "")]
+
+
+def parse_wuwa_link(url: str) -> Optional[Dict[str, Any]]:
+    hash_index = url.find("#")
+    if hash_index < 0:
+        return None
+    query = re.sub(r"^/record\??", "", url[hash_index:].lstrip("#"))
+    from urllib.parse import parse_qs
+
+    params = {key: values[0] for key, values in parse_qs(query).items() if values}
+    player_id = params.get("player_id")
+    resources_id = params.get("resources_id")
+    server_id = params.get("svr_id")
+    record_id = params.get("record_id")
+    if not (player_id and resources_id and server_id and record_id):
+        return None
+    return {
+        "player_id": player_id,
+        "resources_id": resources_id,
+        "server_id": server_id,
+        "record_id": record_id,
+        "lang": params.get("lang") or "zh-Hans",
+        "oversea": "-oversea.aki-game" in url,
+    }
+
+
+def query_wuwa_pool(base_url: str, params: Dict[str, Any], pool_type: int) -> List[Dict[str, Any]]:
+    body = {
+        "playerId": params["player_id"],
+        "cardPoolId": params["resources_id"],
+        "cardPoolType": pool_type,
+        "serverId": params["server_id"],
+        "languageCode": params.get("lang") or "zh-Hans",
+        "recordId": params["record_id"],
+    }
+    payload = _http_json(base_url, method="POST", body=body, timeout=20)
+    if not isinstance(payload, dict) or payload.get("code") != 0:
+        raise GachaSyncError(
+            f"鸣潮抽卡接口异常（{WUWA_POOL_NAMES.get(pool_type, pool_type)}）："
+            f"{(payload or {}).get('message') or '未知错误'}"
+        )
+    return list(payload.get("data") or [])
+
+
+def sync_wuwa_gacha(
+    install_root: Optional[Path] = None,
+    manual_link: str = "",
+) -> Dict[str, Any]:
+    root = install_root or find_game_install_root("wuwa")
+    text = ""
+    decoded = skipped = 0
+    if root is not None:
+        try:
+            text, decoded, skipped = read_wuwa_logs_text(root)
+        except GachaSyncError:
+            if not manual_link:
+                raise
+    params = None
+    manual = str(manual_link or "").strip()
+    if manual and re.match(r"^https?://", manual, re.I):
+        params = parse_wuwa_link(manual)
+    if params is None:
+        links = extract_wuwa_links(text)
+        for link in reversed(links):
+            params = parse_wuwa_link(link)
+            if params:
+                break
+    if params is None:
+        if decoded == 0 and skipped > 0:
+            raise GachaSyncError(
+                "这份客户端日志解不开（游戏可能换了加密 key），请手动粘贴分享链接",
+                need_action="manual_link",
+            )
+        raise GachaSyncError(
+            "没有在日志里找到抽卡分享链接。请打开鸣潮 → 抽卡记录 → 右上角分享 → 复制链接，再回来同步。",
+            need_action="open_wuwa_share",
+        )
+    base = WUWA_QUERY_API_OVERSEA if params.get("oversea") else WUWA_QUERY_API
+    rows: List[Dict[str, Any]] = []
+    per_pool: List[Dict[str, Any]] = []
+    seq_by_key: Dict[Tuple[str, int, str], int] = {}
+    requests = 0
+    for pool_type in range(1, 12):
+        items = query_wuwa_pool(base, params, pool_type)
+        requests += 1
+        for item in items:
+            time_text = str(item.get("time") or "")
+            resource_id = str(item.get("resourceId") or "")
+            key = (time_text, pool_type, resource_id)
+            seq = seq_by_key.get(key, 0) + 1
+            seq_by_key[key] = seq
+            compact = "".join(ch for ch in time_text if ch.isdigit())
+            rows.append({
+                "record_id": f"wuwa_{params['player_id']}_{compact}_{pool_type}_{resource_id}_{seq}",
+                "uid": str(params["player_id"]),
+                "gacha_type": WUWA_POOL_NAMES.get(pool_type, f"卡池{pool_type}"),
+                "uigf_gacha_type": str(pool_type),
+                "item_id": resource_id,
+                "name": str(item.get("name") or ""),
+                "item_type": "武器" if str(item.get("resourceType")) == "2" else "角色",
+                "rank_type": str(item.get("qualityLevel") or ""),
+                "count": 1,
+                "time": time_text,
+                "lang": "zh-cn",
+                "timezone": "UTC+8",
+                "raw_json": json.dumps(item, ensure_ascii=False),
+            })
+        per_pool.append({"type": pool_type, "name": WUWA_POOL_NAMES.get(pool_type, ""), "count": len(items)})
+        time.sleep(REQUEST_GAP)
+    uid = str(params["player_id"])
+    rows.sort(key=lambda row: (row["time"], row["record_id"]))
+    warning = ""
+    if not rows:
+        warning = "11 个卡池都是空的：可能分享链接已过期，或这个账号还没有唤取记录，请重新分享一次"
+    return {
+        "ok": True,
+        "game": "wuwa",
+        "uid": uid,
+        "rows": rows,
+        "requests": requests,
+        "pools": per_pool,
+        "warning": warning,
+    }
+
+
+# ── 终末地：HGWebview.log → u8_token ───────────────────────────
+
+ENDFIELD_LOG_PATHS = (
+    ("hypergryph", "AppData/LocalLow/Hypergryph/Endfield/sdklogs/HGWebview.log"),
+    ("gryphline", "AppData/LocalLow/Gryphline/Endfield/sdklogs/HGWebview.log"),
+)
+ENDFIELD_LINK_RE = re.compile(
+    r"https://ef-webview\.(?:hypergryph|gryphline)\.com/page/gacha_[^\s\"']+"
+)
+ENDFIELD_CHAR_POOLS = (
+    ("E_CharacterGachaPoolType_Special", "限定角色池"),
+    ("E_CharacterGachaPoolType_Rerun", "重构角色池"),
+    ("E_CharacterGachaPoolType_Joint", "辉光庆典"),
+    ("E_CharacterGachaPoolType_Standard", "常驻角色池"),
+    ("E_CharacterGachaPoolType_Beginner", "新手池"),
+)
+ENDFIELD_WEAPON_POOLS = (
+    ("E_WeaponGachaPoolType_Special", "限定武器池"),
+    ("E_WeaponGachaPoolType_Standard", "常驻武器池"),
+    ("E_WeaponGachaPoolType_Rerun", "重构武器池"),
+)
+
+
+def endfield_log_paths(home: Optional[Path] = None) -> List[Tuple[str, Path]]:
+    base = Path(home) if home else Path.home()
+    return [(provider, base / relative) for provider, relative in ENDFIELD_LOG_PATHS]
+
+
+def read_endfield_token_from_log(home: Optional[Path] = None) -> Optional[Dict[str, str]]:
+    for provider, path in endfield_log_paths(home):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for line in reversed(text.splitlines()):
+            match = ENDFIELD_LINK_RE.search(line)
+            if not match:
+                continue
+            from urllib.parse import parse_qs, urlsplit
+
+            parts = urlsplit(match.group(0))
+            query = {key: values[0] for key, values in parse_qs(parts.query).items() if values}
+            token = query.get("u8_token")
+            if not token:
+                continue
+            return {
+                "provider": provider,
+                "token": token,
+                "server_id": query.get("server") or query.get("server_id") or "1",
+            }
+    return None
+
+
+def normalize_endfield_time(value: Any) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if raw.isdigit():
+        number = int(raw)
+        if len(raw) == 13:
+            stamp = number / 1000.0
+        elif len(raw) == 10:
+            stamp = float(number)
+        else:
+            return raw
+        try:
+            return datetime.fromtimestamp(stamp, CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
+        except (OverflowError, OSError, ValueError):
+            return raw
+    return raw.replace("T", " ").replace("Z", "")
+
+
+def query_endfield_uid(provider: str, token: str, server_id: str) -> str:
+    url = f"https://u8.{provider}.com/game/role/v1/query_role_list"
+    payload = _http_json(url, method="POST", body={"token": token, "serverId": server_id}, timeout=20)
+    if isinstance(payload, dict) and payload.get("status") == 0:
+        return str((payload.get("data") or {}).get("uid") or "")
+    return ""
+
+
+def _fetch_endfield_pool(
+    provider: str,
+    token: str,
+    server_id: str,
+    pool_type: str,
+    pool_name: str,
+    index: int,
+    mode: str,
+) -> List[Dict[str, Any]]:
+    endpoint = "weapon" if mode == "weapon" else "char"
+    rows: List[Dict[str, Any]] = []
+    seq_id = ""
+    for _page in range(100):
+        query = {
+            "lang": "zh-cn",
+            "token": token,
+            "server_id": server_id,
+            "pool_type": pool_type,
+        }
+        if seq_id:
+            query["seq_id"] = seq_id
+        url = f"https://ef-webview.{provider}.com/api/record/{endpoint}?" + urlencode(query)
+        payload = _http_json(url, timeout=30)
+        if not isinstance(payload, dict) or payload.get("code") != 0:
+            raise GachaSyncError(
+                f"终末地抽卡接口错误（{pool_name}）：{(payload or {}).get('msg') or '未知错误'}"
+            )
+        items = list((payload.get("data") or {}).get("list") or [])
+        if not items:
+            break
+        for item in items:
+            if str(item.get("kind") or "").startswith("gift"):
+                continue
+            is_weapon = mode == "weapon"
+            rows.append({
+                "record_id": str(item.get("seqId") or ""),
+                "name": str((item.get("weaponName") if is_weapon else item.get("charName")) or ""),
+                "time": normalize_endfield_time(item.get("gachaTs")),
+                "item_id": str((item.get("weaponId") if is_weapon else item.get("charId")) or ""),
+                "item_type": "weapon" if is_weapon else "character",
+                "rank_type": str(item.get("rarity") or ""),
+                "gacha_type": pool_name,
+                "uigf_gacha_type": str(100 + index + 1) if is_weapon else str(index + 1),
+                "pool_type": pool_type,
+            })
+        if not (payload.get("data") or {}).get("hasMore"):
+            break
+        seq_id = str(items[-1].get("seqId") or "")
+        if not seq_id:
+            break
+    return rows
+
+
+def sync_endfield_gacha_from_log(home: Optional[Path] = None) -> Dict[str, Any]:
+    auth = read_endfield_token_from_log(home)
+    if not auth:
+        raise GachaSyncError(
+            "HGWebview.log 里没有终末地抽卡 Token。请先在游戏里打开一次抽卡记录页面；"
+            "若仍没有，请使用下方手动 Token/UID 同步。",
+            need_action="open_endfield_gacha",
+        )
+    provider = auth["provider"]
+    token = auth["token"]
+    server_id = str(auth.get("server_id") or "1")
+    uid = query_endfield_uid(provider, token, server_id)
+    rows: List[Dict[str, Any]] = []
+    requests = 0
+    pools: List[Dict[str, Any]] = []
+    for index, (pool_type, pool_name) in enumerate(ENDFIELD_CHAR_POOLS):
+        batch = _fetch_endfield_pool(provider, token, server_id, pool_type, pool_name, index, "char")
+        requests += 1
+        rows.extend(batch)
+        pools.append({"name": pool_name, "count": len(batch), "mode": "char"})
+        time.sleep(REQUEST_GAP)
+    for index, (pool_type, pool_name) in enumerate(ENDFIELD_WEAPON_POOLS):
+        try:
+            batch = _fetch_endfield_pool(provider, token, server_id, pool_type, pool_name, index, "weapon")
+        except GachaSyncError as exc:
+            LOGGER.warning("[终末地抽卡] 武器池同步失败，跳过: %s", exc)
+            continue
+        requests += 1
+        rows.extend(batch)
+        pools.append({"name": pool_name, "count": len(batch), "mode": "weapon"})
+        time.sleep(REQUEST_GAP)
+    rows = [row for row in rows if row.get("record_id") and row.get("time")]
+    rows.sort(key=lambda row: row["time"])
+    if not rows:
+        raise GachaSyncError("Token 可用，但最近没有可读取的终末地寻访记录")
+    return {
+        "ok": True,
+        "game": "endfield",
+        "uid": uid,
+        "rows": rows,
+        "requests": requests,
+        "pools": pools,
+    }
