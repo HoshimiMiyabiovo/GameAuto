@@ -94,6 +94,7 @@ class UiBridge(
     gachaAccountsChanged = Signal(str)
     gachaAnalysisChanged = Signal(str)
     gachaHubChanged = Signal(str)
+    gachaRecordsChanged = Signal(str)
     nikkiGachaChanged = Signal(str)
     wuwaGachaChanged = Signal(str)
     wuwaDailyChanged = Signal(str)
@@ -195,6 +196,7 @@ class UiBridge(
         self._gacha_accounts_json = "[]"
         self._gacha_analysis_json = "{}"
         self._gacha_hub_json = "{}"
+        self._gacha_records_json = "{}"
         self._nikki_gacha_json = "{}"
         self._wuwa_gacha_json = "{}"
         self._wuwa_daily_json = "{}"
@@ -517,6 +519,10 @@ class UiBridge(
     @Property(str, notify=gachaHubChanged)
     def gachaHubJson(self) -> str:
         return self._gacha_hub_json
+
+    @Property(str, notify=gachaRecordsChanged)
+    def gachaRecordsJson(self) -> str:
+        return self._gacha_records_json
 
     @Property(str, notify=nikkiGachaChanged)
     def nikkiGachaJson(self) -> str:
@@ -903,6 +909,14 @@ class UiBridge(
                 default=str,
             )
             self.gachaHubChanged.emit(self._gacha_hub_json)
+            return
+        if kind == "gacha_records":
+            self._gacha_records_json = json.dumps(
+                payload.get("payload", {}),
+                ensure_ascii=False,
+                default=str,
+            )
+            self.gachaRecordsChanged.emit(self._gacha_records_json)
             return
         if kind == "nikki_gacha":
             self._nikki_gacha_json = json.dumps(

@@ -50,6 +50,13 @@ WRAPPER_PROCESS_NAMES = {
 # 不等超时直接结束本轮。task_batch_runner 认这个字符串记为 skipped（不失败、不重试）。
 GAME_UPDATING_SKIP = "游戏更新中，跳过"
 
+# 脚本早退快速失败：pyappify 系脚本（ok-ap/ok-ww/ok-ef/ok-nte）的包装器
+# 进程活着不代表引擎活着——引擎（pythonw）在 import 阶段就退时（参数被内部
+# argparse 抢占、依赖缺失等），包装器照旧存活，GameAuto 只能干等
+# timeouts.launch（600s）才记「启动超时」。这里给一个「引擎该出现却没出现」
+# 的宽限窗口：超窗即判定脚本已死，立刻收口，别把 10 分钟烧在等一个不会来的进程上。
+SCRIPT_ENGINE_MISSING_GRACE_SEC = 90
+
 
 def clear_motw_marker(path: str) -> bool:
     """清除单个文件的 MOTW（Mark of the Web）Zone.Identifier 备用数据流。
@@ -523,6 +530,24 @@ class AutomationController:
 
         return best_snapshot
 
+    @staticmethod
+    def _script_engine_patterns(config: dict) -> List[Tuple[str, str]]:
+        """从 cleanup_cmd_patterns 提取脚本引擎的 (进程名, 命令行特征) 列表。
+
+        cleanup_cmd_patterns 记的是「包装器退出后按名杀不到的真实引擎子进程」
+        （ok 系为 pythonw.exe + 任务特征串），正好就是判断脚本是否真的活着的
+        依据。返回空列表表示该应用没声明引擎特征，不做早退判定。
+        """
+        patterns: List[Tuple[str, str]] = []
+        for pattern in config.get("cleanup_cmd_patterns", []) or []:
+            if not isinstance(pattern, dict):
+                continue
+            name = str(pattern.get("name") or "").strip()
+            cmd = str(pattern.get("cmdline") or "").strip()
+            if name and cmd:
+                patterns.append((name, cmd))
+        return patterns
+
     def _wait_for_game_process_snapshot(
         self,
         app_name: str,
@@ -538,7 +563,8 @@ class AutomationController:
         双预算：平时按 timeouts.launch 找进程；progress_hint 命中（更新中）时
         改按 timeouts.update 等更新结束（更新完游戏出来照常跑，不跳过）。
         更新行超过 180 秒没再出现视为更新停滞，回到 launch 预算收尾。
-        reason ""=正常，"updating"=更新预算也耗尽，调用方记跳过而非失败。
+        reason ""=正常，"updating"=更新预算也耗尽，调用方记跳过而非失败，
+        "script_exited"=脚本引擎提前退出（引擎始终没出现），快速失败而非等满预算。
         """
         game_cfg = config.get("game") if isinstance(config.get("game"), dict) else {}
         raw_configured_name = str(game_cfg.get("process_name", "") or "").strip()
@@ -567,6 +593,14 @@ class AutomationController:
         polls = 0
         last_update_seen = 0.0
         updating_announced = False
+        # 脚本引擎早退检测：pyappify 系脚本的包装器（ok-ap.exe 等）活着不代表
+        # 引擎活着。引擎（pythonw）在 import 阶段就退时——最典型的是参数被脚本
+        # 内部的 argparse 抢先消费（2026-11-29 ok-ap 的 -h 被 logger.py 的
+        # 独立 argparse 当成 --help，脚本 SystemExit(0) 秒退）——包装器照旧存活，
+        # 引擎却永远不会出现，游戏也永远不会被拉起。这里按 cleanup_cmd_patterns
+        # 声明的真实引擎特征做存活判定，超过宽限窗口仍未见引擎即判脚本已死。
+        engine_patterns = self._script_engine_patterns(config)
+        engine_missing_since = 0.0
         while True:
             now = time.time()
             if self._task_abort_requested():
@@ -579,6 +613,26 @@ class AutomationController:
                 self._log_detected_process("游戏进程", snapshot, source="精确进程名")
                 remember_process_snapshot(app_name, "game", snapshot, script_choice=script_choice, logger=self.logger)
                 return snapshot, ""
+
+            # 脚本引擎早退 → 快速失败：引擎该在启动后很快出现（pyappify 拉起
+            # pythonw 通常在 1~2 秒内），宽限窗口内一直没出现说明脚本已经死了，
+            # 等下去只会白烧 timeouts.launch（600s）再报「启动超时」，掩盖真因。
+            if engine_patterns:
+                engine_alive = any(
+                    ProcessSupervisor.find_process(name, cmd_pattern=cmd) is not None
+                    for name, cmd in engine_patterns
+                )
+                if engine_alive:
+                    engine_missing_since = 0.0
+                elif not engine_missing_since:
+                    engine_missing_since = now
+                elif now - engine_missing_since >= SCRIPT_ENGINE_MISSING_GRACE_SEC:
+                    self.logger.error(
+                        f"[{app_name}] 脚本引擎进程始终未出现（{engine_patterns}），"
+                        f"判定脚本已提前退出，不再等待游戏进程 "
+                        f"{configured_name}（已浪费 {int(now - start)}s）"
+                    )
+                    return None, "script_exited"
 
             # 更新感知：约每 10 秒查一次。更新中则按 update 预算等（等完照常跑日常），
             # 更新行停滞超 180 秒则回到 launch 预算收尾；update 未配置才直接跳过。
@@ -1690,6 +1744,15 @@ class AutomationController:
             if wait_reason == "updating":
                 self._kill_related_processes(config, script_pid, runtime_processes=runtime_processes)
                 return False, 0, "updating"
+            if wait_reason == "script_exited":
+                # 脚本引擎提前退出：真因已定位（引擎没起来），别再报「启动超时」
+                # 掩盖现场；直接按脚本早退收口。
+                self.logger.error(
+                    f"[{game_display}] 脚本引擎已提前退出（启动参数或依赖问题），"
+                    "未能拉起游戏进程"
+                )
+                self._kill_related_processes(config, script_pid, runtime_processes=runtime_processes)
+                return False, 0, "script_exited"
             configured_name = str(config.get("game", {}).get("process_name", "") or "").strip()
             if configured_name:
                 self.logger.error(f"进程未启动: {configured_name}")
@@ -2320,6 +2383,8 @@ class AutomationController:
                 status = "看门狗止损" if self.watchdog_aborted_task else "用户终止"
             elif end_reason == "launch_timeout":
                 status = "启动超时"
+            elif end_reason == "script_exited":
+                status = "脚本提前退出"
             elif end_reason == "updating":
                 status = GAME_UPDATING_SKIP
             elif end_reason == "script_error":

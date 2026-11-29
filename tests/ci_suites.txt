@@ -60,6 +60,7 @@ suite_sandbox_temp_shim_20261122.py
 suite_flow_window_pick_20261117.py
 suite_gacha_luck_20261027.py
 suite_gacha_hub_20261129.py
+suite_nte_tajiduo_gacha_20261129.py
 suite_game_shot_20261110.py
 suite_genshin_verdict_20261024.py
 suite_hsr_monthly_handoff_20261104.py
@@ -96,6 +97,8 @@ suite_nte_reward_popup_20261105.py
 suite_ocr_structured_match_20261031.py
 suite_ocr_warmup_log_20261118.py
 suite_ok_ap_daily_20261126.py
+suite_azur_enter_main_20261128.py
+suite_azur_monthly_20261129.py
 suite_okww_module_20261104.py
 
 

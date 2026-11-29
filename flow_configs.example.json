@@ -91,6 +91,7 @@
         "action": "script_checklist_sync",
         "checklist_tab": "Unity",
         "row_prefix": "限时活动",
+        "pre_click_wait_sec": 5,
         "timeout_sec": 420
       },
       {
@@ -2270,6 +2271,135 @@
         "max_process_age_sec": 600,
         "on_fail": "fail",
         "_comment": "内建动作 wool_open_close_app：停留 15s（Electron 冷启动 + 奖励入账留余量）→ 发 WM_CLOSE 走正常退出 → 20s 内没退再按 pid 精确结束进程树。零点击、零 OCR，成败口径=本轮进程被拉起且被关闭；复用既有实例时直接按「今天已打开」记成功。"
+      }
+    ]
+  },
+  "AZUR_MONTHLY": {
+    "enabled": true,
+    "exe_from_game": "AzurPromilia",
+    "window_title_keywords": [
+      "蓝色星原",
+      "Azur Promilia",
+      "Azur"
+    ],
+    "window_process_names": [
+      "AzurPromilia.exe"
+    ],
+    "startup_wait_sec": 20,
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8,
+      1.5,
+      0.67
+    ],
+    "match_confidences": [
+      0.9,
+      0.86,
+      0.82
+    ],
+    "close_process_on_finish": false,
+    "_comment": "蓝色星原每月商店（2026-11-29 用户截图流程）：进入主世界 → ESC 菜单点「商城」→ 把底部横向分类条向左拖一屏 → 星轨兑换 → 星轨回归页签 → 璀璨忆痕/纯粹忆痕/析光忆痕各买满本月限购。页签用专属商品内容强校验（星辉重聚页也有同名忆痕，不能只靠页签高亮）；商品只认彩色模板/OCR 商品名，禁止固定坐标盲点。弹窗数量先点 MAX 再「兑换」，以卡片「本月限购」剩余数归零为买满依据。",
+    "steps": [
+      {
+        "name": "进入蓝色星原主世界",
+        "action": "azur_enter_main",
+        "timeout_sec": 900,
+        "post_delay_sec": 3.0,
+        "on_fail": "retry_step",
+        "max_attempts": 2
+      },
+      {
+        "name": "星轨兑换每月兑换",
+        "action": "monthly_exchange",
+        "log_label": "星轨兑换",
+        "item_scroll_search": false,
+        "shop_entry_template": "assets/templates/azur_promilia/shop_entry.png",
+        "shop_entry_text": "商城",
+        "shop_entry_point_frac": [
+          0.754,
+          0.799
+        ],
+        "nav_text": "星轨兑换",
+        "nav_region_frac": [
+          0.0,
+          0.88,
+          1.0,
+          1.0
+        ],
+        "nav_drag": {
+          "from_frac": [
+            0.85,
+            0.952
+          ],
+          "to_frac": [
+            0.53,
+            0.952
+          ],
+          "times": 1,
+          "duration_sec": 0.45,
+          "settle_sec": 1.0
+        },
+        "tab_text": "星轨回归",
+        "tab_point_frac": [
+          0.582,
+          0.135
+        ],
+        "tab_selected_brightness": 150,
+        "tab_content_markers": [
+          "幻彩的灵粹",
+          "永耀之星辰",
+          "索光的灵粹",
+          "纯澈的星脉结晶"
+        ],
+        "forbidden_texts": [
+          "羽夜的思念"
+        ],
+        "confirm_template": "assets/templates/azur_promilia/confirm_exchange.png",
+        "confirm_texts": [
+          "兑换"
+        ],
+        "confirm_min_y_ratio": 0.6,
+        "purchase_verify": {
+          "labels": [
+            "本月限购"
+          ]
+        },
+        "buy_mode": "max",
+        "max_buy_rounds": 6,
+        "quantity_max_point_frac": [
+          0.736,
+          0.574
+        ],
+        "exit_marker_template": "assets/templates/azur_promilia/char_button.png",
+        "items": [
+          {
+            "name": "璀璨忆痕",
+            "ocr_text": "璀璨忆痕",
+            "template": "assets/templates/azur_promilia/item_cuican.png",
+            "color_match": true,
+            "count": 1
+          },
+          {
+            "name": "纯粹忆痕",
+            "ocr_text": "纯粹忆痕",
+            "template": "assets/templates/azur_promilia/item_chuncui.png",
+            "color_match": true,
+            "count": 1
+          },
+          {
+            "name": "析光忆痕",
+            "ocr_text": "析光忆痕",
+            "template": "assets/templates/azur_promilia/item_xiguang.png",
+            "color_match": true,
+            "count": 1
+          }
+        ],
+        "timeout_sec": 900,
+        "post_delay_sec": 3.0,
+        "on_fail": "fail",
+        "max_attempts": 1,
+        "_comment": "2026-11-29 用户口径：三件忆痕都买满。页签必须落在「星轨回归」（专属商品 幻彩的灵粹/永耀之星辰 等做内容校验），错页签不买。商品卡带「本月限购：x/5」角标，买满以剩余数归零为准；MAX 按钮失配时按默认数量逐轮补买，最多 6 轮。"
       }
     ]
   }

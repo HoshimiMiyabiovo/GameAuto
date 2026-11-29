@@ -19,6 +19,9 @@
   停在标签栏上等于白滚）；Qt 列表**不响应内容拖动**（会变成选中行），
   滚轮一格 ≈ 1/3 行，用大步长多轮。
 - 到底判定：一轮滚动没有引入任何「本轮未见过的行」→ 已到底。
+- 切标签必须复核（2026-11-29 #542）：点击后 OCR 出现 `row_prefix` 任务行才算
+  切换成功，否则重试点击最多 3 次。实锤：XM 2.6.8 登录后 ~11s 点 Unity 被吞
+  （取证截图界面仍停在 Flash 页），旧实现点了就走，3 轮 0 行判失败。
 """
 import json
 import logging
@@ -30,7 +33,7 @@ import pyautogui
 import win32gui
 
 from ..settings.paths import CACHE_DIR
-from .ocr_click_tester import _ocr_scan
+from .ocr_click_tester import _ocr_scan, grab_screen
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -78,29 +81,77 @@ def _checkbox_checked(screenshot, local_x: int, local_y: int) -> bool:
     return blue >= 3
 
 
-def _click_tab(logger: logging.Logger, hwnd: int, tab_name: str) -> bool:
-    """点击窗口顶部的标签页：取所有匹配里 y 最小的（标签栏在窗口顶部）。
+def _wait_seconds(seconds: float, stop_check: Optional[Callable[[], bool]]) -> bool:
+    """可中断等待（06 分篇：长等待必须可中断）；返回 False 表示用户停止。
 
-    匹配前两边先去空白再比（`_norm_text`，不分大小写）：OCR 会把 "Unity"
-    稳定拆成 "Uni ty"（2026-11-07/08 两天取证一致，conf 0.78/0.96），
-    原始子串匹配直接落空——2026-11-08 首跑实锤。
+    按 0.25s 粒度固定循环次数，不依赖 sleep 真实时长（测试打桩 sleep 也安全）。
+    """
+    ticks = max(1, int(round(seconds / 0.25)))
+    for _ in range(ticks):
+        if stop_check and stop_check():
+            return False
+        time.sleep(0.25)
+    return True
+
+
+def _click_tab(
+    logger: logging.Logger,
+    hwnd: int,
+    tab_name: str,
+    row_prefix: str,
+    max_attempts: int = 3,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Tuple[bool, str]:
+    """点击窗口顶部的标签页并复核页面真切换成功，失败重试（最多 max_attempts 次）。
+
+    复核判据：点击后 OCR 出现 `row_prefix` 任务行——只有目标标签页才有这些行；
+    2026-11-29 实锤 XM 2.6.8 登录后 ~11s 点 Unity 被吞（取证截图界面仍停在
+    Flash 页，OCR 3 轮 0 行），「点了就走」会静默空转，点击必须复核。
+    找不到标签、用户停止、重试耗尽都返回 (False, 原因)，绝不带病进勾选环节。
     """
     from .foreground_flow_runner import _pyautogui_click_guarded
 
-    results, _shot, _region = _ocr_scan(logger, hwnd=hwnd)
     target_key = _norm_text(tab_name).lower()
-    candidates = [
-        r for r in results
-        if target_key in _norm_text(str(r.get("text", ""))).lower()
-    ]
-    if not candidates:
-        logger.error("[清单同步] 未找到标签页 %s（OCR 无匹配）", tab_name)
-        return False
-    target = min(candidates, key=lambda r: r["center"][1])
-    _pyautogui_click_guarded(int(target["center"][0]), int(target["center"][1]))
-    logger.info("[清单同步] 已点击标签 %s @ %s", target["text"], target["center"])
-    time.sleep(1.5)
-    return True
+    for attempt in range(1, max_attempts + 1):
+        if stop_check and stop_check():
+            return False, "用户停止"
+        results, _shot, _region = _ocr_scan(logger, hwnd=hwnd)
+        candidates = [
+            r for r in results
+            if target_key in _norm_text(str(r.get("text", ""))).lower()
+        ]
+        if not candidates:
+            logger.error("[清单同步] 未找到标签页 %s（OCR 无匹配）", tab_name)
+            return False, f"未找到标签页 {tab_name}"
+        target = min(candidates, key=lambda r: r["center"][1])
+        _pyautogui_click_guarded(int(target["center"][0]), int(target["center"][1]))
+        logger.info(
+            "[清单同步] 第 %d/%d 次点击标签 %s @ %s",
+            attempt, max_attempts, target["text"], target["center"],
+        )
+        time.sleep(1.5)
+        verify_results, _v_shot, _v_region = _ocr_scan(logger, hwnd=hwnd)
+        if any(
+            _row_prefix_index(str(r.get("text", "")), row_prefix) >= 0
+            for r in (verify_results or [])
+        ):
+            logger.info(
+                "[清单同步] 标签切换复核通过（第 %d 次点击后出现「%s」任务行）",
+                attempt, row_prefix,
+            )
+            return True, f"已点击标签 {tab_name}（第 {attempt} 次点击，切换复核通过）"
+        logger.warning(
+            "[清单同步] 第 %d 次点击标签 %s 后未见「%s」任务行（界面可能未切换，OCR %d 项）",
+            attempt, tab_name, row_prefix, len(verify_results or []),
+        )
+    logger.error(
+        "[清单同步] 连续 %d 次点击标签 %s 后仍未出现「%s」任务行——判定切换失败",
+        max_attempts, tab_name, row_prefix,
+    )
+    return False, (
+        f"连续 {max_attempts} 次点击标签 {tab_name} 后界面仍未切换"
+        f"（未见「{row_prefix}」任务行）——已停止，未点击开始"
+    )
 
 
 def sync_checklist(
@@ -127,16 +178,25 @@ def sync_checklist(
 
     try:
         win32gui.SetForegroundWindow(hwnd)
-    except Exception:  # noqa: BLE001 - 前台抢占失败由后续点击的实际效果兜底
-        pass
-    if not _click_tab(logger, hwnd, tab_name):
-        return False, f"未找到标签页 {tab_name}"
+    except Exception as exc:  # noqa: BLE001 - 只告警不阻断，失败留排查线索（点击复核兜底）
+        logger.warning(
+            "[清单同步] 前台化窗口 hwnd=%s 失败，后续点击可能落空: %s", hwnd, exc)
+    pre_wait = float(step.get("pre_click_wait_sec", 3))
+    if pre_wait > 0:
+        logger.info(
+            "[清单同步] 等待 %.0fs 让脚本界面就绪（登录后 UI 可能仍在忙）", pre_wait)
+        if not _wait_seconds(pre_wait, stop_check):
+            return False, "用户停止"
+    tab_ok, tab_msg = _click_tab(logger, hwnd, tab_name, row_prefix, stop_check=stop_check)
+    if not tab_ok:
+        return False, tab_msg
 
     deadline = time.time() + max(60, timeout_sec)
     clicked: List[str] = []
     seen_this_run: set = set()
     rounds = 0
     reached_bottom = False
+    empty_rounds = 0
     while rounds < max_rounds and time.time() < deadline:
         if stop_check and stop_check():
             return False, "用户停止"
@@ -146,22 +206,53 @@ def sync_checklist(
             logger.warning("[清单同步] 第 %d 轮 OCR 无结果（窗口不可用？）", rounds)
             time.sleep(1.0)
             continue
-        rows = [r for r in results if str(r.get("text", "")).startswith(row_prefix)]
-        new_rows = [r for r in rows if _norm_text(r["text"]) not in seen_this_run]
+        rows = [
+            r for r in results
+            if _row_prefix_index(str(r.get("text", "")), row_prefix) >= 0
+        ]
+        if not rows:
+            empty_rounds += 1
+            logger.warning(
+                "[清单同步] 第 %d 轮未识别到「%s」任务行（OCR %d 项）",
+                rounds, row_prefix, len(results),
+            )
+            if empty_rounds == 1:
+                sample = " | ".join(
+                    str(r.get("text", "")).replace("\n", " ") for r in results[:20]
+                )
+                logger.warning("[清单同步] OCR 文本样例: %s", sample[:1000])
+            if empty_rounds >= 3:
+                return False, (
+                    f"连续 {empty_rounds} 轮未识别到「{row_prefix}」任务行"
+                    "——已停止，未点击开始"
+                )
+            time.sleep(1.0)
+            continue
+        empty_rounds = 0
+        new_rows = [
+            r for r in rows
+            if _row_key(str(r.get("text", "")), row_prefix) not in seen_this_run
+        ]
         for r in new_rows:
-            text = _norm_text(r["text"])
-            seen_this_run.add(text)
+            seen_this_run.add(_row_key(str(r.get("text", "")), row_prefix))
         if new_rows:
             # 本轮出现了没见过的行：逐行判定勾选状态（引导轮除外）
             for r in new_rows:
-                text = _norm_text(r["text"])
+                text = _row_key(str(r.get("text", "")), row_prefix)
                 if bootstrap or text in seen:
                     continue  # 引导轮 / 已见过的行不动
                 box = r.get("box")
                 if not box:
                     continue
+                prefix_index = _row_prefix_index(str(r.get("text", "")), row_prefix)
+                text_left = int(box[0])
+                if prefix_index:
+                    text_left += int(
+                        (int(box[2]) - int(box[0])) * prefix_index
+                        / max(1, len(_norm_text(r["text"])))
+                    )
                 delta_x = int(0.03 * (region[2] - region[0]))
-                local_x = int(box[0]) - delta_x
+                local_x = text_left - delta_x
                 local_y = (int(box[1]) + int(box[3])) // 2
                 if _checkbox_checked(screenshot, local_x, local_y):
                     logger.info("[清单同步] %s 已勾选，跳过", text)
@@ -171,12 +262,17 @@ def sync_checklist(
                 from .foreground_flow_runner import _pyautogui_click_guarded
 
                 _pyautogui_click_guarded(screen_x, screen_y)
+                time.sleep(0.4)
+                verified_shot = grab_screen(region=region)
+                if verified_shot is None or not _checkbox_checked(
+                    verified_shot, local_x, local_y
+                ):
+                    logger.error("[清单同步] 已点击但未确认勾选: %s", text)
+                    return False, f"已点击但未确认勾选：{text}——未点击开始"
                 clicked.append(text)
                 logger.info("[清单同步] ✅ 已勾选新条目: %s @ screen(%d,%d)",
                             text, screen_x, screen_y)
-                time.sleep(0.4)
         if not new_rows:
-            # 本轮没有引入新行：两种情况——到底了，或列表只有一屏。都算完成。
             reached_bottom = True
             logger.info("[清单同步] 第 %d 轮无新行，判定已到列表底部（共 %d 行）",
                         rounds, len(seen_this_run))
@@ -189,6 +285,9 @@ def sync_checklist(
         pyautogui.scroll(scroll_delta)
         time.sleep(0.8)
 
+    if not reached_bottom:
+        return False, f"扫描未完成（{rounds} 轮，未到列表底部）——请检查窗口状态后重试"
+
     all_rows = sorted(seen_this_run)
     _save_seen(key, all_rows)
     if clicked:
@@ -198,9 +297,23 @@ def sync_checklist(
         return True, f"本轮勾选 {len(clicked)} 项新条目：{detail}（扫描 {rounds} 轮，共 {len(all_rows)} 行）"
     if bootstrap:
         return True, f"引导轮：已记录 {len(all_rows)} 行基线（未点击），后续新条目将自动勾选"
-    if reached_bottom:
-        return True, f"清单已同步（{len(all_rows)} 行，无新增需要勾选）"
-    return False, f"扫描未完成（{rounds} 轮，未到列表底部）——请检查窗口状态后重试"
+    return True, f"清单已同步（{len(all_rows)} 行，无新增需要勾选）"
+
+
+def _row_key(text: str, row_prefix: str) -> str:
+    value = _norm_text(text)
+    index = _row_prefix_index(text, row_prefix)
+    return value[index:] if index >= 0 else value
+
+
+def _row_prefix_index(text: str, row_prefix: str) -> int:
+    value = _norm_text(text)
+    prefix = _norm_text(row_prefix)
+    if not prefix:
+        return -1
+    index = value.find(prefix)
+    # 复选框偶尔被 OCR 成 1~2 个前导符号；前缀埋在正文中则不认。
+    return index if 0 <= index <= 2 else -1
 
 
 def _norm_text(text: str) -> str:

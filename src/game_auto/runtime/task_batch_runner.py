@@ -45,6 +45,7 @@ from .automation_controller import GAME_UPDATING_SKIP
 from .background_template_runner import (
     is_monthly_flow_done,
     is_weekly_flow_done,
+    run_azur_monthly_background,
     run_cj_background,
     run_genshin_monthly_background,
     run_hsr_monthly_background,
@@ -166,6 +167,7 @@ _MONTHLY_RUNNERS: Dict[str, Callable[..., Tuple[bool, str]]] = {
     "ZZZ_MONTHLY": run_zzz_monthly_background,
     "GENSHIN_MONTHLY": run_genshin_monthly_background,
     "NTE_MONTHLY": run_nte_monthly_background,
+    "AZUR_MONTHLY": run_azur_monthly_background,
 }
 
 # 2026-11-06 用户拍板：一个游戏可以有多条**互相独立**的每月任务。

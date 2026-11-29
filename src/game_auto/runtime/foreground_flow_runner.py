@@ -2134,6 +2134,7 @@ _BUILTIN_ACTIONS = (
     "nikki_calendar",
     "starrail_enter_main",
     "genshin_enter_main",
+    "azur_enter_main",
     "qoder_open_campaign",
     "qoder_verify_claim",
     "codearts_claim_daily",
@@ -2439,6 +2440,25 @@ def _dispatch_step_action(
             hwnd = game_hwnd
             pid = game_pid or pid
         logger.info(f"[{flow_key}] 步骤{step_no}进入主界面成功: {gi_msg}")
+    elif action == "azur_enter_main":
+        # 蓝色星原：移植 ok-ap 的已知子页 ESC + 登录/确认/领奖弹窗恢复链。
+        from .azur_promilia_launcher import enter_main_interface
+
+        azur_ok, azur_msg, game_hwnd, game_pid = enter_main_interface(
+            logger,
+            hwnd,
+            step,
+            scales,
+            confidences,
+            stop_check=stop_check,
+            flow_key=flow_key,
+        )
+        if not azur_ok:
+            return False, f"[{flow_key}] 步骤失败: {name} ({azur_msg})", hwnd, pid
+        if game_hwnd:
+            hwnd = game_hwnd
+            pid = game_pid or pid
+        logger.info(f"[{flow_key}] 步骤{step_no}进入主世界成功: {azur_msg}")
     elif action == "script_checklist_sync":
         # 脚本任务清单同步：点标签页 → 滚动扫描 → 勾选新出现条目（XM/CJ）
         from .script_checklist import sync_checklist

@@ -157,7 +157,8 @@ def test_hub_payload():
         nikki_rows = []
         for i, (draw, rank) in enumerate([(1, "4"), (5, "4"), (10, "5")], start=1):
             raw = {
-                "pool_id": "1", "card_pool_id": "1", "draw_index": draw, "pool_cnt": draw,
+                # pool_cnt 为 0 基池内序位（draw_index = pool_cnt + 1）
+                "pool_id": "1", "card_pool_id": "1", "draw_index": draw, "pool_cnt": draw - 1,
                 "item_id": f"100{i}", "rarity": rank,
                 "times_from_last_five_stars": 9 if rank == "5" else 0,
                 "times_from_last_four_stars": 0,
@@ -192,9 +193,116 @@ def test_hub_payload():
         check("异环出金", nte.get("recent") and nte["recent"][0]["name"] == "异环五星", nte.get("recent"))
 
         nikki = build_hub_payload(db, "nikki")
-        check("暖暖 pearpal 模式", nikki.get("mode") == "pearpal", nikki.get("mode"))
+        # 每池选源后语义：pearpal 池无时间范围 → mixed（见 hub._build_nikki）
+        check("暖暖 mixed 模式（pearpal 池无时间范围）", nikki.get("mode") == "mixed", nikki.get("mode"))
         check("暖暖 5★", nikki.get("overview", {}).get("high_rarity_count") == 1, nikki.get("overview"))
         check("暖暖最近获得", nikki.get("recent") and "第 10 抽" in nikki["recent"][0].get("time_label", ""), nikki.get("recent"))
+
+        from game_auto.gacha.hub import build_high_rarity_records
+
+        hk_rows = build_high_rarity_records(db, "hk4e", "1001")
+        check("出金明细只含最高星", hk_rows.get("total") == 1 and len(hk_rows.get("records") or []) == 1,
+              [row["name"] for row in hk_rows.get("records") or []])
+        check("出金明细 pity", hk_rows["records"][0]["pity"] == 10 and hk_rows["records"][0]["is_high"],
+              hk_rows["records"][0])
+        filtered = build_high_rarity_records(db, "hk4e", "1001", "角色活动祈愿")
+        check("出金按卡池过滤", filtered.get("total") == 1, filtered.get("total"))
+        wuwa_rows = build_high_rarity_records(db, "wuwa", "2002")
+        check("鸣潮出金明细", wuwa_rows.get("total") == 1 and wuwa_rows["records"][0]["pity"] == 5,
+              wuwa_rows.get("records"))
+        ef_rows = build_high_rarity_records(db, "endfield", "3003")
+        check("终末地出金明细", ef_rows.get("total") == 1 and ef_rows["records"][0]["pity"] == 4,
+              ef_rows.get("records"))
+        nikki_rows = build_high_rarity_records(db, "nikki", "5005")
+        check("暖暖摘要仅五星", nikki_rows.get("partial") and len(nikki_rows.get("records") or []) == 1, nikki_rows)
+
+
+def test_record_tags():
+    print("[2.5] 出金记录逐条标签（歪/中 · 欧非 · 双黄）")
+    from game_auto.gacha.hub import build_high_rarity_records
+    from game_auto.gacha.luck_analysis import judge_up_state, luck_tag_for_pity
+    from game_auto.storage.workflow_db import WorkflowDB
+
+    check("歪到常驻", judge_up_state("hk4e", "角色活动祈愿", "角色", "琴") == "lost")
+    check("命中UP", judge_up_state("hk4e", "角色活动祈愿", "角色", "玛薇卡") == "up")
+    check("武器池不判", judge_up_state("hk4e", "武器活动祈愿", "武器", "琴") == "")
+    check("常驻池不判", judge_up_state("hk4e", "常驻祈愿", "角色", "琴") == "")
+    check("集录池不判", judge_up_state("hk4e", "集录祈愿", "角色", "琴") == "")
+    check("星铁角色池", judge_up_state("hkrpg", "角色活动跃迁", "角色", "瓦尔特") == "lost")
+    check("鸣潮限定池", judge_up_state("wuwa", "限定角色池", "角色", "维里奈") == "lost")
+    check("鸣潮联动池", judge_up_state("wuwa", "角色联动池", "角色", "安可") == "lost")
+    check("绝区零独家频段", judge_up_state("nap", "独家频段", "代理人", "莱卡恩") == "lost")
+    check("绝区零括号名", judge_up_state("nap", "独家频段", "代理人", "「11号」") == "lost")
+    check("绝区零常驻频段不判", judge_up_state("nap", "常驻频段", "代理人", "莱卡恩") == "")
+    check("终末地不判", judge_up_state("endfield", "限定角色池", "character", "某角色") == "")
+    check("异环不判", judge_up_state("nte", "限定棋盘", "character", "某角色") == "")
+
+    # 暖暖数据口径特殊（Pearpal 摘要/套装部件机制），逐条标签整体不启用
+    from game_auto.gacha.luck_analysis import mark_record_tags
+
+    nikki_rows = [{"pool_name": "我心不落", "pity": 6, "twin": True, "up_state": "up", "luck_tag": "欧皇"}]
+    mark_record_tags(nikki_rows, "nikki", lambda _pool: 20)
+    check("暖暖不打标签", nikki_rows[0]["up_state"] == "" and nikki_rows[0]["luck_tag"] == "" and not nikki_rows[0]["twin"])
+
+    # 异环：欧非档位保留（rareCount 垫数真实），双黄停用——官方明细 timeStamp
+    # 是服务端批量落账时刻（同一秒两条出金、rareCount=10 物理不可能），≤120s
+    # 判定会把批量写库全误标成双黄
+    nte_rows = [
+        {"pool_name": "弧盘研募", "pity": 40, "time": "2026-11-05 20:04:21", "twin": True},
+        {"pool_name": "弧盘研募", "pity": 12, "time": "2026-11-05 20:04:45", "twin": True},
+    ]
+    mark_record_tags(nte_rows, "nte", lambda _pool: 60)
+    check("异环保留欧非", nte_rows[0]["luck_tag"] == "正常" and nte_rows[1]["luck_tag"] == "欧皇",
+          [r["luck_tag"] for r in nte_rows])
+    check("异环不判双黄", not nte_rows[0]["twin"] and not nte_rows[1]["twin"],
+          [r["twin"] for r in nte_rows])
+
+    check("欧皇档", luck_tag_for_pity(10, 90) == "欧皇")
+    check("很欧档", luck_tag_for_pity(21, 90) == "很欧")
+    check("偏欧档", luck_tag_for_pity(36, 90) == "偏欧")
+    check("正常档", luck_tag_for_pity(62, 90) == "正常")
+    check("偏非档", luck_tag_for_pity(74, 90) == "偏非")
+    check("非档", luck_tag_for_pity(88, 90) == "非")
+    check("非酋档", luck_tag_for_pity(90, 90) == "非酋")
+    check("鸣潮 80 抽换算", luck_tag_for_pity(66, 80) == "偏非" and luck_tag_for_pity(40, 80) == "偏欧")
+    check("终末地 99 抽换算", luck_tag_for_pity(50, 99) == "偏欧" and luck_tag_for_pity(62, 99) == "正常" and luck_tag_for_pity(99, 99) == "非酋")
+    check("非法输入", luck_tag_for_pity(0, 90) == "" and luck_tag_for_pity(10, 0) == "")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db = WorkflowDB(str(Path(tmp) / "workflow.sqlite3"))
+        rows = []
+        # 301 池时间线（各游戏十连在日志里是同秒批量，见 luck_analysis 注释）：
+        #   77 抽垫 → 10:00:00 那发十连：琴 歪（垫 78）+ 5 三星 + 测试UP角色 中
+        #   （垫 6，同一发十连 → 双黄对）→ 数日后 20 抽垫 → 莫娜 歪（不双黄）
+        seq = []
+        for i in range(77):
+            seq.append(("三星", 3, "武器", f"2026-11-19 00:{i // 60:02d}:{i % 60:02d}"))
+        seq.append(("琴", 5, "角色", "2026-11-20 10:00:00"))
+        for _ in range(5):
+            seq.append(("三星", 3, "武器", "2026-11-20 10:00:00"))
+        seq.append(("测试UP角色", 5, "角色", "2026-11-20 10:00:00"))
+        for i in range(20):
+            seq.append(("三星", 3, "武器", f"2026-11-24 00:{i // 60:02d}:{i % 60:02d}"))
+        seq.append(("莫娜", 5, "角色", "2026-11-25 09:00:00"))
+        for idx, (name, rank, item_type, time_text) in enumerate(seq):
+            rows.append(_row("hk4e", "7001", f"t{idx}", "301", name, rank, time_text, item_type))
+        _save(db, "hk4e", "7001", rows)
+
+        payload = build_high_rarity_records(db, "hk4e", "7001")
+        records = payload.get("records") or []
+        check("三条出金", len(records) == 3, [r["name"] for r in records])
+        by_name = {r["name"]: r for r in records}
+        check("琴标歪", by_name["琴"]["up_state"] == "lost")
+        check("UP标中", by_name["测试UP角色"]["up_state"] == "up")
+        check("莫娜标歪", by_name["莫娜"]["up_state"] == "lost")
+        check("双黄成对", by_name["琴"]["twin"] and by_name["测试UP角色"]["twin"] and not by_name["莫娜"]["twin"])
+        check("琴非档", by_name["琴"]["luck_tag"] == "非")
+        check("UP欧皇档", by_name["测试UP角色"]["luck_tag"] == "欧皇")
+        check("莫娜很欧档", by_name["莫娜"]["luck_tag"] == "很欧")
+        filtered = build_high_rarity_records(db, "hk4e", "7001", "角色活动祈愿")
+        check("池过滤标签保留", filtered.get("total") == 3
+              and all(r.get("up_state") for r in filtered.get("records") or []),
+              [(r["name"], r.get("up_state")) for r in filtered.get("records") or []])
 
 
 def test_hoyo_cache():
@@ -298,11 +406,56 @@ def test_catalog():
         restored = failing.load(force=True)
         check("失败回退旧缓存", restored["games"]["hk4e"]["by_id"].get("15301") is not None, restored)
 
+    # 库街区新协议回归：2026-11-29 起旧 JSON body + wikiType 被拒
+    # （500「wiki库类型不能为空」），必须 form-urlencoded + wiki_type/source/devcode 头。
+    import game_auto.gacha.catalog as catalog_mod
+
+    captured = {"bodies": [], "headers": []}
+
+    class _FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "code": 200,
+                "data": {"results": {"records": [
+                    {"name": "洛可可", "content": {"contentUrl": "https://x/luokeke.png"}},
+                ]}},
+            }).encode("utf-8")
+
+    def fake_urlopen(req, timeout=None):
+        captured["bodies"].append(req.data.decode("utf-8"))
+        # urllib 把请求头首字母规范化（wiki_type -> Wiki_type），比较时统一小写
+        captured["headers"].append({key.lower(): value for key, value in req.headers.items()})
+        return _FakeResponse()
+
+    old_urlopen = catalog_mod.urlopen
+    catalog_mod.urlopen = fake_urlopen
+    try:
+        wuwa = catalog_mod._fetch_wuwa_icons()
+    finally:
+        catalog_mod.urlopen = old_urlopen
+    check("鸣潮图鉴解析", wuwa["by_name"].get("洛可可", {}).get("icon") == "https://x/luokeke.png", wuwa)
+    check("form-urlencoded 参数", any("catalogueId=1105" in body for body in captured["bodies"]), captured["bodies"][:1])
+    headers = captured["headers"][0] if captured["headers"] else {}
+    check("wiki_type 请求头", headers.get("wiki_type") == "9", headers)
+    check("source/devcode 请求头", headers.get("source") == "h5" and len(headers.get("devcode") or "") == 32, headers)
+
+    # 绝区零静态图鉴源偶发返回 gzip 体，_http_text 必须解压后再 json.loads
+    import gzip
+
+    check("gzip 响应解压", catalog_mod._decode_body(gzip.compress(b'{"ok":1}'), "gzip") == b'{"ok":1}')
+    check("魔数识别 gzip", catalog_mod._decode_body(gzip.compress(b'{"ok":2}'), "") == b'{"ok":2}')
+
 
 def test_qml_load():
     print("[7] GachaView 离屏加载")
-    from PySide6.QtCore import QUrl, qInstallMessageHandler
-    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
     from PySide6.QtWidgets import QApplication
 
     messages = []
@@ -330,18 +483,92 @@ def test_qml_load():
         engine.rootContext().setContextProperty("bridge", bridge)
         apply_tokens_to_engine(engine)
         qml_dir = PROJECT_ROOT / "src" / "game_auto" / "ui" / "qml"
-        engine.load(QUrl.fromLocalFile(str(qml_dir / "views" / "GachaView.qml")))
-        roots = engine.rootObjects()
-        check("有根对象", bool(roots), len(roots))
+        view_url = QUrl.fromLocalFile(str(qml_dir / "views" / "GachaView.qml")).toString()
+        wrapper = QQmlComponent(engine)
+        wrapper.setData(
+            f"""
+            import QtQuick
+            import QtQuick.Controls.Basic
+            Window {{
+                width: 1280; height: 900; visible: true
+                Loader {{ anchors.fill: parent; source: "{view_url}" }}
+            }}
+            """.encode("utf-8"),
+            QUrl.fromLocalFile(str(qml_dir)),
+        )
+        window = wrapper.create()
+        check("有根对象", window is not None, wrapper.errorString()[:200] if window is None else "")
         end = time.time() + 3
         while time.time() < end:
             app.processEvents()
             time.sleep(0.01)
+        root = window.findChild(QObject, "gachaView") if window is not None else None
+        check("抽卡视图已加载", root is not None)
         errors = [
             m for m in messages
             if "GachaView.qml" in m or "ReferenceError" in m or "TypeError" in m or "Cannot assign" in m
         ]
         check("无 QML 错误", not errors, errors[:3])
+
+        # 塞入假卡池并展开，让卡池行内联出金列表真正实例化一次
+        root.setProperty("hub", {
+            "game_code": "hk4e", "label": "原神", "high_label": "5★",
+            "pools": [{
+                "pool_name": "测试卡池", "category": "character",
+                "total_pulls": 10, "high_rarity_count": 2, "high_rarity_rate": "20%",
+                "average_pity": 5, "current_pity": 0, "pity_cap": 90,
+            }],
+            "recent": [], "top_items": [], "accounts": [], "games": [],
+            "overview": {},
+        })
+        root.setProperty("recordPayload", {
+            "total": 2, "note": "", "truncated": False, "partial": False,
+            "records": [
+                {"name": "测试五星", "time": "2026-11-01 10:10:00", "time_label": "",
+                 "rank": "5", "rank_label": "5★", "is_high": True, "pity": 10,
+                 "pool_name": "测试卡池", "category": "character", "item_type": "角色",
+                 "item_id": "", "draw_index": 10, "is_new": False,
+                 "up_state": "lost", "luck_tag": "偏非", "twin": False,
+                 "icon_url": "", "icon_path": ""},
+                {"name": "测试五星二", "time": "2026-11-01 10:11:00", "time_label": "",
+                 "rank": "5", "rank_label": "5★", "is_high": True, "pity": 1,
+                 "pool_name": "测试卡池", "category": "weapon", "item_type": "武器",
+                 "item_id": "", "draw_index": 11, "is_new": False,
+                 "up_state": "up", "luck_tag": "欧皇", "twin": True,
+                 "icon_url": "", "icon_path": ""},
+            ],
+        })
+        root.setProperty("expandedPool", "测试卡池")
+        end_expand = time.time() + 1.5
+        while time.time() < end_expand:
+            app.processEvents()
+            time.sleep(0.01)
+        expand_errors = [
+            m for m in messages
+            if "GachaView.qml" in m or "ReferenceError" in m or "TypeError" in m or "Cannot assign" in m
+        ]
+        check("展开区无 QML 错误", len(expand_errors) == len(errors), expand_errors[len(errors):][:3])
+
+        from PySide6.QtQuick import QQuickItem
+
+        def find_visual(name, node):
+            hits = []
+            if node is None:
+                return hits
+            if node.objectName() == name:
+                hits.append(node)
+            for child in node.childItems():
+                hits.extend(find_visual(name, child))
+            return hits
+
+        scene = window.contentItem()
+        blocks = find_visual("gachaPoolBlock", scene)
+        panels = find_visual("gachaPoolPanel", scene)
+        gold_rows = find_visual("gachaGoldRow", scene)
+        check("卡池行已实例化", len(blocks) == 1 and len(panels) == 1, (len(blocks), len(panels)))
+        check("展开高度含出金列表", bool(blocks) and blocks[0].height() > 42,
+              blocks[0].height() if blocks else None)
+        check("出金行已实例化", len(gold_rows) == 2, len(gold_rows))
     finally:
         catalog_mod.get_catalog = old_get
 
@@ -349,6 +576,7 @@ def test_qml_load():
 def main():
     test_nte_import()
     test_hub_payload()
+    test_record_tags()
     test_hoyo_cache()
     test_wuwa_log()
     test_endfield_log()

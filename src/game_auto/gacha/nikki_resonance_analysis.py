@@ -12,6 +12,7 @@ if sys.platform == "win32":
 
 from .nikki_resonance_fetch import GACHA_POOLS
 from .nikki_item_catalog import resolve_item_metadata as resolve_nikki_item_metadata
+from .nikki_item_catalog import resolve_item_rarity as resolve_nikki_item_rarity
 
 
 PoolRows = List[Tuple[str, int]]
@@ -39,7 +40,11 @@ def _normalize_pool_rows(rows: Iterable[Any]) -> PoolRows:
         if not isinstance(row, (list, tuple)) or len(row) < 2:
             continue
         normalized.append((str(row[0]), int(row[1])))
-    return sorted(normalized, key=lambda item: (item[0], item[1]))
+    # 只按时间稳定排序，绝不在同秒内重排：tlog 返回行序为「批间新→旧、批内
+    # 保持开抽顺序」，这就是真实抽序（2026-11-29 对官方页实证：池 77 垫数 9、
+    # 五星位置逐项吻合；按 (time, item_id) 重排会把十连内部顺序打散，垫数
+    # 算成 16）。文件缓存保存的正是 API 行序，稳定排序后同秒内原序保留。
+    return sorted(normalized, key=lambda item: item[0])
 
 
 def _normalize_pearpal_rows(rows: Iterable[Any]) -> PearpalRows:
@@ -58,7 +63,9 @@ def _normalize_pearpal_rows(rows: Iterable[Any]) -> PearpalRows:
                 "card_pool_id": str(row.get("card_pool_id", "") or ""),
                 "pool_cnt": pool_cnt,
                 "draw_index": pool_cnt + 1,
-                "item_id": str(row.get("result", "") or ""),
+                # notebook 原始字段是 result；nikki_to_db_records 落库后已归一为
+                # item_id（result 不落库），两种形态都要认，保证重复归一化幂等。
+                "item_id": str(row.get("result") or row.get("item_id") or ""),
                 "times_from_last_five_stars": five_gap,
                 "times_from_last_four_stars": four_gap,
                 "rarity": str(row.get("rarity", "") or ""),
@@ -381,6 +388,19 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
+def nikki_record_sort_key(row: Dict[str, Any]) -> Tuple[str, int, str]:
+    """DB 行排序键：时间 + record_id 尾部序号（按数值比较）。
+
+    record_id 尾号是十进制递增序号，字典序会在跨位数时乱序（997~999 会被排到
+    1000 之后），同秒十连批内顺序被打散、垫数就错了；尾部非数字的行（legacy
+    摘要等）排在该时刻最前。
+    """
+    record_id = str(row.get("record_id") or "")
+    tail = record_id.rsplit("_", 1)[-1] if record_id else ""
+    ordinal = int(tail) if tail.isdigit() else -1
+    return (str(row.get("time") or ""), ordinal, record_id)
+
+
 def nikki_to_db_records(document: Dict[str, Any], uid: str) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
     idx = 0
@@ -395,7 +415,9 @@ def nikki_to_db_records(document: Dict[str, Any], uid: str) -> List[Dict[str, An
                 "item_id": str(item_id),
                 "name": meta.get("display_name", str(item_id)),
                 "item_type": meta.get("item_type", ""),
-                "rank_type": str(meta.get("rarity", "")),
+                # 稀有度来自 nuan5 banners UP 套装映射（图鉴 locales 无星级）；
+                # 查不到的物品留空（3★ 或未收录套装）
+                "rank_type": str(resolve_nikki_item_rarity(item_id) or ""),
                 "count": 1,
                 "time": str(time_str),
                 "lang": "zh-cn",
@@ -432,6 +454,9 @@ def nikki_to_db_records(document: Dict[str, Any], uid: str) -> List[Dict[str, An
 def db_to_nikki_document(db_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     records_by_pool: Dict[str, List[Tuple[str, int]]] = {}
     pearpal_by_pool: Dict[str, List[Dict[str, Any]]] = {}
+    # 先按 数值序号键 全局排序：DB 的 ORDER BY record_id 是字典序，同秒批在
+    # 序号跨位数（999→1000）时会乱，必须在这里纠正后再装配。
+    db_rows = sorted(db_rows, key=nikki_record_sort_key)
     for row in db_rows:
         raw_str = row.get("raw_json", "{}")
         try:
@@ -444,13 +469,18 @@ def db_to_nikki_document(db_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         if "draw_index" in raw or "pool_cnt" in raw or "card_pool_id" in raw:
             pearpal_by_pool.setdefault(pool_id, []).append(raw)
         else:
+            item_raw = str(raw.get("item_id") or "")
+            if not item_raw.isdigit():
+                # 单条坏行（item_id 缺失/非数字）跳过，不让整页装配崩掉
+                continue
             time_str = str(raw.get("time", row.get("time", "")))
-            item_id = int(raw.get("item_id", 0))
-            records_by_pool.setdefault(pool_id, []).append((time_str, item_id))
+            records_by_pool.setdefault(pool_id, []).append((time_str, int(item_raw)))
     for pool_id in records_by_pool:
         records_by_pool[pool_id] = sorted(records_by_pool[pool_id], key=lambda x: x[0])
     for pool_id in pearpal_by_pool:
-        pearpal_by_pool[pool_id] = sorted(pearpal_by_pool[pool_id], key=lambda x: x.get("pool_cnt", 0))
+        # DB 行统一走归一化（result→item_id、draw_index 等），防止旧格式/手写
+        # 行缺 item_id 时 summary 直接 KeyError；归一化同时按 pool_cnt 排序。
+        pearpal_by_pool[pool_id] = _normalize_pearpal_rows(pearpal_by_pool[pool_id])
     return {
         "source_format": "database",
         "source_label": "数据库缓存",

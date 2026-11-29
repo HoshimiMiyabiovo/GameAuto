@@ -1027,12 +1027,22 @@ class FletGameAutoApp(FletAutomationMixin):
 
         nikki_cfg = config.get("nikki")
         nikki_data = dict(nikki_cfg) if isinstance(nikki_cfg, dict) else {}
-        if self.nikki_uid_input is not None:
-            nikki_data["uid"] = str(self.nikki_uid_input.value or "").strip()
-        if self.nikki_momo_id_input is not None:
-            nikki_data["momo_id"] = str(self.nikki_momo_id_input.value or "").strip()
-        if self.nikki_momo_token_input is not None:
-            nikki_data["momo_token"] = str(self.nikki_momo_token_input.value or "").strip()
+        nikki_uid = str(self.nikki_uid_input.value or "").strip() if self.nikki_uid_input is not None else ""
+        nikki_momo_id = str(self.nikki_momo_id_input.value or "").strip() if self.nikki_momo_id_input is not None else ""
+        nikki_momo_token = str(self.nikki_momo_token_input.value or "").strip() if self.nikki_momo_token_input is not None else ""
+        # Momo 三件套加密入库（credential_store，2026-11-29 起），不再落
+        # app_config；本次运行的取值仍随快照内存传递（快照无人落盘，已核实）
+        from ..services import credential_store
+
+        if nikki_uid:
+            credential_store.set_secret(credential_store.NIKKI_GACHA_CATEGORY, "uid", nikki_uid)
+        if nikki_momo_id:
+            credential_store.set_secret(credential_store.NIKKI_GACHA_CATEGORY, "momo_id", nikki_momo_id)
+        if nikki_momo_token:
+            credential_store.set_secret(credential_store.NIKKI_GACHA_CATEGORY, "momo_token", nikki_momo_token)
+        nikki_data["uid"] = nikki_uid
+        nikki_data["momo_id"] = nikki_momo_id
+        nikki_data["momo_token"] = nikki_momo_token
         config["nikki"] = nikki_data
 
         return config
@@ -1042,13 +1052,17 @@ class FletGameAutoApp(FletAutomationMixin):
         return raw if isinstance(raw, dict) else {}
 
     def _apply_nikki_config_to_controls(self):
-        config = self._get_nikki_config()
+        from ..services import credential_store
+
+        # Momo 三件套走 DB（credential_store DPAPI 加密）；首次读取自动迁移
+        # config 旧值并从配置剔除（wuwa token 迁移同口径）
+        creds = credential_store.load_nikki_gacha_credentials()
         if self.nikki_uid_input is not None:
-            self.nikki_uid_input.value = str(config.get("uid") or "")
+            self.nikki_uid_input.value = str(creds.get("uid") or "")
         if self.nikki_momo_id_input is not None:
-            self.nikki_momo_id_input.value = str(config.get("momo_id") or "")
+            self.nikki_momo_id_input.value = str(creds.get("momo_id") or "")
         if self.nikki_momo_token_input is not None:
-            self.nikki_momo_token_input.value = str(config.get("momo_token") or "")
+            self.nikki_momo_token_input.value = str(creds.get("momo_token") or "")
 
     def _start_daily_check(self, e=None, show_toast: bool = True):
         if self.daily_check_busy:
@@ -2949,6 +2963,17 @@ class FletGameAutoApp(FletAutomationMixin):
             self.page.update()
             return
 
+        # 三件套随抓取写库（DPAPI 加密，2026-11-29 起）：换新 token 后点一次
+        # 抓取即完成更新，不用等每日检查触发
+        from ..services import credential_store
+
+        if uid:
+            credential_store.set_secret(credential_store.NIKKI_GACHA_CATEGORY, "uid", uid)
+        if momo_id:
+            credential_store.set_secret(credential_store.NIKKI_GACHA_CATEGORY, "momo_id", momo_id)
+        if momo_token:
+            credential_store.set_secret(credential_store.NIKKI_GACHA_CATEGORY, "momo_token", momo_token)
+
         domain = (self.nikki_domain_input.value or "").strip() if self.nikki_domain_input is not None else DEFAULT_NIKKI_CLICKHOUSE_DOMAIN
         force_text = (self.nikki_force_pool_input.value or "").strip() if self.nikki_force_pool_input is not None else ""
         force_pool_ids = resolve_nikki_force_pool_ids(force_text)
@@ -3655,7 +3680,7 @@ class FletGameAutoApp(FletAutomationMixin):
                 self._build_gacha_metric_card("四星", str(overview["four_star_count"]), "基础稀有度"),
             ]
 
-        pool_order = ["限定角色池", "常驻角色池", "新手池", "限定武器池", "常驻武器池"]
+        pool_order = ["限定角色池", "复刻角色池", "常驻角色池", "新手池", "限定武器池", "常驻武器池"]
         self.endfield_pool_views = {}
         for pool_name in pool_order:
             if pool_name not in pool_analysis_result:

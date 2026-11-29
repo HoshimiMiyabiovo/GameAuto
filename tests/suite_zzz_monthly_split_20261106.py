@@ -97,11 +97,11 @@ def test_config_split():
 
 def test_wiring():
     print("[2] 调度接线：主映射不变，附加流程独立")
-    check("_MONTHLY_FLOW_BY_APP 仍是 4 个游戏", len(tbr._MONTHLY_FLOW_BY_APP) == 4,
+    check("_MONTHLY_FLOW_BY_APP 仍是 5 个游戏", len(tbr._MONTHLY_FLOW_BY_APP) == 5,
           dict(tbr._MONTHLY_FLOW_BY_APP))
     check("绝区零主流程仍是 ZZZ_MONTHLY",
           tbr._MONTHLY_FLOW_BY_APP["ZenlessZoneZero"][0] == "ZZZ_MONTHLY")
-    check("_MONTHLY_RUNNERS 仍是 4 条（其它游戏零影响）",
+    check("_MONTHLY_RUNNERS 仍是 5 条（其它游戏零影响）",
           set(tbr._MONTHLY_RUNNERS) == {v[0] for v in tbr._MONTHLY_FLOW_BY_APP.values()},
           sorted(tbr._MONTHLY_RUNNERS))
     check("附加流程挂到绝区零（11-15 起第 2 条=邦布币商店）",

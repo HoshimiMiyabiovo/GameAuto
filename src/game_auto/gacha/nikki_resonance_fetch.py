@@ -98,6 +98,21 @@ GACHA_POOLS: Dict[str, str] = {
     "60": "辗转于无归之劫",
     "61": "瑰途终寂",
     "62": "似月长明",
+    # 2.6~3.0 新池（63+，2026-05 后）：官方池名未逐期核实，先以 UP 五星套装名
+    # 占位（套装↔池号对应关系由 nuan5 banners.ts + zh_outfit.json 实证；
+    # 池 73 官方名为「初醒的花庭」，待游戏内「历史记录」逐期核实后替换）。
+    # 64/65/67/68/71/72/74/75/78/79/81/82 为 nuan5 未收录的池号（多为 4★ 池），
+    # 用户实际抽到后 notebook 会枚举出池号，名称按 ID 回退显示。
+    "63": "黎明无声",
+    "66": "梦是心之涟",
+    "69": "心光破晓时",
+    "70": "白夜长旋舞",
+    "73": "花影心期",
+    "76": "蒙尘之罪",
+    "77": "如果爱上一朵花",
+    "80": "绽若颂愿心",
+    "83": "于此重见繁星",
+    "84": "若见沐光之窗",
 }
 
 PoolRecords = List[List[int | str]]
@@ -278,6 +293,11 @@ def _read_store_file(path: Path) -> StoreData:
 
     if not isinstance(payload, dict):
         raise ValueError("已有缓存 JSON 不是对象")
+
+    # 兼容合并文档格式（{"profile", "pulls", "pearpal"}）：逐抽缓存只认 pulls；
+    # pearpal 每次运行都会重新拉取，不从缓存读。
+    if isinstance(payload.get("pulls"), dict):
+        payload = payload["pulls"]
 
     result: StoreData = {}
     for pool_id, rows in payload.items():
@@ -482,10 +502,12 @@ def fetch_pearpal_notebook_payload(
     return decode_pearpal_notebook_payload(raw_body)
 
 
-def build_pearpal_document(
-    resolved_uid: str,
-    notebook_payload: Dict[str, Any],
-) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+def normalize_pearpal_events(notebook_payload: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """把 Pearpal notebook 的 gacha_list 归一化成 池号 → 4/5★ 事件列表。
+
+    注意：notebook 的 times_from_last_five_stars 是按同秒朴素序算的，十连
+    批内可能差几抽；pool_cnt/事件归属/总抽数与顺序无关，始终可靠。
+    """
     info_from_self = notebook_payload.get("info_from_self") if isinstance(notebook_payload, dict) else None
     gacha_list = info_from_self.get("gacha_list") if isinstance(info_from_self, dict) else []
     if gacha_list is None:
@@ -515,6 +537,39 @@ def build_pearpal_document(
 
     for rows in pearpal_by_pool.values():
         rows.sort(key=lambda item: (item["pool_cnt"], item["result"]))
+    return pearpal_by_pool
+
+
+def fetch_pearpal_events(
+    momo_token: str,
+    momo_id: str,
+    *,
+    domain: str = CLICKHOUSE_DOMAIN,
+    timeout_sec: float = 20.0,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """拉取 Pearpal notebook 的全生命周期 4/5★ 事件（按池分组）。
+
+    tlog（ClickHouse）只保留近期窗口，窗口外的老池逐抽记录会被服务端清掉；
+    notebook 不受此限制，可找回这些池的 4/5★ 事件与总抽数。
+    """
+    normalized_momo_token = str(momo_token or "").strip()
+    normalized_momo_id = str(momo_id or "").strip()
+    if not normalized_momo_token or not normalized_momo_id:
+        raise ValueError("拉取 Pearpal 事件时必须提供 Momo Token 和 Momo ID。")
+    notebook_payload = fetch_pearpal_notebook_payload(
+        normalized_momo_token,
+        normalized_momo_id,
+        domain=domain,
+        timeout_sec=timeout_sec,
+    )
+    return normalize_pearpal_events(notebook_payload)
+
+
+def build_pearpal_document(
+    resolved_uid: str,
+    notebook_payload: Dict[str, Any],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    pearpal_by_pool = normalize_pearpal_events(notebook_payload)
 
     estimated_total_pulls = sum(rows[-1]["pool_cnt"] + 1 for rows in pearpal_by_pool.values() if rows)
     document = {
@@ -825,11 +880,51 @@ def fetch_all_records(
         )
         _write_store_file(output, result)
 
+    # Pearpal notebook 合并：tlog（ClickHouse）只保留近期窗口，窗口外的老池
+    # 逐抽记录已不可得；notebook 有全生命周期 4/5★ 事件，可找回这些池的
+    # 五星历史与总抽数。与逐抽记录同文件存放（pulls + pearpal 双段格式）。
+    pearpal_by_pool: Dict[str, List[Dict[str, Any]]] = {}
+    if str(momo_token or "").strip() and str(momo_id or "").strip():
+        try:
+            if progress_callback is not None:
+                progress_callback("正在读取 Pearpal notebook（找回留存窗口外的老池 4/5★ 事件）...")
+            pearpal_by_pool = fetch_pearpal_events(
+                momo_token,
+                momo_id,
+                domain=domain,
+                timeout_sec=timeout_sec,
+            )
+            if progress_callback is not None:
+                covered = sum(1 for rows in pearpal_by_pool.values() if rows)
+                recovered = sum(
+                    1 for pid, rows in pearpal_by_pool.items() if rows and not result.get(pid)
+                )
+                progress_callback(
+                    f"Pearpal notebook 合并完成：{covered} 个池有 4/5★ 摘要，"
+                    f"其中 {recovered} 个池的逐抽记录已超出 tlog 留存窗口。"
+                )
+        except Exception as exc:
+            if progress_callback is not None:
+                progress_callback(f"Pearpal notebook 读取失败（不影响已抓取的逐抽记录）：{exc}")
+            LOGGER.warning("[nikki] Pearpal notebook 合并失败: %s", exc)
+
+    if pearpal_by_pool:
+        merged_document = {
+            "profile": {"label": f"Momo 抓取 UID {resolved_uid}"},
+            "pulls": {pool_id: result[pool_id] for pool_id in GACHA_POOLS if pool_id in result},
+            "pearpal": pearpal_by_pool,
+        }
+        output.write_text(json.dumps(merged_document, ensure_ascii=False, indent=2), encoding="utf-8")
+
     total = sum(len(rows) for rows in result.values())
     summary = {
         "uid": resolved_uid,
         "total_records": total,
         "pool_count": sum(1 for rows in result.values() if rows),
+        "pearpal_pool_count": sum(1 for rows in pearpal_by_pool.values() if rows),
+        "pearpal_recovered_pools": sum(
+            1 for pid, rows in pearpal_by_pool.items() if rows and not result.get(pid)
+        ),
         "output_path": str(output),
         "auth_mode": auth_summary["auth_mode"],
     }

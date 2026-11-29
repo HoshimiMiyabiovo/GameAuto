@@ -6,6 +6,8 @@ build_overview 系列只回答"出了多少金、平均保底几抽"（描述性
     1) UP 池的 50/50 打赢了没 —— 歪率统计
     2) 下一个金是不是必中       —— 大保底状态
     3) 距离下一个金还差几抽     —— 保底预测（期望 + 最坏上界）
+另有 4) 出金明细弹窗的逐条标签（歪/中 · 欧非档位 · 双黄），见
+mark_record_tags / judge_up_state / luck_tag_for_pity。
 
 数据流：纯函数，输入是已导入的标准化记录（与各 *_analysis 模块同源），
 不碰 IO / 数据库。调用方：
@@ -29,6 +31,7 @@ hazard 近似——基础概率到 soft_start-1，之后每抽线性递增，硬
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 # ── 常驻高稀有度名单（歪/中判定基准）─────────────────────────────────
@@ -58,7 +61,156 @@ HOYO_CHAR_ITEM_TYPE = "角色"
 WUWA_CHAR_EVENT_POOLS = {"限定角色池", "角色联动池"}
 WUWA_CHAR_ITEM_TYPE = "角色"
 
-# ── 保底机制模型（pity_group → 参数）────────────────────────────────
+# ── 出金明细逐条标签（歪/中 · 欧非档位 · 双黄）────────────────────────
+# 出金记录弹窗逐条标注用。歪/中只对 50/50 机制明确、常驻名单可靠的
+# 限定角色池做（与 _luck_from_five_stars 同一套名单，不另立口径）；
+# 武器池（75% 定轨）、集录祈愿（定向机制）、终末地/暖暖/异环
+# （无常驻高稀有度名单）不标，宁缺毋滥。
+
+# 绝区零常驻 S 级代理人（开服六人，官方固定）
+NAP_STANDARD_CHARS = {
+    "莱卡恩", "猫又", "丽娜", "格莉丝", "科莲达", "11号",
+}
+
+# game_code → 判定范围内的卡池名 / 物品类型 / 常驻名单
+UP_JUDGE_SPECS: Dict[str, Dict[str, Any]] = {
+    "hk4e": {
+        "pools": {"角色活动祈愿"},  # 301/400 共名，歪/中状态跨期继承，同名合并
+        "item_types": {"角色"},
+        "standard": GENSHIN_STANDARD_CHARS,
+    },
+    "hkrpg": {
+        "pools": {"角色活动跃迁"},
+        "item_types": {"角色"},
+        "standard": HSR_STANDARD_CHARS,
+    },
+    "nap": {
+        "pools": {"独家频段"},
+        "item_types": {"代理人"},
+        "standard": NAP_STANDARD_CHARS,
+    },
+    "wuwa": {
+        "pools": {"限定角色池", "角色联动池"},
+        "item_types": {"角色"},
+        "standard": WUWA_STANDARD_CHARS,
+    },
+}
+
+# 欧非档位：按 pity / 保底上限的比例分档，跨游戏通用。
+# 锚点按 90 抽硬保底设计：74 软保底起点落在 偏非/非 边界，
+# 换算到 80 抽上限（鸣潮）时软保底 66 同样落在边界。
+LUCK_BANDS: Tuple[Tuple[float, str], ...] = (
+    (0.22, "欧皇"),
+    (0.39, "很欧"),
+    (0.56, "偏欧"),
+    (0.72, "正常"),
+    (0.83, "偏非"),
+    (1.0, "非"),
+)
+
+# 欧非档位 + 双黄标签覆盖的游戏。无限暖暖除外：其记录源可能是 Pearpal
+# 摘要（仅五星）或限定唤仰套装部件机制（出货节奏与常规保底完全不同），
+# 实测同池会出现超过硬保底上限的垫数（走格不完整），欧非档位会系统性
+# 误标，宁缺毋滥不打标签。
+LUCK_TAG_GAMES = {"hk4e", "hkrpg", "nap", "wuwa", "endfield", "nte"}
+
+# 双黄只在有真实逐抽时间的游戏判定。异环官方明细的 timeStamp 是服务端
+# 批量落账时刻而非逐抽出抽时刻（2026-11-29 实测：同一秒两条出金、其中
+# 一条 rareCount=10——同一秒不可能出 10 抽；且一次拉取会话内所有出金挤
+# 在几十秒内），判定会把服务端批量写库全部误标成双黄，宁缺毋滥。
+TWIN_TAG_GAMES = LUCK_TAG_GAMES - {"nte"}
+
+# 双黄 = 一发十连两金。各游戏日志的十连都是同秒批量（2026-11-29 真库实测：
+# hk4e/hkrpg/nap/wuwa 组内恰好 10 条同一秒、endfield 10~11 条，相邻十连差
+# 5s），所以「同一发」用同秒判定：容 2s 覆盖跨秒边界写库，再叠加距上一金
+# ≤9 抽（同一发十连内两金的最远距离）双保险防日志伪同秒。
+TWIN_GAP_SECONDS = 2
+
+
+def luck_tag_for_pity(pity: int, cap: int) -> str:
+    """按垫数与保底上限给欧非档位；吃满硬保底单独标 非酋。"""
+    if int(cap) <= 0 or int(pity) <= 0:
+        return ""
+    pity = min(int(pity), int(cap))
+    if pity >= int(cap):
+        return "非酋"
+    ratio = pity / float(cap)
+    for step, tag in LUCK_BANDS:
+        if ratio <= step:
+            return tag
+    return "非"
+
+
+def judge_up_state(game_code: str, pool_name: str, item_type: str, name: str) -> str:
+    """单条出金的歪/中判定：'up'=命中UP，'lost'=歪到常驻，''=不适用。"""
+    spec = UP_JUDGE_SPECS.get(str(game_code or ""))
+    if not spec:
+        return ""
+    if str(pool_name or "") not in spec["pools"]:
+        return ""
+    if str(item_type or "") not in spec["item_types"]:
+        return ""
+    # 部分游戏 API 返回的名字带装饰括号（如绝区零「11号」），剥掉再比对
+    normalized = str(name or "").strip("「」『』\"'")
+    return "lost" if normalized in spec["standard"] else "up"
+
+
+_TIME_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S")
+
+
+def _parse_record_time(text: str) -> Optional[datetime]:
+    value = str(text or "").strip().replace("/", "-")
+    for fmt in _TIME_FORMATS:
+        try:
+            return datetime.strptime(value[:19 if "%S" in fmt else 16], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def mark_record_tags(rows: List[Dict[str, Any]], game_code: str, cap_for) -> None:
+    """给出金明细行就地补 up_state / luck_tag / twin（rows 需时间升序）。
+
+    cap_for(pool_name) 返回该池硬保底上限（hub._pity_cap）；双黄=一发十连
+    两金：同池相邻两金同秒批量（≤2s 容跨秒边界）且距上一金 ≤9 抽，窗口内
+    链式相邻几条全标（三黄等同理）。不在 LUCK_TAG_GAMES 内的游戏（暖暖）
+    统一留空；双黄另受 TWIN_TAG_GAMES 限制（异环时间不可信，只留欧非档位）。
+    """
+    if str(game_code or "") not in LUCK_TAG_GAMES:
+        for row in rows:
+            row["up_state"] = ""
+            row["luck_tag"] = ""
+            row["twin"] = False
+        return
+    allow_twin = str(game_code or "") in TWIN_TAG_GAMES
+    last_time_by_pool: Dict[str, datetime] = {}
+    last_row_by_pool: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        pool = str(row.get("pool_name") or "")
+        row["up_state"] = judge_up_state(
+            game_code, pool, str(row.get("item_type") or ""), str(row.get("name") or ""),
+        )
+        row["luck_tag"] = luck_tag_for_pity(int(row.get("pity") or 0), int(cap_for(pool) or 0))
+        row["twin"] = False
+        current = _parse_record_time(str(row.get("time") or ""))
+        if allow_twin:
+            previous_time = last_time_by_pool.get(pool)
+            previous_row = last_row_by_pool.get(pool)
+            if (
+                current is not None
+                and previous_time is not None
+                and (current - previous_time).total_seconds() <= TWIN_GAP_SECONDS
+                and int(row.get("pity") or 0) <= 9
+            ):
+                row["twin"] = True
+                if previous_row is not None:
+                    previous_row["twin"] = True
+        if current is not None:
+            last_time_by_pool[pool] = current
+        last_row_by_pool[pool] = row
+
+
+
 # 每组: hard=硬保底(第 hard 抽必出), soft=软保底起始抽序, first=软保底首抽
 # 概率, ramp=此后每抽递增量, base=基础概率。抽序 n 从 1 计（距上次出货第
 # n 抽）：n < soft → base；soft <= n < hard → min(1, first + ramp*(n-soft))；

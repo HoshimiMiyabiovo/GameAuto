@@ -124,7 +124,7 @@ def test_wiring():
     check("runner 用独立 flow_key 调 _run_monthly_flow",
           ok and run.call_args[0][1] == "ZZZ_BANGBOO_MONTHLY", run.call_args)
     check("主映射不受影响（其它游戏零影响）",
-          len(tbr._MONTHLY_FLOW_BY_APP) == 4
+          len(tbr._MONTHLY_FLOW_BY_APP) == 5
           and "ZZZ_BANGBOO_MONTHLY" not in tbr._MONTHLY_RUNNERS)
 
 

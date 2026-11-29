@@ -19,6 +19,8 @@ POOL_TYPE_MAP = {
     "E_CharacterGachaPoolType_Standard": "常驻角色池",
     # 辉光庆典（联合池）：与 bhaoo/endfield-gacha 对齐
     "E_CharacterGachaPoolType_Joint": "辉光庆典",
+    # 复刻池：接口里 2026-11 才出现，漏配会把整段复刻记录显示成英文枚举名
+    "E_CharacterGachaPoolType_Rerun": "复刻角色池",
 }
 
 WEAPON_POOL_TYPE_MAP = {
@@ -378,7 +380,7 @@ def print_analysis(file_path: str):
     print("[各卡池详细分析]")
     print_divider()
 
-    for pool_display in ["限定角色池", "常驻角色池", "新手池", "限定武器池", "常驻武器池"]:
+    for pool_display in ["限定角色池", "复刻角色池", "常驻角色池", "新手池", "限定武器池", "常驻武器池"]:
         if pool_display not in pool_analysis:
             continue
         p = pool_analysis[pool_display]

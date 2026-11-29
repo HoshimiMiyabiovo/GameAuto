@@ -97,6 +97,15 @@ class GachaView:
             daemon=True,
         ).start()
 
+    @Slot(str, str, str)
+    def loadGachaRecords(self, game_code: str, uid: str, pool_name: str):
+        """统一抽卡页：加载出金明细（弹窗用，time 倒序）。"""
+        threading.Thread(
+            target=self._load_gacha_records_backend,
+            args=(game_code or "hk4e", uid or "", pool_name or ""),
+            daemon=True,
+        ).start()
+
     @Slot(str)
     def importNteGacha(self, file_path: str):
         """导入异环 NTE_Gacha_Exporter 导出的 JSON。"""
@@ -127,6 +136,11 @@ class GachaView:
     def syncEndfieldGachaAuto(self):
         """从终末地 HGWebview.log 自动读取 u8_token 并同步。"""
         threading.Thread(target=self._sync_endfield_gacha_auto_backend, daemon=True).start()
+
+    @Slot()
+    def syncNteGachaOnline(self):
+        """塔吉多官方接口在线同步异环抽卡（聚合 + 稀有明细，凭据复用签到段）。"""
+        threading.Thread(target=self._sync_nte_gacha_online_backend, daemon=True).start()
 
     @Slot()
     def loadWuwaGacha(self):
@@ -604,6 +618,10 @@ class GachaView:
         from ..bridge_backends.gacha import _import_nte_gacha_backend as _impl
         return _impl(self, *args, **kwargs)
 
+    def _load_gacha_records_backend(self, *args, **kwargs):
+        from ..bridge_backends.gacha import _load_gacha_records_backend as _impl
+        return _impl(self, *args, **kwargs)
+
     def _sync_hoyo_gacha_backend(self, *args, **kwargs):
         from ..bridge_backends.gacha import _sync_hoyo_gacha_backend as _impl
         return _impl(self, *args, **kwargs)
@@ -614,6 +632,10 @@ class GachaView:
 
     def _sync_endfield_gacha_auto_backend(self, *args, **kwargs):
         from ..bridge_backends.gacha import _sync_endfield_gacha_auto_backend as _impl
+        return _impl(self, *args, **kwargs)
+
+    def _sync_nte_gacha_online_backend(self, *args, **kwargs):
+        from ..bridge_backends.gacha import _sync_nte_gacha_online_backend as _impl
         return _impl(self, *args, **kwargs)
 
     def _load_wuwa_daily_backend(self, *args, **kwargs):

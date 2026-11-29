@@ -38,6 +38,12 @@ H5_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) "
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
 )
+# awapi/yh/* 业务接口（gacha/characters）专用：android okhttp 风格头 + debug-uid。
+# 2026-11-29 实测这套头对 awapi 端点可用；且 token 必须由同风格头签发
+# （tajiduo_login._bbs_login_post 已统一 android 风格），iOS 头签发的旧 token
+# 会在首次 401 后经 refreshToken 轮换/账密重登自动换成新口径 token。
+AUTH_APP_VER = "1.2.8"
+AUTH_UA = "okhttp/4.12.0"
 
 COMMUNITY_ID = "2"  # 异环社区
 SHARE_PLATFORM = "qq"
@@ -65,10 +71,10 @@ def _mask_phone(p: str) -> str:
     return p or "?"
 
 
-def _make_ds() -> str:
+def _make_ds(ver: str = APP_VER) -> str:
     ts = str(int(time.time()))
     nonce = "".join(random.choice(ALPH) for _ in range(8))
-    sig = hashlib.md5(f"{ts}{nonce}{APP_VER}{SECRET}".encode()).hexdigest()
+    sig = hashlib.md5(f"{ts}{nonce}{ver}{SECRET}".encode()).hexdigest()
     return f"{ts},{nonce},{sig}"
 
 
@@ -82,6 +88,25 @@ def _build_native_headers(token: str, deviceid: str, uid: str = "0") -> Dict[str
         "uid": uid,
         "deviceid": deviceid,
         "ds": _make_ds(),
+    }
+
+
+def _build_bbs_auth_headers(token: str, deviceid: str, uid: str = "0") -> Dict[str, str]:
+    """awapi/yh/* 业务接口（gacha/characters）专用请求头。
+
+    与签到用的 native/h5 头不同：android okhttp UA + platform=android +
+    debug-uid，ds 按 AUTH_APP_VER 算。2026-11-29 实测 gacha 端点只认这套头。
+    """
+    return {
+        "Accept": "application/json, text/plain, */*",
+        "User-Agent": AUTH_UA,
+        "platform": "android",
+        "authorization": token,
+        "uid": str(uid or "0"),
+        "deviceid": deviceid,
+        "appversion": AUTH_APP_VER,
+        "debug-uid": "3",
+        "ds": _make_ds(AUTH_APP_VER),
     }
 
 
@@ -134,7 +159,14 @@ def _is_ok(j: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 class TajiduoClient:
-    """塔吉多 API 客户端。"""
+    """塔吉多 API 客户端。
+
+    token 失效时按「refreshToken 轮换 → 账密重登」两级恢复：
+    - refresh_token 非空：先走 `tajiduo_login.refresh_bbs_token`（轮换制，
+      返回的新对经 token_rotated_cb 立即落盘）；
+    - 刷新失败或无 refresh_token：退回账密重登（phone/password 齐备时）。
+    每个实例对恢复流程只尝试一次（_relogin_attempted 护栏），避免死循环重试。
+    """
 
     def __init__(
         self,
@@ -143,12 +175,16 @@ class TajiduoClient:
         uid: str = "0",
         phone: str = "",
         password: str = "",
+        refresh_token: str = "",
+        token_rotated_cb=None,
     ):
         self.token = str(token or "").strip()
         self.deviceid = str(deviceid or "").strip()
         self.uid = str(uid or "0").strip()
         self.phone = str(phone or "").strip()
         self.password = str(password or "").strip()
+        self.refresh_token = str(refresh_token or "").strip()
+        self._token_rotated_cb = token_rotated_cb
         self._relogin_attempted = False
 
     def _native_request(
@@ -206,23 +242,45 @@ class TajiduoClient:
     def _try_relogin(self) -> bool:
         if self._relogin_attempted:
             return False
-        if not self.phone or not self.password:
-            LOGGER.warning("[塔吉多] token 已失效，但 config 中未配置 phone/password，无法自动重登")
-            return False
         self._relogin_attempted = True
+        # 第一级：refreshToken 轮换（不依赖密码；轮换制，旧值即作废）
+        if self.refresh_token:
+            try:
+                from .tajiduo_login import refresh_bbs_token
+                access, refresh = refresh_bbs_token(self.refresh_token, self.deviceid, self.uid)
+                self.token = access
+                self.refresh_token = refresh
+                LOGGER.info("[塔吉多] refreshToken 轮换成功，已获取新 token")
+                if self._token_rotated_cb:
+                    try:
+                        self._token_rotated_cb(self.token, self.refresh_token, self.uid)
+                    except Exception as exc:  # noqa: BLE001 - 落盘失败不影响本次业务
+                        LOGGER.error("[塔吉多] 轮换后的凭据落盘失败：%s", exc)
+                return True
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.warning("[塔吉多] refreshToken 轮换失败（%s），回退账密重登", exc)
+        # 第二级：账密重登
+        if not self.phone or not self.password:
+            LOGGER.warning("[塔吉多] token 已失效，且无 refreshToken/账密可自动恢复")
+            return False
         LOGGER.info("[塔吉多] token 已失效，尝试用账密重登 %s", _mask_phone(self.phone))
         try:
             from .tajiduo_login import relogin_with_password
-            new_token = relogin_with_password(
-                self.phone,
-                self.password,
-                self.deviceid,
-            )
-            if new_token:
-                self.token = new_token
+            result = relogin_with_password(self.phone, self.password, self.deviceid) or {}
+            if result.get("token"):
+                self.token = str(result["token"])
+                if result.get("refresh_token"):
+                    self.refresh_token = str(result["refresh_token"])
+                if result.get("uid"):
+                    self.uid = str(result["uid"])
                 LOGGER.info("[塔吉多] 账密重登成功，已获取新 token")
+                if self._token_rotated_cb:
+                    try:
+                        self._token_rotated_cb(self.token, self.refresh_token, self.uid)
+                    except Exception as exc:  # noqa: BLE001
+                        LOGGER.error("[塔吉多] 重登后的凭据落盘失败：%s", exc)
                 return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             LOGGER.error("[塔吉多] 账密重登失败：%s", exc)
         return False
 
@@ -264,6 +322,76 @@ class TajiduoClient:
         if _is_ok(j):
             return j.get("data") or []
         return []
+
+    def _auth_request(
+        self,
+        method: str,
+        path: str,
+        query: Optional[Dict[str, str]] = None,
+        timeout: int = 15,
+        _retry: bool = True,
+    ) -> tuple:
+        """awapi/yh/* 业务接口请求（gacha/characters），android 风格认证头。
+
+        与 _native_request/_h5_request 同款过期重试语义：命中 401/402/4011
+        时先经 _try_relogin 恢复 token 再重放一次。
+        """
+        url = API + path
+        if query:
+            url += "?" + urlencode(query)
+        headers = _build_bbs_auth_headers(self.token, self.deviceid, self.uid)
+        code, j = _send_request(url, method, headers, None, timeout)
+        if _retry and _is_token_expired(code, j) and self._try_relogin():
+            headers = _build_bbs_auth_headers(self.token, self.deviceid, self.uid)
+            return _send_request(url, method, headers, None, timeout)
+        return code, j
+
+    def fetch_gacha(self, role_id) -> Dict[str, Any]:
+        """官方抽卡聚合 + 稀有出货明细（**不是逐抽流水**）。
+
+        2026-11-29 实测 GET /apihub/awapi/yh/gacha?roleId=（android 认证头）：
+        data.gachaDetails[] 每池 {tab(池名), drawCount(累计抽数), rareCount(出货数),
+        average, m(保底上限), playerOver, details[]}；details[] 每件
+        {charid, rareCount(距上次出货的抽数), luckyType, time, timeStamp(毫秒)}。
+        注意 details[].time 恒为抓取日，出货时间必须用 timeStamp 还原。
+        失败返回空 dict。
+        """
+        _, j = self._auth_request("GET", "/apihub/awapi/yh/gacha",
+                                  query={"roleId": str(role_id)})
+        if _is_ok(j):
+            data = j.get("data") or {}
+            if isinstance(data, dict) and isinstance(data.get("gachaDetails"), list):
+                return data
+        return {}
+
+    def fetch_item_names(self, role_id) -> Dict[str, str]:
+        """官方 characters 字典：递归提取 物品ID→中文名（角色+fork_ 弧盘）。
+
+        与 nte-assistant 同口径：只收「纯数字 id 且带角色特征键」与
+        「fork_ 开头 id」两类，其余（技能/服装等）一律不收，绝不猜名。
+        """
+        _, j = self._auth_request("GET", "/apihub/awapi/yh/characters",
+                                  query={"roleId": str(role_id)})
+        if not _is_ok(j):
+            return {}
+        markers = {"elementType", "quality", "alev", "awakenLev", "citySkills"}
+        names: Dict[str, str] = {}
+
+        def walk(node: Any) -> None:
+            if isinstance(node, dict):
+                item_id, name = node.get("id"), node.get("name")
+                if (isinstance(item_id, str) and isinstance(name, str) and name.strip()
+                        and (item_id.startswith("fork_")
+                             or (item_id.isdigit() and markers & set(node)))):
+                    names.setdefault(item_id, name.strip())
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        walk(j.get("data"))
+        return names
 
     def fetch_role_home(self, role_id) -> Dict[str, Any]:
         """游戏名片聚合数据：本性像素/都市活力/每日活跃度（dayvalue）等。
@@ -451,6 +579,27 @@ class TajiduoClient:
 # 对外封装（与 startup_sign_runner / GUI 对接）
 # ---------------------------------------------------------------------------
 
+def persist_tajiduo_token(token: str, refresh_token: str = "", uid: str = "") -> None:
+    """token/refreshToken 轮换后回写 app_config 的 tajiduo_sign 段。
+
+    键名含 "token" 命中 manager 的敏感键规则，落盘自动 DPAPI 加密。
+    refreshToken 是轮换制，轮换成功后必须立刻调用本函数，否则存储的旧
+    refreshToken 已作废，下次只能走账密重登兜底。
+    """
+    from ..settings import manager as cfg_manager
+
+    cfg = cfg_manager.load(force=True)
+    section = cfg.setdefault(TAJIDUO_SIGN_CONFIG_KEY, {})
+    if str(token or "").strip():
+        section["token"] = str(token).strip()
+    if str(refresh_token or "").strip():
+        section["refresh_token"] = str(refresh_token).strip()
+    if str(uid or "").strip() and str(uid).strip() != "0":
+        section["uid"] = str(uid).strip()
+    cfg_manager.save(cfg)
+    LOGGER.info("[塔吉多] 轮换后的 token/refresh_token 已加密落盘")
+
+
 def perform_sign(
     token: str,
     deviceid: str,
@@ -463,12 +612,20 @@ def perform_sign(
     do_share: bool = False,
     phone: str = "",
     password: str = "",
+    refresh_token: str = "",
+    token_rotated_cb=None,
 ) -> Dict[str, Any]:
     """执行塔吉多签到任务。
 
     默认只执行 BBS 签到和游戏签到，不执行浏览/点赞/分享（避免过度调用）。
+    token 失效时客户端会先 refreshToken 轮换再账密重登；轮换出的新凭证经
+    token_rotated_cb(token, refresh_token, uid) 回调落盘（通常传
+    persist_tajiduo_token）。
     """
-    client = TajiduoClient(token=token, deviceid=deviceid, uid=uid, phone=phone, password=password)
+    client = TajiduoClient(
+        token=token, deviceid=deviceid, uid=uid, phone=phone, password=password,
+        refresh_token=refresh_token, token_rotated_cb=token_rotated_cb,
+    )
     results: Dict[str, Any] = {"bbs": None, "game": [], "browse": None, "like": None, "share": None}
 
     if do_bbs_signin:

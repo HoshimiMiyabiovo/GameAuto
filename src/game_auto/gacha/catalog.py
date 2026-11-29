@@ -13,11 +13,14 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import logging
 import re
 import time
+import urllib.parse
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -37,7 +40,13 @@ DOWNLOAD_LIMIT = 240
 ENDFIELD_OPERATOR_PAGE = "https://endfield.hypergryph.com/operator"
 ENDFIELD_ITEM_CDN = "https://gcore.jsdelivr.net/gh/BoxCatTeam/endfield-cat-metadata@master"
 NTE_MAIN_PAGE = "https://yh.wanmei.com/main.html"
-NTE_MAPS_BASE = "https://cdn.jsdelivr.net/gh/Anong0u0/NTE_Gacha_Exporter@main/crates/nte-assets/resources/maps/"
+# 名称表 CDN 多镜像：cdn.jsdelivr.net 在部分网络下被重置（2026-11-29 实测 SSL EOF/
+# WinError 10054），fastly/gcore 镜像同仓库同内容，逐个试到通为止
+NTE_MAPS_HOSTS = ("cdn.jsdelivr.net", "fastly.jsdelivr.net", "gcore.jsdelivr.net")
+NTE_MAPS_PATH = "gh/Anong0u0/NTE_Gacha_Exporter@main/crates/nte-assets/resources/maps/"
+# 环世全鉴（wiki.mysqil.com）：武器（弧盘）没有官网页签图，物品图标只能靠它——
+# /weapons /characters 列表页静态可解析，img alt 即物品名
+NTE_WIKI_BASE = "https://wiki.mysqil.com"
 ENDFIELD_SLUG_ALIAS = {
     "azrila": "alesh",
     "aglina": "gilberta",
@@ -50,14 +59,33 @@ NTE_SLUG_NAMES = {
     "canhong": "残虹", "lingke": "灵可", "zhenhong": "真红", "yi": "翳", "an": "安魂曲",
     "ka": "卡厄斯", "xun": "浔", "nanally": "娜娜莉", "mint": "薄荷", "xiaozhi": "小吱",
     "jiuyuan": "九原", "hasuoer": "哈索尔", "baicang": "白藏", "fadiya": "法帝娅",
+    "yem": "曳尔沐", "zaowu": "早雾",
     "dfde": "达芙蒂尔", "zaowu": "早雾",
 }
+
+
+def _decode_body(raw: bytes, encoding: str = "") -> bytes:
+    """服务端偶发返回压缩体却不带/带错 Content-Encoding（绝区零星穹静态站实测）。"""
+    lowered = (encoding or "").lower()
+    try:
+        if lowered == "gzip" or raw[:2] == b"\x1f\x8b":
+            return gzip.decompress(raw)
+        if lowered == "br":
+            try:
+                import brotli
+            except ImportError:
+                return raw
+            return brotli.decompress(raw)
+    except Exception:  # noqa: BLE001 - 解压失败按原文解码，由上层 JSON 解析报错
+        pass
+    return raw
 
 
 def _http_text(url: str, timeout: int = 20) -> str:
     req = Request(url, headers={"User-Agent": UA, "Accept": "text/html,application/json"})
     with urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+        raw = _decode_body(resp.read(), resp.headers.get("Content-Encoding") or "")
+        return raw.decode("utf-8", errors="replace")
 
 
 def _http_json(url: str, timeout: int = 20) -> Any:
@@ -145,24 +173,62 @@ def _fetch_genshin_observatory() -> Dict[str, Dict[str, Any]]:
     return result
 
 
+WUWA_WIKI_PAGE = "https://api.kurobbs.com/wiki/core/catalogue/item/getPage"
+# 鸣潮 WIKI 分类 ID：共鸣者 / 武器 / 声骸 / 合鸣效果 / 武器投影。
+# 列表接口只取第一页（pageSize=100），共鸣者 60+ 条够用；武器/声骸按需扩展。
+WUWA_WIKI_CATEGORIES = (1105, 1106, 1107, 1219, 1315)
+
+
+def _kurobbs_post(path: str, data: Dict[str, Any], timeout: int = 20) -> Any:
+    """库街区 WIKI 无鉴权接口：form-urlencoded + 固定请求头。
+
+    必备三项：wiki_type=9（鸣潮）、source=h5、devcode=32 位十六进制。
+    缺任意一项都会返回 500「wiki库类型不能为空」（2026-11-29 实测）。
+    """
+    req = Request(
+        "https://api.kurobbs.com" + path,
+        data=urllib.parse.urlencode(data).encode("utf-8"),
+        method="POST",
+        headers={
+            "User-Agent": UA,
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "Accept": "application/json",
+            "source": "h5",
+            "wiki_type": "9",
+            "devcode": uuid.uuid4().hex,
+        },
+    )
+    with urlopen(req, timeout=timeout) as resp:
+        result = json.loads(resp.read())
+    code = result.get("code", result.get("status"))
+    if code != 200:
+        raise RuntimeError(result.get("msg") or result.get("message") or f"code {code}")
+    return result.get("data")
+
+
 def _fetch_wuwa_icons() -> Dict[str, Any]:
-    """库街区鸣潮 WIKI：名字 -> 图标。"""
+    """库街区鸣潮 WIKI：名字 -> 头像（词条卡片封面）。"""
     out: Dict[str, Any] = {"by_name": {}, "errors": []}
-    try:
-        req = Request(
-            "https://api.kurobbs.com/wiki/core/catalogue/item/getPage",
-            data=json.dumps({"wikiType": 1, "page": 1, "size": 200}).encode("utf-8"),
-            method="POST",
-            headers={"User-Agent": UA, "Content-Type": "application/json", "Accept": "application/json"},
-        )
-        with urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read())
-        code = data.get("code", data.get("status"))
-        if code not in (0, None):
-            raise RuntimeError(data.get("msg") or data.get("message") or f"code {code}")
-        _collect_icon_entries(data.get("data"), out["by_name"])
-    except Exception as exc:
-        out["errors"].append(f"库街区: {exc}")
+    for category_id in WUWA_WIKI_CATEGORIES:
+        try:
+            data = _kurobbs_post(
+                "/wiki/core/catalogue/item/getPage",
+                {"catalogueId": category_id, "pageNo": 1, "pageSize": 100},
+            )
+            records = (((data or {}).get("results") or {}).get("records") or [])
+            for record in records:
+                if not isinstance(record, dict):
+                    continue
+                name = str(record.get("name") or "").strip()
+                content = record.get("content") or {}
+                icon = str(content.get("contentUrl") or "") if isinstance(content, dict) else ""
+                if name and icon.startswith("http"):
+                    out["by_name"].setdefault(name, {"name": name, "icon": icon})
+            time.sleep(0.05)  # 无鉴权接口轻限速
+        except Exception as exc:  # noqa: BLE001 - 单分类失败不影响其他分类
+            out["errors"].append(f"库街区分类 {category_id}: {exc}")
+    if not out["by_name"] and not out["errors"]:
+        out["errors"].append("库街区: 分类列表为空")
     return out
 
 
@@ -207,28 +273,62 @@ def _fetch_endfield_meta() -> Dict[str, Any]:
     return out
 
 
+def _fetch_nte_wiki_icons() -> Dict[str, str]:
+    """环世全鉴物品图标表：名字 → 图标 URL（/weapons /characters 列表页）。
+
+    列表页是静态 HTML，每块 `<a href="/weapons/<slug>"...><img src=... alt=名字>`；
+    未收录的新物品自然缺席（调用方按名字挂图标，缺席即退回文字头像）。
+    """
+    out: Dict[str, str] = {}
+    for path in ("/weapons", "/characters"):
+        try:
+            html = _http_text(f"{NTE_WIKI_BASE}{path}", timeout=30)
+        except Exception:
+            continue
+        prefix = path.strip("/")
+        for match in re.finditer(
+                rf'<a href="/{prefix}/[a-z0-9-]+"[^>]*>.*?<img src="(/images/[^"]+\.webp)" alt="([^"]+)"',
+                html, re.S):
+            name = str(match.group(2) or "").strip()
+            if name and name not in out:
+                out[name] = NTE_WIKI_BASE + match.group(1)
+    return out
+
+
 def _fetch_nte_meta() -> Dict[str, Any]:
-    """异环：导出器名称表 + 官网圆形头像。"""
+    """异环：导出器名称表 + 官网圆形头像 + 环世全鉴物品图标。"""
     out: Dict[str, Any] = {"items": {}, "by_name": {}, "errors": []}
     # 即使导出器名称表拉不到，也先用 slug→中文名对照占位，官网 CSS 能单独补头像
     for name in set(NTE_SLUG_NAMES.values()):
         out["by_name"].setdefault(name, {"name": name, "icon": ""})
+    core: Dict[str, Any] = {}
+    locale: Dict[str, Any] = {}
+    maps_errors: List[str] = []
+    for host in NTE_MAPS_HOSTS:
+        base = f"https://{host}/{NTE_MAPS_PATH}"
+        try:
+            core = _http_json(f"{base}core.json", timeout=30)
+            locale = _http_json(f"{base}locales/zh-CN.json", timeout=30)
+            break
+        except Exception as exc:
+            maps_errors.append(f"{host.split('.')[0]}: {exc}")
+    else:
+        out["errors"].extend(f"异环名称表({err})" for err in maps_errors)
     try:
-        core = _http_json(f"{NTE_MAPS_BASE}core.json", timeout=30)
-        locale = _http_json(f"{NTE_MAPS_BASE}locales/zh-CN.json", timeout=30)
         locale_items = locale.get("items") or {}
         for item_id, item in (core.get("items") or {}).items():
             name = str((locale_items.get(item_id) or {}).get("name") or "").replace("·", "·")
             name = re.sub(r"^[^·]*·", "", name).strip()
             if not name:
                 continue
-            entry = {
-                "name": name,
-                "rarity": int((item or {}).get("rarity") or 0),
-                "icon": "",
-            }
+            # 复用占位条目（slug 对照先注册过同名 by_name）：items/by_name 必须
+            # 指向同一对象，否则后续 role-tab/wiki 按名字补的图标到不了 items，
+            # lookup 先按 id 命中就丢头像（2026-11-29 明音凛等角色踩坑）。
+            entry = out["by_name"].setdefault(
+                name, {"name": name, "icon": "", "rarity": int((item or {}).get("rarity") or 0)})
+            entry["name"] = name
+            entry.setdefault("rarity", int((item or {}).get("rarity") or 0))
             out["items"][str(item_id)] = entry
-            out["by_name"].setdefault(name, entry)
         if not out["items"]:
             out["errors"].append("异环名称表为空")
     except Exception as exc:
@@ -250,6 +350,18 @@ def _fetch_nte_meta() -> Dict[str, Any]:
                     target["icon"] = tabs[slug]
     except Exception as exc:
         out["errors"].append(f"异环官网: {exc}")
+
+    # 环世全鉴物品图标：官网 role-tab 只有角色页签，弧盘（武器）只能靠它；
+    # img alt 即物品名，按名字挂到 by_name（与 items 条目同对象，一起生效）。
+    # wiki 未收录的新物品不报错，退回文字头像。
+    try:
+        wiki_icons = _fetch_nte_wiki_icons()
+        for name, icon in wiki_icons.items():
+            entry = out["by_name"].setdefault(name, {"name": name, "icon": ""})
+            if not entry.get("icon"):
+                entry["icon"] = icon
+    except Exception as exc:
+        out["errors"].append(f"异环wiki: {exc}")
     return out
 
 
@@ -447,6 +559,32 @@ class Catalog:
                 candidates.append(game["by_name"][name])
         return candidates[0] if candidates else None
 
+    @staticmethod
+    def _square_crop(data: bytes) -> bytes:
+        """竖版立绘裁成上部正方形（圆形头像要露脸，默认居中裁剪只到身体）。
+
+        宽高比接近 1 的图原样返回；Pillow 不可用/解码失败也原样返回，
+        保证头像功能不因裁剪增强而整体失效。
+        """
+        try:
+            import io
+
+            from PIL import Image
+
+            with Image.open(io.BytesIO(data)) as image:
+                width, height = image.size
+                if width <= 0 or height <= width * 1.15:
+                    return data
+                side = width
+                cropped = image.crop(((width - side) // 2, 0, (width - side) // 2 + side, side))
+                if cropped.mode not in ("RGB", "RGBA"):
+                    cropped = cropped.convert("RGBA")
+                buffer = io.BytesIO()
+                cropped.save(buffer, format="PNG")
+                return buffer.getvalue()
+        except Exception:  # noqa: BLE001 - 裁剪失败保留原图
+            return data
+
     def _icon_path(self, url: str) -> str:
         if not self.download_icons or not url or url in self._icon_failures:
             return ""
@@ -467,6 +605,7 @@ class Catalog:
                 data = resp.read()
             if len(data) < 100:
                 raise ValueError("图标内容过小")
+            data = self._square_crop(data)
             tmp = target.with_suffix(target.suffix + ".tmp")
             tmp.write_bytes(data)
             tmp.replace(target)
@@ -482,6 +621,7 @@ class Catalog:
         items: List[Dict[str, Any]] = []
         items.extend(payload.get("recent") or [])
         items.extend(payload.get("top_items") or [])
+        items.extend(payload.get("records") or [])
         for pool in payload.get("pools") or []:
             items.extend(pool.get("high_rarity_history") or [])
         seen_ids = set()

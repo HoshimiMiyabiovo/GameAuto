@@ -96,11 +96,12 @@ def test_monthly_mapping():
         "ZenlessZoneZero": "ZZZ_MONTHLY",
         "GenshinImpact": "GENSHIN_MONTHLY",
         "NevernessToEverness": "NTE_MONTHLY",
+        "AzurPromilia": "AZUR_MONTHLY",
     }
     for app_key, flow_key in expect.items():
         entry = tbr._MONTHLY_FLOW_BY_APP.get(app_key)
         check(f"{app_key} 映射到 {flow_key}", entry is not None and entry[0] == flow_key, entry)
-    check("覆盖四个游戏", len(tbr._MONTHLY_FLOW_BY_APP) == len(expect), tbr._MONTHLY_FLOW_BY_APP)
+    check("覆盖五个游戏", len(tbr._MONTHLY_FLOW_BY_APP) == len(expect), tbr._MONTHLY_FLOW_BY_APP)
     check("每个流程都有执行入口",
           set(tbr._MONTHLY_RUNNERS) == {v[0] for v in tbr._MONTHLY_FLOW_BY_APP.values()},
           sorted(tbr._MONTHLY_RUNNERS))
@@ -126,6 +127,7 @@ def test_monthly_pending_runs():
         ("ZenlessZoneZero", "ZZZ_MONTHLY"),
         ("GenshinImpact", "GENSHIN_MONTHLY"),
         ("NevernessToEverness", "NTE_MONTHLY"),
+        ("AzurPromilia", "AZUR_MONTHLY"),
     ]
     for app_key, flow_key in cases:
         calls = []
@@ -215,8 +217,8 @@ def test_batch_wiring():
 def test_sweep_runs_monthly_for_apps_not_in_batch():
     print("[7b] 收尾补漏：当天没进批次的游戏也要补跑月商店")
     # 2026-11-06：绝区零新增的「附加独立月流程」由
-    # suite_zzz_monthly_split_20261106.py 单独验证；这里只测四个游戏的主月流程
-    # 收尾补漏，先清空附加映射，保持本用例原本的 4 行报告语义。
+    # suite_zzz_monthly_split_20261106.py 单独验证；这里只测五个游戏的主月流程
+    # 收尾补漏，先清空附加映射，保持本用例原本的 5 行报告语义。
     extra_patcher = patch.dict(tbr._EXTRA_MONTHLY_FLOWS, {}, clear=True)
     extra_patcher.start()
     ran = []
@@ -238,8 +240,8 @@ def test_sweep_runs_monthly_for_apps_not_in_batch():
              patch.dict(tbr._MONTHLY_RUNNERS, fake_runners):
             report, warnings = [], []
             tbr._sweep_pending_monthly_flows(FakeController(), report, warnings)
-        check("四个游戏的月商店都补跑了", len(ran) == 4, ran)
-        check("报告里有补跑行", len(report) == 4, report)
+        check("五个游戏的月商店都补跑了", len(ran) == 5, ran)
+        check("报告里有补跑行", len(report) == 5, report)
         check("全部成功不进 warnings", not warnings, warnings)
 
         # 已经检查过的游戏不重复跑（避免同一批次重复启动客户端）
@@ -252,7 +254,7 @@ def test_sweep_runs_monthly_for_apps_not_in_batch():
             report, warnings = [], []
             tbr._sweep_pending_monthly_flows(FakeController(), report, warnings)
         check("已检查过的游戏不重复跑", "GENSHIN_MONTHLY" not in ran, ran)
-        check("其余游戏照常补跑", len(ran) == 3, ran)
+        check("其余游戏照常补跑", len(ran) == 4, ran)
 
         # 本月已买过 → 不启动客户端
         ran.clear()

@@ -13,8 +13,23 @@
 
 各游戏现状：
 - 蓝色星原：旅谣：ok-ap 的 `DailyTask` 自带游戏启动与 `ensure_main`，GameAuto 直接跑
-  `ok-ap.exe -t DailyTask -h -e`，不再叠官方启动器前置；日报读
-  `%TEMP%/ok-ap/一键日常/` 汇总。
+  `ok-ap.exe -t DailyTask --headless -e`，不再叠官方启动器前置；日报读
+  `%TEMP%/ok-ap/一键日常/` 汇总。**必须写 `--headless` 不能写 `-h`**：
+  ok-script 内部有两个 argparse 对 `-h` 语义打架——`ok/util/process.py` 是
+  `add_help=False` + `-h/--headless`（认 `-h`），而 `ok/util/logger.py` 的
+  `config_logger` 用默认 parser（`add_help=True`，`-h` 即 `--help`），且
+  `parse_known_args(sys.argv)` 抢在任务解析前跑；`-h` 被后者消费就打印 usage
+  后 `SystemExit(0)`，脚本在 import 阶段退、游戏永远没被拉起
+  （2026-11-29 实跑 #550：GameAuto 空等 600s 记「启动超时」）。两侧都安全
+  的只有长选项 `--headless`。另提供可选内建动作 `azur_enter_main`
+  （`runtime/azur_promilia_launcher.py`）：移植 ok-ap v0.5.0 的已知子页 ESC、
+  登录/确认/领奖弹窗恢复链，主世界图标连续 2 帧确认；模板复制自 ok-ap COCO
+  标注并按标注 ROI 限位，点击/ESC 均走前台归属闸，领奖点底部安全区。该动作
+  当前不接日常启动链，供蓝色星原自有流程/月商店复用。月商店 `AZUR_MONTHLY`
+  （2026-11-29）：ESC → 商城 → 底部分类条向左拖一屏（`nav_drag`）→ 星轨兑换 →
+  星轨回归页签 → 璀璨/纯粹/析光忆痕各买满；页签用「幻彩的灵粹/永耀之星辰」等
+  专属商品做内容校验，弹窗先点 MAX 再「兑换」，以卡片「本月限购」剩余数归零
+  为买满依据（`buy_mode=max`）；分类条/页签位置变化时只调 step 配置。
 - 白荆：任意态 ESC 恢复到主界面（模板连续 5 帧）后才继续。
 - 原神 / 崩铁：`enter_main_interface` 第一步先查主界面模板（派蒙 / 主界面图标），
   已在主界面连续 2 帧命中即快速通过，否则才点登录页。

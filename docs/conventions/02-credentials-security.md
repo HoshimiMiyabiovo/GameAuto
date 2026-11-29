@@ -98,8 +98,9 @@ QML 迁移后凭据获取按钮一度是死的（有按钮无 onClicked），只
 | 抽卡/米游社 | 执行签到 | `runMihoyoSign(cookieText)` | 先同步保存输入框 Cookie，再按勾选游戏签到并写 tracker |
 | 鸣潮/库街区 | 手机号+验证码登录（APP/H5） | `runWuwaKujiequCodeLogin` → `login_with_code` | token/did 进 DPAPI credentials 表；phone/source/roles/profile(不含密钥) 进配置 |
 | 鸣潮/库街区 | ADB 抓取 Token | 已有 | token/did 加密入库 |
-| 异环/塔吉多 | 密码登录 | `runTajiduoPasswordLogin` → `complete_password_login` | token/deviceid/uid/phone/password 写配置 |
+| 异环/塔吉多 | 密码登录 | `runTajiduoPasswordLogin` → `complete_password_login` | token/**refresh_token**/deviceid/uid/phone/password 写配置 |
 | 异环/塔吉多 | 发送验证码 + 验证码登录 | `sendTajiduoSmsCode` / `runTajiduoSmsLogin` | 同上；验证码登录不覆盖已有密码 |
+| 异环/抽卡页 | 塔吉多在线同步（抽卡） | `syncNteGachaOnline` → `nte_fetch.sync_nte_gacha_online` | 官方聚合+稀有明细入库、快照落 `data/cache/nte_tajiduo_gacha/`；token 失效自动轮换/重登并回写配置 |
 | 终末地/森空岛 | 打开登录页 + 从浏览器抓取 Token | `openSklandLoginPage` / `fetchSklandToken` → `extract_token_from_browser` | `skendfield_sign.token`（manager 加密） |
 
 森空岛官方登录接口是存在的（手机号密码 `as.hypergryph.com/user/auth/v1/token_by_phone_password`、
@@ -111,3 +112,24 @@ QML 迁移后凭据获取按钮一度是死的（有按钮无 onClicked），只
 塔吉多 deviceid 留空时会自动生成并回填。
 `mihoyo_sign` 的 `stoken_cookie` 在浏览器抓取未带回 stoken 时保留旧值，避免把扫码得到的
 便笺登录态覆盖掉。
+
+### 塔吉多协议事实（2026-11-29 实测，抽卡在线直拉时逆向确认）
+
+- **请求头风格决定 token 权限范围**：`/usercenter/api/login` 换 BBS token 时，iOS/
+  HTAssistant 风格头签出的 accessToken 对 `/apihub/awapi/yh/*`（gacha/characters）
+  一律 401；android okhttp 风格头（okhttp/4.12.0 + `platform: android` + `deviceId` +
+  `debug-uid: 3`，appVersion 1.2.8 + 同版本 ds）签出的 token 全端点可用，对签到
+  （native iOS 头）与 roleHome（H5 头）无副作用。换 token 必须保持 android 风格头。
+- **refreshToken 轮换（V1）**：`POST /usercenter/api/refreshToken`，
+  **Authorization 放 refreshToken 本身**（不是 accessToken），appVersion 固定 legacy
+  1.2.5、ds 同按 1.2.5 算，无 body；返回新 accessToken+refreshToken。
+  `/usercenter/api/refreshTokenV2` 对 V1 签发的 refreshToken 返回 402。
+  **refreshToken 是轮换制**：刷新一次旧值立即作废，返回的新对必须马上落盘
+  （`persist_tajiduo_token`，键含 "token" 自动 DPAPI）；落盘失败下次自动走账密重登兜底。
+- **gacha 接口口径**（协议逆向参考 nte-assistant，MIT）：`GET /apihub/awapi/yh/gacha?roleId=`
+  返回**每池聚合**（tab 池名/drawCount/rareCount/average/m=保底上限/playerOver）+
+  **稀有出货明细**（charid/rareCount=距上次出货抽数/luckyType/timeStamp 毫秒），
+  **不是逐抽流水**；明细 `time` 字段恒为抓取日，出货时间必须用 timeStamp 还原；
+  记录疑有约 180 天滚动期，明细之和小于 drawCount 时垫数估算只是上界。
+- **凭据红线沿用**：塔吉多 token/refresh_token/password/phone 全在 `tajiduo_sign`
+  配置段（键名命中 manager 敏感清单自动 DPAPI），日志只打 uid/布尔值，凭据值永不进日志。

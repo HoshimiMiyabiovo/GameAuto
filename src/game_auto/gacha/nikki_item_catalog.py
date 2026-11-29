@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import urllib.request
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable
+from typing import Any, Dict, Iterable, Set
 
 from ..settings.paths import ARTIFACTS_DIR
 
@@ -29,6 +30,16 @@ OUTFIT_LOCALE_URLS = (
     "https://raw.githubusercontent.com/dastrokes/gongeo.us-nikki-tracker/master/app/locales/zh/outfit.json",
     "https://cdn.jsdelivr.net/gh/dastrokes/gongeo.us-nikki-tracker@master/app/locales/zh/outfit.json",
 )
+# nuan5 卡池档案：无池名，但 outfit5StarId/outfit4StarId 是该站抽卡品质的
+# 唯一判定来源，也是我们能拿到的最完整套装星级清单（含复刻池历史 UP）。
+BANNER_URLS = (
+    "https://raw.githubusercontent.com/dastrokes/gongeo.us-nikki-tracker/master/data/banners.ts",
+    "https://cdn.jsdelivr.net/gh/dastrokes/gongeo.us-nikki-tracker@master/data/banners.ts",
+)
+
+_BANNER_FIVE_RE = re.compile(r"outfit5StarId:\s*\[([^\]]*)\]")
+_BANNER_FOUR_RE = re.compile(r"outfit4StarId:\s*\[([^\]]*)\]")
+_BANNER_ID_RE = re.compile(r"'(\d+)'")
 
 ITEM_TYPE_MAP = {
     "10": "hair",
@@ -133,6 +144,21 @@ def _download_json(urls: Iterable[str]) -> Dict[str, Any]:
     return {}
 
 
+def _download_text(urls: Iterable[str]) -> str:
+    last_error: Exception | None = None
+    for url in urls:
+        try:
+            request = urllib.request.Request(url, headers=REQUEST_HEADERS)
+            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+                charset = response.headers.get_content_charset() or "utf-8"
+                return response.read().decode(charset)
+        except Exception as exc:
+            last_error = exc
+    if last_error is not None:
+        raise last_error
+    return ""
+
+
 def _load_locale_payload(kind: str, urls: Iterable[str]) -> Dict[str, Any]:
     cache_file = _cache_path(kind)
     if _is_cache_fresh(cache_file):
@@ -197,6 +223,57 @@ def derive_outfit_id(item_id: str | int) -> str:
     base_outfit_id = f"1{item_id_str[-4:]}"
     variant_suffix = ITEM_VARIANT_SUFFIX_BY_PREFIX.get(item_id_str[:4], "")
     return f"{base_outfit_id}{variant_suffix}" if variant_suffix else base_outfit_id
+
+
+def _extract_banner_outfit_ids(text: str, pattern: "re.Pattern[str]") -> Set[str]:
+    ids: Set[str] = set()
+    for chunk in pattern.findall(text):
+        ids.update(_BANNER_ID_RE.findall(chunk))
+    return ids
+
+
+@lru_cache(maxsize=1)
+def load_outfit_rarity_map() -> Dict[str, str]:
+    """套装ID → 星级（'4'/'5'），来自 nuan5 banners.ts 的 UP 套装清单。
+
+    该站抽卡品质判定只用 outfit5StarId/outfit4StarId，实测覆盖本机账号全部
+    4/5★ 共鸣物品（2026-11-29 对旧 pearpal 实证 473/473）。下载失败回退本地
+    缓存，再失败返回空映射（rank_type 留空，不影响名称解析）。
+    """
+    cache_file = CACHE_DIR / "zh_banners.json"
+    text = ""
+    if _is_cache_fresh(cache_file):
+        try:
+            text = cache_file.read_text(encoding="utf-8")
+        except Exception as exc:
+            LOGGER.debug("[图鉴] 读取 banners 缓存失败，改为联网刷新: %s", exc)
+    if not _BANNER_FIVE_RE.search(text):
+        try:
+            text = _download_text(BANNER_URLS)
+        except Exception as exc:
+            LOGGER.debug("[图鉴] banners.ts 下载失败: %s", exc)
+            if cache_file.exists():
+                try:
+                    text = cache_file.read_text(encoding="utf-8")
+                except Exception:
+                    text = ""
+        else:
+            try:
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                cache_file.write_text(text, encoding="utf-8")
+            except Exception as exc:
+                LOGGER.debug("[图鉴] 写入 banners 缓存失败: %s", exc)
+    if not text:
+        return {}
+    rarity = {outfit_id: "5" for outfit_id in _extract_banner_outfit_ids(text, _BANNER_FIVE_RE)}
+    rarity.update({outfit_id: "4" for outfit_id in _extract_banner_outfit_ids(text, _BANNER_FOUR_RE)})
+    return rarity
+
+
+@lru_cache(maxsize=8192)
+def resolve_item_rarity(item_id: str | int) -> str:
+    """物品星级：按套装归属查 banners UP 清单；查不到返回空串（未知）。"""
+    return load_outfit_rarity_map().get(derive_outfit_id(item_id), "")
 
 
 @lru_cache(maxsize=8192)

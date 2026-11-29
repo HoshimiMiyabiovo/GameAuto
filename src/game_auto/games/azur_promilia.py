@@ -13,6 +13,8 @@ PROFILE = GameProfile(
     aliases=("Azur Promilia", "蓝色星原", "ok-ap"),
     daily_tool="ok-ap",
     daily_parser="game_auto.services.ok_ap_daily_parser:parse_latest_ok_ap_report",
+    monthly_flow="AZUR_MONTHLY",
+    monthly_label="蓝色星原每月商店",
     hint="蓝色星原：旅谣使用 ok-ap，一键启动并监控。",
     script_tools=(ScriptToolSpec(
         label="ok-ap", repo="longer-sausage/ok-ap", pyappify=True,
@@ -24,7 +26,14 @@ PROFILE = GameProfile(
         "type": "script",
         # 模板不带机器路径：本机真实脚本写在 app_config.apps.AzurPromilia
         "launcher": "",
-        "launcher_params": ["-t", "DailyTask", "-h", "-e"],
+        # --headless 不能写成 "-h"：ok-script 的 ok/util/logger.py:config_logger
+        # 另起了一个默认 add_help=True 的 argparse 去 parse_known_args(sys.argv)，
+        # "-h" 会被它当成 --help 抢先消费 → 打印 usage 后 SystemExit(0)，
+        # 脚本在 import 阶段就退、游戏永远没被拉起（11-29 实跑：GameAuto 空等
+        # AzurPromilia.exe 满 600s 记「启动超时」）。ok-script 自己的
+        # ok/util/process.py 才是 add_help=False + "-h/--headless" 那一套，
+        # "--headless" 两侧都安全，语义与 "-h" 完全等价。
+        "launcher_params": ["-t", "DailyTask", "--headless", "-e"],
         "script_process_name": "ok-ap.exe",
         "game": {"process_name": "AzurPromilia.exe"},
         "timeouts": {"launch": 600, "monitor": 3600},

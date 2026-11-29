@@ -22,7 +22,7 @@ import logging
 import os
 import re
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..settings.paths import BASE_DIR
 from .monthly_shop_evidence import capture_shop_evidence
@@ -229,15 +229,19 @@ def _ocr_bottom_confirm(
     min_y: Optional[int],
     timeout_sec: int,
     stop_check: Optional[Callable[[], bool]],
+    texts: Optional[Sequence[str]] = None,
 ) -> Tuple[Optional[Tuple[int, int]], Optional[str]]:
     """OCR 兜底找底部确认按钮，返回 (窗口局部坐标, 命中文本)；找不到返回 (None, None)。
 
     与 11-06 实机探针同口径：按钮词 + 置信度 + 底部区域。region 已把标题截掉，
     坐标仍按 `_ocr_scan` 契约减窗口原点换算回局部坐标再交给 `_click_window_local`。
+
+    texts：按钮词表覆盖（蓝色星原弹窗按钮是「兑换」，不在通用词表里）。
     """
     from .foreground_flow_runner import _window_rect
     from .ocr_click_tester import ocr_window_content
 
+    words = tuple(texts or CONFIRM_BUTTON_TEXTS)
     rect = _window_rect(hwnd)
     if not rect:
         return None, None
@@ -255,7 +259,7 @@ def _ocr_bottom_confirm(
         cands = []
         for item in items:
             text = str(item.get("text") or "")
-            if not any(word in text for word in CONFIRM_BUTTON_TEXTS):
+            if not any(word in text for word in words):
                 continue
             if float(item.get("confidence") or 0) < CONFIRM_OCR_MIN_CONF:
                 continue
@@ -280,12 +284,14 @@ def _locate_confirm_button(
     confidences,
     stop_check: Optional[Callable[[], bool]],
     min_y_ratio=None,
+    texts: Optional[Sequence[str]] = None,
 ) -> Tuple[Optional[Tuple[int, int]], Optional[str]]:
     """定位确认按钮 → (窗口局部坐标, "template"/"ocr")；找不到 → (None, None)。
 
     模板命中**必须**在弹窗底部；命中标题区（y < 下界）或模板失配一律转 OCR 底部兜底。
     模板只先等 CONFIRM_TEMPLATE_FIRST_SEC，剩下的时间留给 OCR，总时长仍是
     CONFIRM_TIMEOUT_SEC，不拖慢「弹窗出得慢」的场景。
+    texts：按钮词表覆盖（蓝色星原弹窗按钮是「兑换」）。
     """
     min_y = _confirm_min_local_y(hwnd, min_y_ratio)
     center = _locate(
@@ -301,7 +307,7 @@ def _locate_confirm_button(
     else:
         logger.info("[商店采购] 确认按钮模板未命中，改走 OCR 底部兜底")
     local, text = _ocr_bottom_confirm(
-        logger, hwnd, min_y, CONFIRM_OCR_RETRY_SEC, stop_check,
+        logger, hwnd, min_y, CONFIRM_OCR_RETRY_SEC, stop_check, texts=texts,
     )
     if local:
         logger.info(f"[商店采购] OCR 命中底部确认按钮「{text}」@ {local}")
@@ -314,11 +320,13 @@ def _confirm_button_still_at(
     hwnd: int,
     point: Tuple[int, int],
     min_y: Optional[int],
+    texts: Optional[Sequence[str]] = None,
 ) -> bool:
     """点完确认后，原位置附近是否还看得到同一个底部按钮（= 弹窗没关）。"""
     from .foreground_flow_runner import _window_rect
     from .ocr_click_tester import ocr_window_content
 
+    words = tuple(texts or CONFIRM_BUTTON_TEXTS)
     rect = _window_rect(hwnd)
     if not rect:
         return False
@@ -333,7 +341,7 @@ def _confirm_button_still_at(
         return False
     for item in items:
         text = str(item.get("text") or "")
-        if not any(word in text for word in CONFIRM_BUTTON_TEXTS):
+        if not any(word in text for word in words):
             continue
         if float(item.get("confidence") or 0) < CONFIRM_OCR_MIN_CONF:
             continue
@@ -386,13 +394,14 @@ def _wait_confirm_button_gone(
     min_y: Optional[int],
     stop_check: Optional[Callable[[], bool]],
     timeout_sec: int = CONFIRM_GONE_SEC,
+    texts: Optional[Sequence[str]] = None,
 ) -> bool:
     """OCR 兜底路径专用：模板本就失配时 `_wait_gone` 恒真，必须自己复核按钮消失。"""
     end = time.time() + max(1, int(timeout_sec))
     while time.time() < end:
         if stop_check is not None and stop_check():
             return False
-        if not _confirm_button_still_at(logger, hwnd, point, min_y):
+        if not _confirm_button_still_at(logger, hwnd, point, min_y, texts=texts):
             return True
         time.sleep(CONFIRM_GONE_POLL_SEC)
     return False
@@ -480,6 +489,8 @@ def _locate_item(
 _REMAIN_PATTERNS = (
     re.compile(r"剩余数量\s*[:：]?\s*(\d+)"),
     re.compile(r"可兑换\s*[:：]?\s*(\d+)\s*[／/]"),
+    # 蓝色星原：卡片/弹窗角标「本月限购：5/5」，第一个数字是剩余可买数。
+    re.compile(r"本月限购\s*[:：]?\s*(\d+)"),
 )
 
 
@@ -650,7 +661,9 @@ def _buy_once(
     scroll_finder：当前视图定位不到时的翻页兜底（见 monthly_exchange._scroll_find_item）；
     为 None 时保持旧行为（找不到 = 已买过，不做额外操作）。
     step：`confirm_min_y_ratio`（底部按钮下界比例）/ `purchase_verify`（购买证据
-    标签词表）两个可选配置，缺省时只启用底部按钮过滤，不做数字核对。
+    标签词表）/ `confirm_texts`（按钮词表覆盖，如蓝色星原的「兑换」）/
+    `quantity_max_point_frac`、`quantity_max_template`（弹窗数量 MAX 按钮，
+    蓝色星原买满用）等可选配置，缺省时只启用底部按钮过滤，不做数字核对。
     """
     from .foreground_flow_runner import _click_window_local
 
@@ -660,6 +673,9 @@ def _buy_once(
     step = step or {}
     min_y_ratio = step.get("confirm_min_y_ratio")
     verify = step.get("purchase_verify")
+    confirm_texts = tuple(
+        str(t).strip() for t in (step.get("confirm_texts") or []) if str(t).strip()
+    ) or None
     # 点商品之前读一次证据：此时商店页干净，弹窗/浮层还没遮住限购数字。
     before = _read_verify_signature(logger, hwnd, verify) if verify else None
 
@@ -681,7 +697,7 @@ def _buy_once(
 
     confirm_center, confirm_method = _locate_confirm_button(
         logger, hwnd, confirm_template, scales, confidences, stop_check,
-        min_y_ratio=min_y_ratio,
+        min_y_ratio=min_y_ratio, texts=confirm_texts,
     )
     if confirm_center is None:
         if stop_check is not None and stop_check():
@@ -697,7 +713,7 @@ def _buy_once(
             time.sleep(SETTLE_SEC)
             confirm_center, confirm_method = _locate_confirm_button(
                 logger, hwnd, confirm_template, scales, confidences, stop_check,
-                min_y_ratio=min_y_ratio,
+                min_y_ratio=min_y_ratio, texts=confirm_texts,
             )
     if confirm_center is None:
         if stop_check is not None and stop_check():
@@ -715,6 +731,26 @@ def _buy_once(
         logger.info(f"[{label}] 点击商品后未弹出兑换确认（可能已达上限），结束该商品")
         return NO_POPUP
 
+    # 蓝色星原：兑换弹窗带数量滑条 + MIN/-/+/MAX，买满先点 MAX（2026-11-29）。
+    # MAX 是弹窗内的固定控件，坐标跟着窗口尺寸走；模板配了就先模板，失配再比例兜底。
+    # 找不到就按默认数量 ×1 继续，上层 buy_mode=max 会再用角标剩余数决定是否补买。
+    max_template = _abs_template(str(step.get("quantity_max_template") or ""))
+    max_point_frac = step.get("quantity_max_point_frac")
+    if max_point_frac or (max_template and os.path.isfile(max_template)):
+        max_center = None
+        if max_template and os.path.isfile(max_template):
+            max_center = _locate(
+                hwnd, max_template, scales, confidences, 3, stop_check,
+            )
+        if max_center is None and max_point_frac:
+            max_center = _frac_point(hwnd, max_point_frac)
+        if max_center is None:
+            logger.warning(f"[{label}] {item_name} 未定位到数量 MAX 按钮，按默认数量兑换")
+        else:
+            _click_window_local(hwnd, max_center[0], max_center[1], clicks=1)
+            logger.info(f"[{label}] {item_name} 已点数量 MAX @ {max_center}")
+            time.sleep(SETTLE_SEC)
+
     _click_window_local(hwnd, confirm_center[0], confirm_center[1], clicks=1)
     time.sleep(SETTLE_SEC)
 
@@ -724,6 +760,7 @@ def _buy_once(
         gone = _wait_confirm_button_gone(
             logger, hwnd, confirm_center,
             _confirm_min_local_y(hwnd, min_y_ratio), stop_check,
+            texts=confirm_texts,
         )
     else:
         gone = _wait_gone(hwnd, confirm_template, scales, confidences, CONFIRM_GONE_SEC, stop_check)

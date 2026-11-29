@@ -248,9 +248,7 @@ def _load_nikki_gacha_backend(bridge):
 
         from ...gacha.nikki_resonance_analysis import (
             db_to_nikki_document,
-            build_overview as build_nikki_overview,
             build_pool_summary as build_nikki_pool_summary,
-            build_pearpal_overview as build_nikki_pearpal_overview,
             build_pearpal_pool_summary as build_nikki_pearpal_pool_summary,
         )
         from ...gacha.nikki_resonance_fetch import GACHA_POOLS as NIKKI_GACHA_POOLS
@@ -259,81 +257,86 @@ def _load_nikki_gacha_backend(bridge):
         records_by_pool = document.get("records_by_pool", {})
         pearpal_by_pool = document.get("pearpal_by_pool", {})
 
-        has_raw = any(bool(rows) for rows in records_by_pool.values())
-        has_pearpal = any(bool(rows) for rows in pearpal_by_pool.values())
+        def _aggregate_outfits(five_hist: List[Dict]) -> List[Dict]:
+            """把 5★ 出货历史按套装聚合：套装名 → 已获得部件（含部位）。
 
-        pools = []
-        if has_raw:
-            raw_overview = build_nikki_overview(records_by_pool)
-            overview = {
-                "total_records": raw_overview.get("total_records", 0),
-                "total_pulls": raw_overview.get("total_records", 0),
-                "pool_count": raw_overview.get("pool_count", 0),
-                "earliest_time": raw_overview.get("earliest_time", ""),
-                "latest_time": raw_overview.get("latest_time", ""),
-                "mode": "raw",
-            }
-            for pool_id, pool_name in NIKKI_GACHA_POOLS.items():
-                rows = records_by_pool.get(pool_id, [])
-                if not rows:
-                    continue
-                summary = build_nikki_pool_summary(pool_id, rows)
+            PearPal 的五星都是套装部件（outfit_name=套装、item_type_label=部位），
+            玩家关心的是"集齐了哪个套装的哪几件"，不是一串单件名。
+            """
+            groups: Dict[str, Dict[str, Any]] = {}
+            order: List[str] = []
+            for r in five_hist:
+                outfit = (r.get("outfit_name") or "").strip() or "未知套装"
+                if outfit not in groups:
+                    groups[outfit] = {"outfit_name": outfit, "parts": [], "min_pity": None}
+                    order.append(outfit)
+                groups[outfit]["parts"].append({
+                    "name": r.get("name") or "",
+                    "part_type": (r.get("part_type") or "").strip(),
+                    "pity": r.get("pity", 0),
+                    "draw_index": r.get("draw_index", 0),
+                })
+                p = r.get("pity", 0)
+                if isinstance(p, int) and p > 0:
+                    cur = groups[outfit]["min_pity"]
+                    groups[outfit]["min_pity"] = p if cur is None else min(cur, p)
+            return [groups[k] for k in order]
+
+        from ...gacha.nikki_item_catalog import resolve_item_rarity as _nikki_rarity
+
+        # 每池选源（与 hub._build_nikki 同口径）：tlog 逐抽行覆盖面够（或更广）
+        # 用 raw；pearpal 全生命周期摘要覆盖更广（老池被 tlog 留存窗口清掉、
+        # 常驻池被截尾）才用 pearpal。
+        pools: List[Dict[str, Any]] = []
+        total_records = 0
+        total_pulls = 0
+        four_count = 0
+        five_count = 0
+        earliest = ""
+        latest = ""
+        all_five_hist: List[Dict] = []
+        for pool_id, pool_name in NIKKI_GACHA_POOLS.items():
+            raw_rows = records_by_pool.get(pool_id) or []
+            pp_rows = pearpal_by_pool.get(pool_id) or []
+            pp_total = max((int(r.get("pool_cnt", 0)) + 1 for r in pp_rows), default=0)
+            if raw_rows and len(raw_rows) >= pp_total:
+                summary = build_nikki_pool_summary(pool_id, raw_rows)
+                raw_four = sum(1 for _, item in raw_rows if str(_nikki_rarity(item) or "") == "4")
+                raw_five = sum(1 for _, item in raw_rows if str(_nikki_rarity(item) or "") == "5")
+                five_positions = [
+                    i + 1 for i, (_, item) in enumerate(raw_rows)
+                    if str(_nikki_rarity(item) or "") == "5"
+                ]
+                # raw 池也补 5★ 垫数/平均间隔（records_by_pool 已是真实抽序）
+                five_gaps = (
+                    [five_positions[0]] + [b - a for a, b in zip(five_positions, five_positions[1:])]
+                    if five_positions else []
+                )
                 pools.append({
                     "pool_id": pool_id,
                     "pool_name": pool_name,
                     "total_pulls": summary.get("total_records", 0),
                     "total_records": summary.get("total_records", 0),
                     "unique_item_ids": summary.get("unique_item_ids", 0),
+                    "four_count": raw_four,
+                    "five_count": raw_five,
+                    "current_five_pity": len(raw_rows) - five_positions[-1] if five_positions else 0,
+                    "average_five_gap": round(sum(five_gaps) / len(five_gaps), 2) if five_gaps else 0,
                     "earliest_time": summary.get("earliest_time", ""),
                     "latest_time": summary.get("latest_time", ""),
                     "top_items": summary.get("top_items", []),
                     "mode": "raw",
                 })
-        elif has_pearpal:
-            pp_overview = build_nikki_pearpal_overview(pearpal_by_pool)
-            overview = {
-                "total_records": pp_overview.get("total_events", 0),
-                "total_pulls": pp_overview.get("total_pulls", 0),
-                "pool_count": pp_overview.get("pool_count", 0),
-                "four_count": pp_overview.get("four_count", 0),
-                "five_count": pp_overview.get("five_count", 0),
-                "earliest_time": "",
-                "latest_time": "",
-                "mode": "pearpal",
-            }
-
-            def _aggregate_outfits(five_hist: List[Dict]) -> List[Dict]:
-                """把 5★ 出货历史按套装聚合：套装名 → 已获得部件（含部位）。
-
-                PearPal 的五星都是套装部件（outfit_name=套装、item_type_label=部位），
-                玩家关心的是"集齐了哪个套装的哪几件"，不是一串单件名。
-                """
-                groups: Dict[str, Dict[str, Any]] = {}
-                order: List[str] = []
-                for r in five_hist:
-                    outfit = (r.get("outfit_name") or "").strip() or "未知套装"
-                    if outfit not in groups:
-                        groups[outfit] = {"outfit_name": outfit, "parts": [], "min_pity": None}
-                        order.append(outfit)
-                    groups[outfit]["parts"].append({
-                        "name": r.get("name") or "",
-                        "part_type": (r.get("part_type") or "").strip(),
-                        "pity": r.get("pity", 0),
-                        "draw_index": r.get("draw_index", 0),
-                    })
-                    p = r.get("pity", 0)
-                    if isinstance(p, int) and p > 0:
-                        cur = groups[outfit]["min_pity"]
-                        groups[outfit]["min_pity"] = p if cur is None else min(cur, p)
-                return [groups[k] for k in order]
-
-            # 全局套装汇总（跨池）：先收集全部 5★ 再聚合
-            all_five_hist: List[Dict] = []
-            for pool_id, pool_name in NIKKI_GACHA_POOLS.items():
-                rows = pearpal_by_pool.get(pool_id, [])
-                if not rows:
-                    continue
-                summary = build_nikki_pearpal_pool_summary(pool_id, rows)
+                total_records += summary.get("total_records", 0)
+                total_pulls += summary.get("total_records", 0)
+                four_count += raw_four
+                five_count += raw_five
+                if summary.get("earliest_time") and (not earliest or summary["earliest_time"] < earliest):
+                    earliest = summary["earliest_time"]
+                if summary.get("latest_time") and (not latest or summary["latest_time"] > latest):
+                    latest = summary["latest_time"]
+            elif pp_rows:
+                summary = build_nikki_pearpal_pool_summary(pool_id, pp_rows)
                 # 完整 5★ 出货历史（无30条限制；recent_records 只保留30条会漏）
                 five_star_history = [
                     {
@@ -369,9 +372,32 @@ def _load_nikki_gacha_backend(bridge):
                     "outfit_summary": _aggregate_outfits(five_star_history),
                     "mode": "pearpal",
                 })
-            overview["outfit_summary"] = _aggregate_outfits(all_five_hist)
+                total_records += summary.get("event_count", 0)
+                total_pulls += summary.get("estimated_total_pulls", 0)
+                four_count += summary.get("four_count", 0)
+                five_count += summary.get("five_count", 0)
+
+        if not pools:
+            overview: Dict[str, Any] = {}
         else:
-            overview = {}
+            modes = {pool["mode"] for pool in pools}
+            if modes == {"pearpal"}:
+                mode = "pearpal"
+            elif modes == {"raw"}:
+                mode = "raw"
+            else:
+                mode = "mixed"
+            overview = {
+                "total_records": total_records,
+                "total_pulls": total_pulls,
+                "pool_count": len(pools),
+                "four_count": four_count,
+                "five_count": five_count,
+                "earliest_time": earliest,
+                "latest_time": latest,
+                "outfit_summary": _aggregate_outfits(all_five_hist),
+                "mode": mode,
+            }
 
         bridge.emit_event("nikki_gacha", overview=overview, pools=pools, uid=uid)
         logger.info("[Bridge] 暖暖抽卡分析完成: uid=%s pools=%d", uid, len(pools))
@@ -805,6 +831,31 @@ def _load_gacha_hub_backend(bridge, game_code: str, uid: str = ""):
         bridge.emit_event("toast", message=f"抽卡数据加载失败: {exc}", color="#b04b44")
 
 
+def _load_gacha_records_backend(bridge, game_code: str, uid: str, pool_name: str = ""):
+    """统一抽卡页：装配出金明细（弹窗用，时间倒序）。"""
+    try:
+        from ...gacha.hub import build_high_rarity_records
+
+        db = bridge._get_preference_db()
+        payload = build_high_rarity_records(
+            db, game_code or "hk4e", uid or "", pool_name or "",
+            catalog=_gacha_catalog(),
+        )
+        bridge.emit_event("gacha_records", payload=payload)
+        logger.info(
+            "[Bridge] 抽卡出金明细: game=%s uid=%s pool=%s total=%d partial=%s",
+            payload.get("game_code"), payload.get("uid"), pool_name or "-",
+            payload.get("total"), payload.get("partial"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[Bridge] 抽卡出金明细加载失败")
+        bridge.emit_event("toast", message=f"出金记录加载失败: {exc}", color="#b04b44")
+        bridge.emit_event("gacha_records", payload={
+            "game_code": game_code, "uid": uid, "records": [], "total": 0,
+            "error": str(exc), "note": str(exc),
+        })
+
+
 def _import_nte_gacha_backend(bridge, file_path: str):
     """导入异环 NTE_Gacha_Exporter JSON 并刷新统一抽卡页。"""
     try:
@@ -851,6 +902,54 @@ def _import_nte_gacha_backend(bridge, file_path: str):
     except Exception as exc:  # noqa: BLE001
         logger.exception("[Bridge] 异环抽卡导入失败")
         bridge.emit_event("toast", message=f"异环抽卡导入失败: {exc}", color="#b04b44")
+
+
+def _sync_nte_gacha_online_backend(bridge):
+    """塔吉多官方接口在线同步异环抽卡（聚合 + 稀有明细）。
+
+    流程：app_config[tajiduo_sign]（与签到同源）→ gacha.nte_fetch.sync_nte_gacha_online
+    （token 失效自动 refreshToken 轮换/账密重登，轮换结果回写 config）→
+    稀有明细行入库 → 官方聚合快照落盘 → hub 重拉刷新页面。
+    凭据安全：token/refresh_token 只在内存传递，日志只打 uid 与条数。
+    """
+    try:
+        from ...gacha import nte_fetch
+
+        bridge.emit_event(
+            "toast", message="正在从塔吉多官方接口同步异环抽卡...", color="#295d86",
+        )
+        db = bridge._get_preference_db()
+        result = nte_fetch.sync_nte_gacha_online(db=db)
+        rows = result["rows"]
+        uid = str(result["uid"])
+        stats = _save_synced_gacha_rows(
+            bridge, "nte", uid, rows,
+            source="tajiduo-api",
+            export_app="塔吉多官方接口",
+            notes="官方聚合+稀有明细在线同步",
+        )
+        pools = result.get("pools") or []
+        official_brief = "，".join(
+            f"{p.get('pool_name') or '未知池'} {p.get('drawCount') or 0}抽"
+            for p in pools[:3]
+        )
+        bridge.emit_event(
+            "toast",
+            message=(
+                f"异环在线同步完成（{result.get('rolename') or uid}）："
+                f"稀有明细新增 {stats['inserted_count']} 条"
+                f"（去重丢弃 {result.get('dropped', 0)} 条）。官方口径：{official_brief}"
+            ),
+            color="#2f7d4a",
+        )
+        logger.info(
+            "[Bridge] 异环塔吉多在线同步完成: uid=%s pools=%d rows=%d inserted=%d dropped=%d",
+            uid, len(pools), len(rows), stats["inserted_count"], result.get("dropped", 0),
+        )
+        bridge._load_gacha_hub_backend("nte", uid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[Bridge] 异环塔吉多在线同步失败: %s", exc)
+        bridge.emit_event("toast", message=f"异环在线同步失败: {exc}", color="#b04b44")
 
 
 def _save_synced_gacha_rows(
@@ -1040,6 +1139,7 @@ def _fetch_endfield_gacha_by_token_backend(bridge):
     try:
         from ...settings import manager as cfg_manager
         from ...clients import endfield_gacha
+        from ...clients.endfield_gacha import EndfieldGachaError
         from ...gacha.endfield_analysis import (
             load_records_from_dict,
             build_overview as build_endfield_overview,
@@ -1050,39 +1150,63 @@ def _fetch_endfield_gacha_by_token_backend(bridge):
 
         cfg = cfg_manager.load(force=True)
         gacha_cfg = cfg.get("endfield_gacha") or {}
-        token = str(gacha_cfg.get("token") or "").strip()
         uid = str(gacha_cfg.get("uid") or "").strip()
         provider = str(gacha_cfg.get("provider") or "hypergryph").strip()
         server_id = str(gacha_cfg.get("server_id") or "1").strip() or "1"
 
-        if not token:
+        # 凭据候选：先用手填的 endfield_gacha.token，过期再退回森空岛签到 token
+        # （同源账号 token，2026-11-29 实测可用，见 clients/endfield_gacha.py）。
+        candidates = endfield_gacha.credential_candidates(cfg)
+        if not candidates:
             bridge.emit_event(
                 "toast",
-                message="终末地抽卡 Token 为空，请先填写",
+                message="终末地抽卡 Token 为空，请先填写或完成森空岛登录",
                 color="#b04b44",
             )
             return
         if not uid:
             bridge.emit_event(
                 "toast",
-                message="终末地 UID 为空，请先填写",
+                message="终末地 UID 为空，请填账号 UID（9 位数字，不是角色 ID）",
                 color="#b04b44",
             )
             return
 
         logger.info(
-            "[Bridge] 终末地抽卡 token 同步开始: provider=%s uid=%s token_len=%d",
-            provider, uid, len(token),
-        )
-        bridge.emit_event(
-            "toast",
-            message="正在通过 token 同步终末地抽卡记录...",
-            color="#295d86",
+            "[Bridge] 终末地抽卡 token 同步开始: provider=%s uid=%s 候选=%s",
+            provider, uid, [c["source"] for c in candidates],
         )
 
-        api_data = endfield_gacha.fetch_gacha_records(
-            token=token, uid=uid, provider=provider, server_id=server_id,
-        )
+        api_data = None
+        used_source = ""
+        last_exc = None
+        for cand in candidates:
+            bridge.emit_event(
+                "toast",
+                message=f"正在通过 {cand['source']} 同步终末地抽卡记录...",
+                color="#295d86",
+            )
+            try:
+                api_data = endfield_gacha.fetch_gacha_records(
+                    token=cand["token"], uid=uid,
+                    provider=provider, server_id=server_id,
+                )
+                used_source = cand["source"]
+                break
+            except EndfieldGachaError as exc:
+                last_exc = exc
+                text = str(exc)
+                if "过期" in text or "重新登录" in text or "token" in text.lower():
+                    logger.warning(
+                        "[Bridge] 终末地 token 不可用（%s）：%s，尝试下一个凭据",
+                        cand["source"], text,
+                    )
+                    continue
+                raise
+        if api_data is None:
+            raise last_exc or EndfieldGachaError("没有可用的终末地 token")
+        if used_source != endfield_gacha.ENDFIELD_GACHA_CONFIG_KEY:
+            logger.info("[Bridge] 终末地抽卡改用 %s 的 token 同步", used_source)
         stats = endfield_gacha.summarize_records(api_data)
         logger.info(
             "[Bridge] 终末地 API 抓取完成: char=%d weapon=%d total=%d",

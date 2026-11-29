@@ -24,6 +24,14 @@ WUWA_CATEGORY = "wuwa_kujiequ"
 # wuwa 分类下属于密钥的字段：不再写 config，改存 DB 加密
 WUWA_SECRET_KEYS = ("token", "did")
 
+NIKKI_GACHA_CATEGORY = "nikki_gacha"
+# 暖暖共鸣抓取的 Momo 三件套（2026-11-29 起）：momo_token 是长效凭据、momo_id/uid
+# 是配套标识，三件成对使用，整组入库（DPAPI 加密）方便后续抓取直接预填，
+# 不再落 app_config.json
+NIKKI_GACHA_SECRET_KEYS = ("momo_token", "momo_id", "uid")
+# flet 抓取页历史写入 app_config 的旧键名（注意与 DB 类目名不同）
+NIKKI_LEGACY_CONFIG_KEY = "nikki"
+
 _db = None
 
 
@@ -52,6 +60,11 @@ def get_secret(category: str, key: str) -> str:
 
 def has_secret(category: str, key: str) -> bool:
     return _get_db().has_credential(category, key)
+
+
+def delete_secret(category: str, key: str) -> int:
+    """删除密钥行；返回删除行数。"""
+    return _get_db().delete_credential(category, key)
 
 
 def get_category(category: str) -> Dict[str, str]:
@@ -104,6 +117,72 @@ def migrate_wuwa_secrets_from_config(
             cfg_manager.save(cfg)
         LOGGER.info("[CredentialStore] 库街区密钥已迁移入库: %s", ", ".join(moved))
     return bool(moved)
+
+
+def migrate_nikki_gacha_secrets_from_config(
+    cfg: Optional[Dict[str, Any]] = None,
+    persist: bool = True,
+) -> bool:
+    """把 config 里 `nikki.uid/momo_id/momo_token` 迁移进 DB 并从配置删除。
+
+    与 wuwa 迁移同口径：库中已有值时不覆盖（以库为准），迁移后配置里不再
+    保留三件套（2026-11-29 起 Momo 三件套统一走 DB DPAPI 加密）。
+
+    Returns:
+        是否发生了迁移（有键被搬走）。
+    """
+    from ..settings import manager as cfg_manager
+
+    if cfg is None:
+        cfg = cfg_manager.load(force=True)
+
+    # 旧值在 config 的 "nikki" 键下（flet 抓取页历史写入），不是 DB 类目名
+    section = cfg.get(NIKKI_LEGACY_CONFIG_KEY)
+    if not isinstance(section, dict):
+        return False
+
+    moved = []
+    for key in NIKKI_GACHA_SECRET_KEYS:
+        value = str(section.get(key) or "").strip()
+        if not value:
+            continue
+        if not has_secret(NIKKI_GACHA_CATEGORY, key):
+            set_secret(NIKKI_GACHA_CATEGORY, key, value)
+        section.pop(key, None)
+        moved.append(key)
+
+    if moved:
+        cfg[NIKKI_LEGACY_CONFIG_KEY] = section
+        if persist:
+            cfg_manager.save(cfg)
+        LOGGER.info("[CredentialStore] 暖暖 Momo 三件套已迁移入库: %s", ", ".join(moved))
+    return bool(moved)
+
+
+def load_nikki_gacha_credentials(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """读取暖暖 Momo 三件套（DB 优先，首次读取自动迁移 config 旧值）。
+
+    返回 {"uid", "momo_id", "momo_token"}，缺失字段为空串。
+    注意：返回值含明文 momo_token，只应在调用方内存中使用，不要写日志。
+    """
+    from ..settings import manager as cfg_manager
+
+    if cfg is None:
+        cfg = cfg_manager.load(force=True)
+
+    # 首次读取时把旧配置里的三件套搬进库（幂等）
+    migrate_nikki_gacha_secrets_from_config(cfg)
+
+    section = cfg.get(NIKKI_LEGACY_CONFIG_KEY) or {}
+    if not isinstance(section, dict):
+        section = {}
+    creds = {key: str(section.get(key) or "").strip() for key in NIKKI_GACHA_SECRET_KEYS}
+    # DB 值优先；config 里若还残留迁移前旧值也不采用
+    for key in NIKKI_GACHA_SECRET_KEYS:
+        stored = get_secret(NIKKI_GACHA_CATEGORY, key)
+        if stored:
+            creds[key] = stored
+    return creds
 
 
 def load_wuwa_kujiequ_profile(cfg: Optional[Dict[str, Any]] = None):

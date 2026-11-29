@@ -40,11 +40,17 @@ BID = "com.pwrd.htassistant"
 CHANNEL_ID = "2"
 SDK_VER = "4.131.0"
 APP_VER = "1.2.2"
+# 换 BBS token 的请求头版本（2026-11-29 实测 1.2.5 / 1.2.8 均可，取现行值）
+MINT_APP_VER = "1.2.8"
+# refreshToken 刷新端点只认 legacy 1.2.5（nte-assistant 同款口径，实测唯一可用组合）
+REFRESH_APP_VER = "1.2.5"
 LH_SECRET = "5fd254cc0c8740d7a57376415ce40ede"
 AES_KEY = b"a57376415ce40ede"
 BBS_SECRET = "pUds3dfMkl"
 UA_LH = "HTAssistant/1.2.2 (iPhone; iOS 26.1; Scale/3.00)"
 UA_BBS = "HTAssistant/106 CFNetwork/3860.200.71 Darwin/25.1.0"
+# android okhttp 风格 UA：换 token / awapi 业务头专用（iOS 头签发的 token 拉不动 gacha）
+UA_AUTH = "okhttp/4.12.0"
 ALPH = string.ascii_letters + string.digits
 
 
@@ -81,10 +87,10 @@ def _laohu_sign(params: Dict[str, str]) -> str:
     return hashlib.md5((concat + LH_SECRET).encode("utf-8")).hexdigest()
 
 
-def _make_ds() -> str:
+def _make_ds(ver: str = APP_VER) -> str:
     ts = str(int(time.time()))
     nonce = "".join(random.choice(ALPH) for _ in range(8))
-    sig = hashlib.md5(f"{ts}{nonce}{APP_VER}{BBS_SECRET}".encode()).hexdigest()
+    sig = hashlib.md5(f"{ts}{nonce}{ver}{BBS_SECRET}".encode()).hexdigest()
     return f"{ts},{nonce},{sig}"
 
 
@@ -152,6 +158,13 @@ def _laohu_post(path: str, params: Dict[str, str]) -> Tuple[int, Any]:
 
 
 def _bbs_login_post(laohu_token: str, user_id: str, deviceid: str) -> Tuple[int, Any]:
+    """用 laohu token 换 BBS accessToken（+ refreshToken）。
+
+    2026-11-29 实测：请求头风格决定签发 token 的权限范围——iOS/HTAssistant
+    风格头签出的 accessToken 对 /apihub/awapi/yh/*（gacha/characters）一律 401，
+    android okhttp 风格头（含 debug-uid/deviceId）签出的 token 全端点可用，
+    对签到等老接口无副作用。所以换 token 必须保持下面这套头。
+    """
     data = urlencode({
         "token": laohu_token,
         "userIdentity": str(user_id),
@@ -163,15 +176,15 @@ def _bbs_login_post(laohu_token: str, user_id: str, deviceid: str) -> Tuple[int,
         method="POST",
         headers={
             "Accept": "application/json, text/plain, */*",
+            "User-Agent": UA_AUTH,
+            "platform": "android",
+            "deviceId": deviceid,
             "Authorization": "",
-            "appversion": APP_VER,
-            "platform": "ios",
+            "appVersion": MINT_APP_VER,
             "uid": "0",
-            "deviceid": deviceid,
-            "ds": _make_ds(),
+            "debug-uid": "3",
+            "ds": _make_ds(MINT_APP_VER),
             "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": UA_BBS,
-            "Host": "bbs-api.tajiduo.com",
         },
     )
     try:
@@ -275,6 +288,7 @@ def complete_password_login(
 
     return {
         "token": access_token,
+        "refresh_token": str(d.get("refreshToken") or "").strip(),
         "deviceid": deviceid,
         "openudid": openudid,
         "vendorid": vendorid,
@@ -311,6 +325,7 @@ def complete_sms_login(
 
     return {
         "token": access_token,
+        "refresh_token": str(d.get("refreshToken") or "").strip(),
         "deviceid": deviceid,
         "openudid": openudid,
         "vendorid": vendorid,
@@ -321,11 +336,48 @@ def complete_sms_login(
 
 
 # ---------------------------------------------------------------------------
-# 自动重登（token 失效时调用）
+# 自动重登 / refreshToken 轮换（token 失效时调用）
 # ---------------------------------------------------------------------------
 
-def relogin_with_password(phone: str, password: str, deviceid: str) -> str:
-    """用账密重新登录，返回新的 BBS token。"""
+def refresh_bbs_token(refresh_token: str, deviceid: str, uid: str = "0") -> Tuple[str, str]:
+    """用 refreshToken 轮换出新的一对 BBS 凭证，返回 (access_token, refresh_token)。
+
+    2026-11-29 实测口径：
+    - POST /usercenter/api/refreshToken，**Authorization 放 refreshToken 本身**
+      （不是 accessToken），appVersion 固定 legacy 1.2.5、ds 也按 1.2.5 算，无 body；
+    - /usercenter/api/refreshTokenV2 对 V1 签发的 refreshToken 返回 402，不要用；
+    - refreshToken 是**轮换制**：刷新成功后旧值立即作废，返回的新对必须马上落盘，
+      落盘失败只能等下次失效走账密重登兜底。
+    """
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "User-Agent": UA_AUTH,
+        "platform": "android",
+        "deviceId": str(deviceid or "").strip(),
+        "Authorization": str(refresh_token or "").strip(),
+        "appVersion": REFRESH_APP_VER,
+        "uid": str(uid or "0"),
+        "debug-uid": "3",
+        "ds": _make_ds(REFRESH_APP_VER),
+    }
+    req = Request(BBS_HOST + "/usercenter/api/refreshToken", data=b"", method="POST", headers=headers)
+    try:
+        with urlopen(req, timeout=15) as r:
+            j = json.loads(r.read().decode("utf-8", "replace"))
+    except HTTPError as e:
+        # 401/402：refreshToken 已失效，需要重新登录
+        raise TajiduoLoginError(f"refreshToken 已失效（HTTP {e.code}），需重新登录") from e
+    if not isinstance(j, dict) or not j.get("ok") or j.get("code") != 0:
+        raise TajiduoLoginError(f"refreshToken 刷新失败: {j}")
+    d = j.get("data") or {}
+    access = str(d.get("accessToken") or "").strip()
+    refresh = str(d.get("refreshToken") or "").strip()
+    if not access or not refresh:
+        raise TajiduoLoginError("refreshToken 刷新响应缺少 accessToken/refreshToken")
+    return access, refresh
+
+
+def relogin_with_password(phone: str, password: str, deviceid: str) -> Dict[str, str]:
+    """用账密重新登录，返回完整凭据 dict（token/refresh_token/uid 等）。"""
     fp = gen_fingerprint()
-    result = complete_password_login(phone, password, deviceid, fp["openudid"], fp["vendorid"])
-    return result["token"]
+    return complete_password_login(phone, password, deviceid, fp["openudid"], fp["vendorid"])

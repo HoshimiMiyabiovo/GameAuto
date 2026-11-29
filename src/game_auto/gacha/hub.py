@@ -89,6 +89,15 @@ def _num(value: Any) -> int:
         return 0
 
 
+def _fnum(value: Any, digits: int = 1) -> float:
+    """浮点字段（官方口径的 average "63.2"、pearpal 的平均间隔）保留小数，
+    别被 _num 截成整数——「平均 63.2 抽/金」截成 63 会被当成算错。"""
+    try:
+        return round(float(str(value or "0")), digits)
+    except Exception:
+        return 0.0
+
+
 def _pct(part: int, total: int) -> str:
     if total <= 0:
         return "0%"
@@ -535,6 +544,102 @@ NTE_POOL_NAMES = {
 }
 
 
+def _load_nte_snapshot(uid: str) -> Dict[str, Any]:
+    """读塔吉多官方抽卡快照（nte_fetch 落盘），缺失/损坏返回空 dict。
+
+    快照只是记录口径之上的官方聚合增强，读不到不影响主流程。
+    """
+    if not uid:
+        return {}
+    try:
+        from .nte_fetch import load_snapshot
+
+        return load_snapshot(uid) or {}
+    except Exception as exc:  # noqa: BLE001 - 快照是增强数据，失败降级为纯记录口径
+        LOGGER.debug("[异环抽卡] 快照加载失败: %s", exc)
+        return {}
+
+
+def _merge_nte_snapshot(pools: List[Dict[str, Any]], snapshot: Dict[str, Any]) -> None:
+    """把官方聚合（快照）叠加到记录口径池数据上（就地修改，只增不减）。
+
+    官方接口给的是聚合 + 稀有明细，不是逐抽流水：
+    - 总抽数/出金数取记录口径与官方 drawCount/rareCount 的较大值；
+    - 记录口径无出货历史时平均出货用官方 average；
+    - pity_cap 用官方 m（实测弧盘 60，记录口径猜的 80 不准）；
+    - 当前垫数：官方明细比记录新（或该池无记录）时用 drawCount-明细垫数和
+      估算——滚动窗口（约 180 天）下明细之和可能小于 drawCount，此时是上界，
+      打 current_pity_estimated 标（QML 显示 ≈）；窗口完整（和==drawCount）
+      则估算值是精确的，不打标。
+    """
+    by_name = {str(p.get("pool_name") or ""): p for p in pools}
+    for spool in snapshot.get("pools") or []:
+        if not isinstance(spool, dict):
+            continue
+        name = str(spool.get("pool_name") or "")
+        if not name:
+            continue
+        draw_count = _num(spool.get("drawCount"))
+        rare_count = _num(spool.get("rareCount"))
+        draw_sum = _num(spool.get("draw_sum"))
+        est = max(0, draw_count - draw_sum) if draw_count else 0
+        exact_est = draw_count > 0 and draw_sum == draw_count
+        pool = by_name.get(name)
+        if pool is None:
+            # 官方有数、记录口径无该池（纯在线用户/新池）：造只有官方聚合的池
+            cap = _num(spool.get("pity_cap")) or _pity_cap("nte", name)
+            pools.append({
+                "pool_name": name,
+                "category": _pool_category("nte", name, [], []),
+                "total_pulls": draw_count,
+                "high_rarity_count": rare_count,
+                "high_rarity_rate": _pct(rare_count, draw_count),
+                "average_pity": _fnum(spool.get("average")),
+                "current_pity": est,
+                "pity_cap": cap,
+                "high_label": GACHA_GAME_DEFS["nte"]["high_label"],
+                "earliest_time": "",
+                "latest_time": str(spool.get("latest_time") or ""),
+                "high_rarity_history": [],
+                "official": True,
+                "current_pity_estimated": not exact_est,
+            })
+            by_name[name] = pools[-1]
+            continue
+        if draw_count > _num(pool.get("total_pulls")):
+            pool["total_pulls"] = draw_count
+            pool["official"] = True
+        if rare_count > _num(pool.get("high_rarity_count")):
+            pool["high_rarity_count"] = rare_count
+            pool["official"] = True
+        pool["high_rarity_rate"] = _pct(
+            _num(pool.get("high_rarity_count")), _num(pool.get("total_pulls")))
+        if _fnum(pool.get("average_pity")) == 0 and _fnum(spool.get("average")) > 0:
+            pool["average_pity"] = _fnum(spool.get("average"))
+        if _num(spool.get("pity_cap")) > 0:
+            pool["pity_cap"] = _num(spool.get("pity_cap"))
+        if str(spool.get("latest_time") or "") > str(pool.get("latest_time") or ""):
+            pool["current_pity"] = est
+            pool["current_pity_estimated"] = not exact_est
+
+
+def _nte_raw_rare_pity(row: Dict[str, Any]) -> int:
+    """塔吉多在线明细行的官方垫数（raw_json.rareCount=距上次出货抽数）。
+
+    DB 只存稀有出货不存逐抽流水，流水序位推不出真实垫数；导出器 JSON
+    导入的行 raw_json 无 rareCount（返回 0，调用方回退流水序位）。
+    """
+    raw = row.get("raw_json")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except Exception:  # noqa: BLE001 - 坏 JSON 当无官方垫数
+            raw = None
+    if isinstance(raw, dict):
+        return _num(raw.get("rareCount"))
+    return 0
+
+
 def _build_nte(db, uid: str) -> Dict[str, Any]:
     rows = db.get_gacha_records("nte", uid)
     latest = db.get_latest_gacha_import("nte", uid)
@@ -556,6 +661,7 @@ def _build_nte(db, uid: str) -> Dict[str, Any]:
             "count": _num(row.get("count", 1) or 1),
             "record_id": str(row.get("record_id") or ""),
             "pool_name": pool_name,
+            "rare_pity": _nte_raw_rare_pity(row),
         })
     records.sort(key=lambda r: (r["time"], r["record_id"]))
 
@@ -568,7 +674,8 @@ def _build_nte(db, uid: str) -> Dict[str, Any]:
         current[pool] += record["count"]
         if record["rarity"] == int(high_rank):
             history_by_pool[pool].append(_history_item(
-                record["name"], record["time"], current[pool], pool,
+                record["name"], record["time"],
+                record["rare_pity"] or current[pool], pool,
                 record["item_type"], "nte", item_id=record["item_id"],
             ))
             current[pool] = 0
@@ -591,18 +698,41 @@ def _build_nte(db, uid: str) -> Dict[str, Any]:
         "earliest_time": records[0]["time"] if records else "",
         "latest_time": records[-1]["time"] if records else "",
     }
-    return _assemble("nte", uid, overview_raw, pools, recent, latest, {})
+    # 官方聚合快照叠加（在线同步落盘的官方口径，只增不减；缺失时纯记录口径）
+    snapshot = _load_nte_snapshot(uid)
+    if snapshot:
+        _merge_nte_snapshot(pools, snapshot)
+        overview_raw["total_records"] = sum(_num(p["total_pulls"]) for p in pools)
+        overview_raw["high_rarity_count"] = sum(_num(p["high_rarity_count"]) for p in pools)
+    payload = _assemble("nte", uid, overview_raw, pools, recent, latest, {})
+    if snapshot:
+        payload["official"] = {
+            "fetched_at": str(snapshot.get("fetched_at") or ""),
+            "rolename": str(snapshot.get("rolename") or ""),
+            "pools": [
+                {
+                    "pool_name": str(p.get("pool_name") or ""),
+                    "draw_count": _num(p.get("drawCount")),
+                    "rare_count": _num(p.get("rareCount")),
+                    "average": _fnum(p.get("average")),
+                    "pity_cap": _num(p.get("pity_cap")),
+                    "player_over": str(p.get("playerOver") or ""),
+                    "latest_time": str(p.get("latest_time") or ""),
+                }
+                for p in (snapshot.get("pools") or []) if isinstance(p, dict)
+            ],
+        }
+    return payload
 
 
 # ── 无限暖暖 ────────────────────────────────────────────────────
 
 def _build_nikki(db, uid: str) -> Dict[str, Any]:
     from .nikki_resonance_analysis import (
-        build_overview as build_raw_overview,
-        build_pearpal_overview,
         build_pearpal_pool_summary,
         build_pool_summary as build_raw_pool_summary,
         db_to_nikki_document,
+        nikki_record_sort_key,
     )
     from .nikki_resonance_fetch import GACHA_POOLS
 
@@ -612,18 +742,101 @@ def _build_nikki(db, uid: str) -> Dict[str, Any]:
     records_by_pool = document.get("records_by_pool", {})
     pearpal_by_pool = document.get("pearpal_by_pool", {})
     high_label = GACHA_GAME_DEFS["nikki"]["high_label"]
-    has_raw = any(bool(rows) for rows in records_by_pool.values())
-    has_pearpal = any(bool(rows) for rows in pearpal_by_pool.values())
 
     pools: List[Dict[str, Any]] = []
     recent: List[Dict[str, Any]] = []
-    if has_pearpal:
-        overview_raw = build_pearpal_overview(pearpal_by_pool)
-        for pool_id, pool_name in GACHA_POOLS.items():
-            rows = pearpal_by_pool.get(pool_id, [])
-            if not rows:
-                continue
-            summary = build_pearpal_pool_summary(pool_id, rows)
+    five_star_total = 0
+    estimated_total_sum = 0
+    total_records_sum = 0
+    earliest_overall = ""
+    latest_overall = ""
+
+    # raw 路径用 (db_row, raw_json) 对；pearpal 摘要行的 raw_json 同样带
+    # pool_id，必须排除，否则会混进真实逐抽行污染序位推算。
+    raw_rows_by_pool: Dict[str, List[Tuple[Dict[str, Any], Dict[str, Any]]]] = defaultdict(list)
+    for row in db_rows:
+        try:
+            raw = json.loads(row.get("raw_json") or "{}")
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if "draw_index" in raw or "pool_cnt" in raw or "card_pool_id" in raw:
+            continue
+        pool_id = str(raw.get("pool_id") or "")
+        if pool_id in GACHA_POOLS:
+            raw_rows_by_pool[pool_id].append((row, raw))
+
+    # 每池选源：tlog 逐抽行带时间且间隔精确（API 行序=真实抽序）；pearpal 的
+    # pool_cnt 是全生命周期序位，覆盖面比 tlog 留存窗口广——老池逐抽记录被
+    # tlog 服务端清掉、常驻池被窗口截尾时，只有 pearpal 有完整数据。覆盖面
+    # 打平或 tlog 更广时优先 tlog。
+    for pool_id, pool_name in GACHA_POOLS.items():
+        raw_rows = records_by_pool.get(pool_id) or []
+        pp_rows = pearpal_by_pool.get(pool_id) or []
+        pp_total = max((int(item.get("pool_cnt", 0)) + 1 for item in pp_rows), default=0)
+        if raw_rows and len(raw_rows) >= pp_total:
+            # raw 模式的 5★ 历史与保底：逐抽记录带时间但无星级，按 DB rank_type
+            # （导入时由 nuan5 banners UP 套装映射回填，见
+            # nikki_item_catalog.resolve_item_rarity）逐池按时间序还原第 N 抽与
+            # 保底间隔，对齐 pearpal 模式的出货历史能力。
+            # 第几抽口径：legacy 摘要行自带真实池内序位（legacy_pool_cnt+1，
+            # pearpal「pool_cnt+1=第几抽」同口径），真实逐抽行在 legacy 之上顺延；
+            # 估算总抽数取池内最大序位（legacy 池 = pearpal「最后事件位置≈总抽数」
+            # 同口径），出金率分母用估算总抽数、不再被「摘要只有 4/5★ 事件」抬高。
+            summary = build_raw_pool_summary(pool_id, raw_rows)
+            ordered = sorted(
+                raw_rows_by_pool.get(pool_id, []),
+                key=lambda pair: nikki_record_sort_key(pair[0]),
+            )
+            legacy_total = 0
+            for _row, raw in ordered:
+                if raw.get("legacy"):
+                    legacy_total = max(legacy_total, int(raw.get("legacy_pool_cnt") or 0) + 1)
+            real_rank = 0
+            draw_indices: Dict[str, int] = {}
+            for row, raw in ordered:
+                if raw.get("legacy"):
+                    index = int(raw.get("legacy_pool_cnt") or 0) + 1
+                else:
+                    real_rank += 1
+                    index = legacy_total + real_rank
+                draw_indices[str(row.get("record_id") or "")] = index
+            estimated_total = max(draw_indices.values()) if draw_indices else 0
+            estimated_total_sum += estimated_total
+            total_records_sum += _num(summary.get("total_records", 0))
+            history: List[Dict[str, Any]] = []
+            last_five_index = 0
+            for row, _raw in ordered:
+                if str(row.get("rank_type") or "") != "5":
+                    continue
+                index = draw_indices.get(str(row.get("record_id") or ""), 0)
+                gap = index - last_five_index
+                last_five_index = index
+                five_star_total += 1
+                name = str(row.get("name") or f"ID {row.get('item_id', '')}")
+                history_item = _history_item(
+                    name, str(row.get("time") or ""), gap, pool_name,
+                    "outfit", "nikki", item_id=str(row.get("item_id", "")),
+                )
+                history_item["draw_index"] = index
+                history_item["time_label"] = f"第 {index} 抽"
+                history.append(history_item)
+            pools.append(_pool_from_items(
+                "nikki", pool_name, estimated_total, high_label,
+                history, max(estimated_total - last_five_index, 0),
+                summary.get("earliest_time", ""), summary.get("latest_time", ""), "outfit",
+            ))
+            pools[-1]["pity_cap"] = GACHA_GAME_DEFS["nikki"]["pity_cap"]
+            recent.extend(history)
+            if summary.get("earliest_time") and (
+                not earliest_overall or str(summary["earliest_time"]) < earliest_overall
+            ):
+                earliest_overall = str(summary["earliest_time"])
+            if summary.get("latest_time") and (
+                not latest_overall or str(summary["latest_time"]) > latest_overall
+            ):
+                latest_overall = str(summary["latest_time"])
+        elif pp_rows:
+            summary = build_pearpal_pool_summary(pool_id, pp_rows)
             history = []
             for item in summary.get("five_star_history", []):
                 name = (
@@ -644,63 +857,27 @@ def _build_nikki(db, uid: str) -> Dict[str, Any]:
                 history, int(summary.get("current_five_pity", 0)),
                 "", "", "outfit",
             ))
-            pools[-1]["average_pity"] = summary.get("average_five_gap", 0)
+            # pearpal 摘要给的是逐事件平均间隔（40/3=13.333333333333334），不取整
+            # 会被 QML 原样渲染成 17.90909090909091——统一按 1 位小数落值。
+            pools[-1]["average_pity"] = round(float(summary.get("average_five_gap") or 0), 1)
             pools[-1]["pity_cap"] = GACHA_GAME_DEFS["nikki"]["pity_cap"]
             recent.extend(history)
-        recent.sort(key=lambda item: item.get("draw_index", 0), reverse=True)
-    elif has_raw:
-        overview_raw = build_raw_overview(records_by_pool)
-        # raw 模式的 5★ 历史与保底：逐抽记录带时间但无星级，按 DB rank_type
-        # （导入时由 nuan5 banners UP 套装映射回填，见
-        # nikki_item_catalog.resolve_item_rarity）逐池按时间序还原第 N 抽与
-        # 保底间隔，对齐 pearpal 模式的出货历史能力。
-        raw_rows_by_pool: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-        for row in db_rows:
-            try:
-                raw = json.loads(row.get("raw_json") or "{}")
-            except (json.JSONDecodeError, TypeError):
-                continue
-            pool_id = str(raw.get("pool_id") or "")
-            if pool_id in GACHA_POOLS:
-                raw_rows_by_pool[pool_id].append(row)
-        five_star_total = 0
-        for pool_id, pool_name in GACHA_POOLS.items():
-            rows = records_by_pool.get(pool_id, [])
-            if not rows:
-                continue
-            summary = build_raw_pool_summary(pool_id, rows)
-            ordered = sorted(
-                raw_rows_by_pool.get(pool_id, []),
-                key=lambda item: (str(item.get("time") or ""), str(item.get("record_id") or "")),
-            )
-            history: List[Dict[str, Any]] = []
-            last_five_ordinal = 0
-            for ordinal, row in enumerate(ordered, 1):
-                if str(row.get("rank_type") or "") != "5":
-                    continue
-                gap = ordinal - last_five_ordinal
-                last_five_ordinal = ordinal
-                five_star_total += 1
-                name = str(row.get("name") or f"ID {row.get('item_id', '')}")
-                history_item = _history_item(
-                    name, str(row.get("time") or ""), gap, pool_name,
-                    "outfit", "nikki", item_id=str(row.get("item_id", "")),
-                )
-                history_item["draw_index"] = ordinal
-                history_item["time_label"] = f"第 {ordinal} 抽"
-                history.append(history_item)
-            pools.append(_pool_from_items(
-                "nikki", pool_name, int(summary.get("total_records", 0)), high_label,
-                history, max(len(ordered) - last_five_ordinal, 0),
-                summary.get("earliest_time", ""), summary.get("latest_time", ""), "outfit",
-            ))
-            pools[-1]["pity_cap"] = GACHA_GAME_DEFS["nikki"]["pity_cap"]
-            recent.extend(history)
-        if recent:
-            recent.sort(key=lambda item: str(item.get("time") or ""), reverse=True)
-        overview_raw["five_count"] = five_star_total
-    else:
-        overview_raw = {"total_records": 0, "five_count": 0, "earliest_time": "", "latest_time": ""}
+            estimated_total_sum += _num(summary.get("estimated_total_pulls", 0))
+            five_star_total += _num(summary.get("five_count", 0))
+            total_records_sum += _num(summary.get("event_count", 0))
+
+    if recent:
+        recent.sort(
+            key=lambda item: (str(item.get("time") or ""), _num(item.get("draw_index", 0))),
+            reverse=True,
+        )
+    overview_raw = {
+        "total_records": total_records_sum,
+        "total_pulls": estimated_total_sum,
+        "five_count": five_star_total,
+        "earliest_time": earliest_overall,
+        "latest_time": latest_overall,
+    }
 
     payload = _assemble("nikki", uid, {
         "total_records": overview_raw.get("total_pulls", overview_raw.get("total_records", 0)),
@@ -708,7 +885,360 @@ def _build_nikki(db, uid: str) -> Dict[str, Any]:
         "earliest_time": overview_raw.get("earliest_time", ""),
         "latest_time": overview_raw.get("latest_time", ""),
     }, pools, recent, latest, {})
-    payload["mode"] = "pearpal" if has_pearpal else ("raw" if has_raw else "empty")
+    # 每池选源后整体可能是混合模式：有 pearpal 池（无时间范围）时标 mixed
+    if not pools:
+        payload["mode"] = "empty"
+    elif all(str(pool.get("latest_time") or "") for pool in pools):
+        payload["mode"] = "raw"
+    else:
+        payload["mode"] = "mixed"
+    return payload
+
+
+# ── 出金记录（卡池/最近获得点开后的明细）────────────────────────
+
+RECORD_LIST_LIMIT = 5000
+
+_RANK_TEXT: Dict[str, Dict[str, str]] = {
+    "hk4e": {"4": "4★", "3": "3★"},
+    "hkrpg": {"4": "4★", "3": "3★"},
+    "nap": {"3": "A级", "2": "B级"},
+    "wuwa": {"4": "四星", "3": "三星"},
+    "endfield": {"5": "五星", "4": "四星"},
+    "nikki": {"4": "4★", "3": "3★"},
+    "nte": {"4": "4★", "3": "3★"},
+}
+
+
+def _rank_text(game_code: str, rank: str) -> str:
+    high_rank = str(GACHA_GAME_DEFS.get(game_code, {}).get("high_rank") or "")
+    if rank and rank == high_rank:
+        return str(GACHA_GAME_DEFS[game_code]["high_label"])
+    return _RANK_TEXT.get(game_code, {}).get(rank, f"{rank}★" if rank else "")
+
+
+def _draw_row(
+    name: str,
+    time: str,
+    pool_name: str,
+    item_type: str,
+    game_code: str,
+    rank: str = "",
+    item_id: str = "",
+    pity: int = 0,
+    draw_index: int = 0,
+    is_new: bool = False,
+    time_label: str = "",
+) -> Dict[str, Any]:
+    rank_str = str(rank or "")
+    return {
+        "name": str(name or ""),
+        "time": _sort_time(time),
+        "time_label": time_label,
+        "pool_name": str(pool_name or ""),
+        "category": _category_from_text(pool_name, item_type, game_code),
+        "item_type": str(item_type or ""),
+        "item_id": str(item_id or ""),
+        "rank": rank_str,
+        "rank_label": _rank_text(game_code, rank_str),
+        "is_high": bool(rank_str) and rank_str == str(GACHA_GAME_DEFS[game_code]["high_rank"]),
+        "pity": int(pity or 0),
+        "draw_index": int(draw_index or 0),
+        "is_new": bool(is_new),
+        # 逐条标签：由 luck_analysis.mark_record_tags 装配（歪/中 · 欧非 · 双黄）
+        "up_state": "",
+        "luck_tag": "",
+        "twin": False,
+        "icon_url": "",
+        "icon_path": "",
+    }
+
+
+def _records_hoyo(db, game_code: str, uid: str):
+    from .hoyo_analysis import _pity_group_code, get_high_rarity_rank
+    from .hoyo_importer import get_banner_name
+
+    records = sorted(
+        db.get_gacha_records(game_code, uid),
+        key=lambda r: (str(r.get("time") or ""), str(r.get("record_id") or "")),
+    )
+    high_rank = get_high_rarity_rank(game_code)
+    pity: Dict[str, int] = defaultdict(int)
+    draw_index: Dict[str, int] = defaultdict(int)
+    rows: List[Dict[str, Any]] = []
+    pools: List[str] = []
+    for record in records:
+        gacha_type = str(record.get("gacha_type") or "")
+        pool = get_banner_name(game_code, gacha_type)
+        group = _pity_group_code(game_code, gacha_type)
+        count = max(1, _num(record.get("count", 1) or 1))
+        pity[group] += count
+        draw_index[pool] += count
+        rank = str(record.get("rank_type") or "")
+        rows.append(_draw_row(
+            record.get("name", ""), record.get("time", ""), pool,
+            record.get("item_type", ""), game_code, rank=rank,
+            item_id=str(record.get("item_id") or ""),
+            pity=pity[group], draw_index=draw_index[pool],
+        ))
+        if rank == high_rank:
+            pity[group] = 0
+        if pool not in pools:
+            pools.append(pool)
+    return rows, pools, False
+
+
+def _records_wuwa(db, uid: str):
+    from .wuwa_analysis import db_to_wuwa_records
+
+    records = db_to_wuwa_records(db.get_gacha_records("wuwa", uid))
+    records.sort(key=lambda r: (r.time_str, r.name))
+    high_rank = str(GACHA_GAME_DEFS["wuwa"]["high_rank"])
+    pity: Dict[str, int] = defaultdict(int)
+    draw_index: Dict[str, int] = defaultdict(int)
+    rows: List[Dict[str, Any]] = []
+    pools: List[str] = []
+    for record in records:
+        pool = str(record.pool_display or record.pool_name or "未知卡池")
+        quantity = max(1, int(record.quantity or 1))
+        pity[pool] += quantity
+        draw_index[pool] += quantity
+        rank = str(record.rarity)
+        rows.append(_draw_row(
+            record.name, record.time_str, pool, record.item_type, "wuwa",
+            rank=rank, item_id=record.resource_id,
+            pity=pity[pool], draw_index=draw_index[pool],
+        ))
+        if rank == high_rank:
+            pity[pool] = 0
+        if pool not in pools:
+            pools.append(pool)
+    return rows, pools, False
+
+
+def _records_endfield(db, uid: str):
+    from .endfield_analysis import db_to_endfield_records
+
+    records = db_to_endfield_records(db.get_gacha_records("endfield", uid))
+    high_rank = str(GACHA_GAME_DEFS["endfield"]["high_rank"])
+    pity: Dict[str, int] = defaultdict(int)
+    draw_index: Dict[str, int] = defaultdict(int)
+    rows: List[Dict[str, Any]] = []
+    pools: List[str] = []
+    for record in records:
+        pool = str(record.get("pool_display") or record.get("pool_name") or "未知卡池")
+        category = str(record.get("category") or ("character" if "角色" in pool else "weapon"))
+        pity[pool] += 1
+        draw_index[pool] += 1
+        rank = str(record.get("rarity") or "")
+        rows.append(_draw_row(
+            record.get("name", ""), record.get("gacha_time") or record.get("gacha_ts", ""),
+            pool, category, "endfield", rank=rank,
+            pity=pity[pool], draw_index=draw_index[pool],
+            is_new=bool(record.get("is_new")),
+        ))
+        if rank == high_rank:
+            pity[pool] = 0
+        if pool not in pools:
+            pools.append(pool)
+    return rows, pools, False
+
+
+def _records_nte(db, uid: str):
+    high_rank = str(GACHA_GAME_DEFS["nte"]["high_rank"])
+    pity: Dict[str, int] = defaultdict(int)
+    draw_index: Dict[str, int] = defaultdict(int)
+    rows: List[Dict[str, Any]] = []
+    pools: List[str] = []
+    records = sorted(
+        db.get_gacha_records("nte", uid),
+        key=lambda r: (str(r.get("time") or ""), str(r.get("record_id") or "")),
+    )
+    for record in records:
+        raw_pool = str(record.get("gacha_type") or "")
+        pool = NTE_POOL_NAMES.get(raw_pool, raw_pool or "限定棋盘")
+        item_type = str(record.get("item_type") or "")
+        if not item_type:
+            item_type = "weapon" if pool == "弧盘研募" else "character"
+        count = max(1, _num(record.get("count", 1) or 1))
+        pity[pool] += count
+        draw_index[pool] += count
+        rank = str(record.get("rank_type") or "")
+        # 塔吉多在线行只存稀有明细，流水序位推不出真实垫数：官方 rareCount 优先
+        # （与 _build_nte 同口径），导出器全量行/缺 raw_json 时回退流水序位。
+        rare_pity = _nte_raw_rare_pity(record)
+        shown_pity = rare_pity if (rank == high_rank and rare_pity > 0) else pity[pool]
+        rows.append(_draw_row(
+            record.get("name", ""), record.get("time", ""), pool, item_type, "nte",
+            rank=rank, item_id=str(record.get("item_id") or ""),
+            pity=shown_pity, draw_index=draw_index[pool],
+        ))
+        if rank == high_rank:
+            pity[pool] = 0
+        if pool not in pools:
+            pools.append(pool)
+    return rows, pools, False
+
+
+def _records_nikki(db, uid: str):
+    from .nikki_resonance_analysis import (
+        build_pearpal_pool_summary,
+        db_to_nikki_document,
+        nikki_record_sort_key,
+    )
+    from .nikki_resonance_fetch import GACHA_POOLS
+
+    db_rows = db.get_gacha_records("nikki", uid)
+    document = db_to_nikki_document(db_rows)
+    records_by_pool = document.get("records_by_pool") or {}
+    pearpal_by_pool = document.get("pearpal_by_pool") or {}
+
+    if any(records_by_pool.values()) or any(pearpal_by_pool.values()):
+        rows: List[Dict[str, Any]] = []
+        pools: List[str] = []
+        used_pearpal = False
+        for pool_id, pool_name in GACHA_POOLS.items():
+            # 每池选源，与 _build_nikki 同口径：tlog 覆盖面够（或更广）用逐抽
+            # 行；pearpal 覆盖更广（老池/截尾池）才用摘要事件。
+            pool_rows = sorted(
+                (
+                    row for row in db_rows
+                    if _nikki_raw_pool_id(row) == pool_id
+                ),
+                key=nikki_record_sort_key,
+            )
+            pp_rows = pearpal_by_pool.get(pool_id) or []
+            pp_total = max((int(item.get("pool_cnt", 0)) + 1 for item in pp_rows), default=0)
+            if pool_rows and len(pool_rows) >= pp_total:
+                pity = 0
+                ordinal = 0
+                for row in pool_rows:
+                    ordinal += 1
+                    pity += 1
+                    rank = str(row.get("rank_type") or "")
+                    rows.append(_draw_row(
+                        row.get("name") or f"ID {row.get('item_id', '')}",
+                        row.get("time", ""), pool_name, "outfit", "nikki",
+                        rank=rank, item_id=str(row.get("item_id") or ""),
+                        pity=pity, draw_index=ordinal,
+                    ))
+                    if rank == "5":
+                        pity = 0
+            elif pp_rows:
+                summary = build_pearpal_pool_summary(pool_id, pp_rows)
+                for item in summary.get("five_star_history", []):
+                    name = (
+                        item.get("display_name_with_type")
+                        or item.get("display_name")
+                        or item.get("item_name")
+                        or ("ID " + str(item.get("item_id", "")))
+                    )
+                    draw_index = _num(item.get("draw_index", 0))
+                    rows.append(_draw_row(
+                        name, "", pool_name, "outfit", "nikki", rank="5",
+                        item_id=str(item.get("item_id") or ""),
+                        pity=_num(item.get("five_gap", 0)), draw_index=draw_index,
+                        time_label=f"第 {draw_index} 抽",
+                    ))
+                used_pearpal = True
+            else:
+                continue
+            pools.append(pool_name)
+        # 无时间戳的 pearpal 行排到最后（"9999" 垫底），有时间的按时间升序
+        rows.sort(key=lambda row: (str(row.get("time") or "9999"), _num(row.get("draw_index", 0))))
+        return rows, pools, used_pearpal
+
+    return [], [], False
+
+
+def _nikki_raw_pool_id(row: Dict[str, Any]) -> str:
+    try:
+        raw = json.loads(row.get("raw_json") or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return ""
+    if "draw_index" in raw or "pool_cnt" in raw or "card_pool_id" in raw:
+        return ""
+    return str(raw.get("pool_id") or "")
+
+
+def build_high_rarity_records(
+    db,
+    game_code: str,
+    uid: str,
+    pool_name: str = "",
+    catalog: Any = None,
+) -> Dict[str, Any]:
+    """出金明细：某游戏某 UID 的最高星记录（可按卡池过滤），时间倒序。
+
+    只列最高星产物，低星抽卡不进明细（抽卡记录页只关心出金）。
+    无限暖暖 Pearpal 摘要模式只有五星出货历史，返回 partial=True 并附说明。
+    """
+    game_code = game_code if game_code in GACHA_GAME_DEFS else "hk4e"
+    uid = str(uid or "")
+    payload: Dict[str, Any] = {
+        "game_code": game_code,
+        "uid": uid,
+        "label": GACHA_GAME_DEFS[game_code]["label"],
+        "high_label": GACHA_GAME_DEFS[game_code]["high_label"],
+        "pool_name": str(pool_name or ""),
+        "pool_names": [],
+        "records": [],
+        "total": 0,
+        "truncated": False,
+        "partial": False,
+        "note": "",
+    }
+    if not uid:
+        payload["note"] = "暂无账号记录，请先在页面导入抽卡数据。"
+        return payload
+    try:
+        if game_code in ("hk4e", "hkrpg", "nap"):
+            rows, pools, partial = _records_hoyo(db, game_code, uid)
+        elif game_code == "wuwa":
+            rows, pools, partial = _records_wuwa(db, uid)
+        elif game_code == "endfield":
+            rows, pools, partial = _records_endfield(db, uid)
+        elif game_code == "nikki":
+            rows, pools, partial = _records_nikki(db, uid)
+        else:
+            rows, pools, partial = _records_nte(db, uid)
+    except Exception as exc:  # noqa: BLE001 - 弹窗空态优于报错
+        LOGGER.exception("[GachaHub] 出金记录装配失败: game=%s uid=%s", game_code, uid)
+        payload["error"] = str(exc)
+        return payload
+
+    payload["pool_names"] = pools
+    rows = [row for row in rows if row["is_high"]]
+    # 逐条标签（歪/中 · 欧非档位 · 双黄）：在池过滤前按各池完整时间线判定，
+    # 升序传入（rows 此时尚未 reverse）；标签失败不阻塞明细展示。
+    try:
+        from .luck_analysis import mark_record_tags
+
+        mark_record_tags(rows, game_code, lambda pool_name: _pity_cap(game_code, pool_name))
+    except Exception as exc:  # noqa: BLE001 - 标签是锦上添花
+        LOGGER.debug("[GachaHub] 出金记录标签装配失败: game=%s uid=%s %s", game_code, uid, exc)
+    if pool_name:
+        rows = [row for row in rows if row["pool_name"] == pool_name]
+    payload["total"] = len(rows)
+    rows.reverse()
+    if len(rows) > RECORD_LIST_LIMIT:
+        rows = rows[:RECORD_LIST_LIMIT]
+        payload["truncated"] = True
+    payload["records"] = rows
+    payload["partial"] = bool(partial)
+    if partial:
+        payload["note"] = "存在仅含 Pearpal 摘要（只有 4/5★ 事件）的卡池，这些池没有逐抽明细。"
+    if catalog is not None and game_code != "nikki":
+        try:
+            catalog.attach_game({
+                "game_code": game_code,
+                "records": rows,
+                "recent": [],
+                "pools": [],
+                "top_items": [],
+            })
+        except Exception as exc:  # noqa: BLE001 - 图鉴失败不影响明细
+            LOGGER.debug("[GachaHub] 出金记录图鉴附加失败: %s", exc)
     return payload
 
 

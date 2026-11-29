@@ -20,6 +20,7 @@ from ..clients.tajiduo_sign import (
     TAJIDUO_SIGN_CONFIG_KEY,
     format_sign_report as format_tajiduo_sign_report,
     perform_sign as perform_tajiduo_sign,
+    persist_tajiduo_token,
 )
 from ..clients.skendfield_sign import (
     SKENDFIELD_SIGN_CONFIG_KEY,
@@ -107,6 +108,8 @@ def run_startup_sign_tasks(target_app_keys: Iterable[str]) -> List[str]:
                     do_game_signin=True,
                     phone=str(tajiduo_cfg.get("phone") or ""),
                     password=str(tajiduo_cfg.get("password") or ""),
+                    refresh_token=str(tajiduo_cfg.get("refresh_token") or ""),
+                    token_rotated_cb=persist_tajiduo_token,
                 )
                 for line in format_tajiduo_sign_report(result):
                     LOGGER.info("[启动前签到] %s", line)

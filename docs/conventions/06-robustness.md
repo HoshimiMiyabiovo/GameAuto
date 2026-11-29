@@ -57,6 +57,25 @@
 - ok-ap 的致命标记认 `任务失败标记 |`、`以下任务未完成或失败`、`exception stopped`、
   `DailyTask_Exception`、`Failed to ensure main.`；日报另读
   `%TEMP%/ok-ap/一键日常/一键日常_*.txt`，只有「完成」且无失败项才算成功。
+### 脚本引擎早退要快速失败，别等满 launch 预算 (2026-11-29 ok-ap 空等 600s)
+- **事故**：11-29 15:53 批次 #550 蓝色星原「启动超时」。真因不是游戏起不来，而是
+  **脚本自己在 import 阶段就退**：ok-ap v0.5.0 的 `ok/util/logger.py:config_logger`
+  另起一个默认 `add_help=True` 的 argparse 去 `parse_known_args(sys.argv)`，
+  启动参数里的 `-h` 被它当成 `--help` 抢先消费 → 打印 usage 后 `SystemExit(0)`。
+  包装器 `ok-ap.exe` 照旧存活、`pythonw` 引擎已死，GameAuto 只能干等
+  `timeouts.launch=600s` 才记「启动超时」——真因被超时文案彻底掩盖。
+- **判据**：`cleanup_cmd_patterns` 记的正是「包装器退出后按名杀不到的真实引擎
+  子进程」（ok 系为 `pythonw.exe` + 任务特征串），即脚本是否真活着的依据。
+  `_wait_for_game_process_snapshot` 现在按它做存活判定：引擎超过
+  `SCRIPT_ENGINE_MISSING_GRACE_SEC`（90s）仍未出现即判脚本早退，返回
+  `script_exited` 快速失败（状态文案「脚本提前退出」），不再等满预算。
+- **口径**：引擎正常起来后消失不判失败（引擎活着时游戏进程迟早出现）；
+  只有「引擎自始至终没出现」才走早退分支。没声明 `cleanup_cmd_patterns`
+  的应用不做此判定（`_script_engine_patterns` 返回空列表）。
+- **参数坑**：`ok-script` 两个 argparse 对 `-h` 语义打架（`process.py` 用
+  `add_help=False` + `-h/--headless`，`logger.py` 用默认 parser），
+  谁先跑到 argv 上不可依赖，**只能用 `--headless` 长选项**（详见
+  [04-game-flows](04-game-flows.md) 蓝色星原条）。
 ### OCR 防护两条铁律 (重要, 2026-10-17)
 
 **背景事故**：2026-10-17 09:59-10:03 XM 流程整体失败。窗口不可用 → OCR 安静回退全屏 → 记事本里开着的 `auto_runner.log` 被拍进截图 → OCR 把日志文字当成「进入脱机」假命中（0.87）→ 点到记事本上 → 确认失败 → 步骤重试到耗尽。即注释里的"自己干扰自己"。
@@ -88,7 +107,25 @@
   `script_checklist._click_tab` 匹配不到 "Uni ty" → 流程失败终止，脚本本体登录/页面
   全正常。修复后实锤帧正常命中并按顶部坐标点击。
 - 回归：`tests/suite_script_checklist_tab_20261108.py`（实锤帧复现 / 精确文本 /
-  多候选取 y 最小 / 无匹配不点击 / 静态防退化）。
+  多候选取 y 最小 / 无匹配不点击 / 静态防退化）。2026-11-29 增补复核与重试用例。
+### 切标签必须复核 + UI 就绪等待（2026-11-29 XM #542）
+
+- **事故**：2026-11-29 08:20 XM 2.6.8 首跑，`sync_checklist` 点击 Unity 标签
+  （OCR 命中「Uni ty」@ (765,284)）后 3 轮 OCR 0 行——取证截图实锤**界面仍停在
+  Flash 页，点击被吞**（登录后 ~11s UI 忙 / 前台化失败），按 11-29 fail-safe 判
+  失败 #542，勾选环节根本没执行到。历史真相：旧代码 1 轮 0 行即报「清单已同步
+  （0 行）」假成功，11-26~28 三天日志同形态——「神庙潜行作战」「迷榭邮差」自
+  11-07 起从未被勾过，11-29 修复诊断的「行被符号挡住」只对 11-07 提权取证成立，
+  连续多天的真实失败形态是**行根本没进 OCR**。
+- **口径**：`_click_tab` 点击后必须复核——OCR 出现 `row_prefix` 任务行才算切换
+  成功，否则重试点击最多 3 次（每次重扫标签位置，切不过去判失败不进勾选）；
+  `SetForegroundWindow` 失败不再静默吞（打 WARNING 留排查线索）；点击标签前按
+  `pre_click_wait_sec`（XM 配 5s，默认 3s）做**可中断**就绪等待。与 11-29
+  勾选后复核同款口径；目标页合法无行时也会判失败——宁可失败不空转。
+- 回归：`tests/suite_cj_script_update_20261107.py` [7]（复核成功 / 重试耗尽 /
+  前台化失败不静默 / 就绪等待可中断 / 失败不写基线 / 两份配置 pre_click_wait_sec
+  接线 / 静态防退化）+ `suite_script_checklist_tab_20261108.py`（新签名 tuple
+  返回适配 + 复核重试 / 用户停止用例）。
 ### OCR 结构化匹配：不要靠堆排除词 (2026-10-31)
 
 **背景**：MiniMax 步骤4 目标「签到得」按旧逻辑（目标顺序 + OCR 顺序，先命中先返回）子串命中卡片宣传语「连续签到得更多积分」，点在文案中间，接口日志里根本没有 `signin/claim`。当天先加了 `ocr_exclude_texts`，但每遇到一句宣传语就要加一个排除词，不可持续。

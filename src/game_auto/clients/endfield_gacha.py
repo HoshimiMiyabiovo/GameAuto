@@ -31,8 +31,11 @@ UA = (
 )
 
 # 与 bhaoo/endfield-gacha 的 POOL_TYPES / POOL_NAME_MAP 对齐
+# Rerun（复刻池）是 2026-11 才在接口里出现的第 5 个角色池类型：漏掉它，
+# 复刻池的抽卡记录会整段缺失（2026-11-29 实测 seqId 796~800 只能靠它取回）。
 CHAR_POOL_TYPES: Tuple[str, ...] = (
     "E_CharacterGachaPoolType_Special",
+    "E_CharacterGachaPoolType_Rerun",
     "E_CharacterGachaPoolType_Joint",
     "E_CharacterGachaPoolType_Standard",
     "E_CharacterGachaPoolType_Beginner",
@@ -99,6 +102,64 @@ def _request(
 def _delay(min_ms: int = 500, max_ms: int = 1000) -> None:
     """分页之间随机延迟，避免触发风控。"""
     time.sleep(random.uniform(min_ms, max_ms) / 1000.0)
+
+
+def credential_candidates(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
+    """列出可用的抽卡凭据（按优先级），每项 {source, token}。
+
+    2026-11-29 实测两条通道同源：
+    - `endfield_gacha.token`：用户手填的账号中心 token；过期后 OAuth grant 直接回
+      code=3「登录已过期，请重新登录」；
+    - `skendfield_sign.token`：森空岛签到用的账号 token，属于同一种长效 token，
+      只是换 appCode 去换终末地 auth token——签到能过（当日实测已签到），抽卡也能过。
+    所以先试用户手填的，再退回签到 token，避免 token 过期就整条链路瘫痪。
+    """
+    if cfg is None:
+        from ..settings import manager as cfg_manager
+        cfg = cfg_manager.load()
+
+    from .skendfield_sign import SKENDFIELD_SIGN_CONFIG_KEY
+
+    candidates: List[Dict[str, str]] = []
+    seen = set()
+    for source, section in (
+        (ENDFIELD_GACHA_CONFIG_KEY, cfg.get(ENDFIELD_GACHA_CONFIG_KEY) or {}),
+        (SKENDFIELD_SIGN_CONFIG_KEY, cfg.get(SKENDFIELD_SIGN_CONFIG_KEY) or {}),
+    ):
+        token = str((section or {}).get("token") or "").strip()
+        if token and token not in seen:
+            seen.add(token)
+            candidates.append({"source": source, "token": token})
+    return candidates
+
+
+def resolve_credentials(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """解析终末地抽卡凭据：{token, uid, provider, server_id, token_source}。
+
+    uid 必须是「账号 UID」（9 位，如 400000001）；填角色 ID 会在换 u8Token 时报
+    code=109「该角色不存在」。
+    """
+    if cfg is None:
+        from ..settings import manager as cfg_manager
+        cfg = cfg_manager.load()
+
+    section = cfg.get(ENDFIELD_GACHA_CONFIG_KEY) or {}
+    candidates = credential_candidates(cfg)
+    if not candidates:
+        raise EndfieldGachaError(
+            "没有可用的终末地 token：请在抽卡页填写 token，"
+            "或先在森空岛签到里完成一次登录（skendfield_sign.token）"
+        )
+    uid = str(section.get("uid") or "").strip()
+    if not uid:
+        raise EndfieldGachaError("终末地 uid 为空：请填写账号 UID（9 位数字）")
+    return {
+        "token": candidates[0]["token"],
+        "token_source": candidates[0]["source"],
+        "uid": uid,
+        "provider": str(section.get("provider") or "hypergryph").strip() or "hypergryph",
+        "server_id": str(section.get("server_id") or "1").strip() or "1",
+    }
 
 
 class EndfieldGachaClient:
@@ -178,6 +239,14 @@ class EndfieldGachaClient:
         })
         status = resp.get("status")
         code = resp.get("code")
+        if code == 109 or "该角色不存在" in str(resp.get("msg") or ""):
+            # 2026-11-29 实测：uid 传角色 ID（如 1719000001）就报这个错；
+            # u8_token_by_uid 要的是账号 UID（9 位，如 400000001）。
+            raise EndfieldGachaError(
+                "u8_token_by_uid 失败: 该角色不存在（code=109）。"
+                f"uid 必须填「账号 UID」（9 位数字，当前填的是 {self.uid}），"
+                "不能填角色 ID / roleId。"
+            )
         if status not in (0, None) or code not in (0, None):
             raise EndfieldGachaError(
                 f"u8_token_by_uid 失败: {resp.get('msg') or resp.get('message') or resp}"

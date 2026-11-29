@@ -15,6 +15,17 @@ Item {
     property string selectedGame: "hk4e"
     property string selectedUid: ""
 
+    // 出金明细（卡池行内联展开）
+    property var recordPayload: ({})
+    property bool recordsLoading: false
+    property bool recordsReady: false
+    property string recordsForGame: ""
+    property string recordsForUid: ""
+    property string expandedPool: ""
+    property string recordFocusName: ""
+    property string recordFocusTime: ""
+    property string pendingScrollPool: ""
+
     property var fallbackGames: [
         { code: "hk4e", label: "原神", high_label: "5★", record_count: 0 },
         { code: "hkrpg", label: "星穹铁道", high_label: "5★", record_count: 0 },
@@ -56,9 +67,160 @@ Item {
         return "#16a34a"
     }
 
+    // 数值单元格统一走 fmtRate/fmtNum1：后端偶尔给的是裸浮点（pearpal 平均间隔
+    // 40/3 之类），直接绑定会渲染成 13.333333333333334，QML 自己兜一层。
+    function fmtRate(value) {
+        if (value === undefined || value === null || value === "") return "0%"
+        if (typeof value === "number") return value.toFixed(1) + "%"
+        var text = String(value)
+        if (text.indexOf("%") >= 0) return text
+        var n = Number(text)
+        return isNaN(n) ? text : n.toFixed(1) + "%"
+    }
+
+    function fmtNum1(value) {
+        if (value === undefined || value === null || value === "") return "0"
+        var n = Number(value)
+        if (isNaN(n)) return String(value)
+        var rounded = Math.round(n * 10) / 10
+        return rounded === Math.floor(rounded) ? String(rounded) : rounded.toFixed(1)
+    }
+
     function fmtTime(value) {
         var text = String(value || "")
         return text.length > 16 ? text.substring(0, 16) : text
+    }
+
+    function recordsForPool(name) {
+        var rows = (root.recordPayload && root.recordPayload.records) ? root.recordPayload.records : []
+        var out = []
+        for (var i = 0; i < rows.length; i++) {
+            if (String(rows[i].pool_name || "") === String(name || "")) out.push(rows[i])
+        }
+        return out
+    }
+
+    function isFocusedRecord(row) {
+        if (!root.recordFocusName && !root.recordFocusTime) return false
+        return (!root.recordFocusName || String(row.name || "") === root.recordFocusName)
+               && (!root.recordFocusTime || String(row.time || "") === root.recordFocusTime)
+    }
+
+    // ── 出金记录逐条标签（歪/中 · 欧非 · 双黄），后端 luck_analysis.mark_record_tags 装配 ──
+    function luckBadgeColors(tag) {
+        if (tag === "欧皇") return ["#fef9c3", "#a16207"]
+        if (tag === "很欧") return ["#dcfce7", "#15803d"]
+        if (tag === "偏欧") return ["#ecfccb", "#65a30d"]
+        if (tag === "偏非") return ["#ffedd5", "#c2410c"]
+        if (tag === "非") return ["#fed7aa", "#ea580c"]
+        if (tag === "非酋") return ["#fee2e2", "#b91c1c"]
+        return ["#f4f4f5", "#71717a"]  // 正常 / 未知
+    }
+
+    // 某卡池出金列表的歪/中统计与大保底状态（rows 最新在前）
+    function upStatsFor(rows) {
+        var stats = { lost: 0, up: 0, total: 0, state: "" }
+        for (var i = 0; i < rows.length; i++) {
+            var state = String(rows[i].up_state || "")
+            if (state === "lost") { stats.lost++; stats.total++ }
+            else if (state === "up") { stats.up++; stats.total++ }
+        }
+        if (stats.total > 0) {
+            stats.state = String(rows[0].up_state || "") === "lost" ? "大保底·下金必中" : "小保底"
+        }
+        return stats
+    }
+
+    function clearRecordCache() {
+        root.expandedPool = ""
+        root.recordsReady = false
+        root.recordsForGame = ""
+        root.recordsForUid = ""
+        root.recordPayload = ({})
+        root.recordFocusName = ""
+        root.recordFocusTime = ""
+        root.pendingScrollPool = ""
+        root.recordsLoading = false
+    }
+
+    function ensureRecords() {
+        if (root.recordsReady && root.recordsForGame === root.selectedGame
+                && root.recordsForUid === root.selectedUid) return
+        root.recordsReady = false
+        root.recordsLoading = true
+        root.recordPayload = ({})
+        bridge.loadGachaRecords(root.selectedGame, root.selectedUid, "")
+    }
+
+    function togglePool(poolName) {
+        var name = String(poolName || "")
+        if (root.expandedPool === name) {
+            root.expandedPool = ""
+            root.recordFocusName = ""
+            root.recordFocusTime = ""
+            return
+        }
+        root.expandedPool = name
+        root.recordFocusName = ""
+        root.recordFocusTime = ""
+        root.pendingScrollPool = ""
+        root.ensureRecords()
+    }
+
+    function expandPoolFromRecent(poolName, focusName, focusTime) {
+        var name = String(poolName || "")
+        if (!name) return
+        root.expandedPool = name
+        root.recordFocusName = String(focusName || "")
+        root.recordFocusTime = String(focusTime || "")
+        root.ensureRecords()
+        root.pendingScrollPool = root.recordsReady ? "" : name
+        scrollTimer.targetPool = name
+        scrollTimer.precise = root.recordFocusName !== "" || root.recordFocusTime !== ""
+        scrollTimer.restart()
+    }
+
+    function scrollToPool(poolName, precise) {
+        if (!mainScroll || !mainScroll.contentItem || !poolRowRepeater) return
+        var list = root.pools || []
+        var index = -1
+        for (var i = 0; i < list.length; i++) {
+            if (String(list[i].pool_name || "") === String(poolName)) { index = i; break }
+        }
+        if (index < 0) return
+        var item = poolRowRepeater.itemAt(index)
+        if (!item) return
+        var y = item.mapToItem(scrollColumn, 0, 0).y
+        if (precise) {
+            var rows = root.recordsForPool(poolName)
+            for (var j = 0; j < rows.length; j++) {
+                if (root.isFocusedRecord(rows[j])) {
+                    y += 42 + 4 + j * 44
+                    break
+                }
+            }
+        }
+        var maxY = Math.max(0, mainScroll.contentItem.contentHeight - mainScroll.contentItem.height)
+        mainScroll.contentItem.contentY = Math.max(0, Math.min(y - 8, maxY))
+    }
+
+    function applyRecords(jsonStr) {
+        var payload = ({})
+        try { payload = JSON.parse(jsonStr || "{}") } catch (e) { payload = ({}) }
+        if (String(payload.game_code || "") !== String(root.selectedGame)
+                || String(payload.uid || "") !== String(root.selectedUid)) return
+        root.recordPayload = payload
+        root.recordsLoading = false
+        root.recordsReady = true
+        root.recordsForGame = String(payload.game_code || root.selectedGame)
+        root.recordsForUid = String(payload.uid || root.selectedUid)
+        var pool = root.pendingScrollPool
+        root.pendingScrollPool = ""
+        if (pool) {
+            scrollTimer.targetPool = pool
+            scrollTimer.precise = root.recordFocusName !== "" || root.recordFocusTime !== ""
+            scrollTimer.restart()
+        }
     }
 
     function applyHub(h) {
@@ -72,6 +234,7 @@ Item {
             })
         }
         var uid = String(root.hub.uid || "")
+        if (uid !== root.selectedUid) root.clearRecordCache()
         var index = -1
         for (var j = 0; j < uidModel.count; j++) {
             if (String(uidModel.get(j).uid) === uid) { index = j; break }
@@ -86,8 +249,8 @@ Item {
         var ov = root.overview
         totalCard.value = ov.total_pulls || 0
         highCard.value = ov.high_rarity_count || 0
-        rateCard.value = ov.high_rarity_rate || "0%"
-        avgCard.value = ov.average_pity || 0
+        rateCard.value = root.fmtRate(ov.high_rarity_rate)
+        avgCard.value = root.fmtNum1(ov.average_pity)
         pityCard.value = ov.current_pity || 0
         var from = ov.earliest_time ? root.fmtTime(ov.earliest_time).substring(0, 10) : ""
         var to = ov.latest_time ? root.fmtTime(ov.latest_time).substring(0, 10) : ""
@@ -118,16 +281,29 @@ Item {
         if (root.selectedGame === code && String(root.hub.game_code || "") === code) return
         root.selectedGame = code
         root.selectedUid = ""
+        root.clearRecordCache()
         uidModel.clear()
         bridge.loadGachaHub(code)
     }
 
     ListModel { id: uidModel }
 
+    Timer {
+        id: scrollTimer
+        interval: 60
+        repeat: false
+        property string targetPool: ""
+        property bool precise: false
+        onTriggered: root.scrollToPool(targetPool, precise)
+    }
+
     Connections {
         target: bridge
         function onGachaHubChanged(jsonStr) {
             try { root.applyHub(JSON.parse(jsonStr || "{}")) } catch (e) { root.applyHub({}) }
+        }
+        function onGachaRecordsChanged(jsonStr) {
+            root.applyRecords(jsonStr)
         }
         function onCredentialsChanged(jsonStr) {
             try {
@@ -228,11 +404,14 @@ Item {
     }
 
     ScrollView {
+        id: mainScroll
+        objectName: "gachaMainScroll"
         anchors.fill: parent
         clip: true
         contentWidth: availableWidth
 
         ColumnLayout {
+            id: scrollColumn
             width: parent.width
             spacing: 14
 
@@ -277,6 +456,7 @@ Item {
                             onActivated: {
                                 if (currentIndex >= 0 && currentIndex < uidModel.count) {
                                     root.selectedUid = String(uidModel.get(currentIndex).uid)
+                                    root.clearRecordCache()
                                     bridge.loadGachaHubAnalysis(root.selectedGame, root.selectedUid)
                                 }
                             }
@@ -349,9 +529,17 @@ Item {
                                 width: 220
                                 height: 82
                                 radius: 8
-                                color: "#fafafa"
-                                border.color: "#e4e4e7"
+                                color: padMouse.containsMouse ? "#f4f4f5" : "#fafafa"
+                                border.color: padMouse.containsMouse ? "#d4a017" : "#e4e4e7"
                                 border.width: 1
+
+                                MouseArea {
+                                    id: padMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.expandPoolFromRecent(modelData.pool_name, "", "")
+                                }
 
                                 ColumnLayout {
                                     anchors.fill: parent
@@ -379,7 +567,8 @@ Item {
                                         }
                                     }
                                     HusText {
-                                        text: "当前 " + (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90) + " 抽"
+                                        text: "当前 " + (modelData.current_pity_estimated && (modelData.current_pity || 0) > 0 ? "≈" : "")
+                                              + (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90) + " 抽"
                                         font.pixelSize: Math.round(13 * root.fs)
                                         color: root.categoryColor(modelData.category)
                                         font.bold: true
@@ -416,11 +605,20 @@ Item {
 
                 contentItem: ColumnLayout {
                     spacing: 4
-                    HusText {
-                        text: "卡池统计"
-                        font.pixelSize: Math.round(18 * root.fs)
-                        font.bold: true
+                    RowLayout {
+                        Layout.fillWidth: true
                         Layout.bottomMargin: 6
+                        HusText {
+                            text: "卡池统计"
+                            font.pixelSize: Math.round(18 * root.fs)
+                            font.bold: true
+                        }
+                        Item { Layout.fillWidth: true }
+                        HusText {
+                            text: "点击卡池展开 / 收起出金记录"
+                            font.pixelSize: Math.round(11 * root.fs)
+                            color: "#a1a1aa"
+                        }
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -432,52 +630,262 @@ Item {
                         HusText { text: "均价"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
                         HusText { text: "当前垫"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
                     }
-                    ListView {
+                    Column {
+                        id: poolRowsColumn
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.min(root.pools.length, 12) * 46
-                        clip: true
-                        interactive: root.pools.length > 12
-                        model: root.pools
                         spacing: 4
-                        delegate: Rectangle {
-                            required property var modelData
-                            width: ListView.view ? ListView.view.width : 0
-                            height: 42
-                            radius: 6
-                            color: "#fafafa"
-                            border.color: "#e4e4e7"
-                            border.width: 1
 
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                spacing: 8
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-                                    Rectangle {
-                                        width: 34; height: 18; radius: 9
-                                        color: root.categoryColor(modelData.category)
-                                        HusText {
-                                            anchors.centerIn: parent
-                                            text: root.categoryLabel(modelData.category)
-                                            color: "#ffffff"
-                                            font.pixelSize: Math.round(10 * root.fs)
-                                        }
+                        Repeater {
+                            id: poolRowRepeater
+                            model: root.pools
+
+                            delegate: Item {
+                                id: poolBlock
+                                objectName: "gachaPoolBlock"
+                                required property var modelData
+                                readonly property string poolName: String(modelData.pool_name || "")
+                                readonly property bool expanded: root.expandedPool === poolBlock.poolName
+                                readonly property var goldRows: root.recordsForPool(poolBlock.poolName)
+
+                                width: poolRowsColumn.width
+                                height: rowRect.height + (poolBlock.expanded ? 4 + panel.height : 0)
+
+                                Rectangle {
+                                    id: rowRect
+                                    width: parent.width
+                                    height: 42
+                                    radius: 6
+                                    color: poolRowMouse.containsMouse || poolBlock.expanded ? "#f4f4f5" : "#fafafa"
+                                    border.color: poolRowMouse.containsMouse || poolBlock.expanded ? "#d4a017" : "#e4e4e7"
+                                    border.width: 1
+
+                                    MouseArea {
+                                        id: poolRowMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.togglePool(poolBlock.poolName)
                                     }
-                                    HusText {
-                                        text: modelData.pool_name || "?"
-                                        font.pixelSize: Math.round(13 * root.fs)
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            Rectangle {
+                                                width: 34; height: 18; radius: 9
+                                                color: root.categoryColor(modelData.category)
+                                                HusText {
+                                                    anchors.centerIn: parent
+                                                    text: root.categoryLabel(modelData.category)
+                                                    color: "#ffffff"
+                                                    font.pixelSize: Math.round(10 * root.fs)
+                                                }
+                                            }
+                                            HusText {
+                                                text: (poolBlock.expanded ? "▾ " : "▸ ") + (modelData.pool_name || "?")
+                                                font.pixelSize: Math.round(13 * root.fs)
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                        HusText { text: modelData.total_pulls || 0; font.pixelSize: Math.round(13 * root.fs); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                                        HusText { text: modelData.high_rarity_count || 0; font.pixelSize: Math.round(13 * root.fs); color: "#d4a017"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
+                                        HusText { text: root.fmtRate(modelData.high_rarity_rate); font.pixelSize: Math.round(13 * root.fs); color: "#16a34a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                                        HusText { text: root.fmtNum1(modelData.average_pity); font.pixelSize: Math.round(13 * root.fs); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                                        HusText { text: (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90); font.pixelSize: Math.round(13 * root.fs); color: "#d97706"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
                                     }
                                 }
-                                HusText { text: modelData.total_pulls || 0; font.pixelSize: Math.round(13 * root.fs); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                                HusText { text: modelData.high_rarity_count || 0; font.pixelSize: Math.round(13 * root.fs); color: "#d4a017"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
-                                HusText { text: modelData.high_rarity_rate || "0%"; font.pixelSize: Math.round(13 * root.fs); color: "#16a34a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                                HusText { text: modelData.average_pity || 0; font.pixelSize: Math.round(13 * root.fs); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                                HusText { text: (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90); font.pixelSize: Math.round(13 * root.fs); color: "#d97706"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
+
+                                ColumnLayout {
+                                    id: panel
+                                    objectName: "gachaPoolPanel"
+                                    y: rowRect.height + 4
+                                    width: parent.width
+                                    height: implicitHeight
+                                    visible: poolBlock.expanded
+                                    spacing: 4
+
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        visible: root.recordsLoading
+                                        text: "正在读取出金记录…"
+                                        font.pixelSize: Math.round(12 * root.fs)
+                                        color: "#71717a"
+                                    }
+
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        visible: !root.recordsLoading && poolBlock.goldRows.length === 0
+                                                 && (root.recordPayload.note || "") !== ""
+                                        text: root.recordPayload.note || ""
+                                        font.pixelSize: Math.round(11 * root.fs)
+                                        color: "#b66f1f"
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        visible: !root.recordsLoading && poolBlock.goldRows.length === 0
+                                                 && (root.recordPayload.note || "") === ""
+                                        text: "该卡池暂无出金记录"
+                                        font.pixelSize: Math.round(12 * root.fs)
+                                        color: "#71717a"
+                                    }
+
+                                    // 歪/中汇总 + 大保底状态（仅 50/50 机制明确的限定角色池会出标签）
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        visible: !root.recordsLoading && root.upStatsFor(poolBlock.goldRows).total > 0
+                                        text: {
+                                            var stats = root.upStatsFor(poolBlock.goldRows)
+                                            if (stats.total === 0) return ""
+                                            var rate = (Math.round(stats.lost * 1000 / stats.total) / 10).toFixed(1)
+                                            return "歪 " + stats.lost + " · 中 " + stats.up + " · 歪率 " + rate + "% · " + stats.state
+                                        }
+                                        font.pixelSize: Math.round(11 * root.fs)
+                                        color: "#52525b"
+                                    }
+
+                                    Column {
+                                        Layout.fillWidth: true
+                                        spacing: 4
+
+                                        Repeater {
+                                            model: poolBlock.goldRows
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                objectName: "gachaGoldRow"
+                                                width: panel.width
+                                                height: 40
+                                                radius: 6
+                                                color: root.isFocusedRecord(modelData) ? "#fef3c7" : "#ffffff"
+                                                border.color: "#e4e4e7"
+                                                border.width: 1
+
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 10
+                                                    anchors.rightMargin: 10
+                                                    spacing: 8
+
+                                                    Rectangle {
+                                                        width: 34; height: 20; radius: 10
+                                                        color: "#d4a017"
+                                                        HusText {
+                                                            anchors.centerIn: parent
+                                                            text: modelData.rank_label || root.highLabel
+                                                            color: "#ffffff"
+                                                            font.pixelSize: Math.round(10 * root.fs)
+                                                        }
+                                                    }
+                                                    Rectangle {
+                                                        width: 26; height: 26; radius: 13
+                                                        color: "#f4f4f5"
+                                                        clip: true
+                                                        HusText {
+                                                            anchors.centerIn: parent
+                                                            text: (modelData.name || "?").charAt(0)
+                                                            font.pixelSize: Math.round(12 * root.fs)
+                                                            font.bold: true
+                                                            color: "#d4a017"
+                                                        }
+                                                        Image {
+                                                            anchors.fill: parent
+                                                            source: modelData.icon_path || modelData.icon_url || ""
+                                                            visible: (modelData.icon_path || modelData.icon_url || "") !== ""
+                                                            fillMode: Image.PreserveAspectCrop
+                                                            asynchronous: true
+                                                            cache: true
+                                                        }
+                                                    }
+                                                    HusText {
+                                                        Layout.fillWidth: true
+                                                        text: modelData.name || "?"
+                                                        font.pixelSize: Math.round(13 * root.fs)
+                                                        font.bold: true
+                                                        color: "#b45309"
+                                                        elide: Text.ElideRight
+                                                    }
+                                                    // 歪/中标签：仅限定角色池出金有值（lost=歪到常驻，up=命中UP）
+                                                    Rectangle {
+                                                        visible: String(modelData.up_state || "") !== ""
+                                                        width: rowUpText.implicitWidth + 12
+                                                        height: 19
+                                                        radius: 9
+                                                        color: String(modelData.up_state) === "lost" ? "#fee2e2" : "#dcfce7"
+                                                        HusText {
+                                                            id: rowUpText
+                                                            anchors.centerIn: parent
+                                                            text: String(modelData.up_state) === "lost" ? "歪" : "中"
+                                                            font.pixelSize: Math.round(10 * root.fs)
+                                                            font.bold: true
+                                                            color: String(modelData.up_state) === "lost" ? "#dc2626" : "#16a34a"
+                                                        }
+                                                    }
+                                                    // 双黄标签：同池相邻两金间隔≤2分钟（后端判定）
+                                                    Rectangle {
+                                                        visible: !!modelData.twin
+                                                        width: rowTwinText.implicitWidth + 12
+                                                        height: 19
+                                                        radius: 9
+                                                        color: "#fce7f3"
+                                                        HusText {
+                                                            id: rowTwinText
+                                                            anchors.centerIn: parent
+                                                            text: "双黄"
+                                                            font.pixelSize: Math.round(10 * root.fs)
+                                                            font.bold: true
+                                                            color: "#db2777"
+                                                        }
+                                                    }
+                                                    // 欧非档位：按该金垫数 / 硬保底上限分档（欧皇…非酋）
+                                                    Rectangle {
+                                                        visible: String(modelData.luck_tag || "") !== ""
+                                                        width: rowLuckText.implicitWidth + 12
+                                                        height: 19
+                                                        radius: 9
+                                                        color: root.luckBadgeColors(String(modelData.luck_tag || ""))[0]
+                                                        HusText {
+                                                            id: rowLuckText
+                                                            anchors.centerIn: parent
+                                                            text: String(modelData.luck_tag || "")
+                                                            font.pixelSize: Math.round(10 * root.fs)
+                                                            font.bold: true
+                                                            color: root.luckBadgeColors(String(modelData.luck_tag || ""))[1]
+                                                        }
+                                                    }
+                                                    Rectangle {
+                                                        visible: (modelData.pity || 0) > 0
+                                                        width: rowPityText.implicitWidth + 12
+                                                        height: 19
+                                                        radius: 9
+                                                        color: "#fef3c7"
+                                                        HusText {
+                                                            id: rowPityText
+                                                            anchors.centerIn: parent
+                                                            text: (modelData.pity || 0) + " 抽"
+                                                            font.pixelSize: Math.round(10 * root.fs)
+                                                            font.bold: true
+                                                            color: "#b45309"
+                                                        }
+                                                    }
+                                                    HusText {
+                                                        Layout.preferredWidth: 132
+                                                        horizontalAlignment: Text.AlignRight
+                                                        text: modelData.time_label || root.fmtTime(modelData.time) || "—"
+                                                        font.pixelSize: Math.round(11 * root.fs)
+                                                        color: "#71717a"
+                                                        elide: Text.ElideRight
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -492,10 +900,22 @@ Item {
 
                 contentItem: ColumnLayout {
                     spacing: 10
-                    HusText {
-                        text: "最近获得"
-                        font.pixelSize: Math.round(18 * root.fs)
-                        font.bold: true
+                    RowLayout {
+                        Layout.fillWidth: true
+                        HusText {
+                            text: "最近获得"
+                            font.pixelSize: Math.round(18 * root.fs)
+                            font.bold: true
+                        }
+                        HusText {
+                            text: root.recent.length > 0
+                                  ? ("最近 " + root.recent.length + " 条 · 共出金 " + (root.overview.high_rarity_count || 0) + " · 点击卡片展开该卡池")
+                                  : ""
+                            font.pixelSize: Math.round(11 * root.fs)
+                            color: "#a1a1aa"
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                        }
                     }
                     HusText {
                         visible: root.recent.length === 0
@@ -513,9 +933,17 @@ Item {
                                 width: 250
                                 height: 78
                                 radius: 8
-                                color: "#ffffff"
-                                border.color: "#e4e4e7"
+                                color: recentMouse.containsMouse ? "#fffdf5" : "#ffffff"
+                                border.color: recentMouse.containsMouse ? "#d4a017" : "#e4e4e7"
                                 border.width: 1
+
+                                MouseArea {
+                                    id: recentMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.expandPoolFromRecent(modelData.pool_name, modelData.name, modelData.time)
+                                }
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -748,16 +1176,44 @@ Item {
                         spacing: 8
                         visible: root.selectedGame === "nte"
                         HusText {
-                            text: "异环：没有公开抽卡接口，请用 NTE_Gacha_Exporter 导出 JSON 后在这里导入；名称与头像会按导出器图鉴和官网素材自动补齐。"
+                            text: "异环：塔吉多官方接口可拉聚合统计与稀有出货明细（凭据复用「塔吉多」页登录）；完整逐抽流水仍需 NTE_Gacha_Exporter 导出 JSON 导入。名称与头像按图鉴自动补齐。"
                             font.pixelSize: Math.round(12 * root.fs)
                             color: "#71717a"
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
-                        HusButton {
-                            text: "导入 NTE_Gacha_Exporter JSON"
-                            type: HusButton.Type_Primary
-                            onClicked: nteFileDialog.open()
+                        RowLayout {
+                            spacing: 8
+                            HusButton {
+                                text: "塔吉多在线同步"
+                                type: HusButton.Type_Primary
+                                onClicked: bridge.syncNteGachaOnline()
+                            }
+                            HusButton {
+                                text: "导入 NTE_Gacha_Exporter JSON"
+                                onClicked: nteFileDialog.open()
+                            }
+                        }
+                        HusText {
+                            visible: (root.hub.official || null) !== null
+                                     && (root.hub.official.pools || []).length > 0
+                            text: {
+                                var off = root.hub.official || {}
+                                var lines = ["官方口径（" + (off.rolename || "-") + "，拉取于 " + (off.fetched_at || "-") + "）："]
+                                var pools = off.pools || []
+                                for (var i = 0; i < pools.length; i++) {
+                                    var p = pools[i]
+                                    lines.push("· " + p.pool_name + "：累计 " + p.draw_count + " 抽 / 出金 "
+                                               + p.rare_count + " / 平均 " + root.fmtNum1(p.average) + "（保底 " + p.pity_cap + "）"
+                                               + (p.player_over ? "，超越 " + p.player_over + " 玩家" : ""))
+                                }
+                                lines.push("注：官方仅提供聚合与稀有明细（约 180 天滚动期），非逐抽流水；垫数带 ≈ 为按官方聚合估算。")
+                                return lines.join("\n")
+                            }
+                            font.pixelSize: Math.round(11 * root.fs)
+                            color: "#a1a1aa"
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
                         }
                     }
 

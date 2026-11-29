@@ -1,12 +1,17 @@
 """游戏内「兑换商店」每月采购的通用流程（2026-10-25）。
 
-目前两个使用者（都由对应月度流程驱动）：
+目前使用者（都由对应月度流程驱动）：
 - 绝区零 ZZZ_MONTHLY：主界面 ESC → 商城(24HOUR) → 信源清单 → **信号残响**
 - 崩铁 HSR_MONTHLY：主界面 ESC → 商店 → 兑换商店 → **余烬兑换**
+- 原神 GENSHIN_MONTHLY：主界面 ESC → 商城 → 尘辉兑换 → **星尘兑换**
+- 异环 NTE_MONTHLY：主界面 ESC → 商城 → 集市兑换 → **迷迭兑换**
+- 蓝色星原 AZUR_MONTHLY：ESC → 商城 → 底部分类条左拖 → 星轨兑换 → **星轨回归**
 
-两边的导航骨架完全一致（ESC 打开主菜单 → 点商店入口 → 点左侧导航 → 点顶部页签 →
+导航骨架一致（ESC 打开主菜单 → 点商店入口 → 点左侧/底部导航 → 点顶部页签 →
 按清单逐个兑换 → ESC 回主世界），差异全在 step 配置里：入口文字/模板、导航文字与
-搜索区域、页签文字/模板、确认按钮模板、退出标志模板、商品清单。
+搜索区域、底部导航拖动（`nav_drag`）、页签文字/模板、确认按钮模板、退出标志模板、
+商品清单，以及买满模式（`buy_mode=max`：弹窗点 MAX 后兑换，按「本月限购」剩余数
+补买到 0）。
 
 **页签强校验（用户 2026-10-25 两次强调「一定要进入余烬兑换/信号残响」）**：
 页签模板一律裁「未选中态」。点完页签后必须等到模板消失（= 页签变成选中态）才算
@@ -50,7 +55,9 @@ from .zzz_monthly_shop import (
     _buy_once,
     _frac_point,
     _locate,
+    _locate_item,
     _locate_ocr,
+    _read_item_remaining,
     _wait_gone,
 )
 
@@ -507,7 +514,7 @@ def _open_exchange_page(
     confidences,
     stop_check: Optional[Callable[[], bool]],
 ) -> Tuple[bool, str]:
-    """主界面 → 商店 → 左侧导航 → 目标页签。返回 (是否到达, 说明)。"""
+    """主界面 → 商店 → 导航（左侧/底部）→ 目标页签。返回 (是否到达, 说明)。"""
     from .foreground_flow_runner import _click_window_local
 
     shop_template = _abs_template(str(step.get("shop_entry_template") or ""))
@@ -541,6 +548,11 @@ def _open_exchange_page(
     _click_window_local(hwnd, entry[0], entry[1], clicks=1)
     logger.info(f"[{label}] 已点击「{shop_text}」入口 @ {entry}")
     _sleep(PAGE_SETTLE_SEC, stop_check)
+
+    # 横向导航条的游戏（蓝色星原）：目标分类在屏幕外，先把底栏向左拖一屏。
+    nav_drag = step.get("nav_drag")
+    if isinstance(nav_drag, dict) and nav_drag:
+        _drag_shop_nav(logger, hwnd, nav_drag, stop_check)
 
     last_reason = ""
     for attempt in range(1, PAGE_ATTEMPTS + 1):
@@ -685,6 +697,67 @@ def _signatures_differ(before, after, ratio: float = 0.12) -> bool:
         return False
     union = a | b
     return bool(union) and len(a ^ b) / len(union) > ratio
+
+
+def _drag_shop_nav(
+    logger: logging.Logger,
+    hwnd: int,
+    cfg: Dict,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> bool:
+    """商店页横向导航条的拖动（蓝色星原商城底部面板）。
+
+    蓝色星原商城没有左侧导航：分类条在底部，默认只露出「新星优荐…凝聚空晶」，
+    「星轨兑换」在屏幕外，需要把底栏向左拖一屏（用户 2026-11-29 截图流程）。
+    拖动本身不做点击判定，拖完仍按 nav_text 的 OCR 结果决定是否点导航。
+    """
+    from_frac = cfg.get("from_frac")
+    to_frac = cfg.get("to_frac")
+    if not (isinstance(from_frac, (list, tuple)) and len(from_frac) == 2):
+        return False
+    if not (isinstance(to_frac, (list, tuple)) and len(to_frac) == 2):
+        return False
+    try:
+        from .foreground_flow_runner import _focus_window, _window_rect
+
+        rect = _window_rect(hwnd)
+        if not rect:
+            return False
+        left, top, width, height = rect
+        try:
+            times = max(1, min(3, int(cfg.get("times", 1) or 1)))
+        except (TypeError, ValueError):
+            times = 1
+        try:
+            duration = max(0.1, float(cfg.get("duration_sec", 0.45) or 0.45))
+        except (TypeError, ValueError):
+            duration = 0.45
+        try:
+            settle = max(0.0, float(cfg.get("settle_sec", 1.0) or 1.0))
+        except (TypeError, ValueError):
+            settle = 1.0
+        start = (
+            int(left + width * float(from_frac[0])),
+            int(top + height * float(from_frac[1])),
+        )
+        end = (
+            int(left + width * float(to_frac[0])),
+            int(top + height * float(to_frac[1])),
+        )
+        _focus_window(hwnd)
+        for _ in range(times):
+            if stop_check is not None and stop_check():
+                return False
+            pyautogui.moveTo(start[0], start[1])
+            pyautogui.mouseDown()
+            pyautogui.moveTo(end[0], end[1], duration=duration)
+            pyautogui.mouseUp()
+            _sleep(settle, stop_check)
+    except Exception as exc:  # noqa: BLE001 - 拖不动按未执行处理，交给后续 OCR 判定
+        logger.warning(f"[每月兑换] 拖动商店底部导航失败: {exc}")
+        return False
+    logger.info(f"[每月兑换] 已将底部导航从 {start} 拖到 {end}（{times} 次）")
+    return True
 
 
 def _drag_shop_scrollbar(
@@ -992,6 +1065,11 @@ def _buy_items(
     滚动成功（`scroll_verified_dead`，滚轮对该列表无效）时，"看不到"可能是折叠区
     下的商品根本没被扫到——这时判失败，不按已购买处理，下次批次会带着
     flow_failures 的证据重试。
+
+    `step.buy_mode="max"`（2026-11-29 蓝色星原）：忽略 item.count，每件最多
+    `max_buy_rounds` 轮「MAX → 兑换」；每轮买完重读卡片「本月限购」剩余数，
+    >0 继续买、归零/读不到才收口。轮数用尽仍有剩余 → 判未买满（不写月度标记），
+    避免货币不足时把「只买了 1 个」记成买满。
     """
     summaries: List[str] = []
     all_ok = True
@@ -1004,6 +1082,18 @@ def _buy_items(
         return _scroll_find_item(*args, diag=scroll_diag, **kwargs)
 
     scroll_finder = _scroll_finder if scroll_search else None
+
+    step_cfg = step or {}
+    max_mode = str(step_cfg.get("buy_mode") or "").strip().lower() == "max"
+    try:
+        max_rounds = max(1, int(step_cfg.get("max_buy_rounds", 3) or 3))
+    except (TypeError, ValueError):
+        max_rounds = 3
+    if max_mode:
+        logger.info(
+            f"[{label}] 买满模式：每件最多 {max_rounds} 轮「MAX → 兑换」，"
+            "以卡片「本月限购」剩余数归零为准"
+        )
 
     for raw in items:
         if stop_check is not None and stop_check():
@@ -1024,7 +1114,9 @@ def _buy_items(
 
         bought = 0
         reason = ""
-        for _ in range(count):
+        remain = None
+        rounds = max_rounds if max_mode else count
+        for _ in range(rounds):
             # step 只在调用方传了配置时才透传：旧回归套件直接打桩 `_buy_once`
             # 且签名不含新参数，无条件传 keyword 会把它们全部打挂。
             buy_kwargs = {"label": label, "scroll_finder": scroll_finder}
@@ -1036,6 +1128,21 @@ def _buy_items(
             )
             if result == BOUGHT:
                 bought += 1
+                if max_mode:
+                    # 买满模式：重新定位卡片并读「本月限购」剩余数，>0 继续买。
+                    # 读不到（卡片消失/角标隐藏/OCR 失败）按买满收口，避免无限重买。
+                    own_text = str(item.get("ocr_text") or name).strip()
+                    again = _locate_item(
+                        logger, hwnd, item, scales, confidences, stop_check, label,
+                    )
+                    remain = None
+                    if again is not None:
+                        remain = _read_item_remaining(
+                            logger, hwnd, again, item_text=own_text,
+                        )
+                    if remain is None or remain <= 0:
+                        break
+                    logger.info(f"[{label}] {name} 还剩 {remain} 个，继续兑换")
                 continue
             if result == STOPPED:
                 return False, summaries + [f"{name}: 用户停止"]
@@ -1074,7 +1181,25 @@ def _buy_items(
                 reason = "点完确认但限购/库存数字未变，疑似假成功"
                 break
 
-        if bought >= count:
+        if max_mode:
+            if bought and remain is not None and remain <= 0:
+                logger.info(f"[{label}] {name} 已买满（{bought} 轮）")
+                summaries.append(f"{name}: 买满（{bought} 轮）")
+            elif bought and remain is None:
+                # 「本月限购」角标读不到（卡片消失/OCR 失败）：按 MAX 兑换成功收口，
+                # 但不写「买满」，避免把读不到证据的情况说成已清空。
+                logger.info(f"[{label}] {name} 已兑换（{bought} 轮，剩余数未读到）")
+                summaries.append(f"{name}: 已兑换（{bought} 轮，剩余数未读到）")
+            elif not bought and reason in ALREADY_BOUGHT_REASONS:
+                logger.info(f"[{label}] {name}: 已无剩余（{reason}）")
+                summaries.append(f"{name}: 已无剩余（{reason}）")
+            else:
+                if bought and remain:
+                    reason = f"页面仍显示剩余 {remain}，未买满"
+                logger.warning(f"[{label}] {name}: 未买满（{reason or '未知'}）")
+                summaries.append(f"{name}: 未买满（{reason or '未知'}）")
+                all_ok = False
+        elif bought >= count:
             logger.info(f"[{label}] {name} 完成 {bought}/{count}")
             summaries.append(f"{name}: {bought}/{count}")
         else:
@@ -1150,11 +1275,16 @@ def buy_monthly_exchange(
     - log_label: 日志前缀（如「信源兑换」「余烬兑换」）
     - shop_entry_template / shop_entry_text: 主菜单商店入口（模板优先，OCR 兜底）
     - nav_text / nav_region_frac: 左侧导航文字；region 为 [fx1, fy1, fx2, fy2] 窗口相对区域
+    - nav_drag: 底部横向分类条拖动（蓝色星原）：{from_frac, to_frac, times, settle_sec}
     - tab_text / tab_template: 顶部页签（模板必须是未选中态，用于验证切换成功）
     - tab_between_texts: 目标页签左右邻居文字，OCR 认错目标文字时按两者中点定位
     - tab_selected_brightness: 选中态亮度阈值（默认 110，实测绝区零 145/78、崩铁 188/53、原神 186/114）
     - forbidden_texts: 错页签拦截词（如原神星辉兑换的宗室武器），命中即失败、不购买
     - confirm_template: 兑换确认弹窗的「确认」按钮模板
+    - confirm_texts: 确认按钮词表覆盖（蓝色星原弹窗按钮是「兑换」）
+    - quantity_max_point_frac / quantity_max_template: 弹窗数量 MAX 控件（买满用）
+    - buy_mode: "max" 时每件商品点 MAX 后兑换，直到「本月限购」剩余数归零
+    - max_buy_rounds: 买满模式单件最多几轮（默认 3；MAX 失效时按默认数量逐轮补买）
     - exit_marker_template: 买完后用于确认已回主世界的模板（主世界特征）
     - item_scroll_search: 当前视图找不到商品时是否往下翻页找（默认开；关掉就是
       旧行为——一次整窗 OCR，看不到即按已买过）

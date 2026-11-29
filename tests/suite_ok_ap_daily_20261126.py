@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 import sys
 import tempfile
 import time
@@ -25,6 +26,7 @@ TEMP_ROOT = PROJECT_ROOT / "data" / "cache"
 TEMP_ROOT.mkdir(parents=True, exist_ok=True)
 
 from game_auto.games import get_profile
+from game_auto.runtime import automation_controller as ac_module
 from game_auto.runtime.automation_controller import AutomationController
 from game_auto.runtime.script_error_log_monitor import build_script_error_watchers
 from game_auto.services import ok_ap_daily_parser as parser
@@ -112,7 +114,11 @@ def test_profile_and_pyappify_version_source():
     assert profile is not None
     assert profile.daily_tool == "ok-ap"
     assert profile.daily_parser.endswith("ok_ap_daily_parser:parse_latest_ok_ap_report")
-    assert profile.default_app["launcher_params"] == ["-t", "DailyTask", "-h", "-e"]
+    # "--headless" 不能写成 "-h"：ok-script 的 ok/util/logger.py 另起了一个
+    # 默认 add_help=True 的 argparse 去 parse_known_args(sys.argv)，"-h" 会被它
+    # 当成 --help 抢先消费 → 打印 usage 后 SystemExit(0)，脚本在 import 阶段
+    # 就退、游戏永远没被拉起（2026-11-29 实跑：GameAuto 空等 600s 记「启动超时」）。
+    assert profile.default_app["launcher_params"] == ["-t", "DailyTask", "--headless", "-e"]
     assert profile.default_app["script_process_name"] == "ok-ap.exe"
     assert profile.default_app["cleanup_cmd_patterns"] == [
         {"name": "pythonw.exe", "cmdline": "ok-ap"}
@@ -139,6 +145,65 @@ def test_profile_and_pyappify_version_source():
         assert detect_local_version(str(exe), spec) == "0.3.9"
 
 
+def test_launcher_params_do_not_use_bare_h():
+    """防回归：启动参数里不能再出现裸 "-h"。
+
+    ok-script 内部有两个 argparse：ok/util/process.py 用 add_help=False 并把
+    "-h" 定义为 --headless（认 "-h"）；ok/util/logger.py 的 config_logger 用的
+    是默认 parser（add_help=True），"-h" 在那里等于 --help，会让 argparse
+    打印用法后 SystemExit(0)——脚本在 import 阶段就退掉。哪个 parser 先跑到
+    argv 上取决于导入顺序，不可依赖，所以只能用 "--headless" 这个两侧都安全的
+    长选项。
+    """
+    profile = get_profile("AzurPromilia")
+    params = list(profile.default_app["launcher_params"])
+    assert "-h" not in params
+    assert "--headless" in params
+
+    # 复现两侧解析器的冲突：logger.py 那个默认 parser 见到 "-h" 就退出。
+    import argparse
+
+    logger_parser = argparse.ArgumentParser(description="Process some parameters.")
+    logger_parser.add_argument("--parent_pid", type=int, default=0)
+    sys.argv = ["main.py"] + params
+    args, unknown = logger_parser.parse_known_args()
+    assert unknown == params  # 全部落到 unknown，不触发 help
+
+    # 换成 "-h" 时同一段代码会 SystemExit —— 用子进程隔离验证，避免污染当前进程。
+    probe = (
+        "import argparse, sys\n"
+        "sys.argv = ['main.py', '-t', 'DailyTask', '-h', '-e']\n"
+        "p = argparse.ArgumentParser(description='Process some parameters.')\n"
+        "p.add_argument('--parent_pid', type=int, default=0)\n"
+        "p.parse_known_args()\n"
+        "print('NO_EXIT')\n"
+    )
+    with tempfile.TemporaryDirectory(dir=str(TEMP_ROOT)) as tmp:
+        probe_path = Path(tmp) / "probe.py"
+        probe_path.write_text(probe, encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, str(probe_path)],
+            capture_output=True, text=True, timeout=60,
+        )
+    assert "NO_EXIT" not in result.stdout, "裸 -h 未触发 SystemExit，冲突前提已变"
+
+
+def test_script_engine_patterns_derived_from_cleanup_cmd_patterns():
+    """脚本引擎早退判据来自 cleanup_cmd_patterns（真实引擎子进程特征）。"""
+    controller = object.__new__(AutomationController)
+    controller.logger = logging.getLogger("ok-ap-test")
+
+    assert controller._script_engine_patterns({}) == []
+    assert controller._script_engine_patterns({"cleanup_cmd_patterns": []}) == []
+    assert controller._script_engine_patterns(
+        {"cleanup_cmd_patterns": [{"name": "pythonw.exe", "cmdline": "ok-ap"}]}
+    ) == [("pythonw.exe", "ok-ap")]
+    # 缺 name/cmdline 的半截配置不参与判定
+    assert controller._script_engine_patterns(
+        {"cleanup_cmd_patterns": [{"name": "pythonw.exe"}, {"cmdline": "ok-ap"}]}
+    ) == []
+
+
 def test_error_watcher_only_reads_new_lines():
     profile = get_profile("AzurPromilia")
     monitor = dict(profile.default_app["ok_script_log_monitor"])
@@ -157,6 +222,56 @@ def test_error_watcher_only_reads_new_lines():
             handle.write("2026-11-26 20:00:00 | 以下任务未完成或失败: 每日收菜\n")
         error = watchers[0].poll_new_errors()
         assert error and "每日收菜" in error
+
+
+def test_script_engine_missing_fails_fast_instead_of_waiting_full_budget():
+    """脚本引擎（pythonw）始终没出现 → 快速失败，不等满 launch 预算。
+
+    2026-11-29 实跑事故：ok-ap 的启动参数被脚本内部 argparse 抢占，脚本在
+    import 阶段就退，包装器 ok-ap.exe 照旧存活，游戏进程永远不出现，GameAuto
+    只能空等 600s 才记「启动超时」——真因被掩盖。这里锁住快速失败口径。
+    """
+    class FakeHeartbeat:
+        def beat(self):
+            pass
+
+    controller = object.__new__(AutomationController)
+    controller.logger = logging.getLogger("ok-ap-test")
+    controller._task_abort_requested = lambda: False
+    controller._heartbeat = FakeHeartbeat()
+
+    config = {
+        "game": {"process_name": "AzurPromilia.exe"},
+        "timeouts": {"launch": 600},
+        "cleanup_cmd_patterns": [{"name": "pythonw.exe", "cmdline": "ok-ap"}],
+    }
+
+    with patch("game_auto.runtime.automation_controller.ProcessSupervisor") as supervisor:
+        supervisor.find_process_snapshot.return_value = None
+        supervisor.find_process.return_value = None
+        with patch.object(
+            ac_module, "SCRIPT_ENGINE_MISSING_GRACE_SEC", 1
+        ):
+            snapshot, reason = controller._wait_for_game_process_snapshot(
+                "AzurPromilia", config, config, time.time(), {}
+            )
+    assert snapshot is None
+    assert reason == "script_exited"
+
+    # 游戏进程正常出现时不得误判早退
+    class FakeSnapshot:
+        pid = 4242
+        name = "AzurPromilia.exe"
+        exe_path = r"D:\Program Files\Game\AzurPromilia\AzurPromilia_Game\AzurPromilia.exe"
+
+    with patch("game_auto.runtime.automation_controller.ProcessSupervisor") as supervisor:
+        supervisor.find_process_snapshot.return_value = FakeSnapshot()
+        with patch.object(ac_module, "SCRIPT_ENGINE_MISSING_GRACE_SEC", 1):
+            snapshot, reason = controller._wait_for_game_process_snapshot(
+                "AzurPromilia", config, config, time.time(), {}
+            )
+    assert snapshot is not None
+    assert reason == ""
 
 
 def test_short_run_requires_fresh_success_report():

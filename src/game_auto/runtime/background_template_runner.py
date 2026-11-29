@@ -266,6 +266,11 @@ def run_nte_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
     return _run_monthly_flow(logger, "NTE_MONTHLY", "异环每月")
 
 
+def run_azur_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
+    """蓝色星原每月商店（星轨兑换→星轨回归：璀璨/纯粹/析光忆痕买满）。"""
+    return _run_monthly_flow(logger, "AZUR_MONTHLY", "蓝色星原每月")
+
+
 # ── 版本周期流程（崩铁 42 天/版本更新对齐，2026-11-12）────────────────
 # 与 monthly_flow（自然月）/weekly_flow（ISO 周）并列的第三种刷新节奏：
 # 崩铁版本 42 天一更，常驻商店「戏言成真」页签随版本重置可兑换次数——自然月

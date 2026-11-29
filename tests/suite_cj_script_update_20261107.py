@@ -186,12 +186,278 @@ def test_checklist_state_and_config():
           "script_checklist_sync" in inspect.getsource(ffr))
 
 
+def test_checklist_sync_guards():
+    print("[6] 清单同步：OCR 前缀容错 + 空扫失败 + 点击后验证")
+    import logging
+    from unittest.mock import patch
+
+    from PIL import Image
+
+    from game_auto.runtime import script_checklist as scl
+
+    region = (100, 50, 500, 300)
+    image = Image.new("RGB", (region[2], region[3]), "white")
+    step = {
+        "checklist_tab": "Unity",
+        "row_prefix": "限时活动",
+        "max_rounds": 5,
+        "timeout_sec": 60,
+    }
+
+    def result(text, y):
+        return {
+            "text": text,
+            "confidence": 0.9,
+            "box": (220, y, 430, y + 20),
+            "center": (325, y + 10),
+        }
+
+    check(
+        "OCR 前导复选框符号可识别",
+        scl._row_prefix_index("☑ 限时活动—迷糊邮差", "限时活动") == 1,
+    )
+    check(
+        "OCR 行内空格可识别",
+        scl._row_prefix_index("限时 活动—神庙", "限时活动") == 0,
+    )
+    check(
+        "前缀埋在正文中不误识别",
+        scl._row_prefix_index("右设置 待执行 限时活动", "限时活动") < 0,
+    )
+    check(
+        "勾选符号不进入行去重键",
+        scl._row_key("☑ 限时活动—迷糊邮差", "限时活动")
+        == scl._row_key("☐ 限时 活动—迷糊邮差", "限时活动")
+        == "限时活动—迷糊邮差",
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        state_file = Path(tmp) / "seen.json"
+        original = json.dumps({"XM:限时活动": ["限时活动—旧活动"]}, ensure_ascii=False)
+        state_file.write_text(original, encoding="utf-8")
+        unrelated = [result("右设置", 10), result("待执行", 40)]
+        with (
+            patch.object(scl, "STATE_FILE", state_file),
+            patch.object(scl, "_click_tab", return_value=(True, "已点击标签 Unity")),
+            patch.object(scl.win32gui, "SetForegroundWindow"),
+            patch.object(scl, "_ocr_scan", return_value=(unrelated, image, region)) as scan,
+            patch.object(scl.time, "sleep"),
+            patch.object(ffr, "_pyautogui_click_guarded") as click,
+        ):
+            ok, msg = scl.sync_checklist(
+                logger=logging.getLogger("GameAutomation"),
+                flow_key="XM",
+                step=step,
+                hwnd=1,
+                stop_check=None,
+            )
+        check("OCR 有结果但零任务行 → 失败", not ok, msg)
+        check("零任务行连续扫描 3 轮后收口", scan.call_count == 3, scan.call_count)
+        check("零任务行不点击开始前的复选框", click.call_count == 0)
+        check(
+            "零任务行不覆盖原基线",
+            state_file.read_text(encoding="utf-8") == original,
+        )
+
+        state_file.write_text('{"XM:限时活动": []}', encoding="utf-8")
+        rows = [
+            result("☑ 限时活动—圣光灵神能...", 50),
+            result("☐ 限时 活动—迷糊邮差", 80),
+        ]
+        checked = {"迷糊邮差": False}
+        rows_after_click = [
+            rows[0],
+            result("☑ 限时 活动—迷糊邮差", 80),
+        ]
+
+        def fake_click(_x, y):
+            if y == region[1] + 90:
+                checked["迷糊邮差"] = True
+
+        def fake_checked(_shot, _x, local_y):
+            if local_y == 60:
+                return True
+            return checked["迷糊邮差"]
+
+        with (
+            patch.object(scl, "STATE_FILE", state_file),
+            patch.object(scl, "_click_tab", return_value=(True, "已点击标签 Unity")),
+            patch.object(scl.win32gui, "SetForegroundWindow"),
+            patch.object(
+                scl,
+                "_ocr_scan",
+                side_effect=[(rows, image, region), (rows_after_click, image, region)],
+            ),
+            patch.object(scl, "_checkbox_checked", side_effect=fake_checked),
+            patch.object(scl, "grab_screen", return_value=image),
+            patch.object(scl.time, "sleep"),
+            patch.object(scl.pyautogui, "scroll"),
+            patch("win32api.SetCursorPos"),
+            patch.object(ffr, "_pyautogui_click_guarded", side_effect=fake_click) as click,
+        ):
+            ok, msg = scl.sync_checklist(
+                logger=logging.getLogger("GameAutomation"),
+                flow_key="XM",
+                step=step,
+                hwnd=1,
+                stop_check=None,
+            )
+        saved_rows = json.loads(state_file.read_text(encoding="utf-8"))["XM:限时活动"]
+        saved = set(saved_rows)
+        check("带复选框/空格的行能同步成功", ok, msg)
+        check("只点未勾选的新行", click.call_count == 1, click.call_args_list)
+        check(
+            "点击落在迷糊邮差行",
+            click.call_args.args[1] == region[1] + 90,
+            click.call_args,
+        )
+        check(
+            "成功后才写入完整行基线",
+            saved == {"限时活动—圣光灵神能", "限时活动—迷糊邮差"}
+            and len(saved_rows) == 2,
+            saved_rows,
+        )
+
+        state_file.write_text('{"XM:限时活动": []}', encoding="utf-8")
+        rows = [result("☐ 限时活动—迷糊邮差", 40)]
+        with (
+            patch.object(scl, "STATE_FILE", state_file),
+            patch.object(scl, "_click_tab", return_value=(True, "已点击标签 Unity")),
+            patch.object(scl.win32gui, "SetForegroundWindow"),
+            patch.object(scl, "_ocr_scan", return_value=(rows, image, region)),
+            patch.object(scl, "_checkbox_checked", return_value=False),
+            patch.object(scl, "grab_screen", return_value=image),
+            patch.object(scl.time, "sleep"),
+            patch.object(ffr, "_pyautogui_click_guarded") as click,
+        ):
+            ok, msg = scl.sync_checklist(
+                logger=logging.getLogger("GameAutomation"),
+                flow_key="XM",
+                step=step,
+                hwnd=1,
+                stop_check=None,
+            )
+        check("点击后仍显示未勾选 → 失败", not ok, msg)
+        check("失败原因明确是未确认勾选", "未确认勾选" in msg, msg)
+        check(
+            "点击未验证不写已见基线",
+            json.loads(state_file.read_text(encoding="utf-8"))["XM:限时活动"] == [],
+        )
+
+
+def test_checklist_tab_verify_and_ready():
+    print("[7] 切标签复核 + 前台化告警 + 就绪等待（2026-11-29 #542）")
+    import logging
+    from unittest.mock import patch
+
+    from PIL import Image
+
+    from game_auto.runtime import script_checklist as scl
+
+    region = (100, 50, 500, 300)
+    image = Image.new("RGB", (region[2], region[3]), "white")
+    rows = [
+        {"text": "☑ 限时活动—测试活动", "confidence": 0.9,
+         "box": (220, 50, 430, 70), "center": (325, 60)},
+    ]
+    step = {
+        "checklist_tab": "Unity",
+        "row_prefix": "限时活动",
+        "max_rounds": 5,
+        "timeout_sec": 60,
+        "pre_click_wait_sec": 0,
+    }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        state_file = Path(tmp) / "seen.json"
+        state_file.write_text('{"XM:限时活动": []}', encoding="utf-8")
+
+        with (
+            patch.object(scl, "STATE_FILE", state_file),
+            patch.object(scl.win32gui, "SetForegroundWindow",
+                         side_effect=Exception("拒绝访问")),
+            patch.object(scl, "_click_tab", return_value=(True, "已点击标签 Unity")),
+            patch.object(scl, "_ocr_scan", return_value=(rows, image, region)),
+            patch.object(scl, "_checkbox_checked", return_value=True),
+            patch.object(scl.pyautogui, "scroll"),
+            patch("win32api.SetCursorPos"),
+            patch.object(scl.time, "sleep"),
+        ):
+            ok, msg = scl.sync_checklist(
+                logger=logging.getLogger("GameAutomation"),
+                flow_key="XM",
+                step=step,
+                hwnd=1,
+                stop_check=None,
+            )
+        check("前台化失败只告警不阻断（切标签复核兜底）", ok, msg)
+
+        with (
+            patch.object(scl, "STATE_FILE", state_file),
+            patch.object(scl.win32gui, "SetForegroundWindow"),
+            patch.object(scl, "_click_tab") as click_tab,
+            patch.object(scl, "_ocr_scan") as scan,
+            patch.object(scl.time, "sleep"),
+        ):
+            ok, msg = scl.sync_checklist(
+                logger=logging.getLogger("GameAutomation"),
+                flow_key="XM",
+                step={**step, "pre_click_wait_sec": 5},
+                hwnd=1,
+                stop_check=lambda: True,
+            )
+        check("就绪等待可被用户停止中断", not ok and msg == "用户停止", msg)
+        check("停止时未进入切标签", click_tab.call_count == 0)
+        check("停止时未做任何 OCR 扫描", scan.call_count == 0)
+
+        state_file.write_text('{"XM:限时活动": []}', encoding="utf-8")
+        with (
+            patch.object(scl, "STATE_FILE", state_file),
+            patch.object(scl.win32gui, "SetForegroundWindow"),
+            patch.object(
+                scl, "_click_tab",
+                return_value=(False, "连续 3 次点击标签 Unity 后界面仍未切换（未见「限时活动」任务行）"),
+            ),
+            patch.object(scl, "_ocr_scan") as scan,
+        ):
+            ok, msg = scl.sync_checklist(
+                logger=logging.getLogger("GameAutomation"),
+                flow_key="XM",
+                step=step,
+                hwnd=1,
+                stop_check=None,
+            )
+        check("切标签失败 → 流程失败且消息透传", not ok and "仍未切换" in msg, msg)
+        check("切标签失败不进勾选主循环", scan.call_count == 0)
+        check("切标签失败不写已见基线",
+              json.loads(state_file.read_text(encoding="utf-8"))["XM:限时活动"] == [])
+
+    for cfg_name in ("flow_configs.json", "flow_configs.example.json"):
+        cfg = json.loads(
+            (Path(__file__).resolve().parent.parent / cfg_name)
+            .read_text(encoding="utf-8"))
+        sync_step = next(
+            (s for s in cfg["XM"]["steps"] if s.get("name") == "同步限时活动勾选"), {})
+        check(f"{cfg_name} 同步步骤配 pre_click_wait_sec=5",
+              sync_step.get("pre_click_wait_sec") == 5, sync_step)
+
+    src_sync = inspect.getsource(scl.sync_checklist)
+    check("sync_checklist 实现就绪等待", "pre_click_wait_sec" in src_sync)
+    check("sync_checklist 前台化失败打告警", "前台化窗口" in src_sync)
+    check("sync_checklist 用复核版 _click_tab 返回值收口",
+          "tab_ok, tab_msg = _click_tab" in src_sync)
+    src_tab = inspect.getsource(scl._click_tab)
+    check("_click_tab 复核判据在实现里", "_row_prefix_index" in src_tab and "复核" in src_tab)
+
+
 def main():
     test_detect_script_version()
     test_find_newer_script_exe()
     test_flow_configs()
     test_swap_index_advances()
     test_checklist_state_and_config()
+    test_checklist_sync_guards()
+    test_checklist_tab_verify_and_ready()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

@@ -841,12 +841,20 @@ def check_wuwa_daily_with_retry(profile: WuwaKujiequProfile) -> GameDailyStatus:
 NTE_DAILY_ACTIVITY_MAX = 100
 
 
+def _tajiduo_token_rotated_cb():
+    """token 轮换落盘回调。懒 import 避免循环依赖；失败只记日志（上层有账密兜底）。"""
+    from .tajiduo_sign import persist_tajiduo_token
+    return persist_tajiduo_token
+
+
 def check_tajiduo_daily(
     token: str,
     deviceid: str,
     uid: str = "0",
     phone: str = "",
     password: str = "",
+    refresh_token: str = "",
+    token_rotated_cb=None,
 ) -> GameDailyStatus:
     """检查塔吉多（异环）每日任务完成情况。
 
@@ -862,7 +870,9 @@ def check_tajiduo_daily(
         from .tajiduo_sign import TajiduoClient
 
         client = TajiduoClient(token=token, deviceid=deviceid, uid=uid,
-                               phone=phone, password=password)
+                               phone=phone, password=password,
+                               refresh_token=refresh_token,
+                               token_rotated_cb=token_rotated_cb)
         tasks: List[DailyTaskItem] = []
 
         # 游戏侧数值（roleHome）：活跃度 dayvalue / 体力 / 城市体力
@@ -1385,6 +1395,7 @@ def check_games_progress(
     tajiduo_uid = str(tajiduo_cfg.get("uid", "0") if isinstance(tajiduo_cfg, dict) else "0").strip()
     tajiduo_phone = str(tajiduo_cfg.get("phone", "") if isinstance(tajiduo_cfg, dict) else "").strip()
     tajiduo_password = str(tajiduo_cfg.get("password", "") if isinstance(tajiduo_cfg, dict) else "").strip()
+    tajiduo_refresh = str(tajiduo_cfg.get("refresh_token", "") if isinstance(tajiduo_cfg, dict) else "").strip()
 
     if tajiduo_token and tajiduo_deviceid and _wants("nte"):
         try:
@@ -1394,6 +1405,8 @@ def check_games_progress(
                 uid=tajiduo_uid,
                 phone=tajiduo_phone,
                 password=tajiduo_password,
+                refresh_token=tajiduo_refresh,
+                token_rotated_cb=_tajiduo_token_rotated_cb(),
             )
             result.games.append(nte_status)
             if tracker is not None:

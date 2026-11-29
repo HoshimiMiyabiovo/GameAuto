@@ -131,6 +131,8 @@ CONFIG_BACKUP_DIR = CACHE_DIR / "config_backups"
 ENDFIELD_SKLAND_CACHE = CACHE_DIR / "endfield_skland.json"
 # 鸣潮库街区每日数据的本地缓存（进页面即时展示，过期后后台刷新）
 WUWA_DAILY_CACHE = CACHE_DIR / "wuwa_daily.json"
+# 异环塔吉多官方抽卡快照（按 {uid}.json 存聚合+稀有明细原始响应，供 hub 合并官方口径）
+NTE_TAJIDUO_GACHA_DIR = CACHE_DIR / "nte_tajiduo_gacha"
 # 白荆回廊验证截图目录（WGC 截取，仅保留最近 7 天）
 BAIJING_VERIFY_DIR = ARTIFACTS_DIR / "baijing_verify"
 # 失败证据目录（失败当刻的窗口截图，配套 workflow.sqlite3 的 flow_failures 表）
