@@ -9,6 +9,7 @@
 > [notes/ai-dev-history-202611.md](notes/ai-dev-history-202611.md)。
 
 ## 2026-11-30
+
 - chore: `.security/`（本地安全扫描工具自动生成的配置目录）加入 .gitignore——本地工具状态不入仓库，与 flow_configs.json 同口径。
 
 

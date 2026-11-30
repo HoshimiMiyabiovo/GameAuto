@@ -110,6 +110,12 @@ def test_pure_functions():
           dclaim.claim_button_block([{"text": "快来签到领积分啦"}]) is None)
     check("已签到文案优先识别",
           dclaim.claimed_text([{"text": "立即签到"}, {"text": "今日已签到"}]) == "今日已签到")
+    check("1.0.99 真实成功态「今日已签（3s）」也算已签到",
+          dclaim.claimed_text([{"text": "今日已签（3s）"}]) == "今日已签（3s）")
+    check("签到失败 toast 可识别",
+          dclaim.signin_error_text([{"text": "签到失败，请稍后重试"}]) is not None)
+    check("普通页面文字不误报签到失败",
+          dclaim.signin_error_text([{"text": "本月已签 4 天"}]) is None)
     check("已领取不冒充已签到",
           dclaim.claimed_text([{"text": "已领取"}]) is None)
     check("可用积分并块可识别",
@@ -187,6 +193,18 @@ def test_flows():
 
     result, click = _run_flow([button, button], click_results=[False])
     check("签到点击被防护闸拦截：失败", not result[0] and "拦截" in result[1], result)
+
+    # 2026-11-30 #559 同款：点完卡片保留 + toast 报错 → 带服务端原因失败
+    error_toast = [{"text": "签到失败，请稍后重试"}, {"text": "立即签到", "center": (500, 700)}]
+    result, click = _run_flow([button, error_toast], timeout_sec=30)
+    check("服务端拒绝：失败并带真实提示",
+          not result[0] and "服务端提示" in result[1] and "稍后重试" in result[1], result)
+
+    # 2026-11-30：真实成功态是「今日已签（3s）」倒计时，必须认成功
+    countdown = [{"text": "今日已签（3s）", "center": (500, 700)}]
+    result, click = _run_flow([button, countdown])
+    check("今日已签倒计时：核验通过",
+          result[0] and "今日已签" in result[1], result)
 
     result, click = _run_flow([home, menu, [{"text": "积分账单"}]])
     check("积分页无按钮且无已签到文案：失败", not result[0] and "既无" in result[1], result)

@@ -11,12 +11,17 @@ ok-ww 的 humanize 兼容不被 ok-hna 配置污染，以及超时/停滞护栏�
 import importlib.util
 import json
 import logging
+import os
 import shutil
 import sys
+import types
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
+
+# 测试子进程直接单跑时也别把日志写进生产 auto_runner.log
+os.environ.setdefault("GAMEAUTO_LOG_FILE_DISABLED", "1")
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -130,8 +135,57 @@ def test_task_disabled_marker():
     check("无上下文也判失败", "TaskDisabledException" in mod._extract_task_disabled_error(generic))
 
 
+def test_module_prelaunch_guard():
+    print("[6] 模块模式启动前确保游戏在跑（11-29/11-30 死锁回归）")
+    import game_auto.runtime.automation_controller as ac
+
+    controller = ac.AutomationController()
+    controller._heartbeat = types.SimpleNamespace(
+        beat=lambda: None, start=lambda *a, **k: None, stop=lambda: None)
+    calls = {"launch": [], "window": 0}
+    controller._start_launcher = lambda launcher, params, exe_dir, script_type="": (
+        calls["launch"].append(launcher) or True)
+    controller._wait_game_window_ready = lambda *a, **k: (
+        calls.__setitem__("window", calls["window"] + 1) or True)
+    orig_find = ac.ProcessSupervisor.find_process_snapshot
+    running = {"flag": False}
+
+    def fake_find(name, exact_name=False):
+        return object() if running["flag"] else None
+
+    ac.ProcessSupervisor.find_process_snapshot = staticmethod(fake_find)
+    try:
+        cfg = {
+            "launcher": "",
+            "game": {"process_name": "NexusAnima.exe"},
+            "module_mode": {"enabled": True},
+        }
+        check("无 launcher 且游戏未运行 -> 快速失败",
+              controller._ensure_game_running_for_module(cfg, "因缘精灵") is False)
+        check("快速失败不尝试拉启动器", calls["launch"] == [], calls["launch"])
+        cfg_launcher = dict(cfg, launcher=r"H:\Game\NexusAnima.exe")
+        check("配了 launcher 会先拉起游戏",
+              controller._ensure_game_running_for_module(cfg_launcher, "因缘精灵") is True)
+        check("拉起后等窗口就绪", calls["window"] == 1, calls["window"])
+        check("launcher 被调用", calls["launch"] == [cfg_launcher["launcher"]], calls["launch"])
+        running["flag"] = True
+        check("游戏已在跑直接接管",
+              controller._ensure_game_running_for_module(cfg, "因缘精灵") is True)
+        check("已运行不重复拉启动器", calls["launch"] == [cfg_launcher["launcher"]], calls["launch"])
+        running["flag"] = False
+        controller._wait_game_window_ready = lambda *a, **k: None
+        check("窗口超时 -> 快速失败",
+              controller._ensure_game_running_for_module(cfg_launcher, "因缘精灵") is False)
+    finally:
+        ac.ProcessSupervisor.find_process_snapshot = orig_find
+        try:
+            controller._module_session = None
+        except Exception:
+            pass
+
+
 def test_static_wiring():
-    print("[6] 静态接线与护栏")
+    print("[7] 静态接线与护栏")
     runner_src = (PROJECT_ROOT / "tools" / "okww_module" / "runner.py").read_text(encoding="utf-8")
     session_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "okww_module_session.py").read_text(encoding="utf-8")
     batch_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "task_batch_runner.py").read_text(encoding="utf-8")
@@ -150,6 +204,10 @@ def test_static_wiring():
     check("批次 runner 模块结果优先于日志复核", "not _module_mode" in batch_src)
     check("控制器有管理员预检", "require_admin" in ctrl_src and "_is_admin_process" in ctrl_src)
     check("runner 识别 TaskDisabledException", "_extract_task_disabled_error" in runner_src)
+    check("模块启动前先确保游戏在跑",
+          "self._ensure_game_running_for_module(config, game_display)" in ctrl_src)
+    check("游戏窗口未就绪不启动 runner 空等",
+          "避免 runner 空等首帧卡死" in ctrl_src or "runner 空等首帧卡死" in ctrl_src)
 
 
 def main():
@@ -163,6 +221,7 @@ def main():
         test_okhna_paths(probe_root)
         test_okww_compat(probe_root)
         test_task_disabled_marker()
+        test_module_prelaunch_guard()
         test_static_wiring()
     finally:
         shutil.rmtree(probe_root, ignore_errors=True)

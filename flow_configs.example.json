@@ -91,7 +91,7 @@
         "action": "script_checklist_sync",
         "checklist_tab": "Unity",
         "row_prefix": "限时活动",
-        "pre_click_wait_sec": 5,
+        "pre_click_wait_sec": 12,
         "timeout_sec": 420
       },
       {

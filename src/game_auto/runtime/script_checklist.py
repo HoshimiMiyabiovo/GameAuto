@@ -94,23 +94,33 @@ def _wait_seconds(seconds: float, stop_check: Optional[Callable[[], bool]]) -> b
     return True
 
 
+# 点击标签后的复核等待（逐次加长）：XM 2.6.8 登录后要几十秒游戏数据加载，
+# 期间点击会被吞（2026-11-29 #542 / 2026-11-30 #556 连续两天取证）。旧实现
+# 固定 1.5s×3 次全落在加载窗口里，等于三次空点。现在间隔 1.5→6→12→18s，
+# 最后一次复核覆盖点击后约 55s，加载慢也能等到界面可点。
+TAB_CLICK_SETTLE_SECS = (1.5, 6.0, 12.0, 18.0)
+
+
 def _click_tab(
     logger: logging.Logger,
     hwnd: int,
     tab_name: str,
     row_prefix: str,
-    max_attempts: int = 3,
+    max_attempts: int = 4,
     stop_check: Optional[Callable[[], bool]] = None,
+    settle_secs: Optional[Tuple[float, ...]] = None,
 ) -> Tuple[bool, str]:
     """点击窗口顶部的标签页并复核页面真切换成功，失败重试（最多 max_attempts 次）。
 
     复核判据：点击后 OCR 出现 `row_prefix` 任务行——只有目标标签页才有这些行；
     2026-11-29 实锤 XM 2.6.8 登录后 ~11s 点 Unity 被吞（取证截图界面仍停在
     Flash 页，OCR 3 轮 0 行），「点了就走」会静默空转，点击必须复核。
+    重试间隔逐次加长（TAB_CLICK_SETTLE_SECS），覆盖登录后的数据加载窗口。
     找不到标签、用户停止、重试耗尽都返回 (False, 原因)，绝不带病进勾选环节。
     """
     from .foreground_flow_runner import _pyautogui_click_guarded
 
+    settles = tuple(settle_secs or TAB_CLICK_SETTLE_SECS)
     target_key = _norm_text(tab_name).lower()
     for attempt in range(1, max_attempts + 1):
         if stop_check and stop_check():
@@ -124,12 +134,15 @@ def _click_tab(
             logger.error("[清单同步] 未找到标签页 %s（OCR 无匹配）", tab_name)
             return False, f"未找到标签页 {tab_name}"
         target = min(candidates, key=lambda r: r["center"][1])
+        before_sig = tuple(sorted(_norm_text(str(r.get("text", ""))) for r in (results or [])))
         _pyautogui_click_guarded(int(target["center"][0]), int(target["center"][1]))
         logger.info(
             "[清单同步] 第 %d/%d 次点击标签 %s @ %s",
             attempt, max_attempts, target["text"], target["center"],
         )
-        time.sleep(1.5)
+        settle = settles[min(attempt - 1, len(settles) - 1)]
+        if not _wait_seconds(settle, stop_check):
+            return False, "用户停止"
         verify_results, _v_shot, _v_region = _ocr_scan(logger, hwnd=hwnd)
         if any(
             _row_prefix_index(str(r.get("text", "")), row_prefix) >= 0
@@ -140,9 +153,14 @@ def _click_tab(
                 attempt, row_prefix,
             )
             return True, f"已点击标签 {tab_name}（第 {attempt} 次点击，切换复核通过）"
+        after_sig = tuple(sorted(_norm_text(str(r.get("text", ""))) for r in (verify_results or [])))
+        if after_sig == before_sig:
+            hint = "画面文字与点击前完全一致，点击疑似被吞（加载中/焦点不在脚本窗口）"
+        else:
+            hint = "画面已变化但未见目标任务行，可能切到了别的页签或清单还没渲染完"
         logger.warning(
-            "[清单同步] 第 %d 次点击标签 %s 后未见「%s」任务行（界面可能未切换，OCR %d 项）",
-            attempt, tab_name, row_prefix, len(verify_results or []),
+            "[清单同步] 第 %d 次点击标签 %s（等待 %.1fs）后未见「%s」任务行：%s（OCR %d 项）",
+            attempt, tab_name, settle, row_prefix, hint, len(verify_results or []),
         )
     logger.error(
         "[清单同步] 连续 %d 次点击标签 %s 后仍未出现「%s」任务行——判定切换失败",
@@ -187,7 +205,18 @@ def sync_checklist(
             "[清单同步] 等待 %.0fs 让脚本界面就绪（登录后 UI 可能仍在忙）", pre_wait)
         if not _wait_seconds(pre_wait, stop_check):
             return False, "用户停止"
-    tab_ok, tab_msg = _click_tab(logger, hwnd, tab_name, row_prefix, stop_check=stop_check)
+    attempts = int(step.get("tab_click_attempts", 4) or 4)
+    raw_settles = step.get("tab_settle_secs")
+    settles = None
+    if isinstance(raw_settles, (list, tuple)) and raw_settles:
+        try:
+            settles = tuple(float(x) for x in raw_settles)
+        except (TypeError, ValueError):
+            logger.warning("[清单同步] tab_settle_secs 配置非法，改用默认节奏: %r", raw_settles)
+    tab_ok, tab_msg = _click_tab(
+        logger, hwnd, tab_name, row_prefix,
+        max_attempts=max(1, attempts), stop_check=stop_check, settle_secs=settles,
+    )
     if not tab_ok:
         return False, tab_msg
 

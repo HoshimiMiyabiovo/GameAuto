@@ -1345,6 +1345,45 @@ class AutomationController:
                 str(event.get("error") or "")[:200],
             )
 
+    def _ensure_game_running_for_module(self, config: dict, game_display: str) -> bool:
+        """模块模式由 GameAuto 负责把游戏拉起并等窗口就绪。
+
+        ok 框架的 TaskExecutor 在 task.run() 之前就要拿一帧，游戏没窗口时
+        next_frame 会永久阻塞——ok-hna 的 LauncherTask 写在 DailyActivityTask
+        run() 里，根本轮不到执行（11-29/11-30 因缘精灵连续 12 分钟停滞实锤）。
+        这里沿用普通链路：已在运行直接接管；否则按 launcher 拉起并等窗口。
+        """
+        game_name = self._configured_game_process_name(config)
+        if not game_name:
+            return True
+        if ProcessSupervisor.find_process_snapshot(game_name, exact_name=True) is not None:
+            self.logger.info("[%s] 游戏已在运行，模块任务直接接管", game_display)
+            return True
+        launcher = str(config.get("launcher") or "").strip()
+        if not launcher:
+            self.logger.error(
+                "[%s] 模块任务需要先启动游戏，但应用配置没有 launcher 路径", game_display)
+            return False
+        self.logger.info(
+            "[%s] 模块模式先启动游戏: %s（runner 在任务开始前等首帧，不能交给脚本自己拉）",
+            game_display, launcher)
+        if clear_motw_marker(launcher):
+            self.logger.info("[启动] 已清除 launcher 的 MOTW 标记: %s", launcher)
+        if not self._start_launcher(
+            launcher, config.get("launcher_params") or [], os.path.dirname(launcher), "游戏"
+        ):
+            return False
+        launch_timeout = int(float(config.get("timeouts", {}).get("launch", 300) or 300))
+        ready = self._wait_game_window_ready(
+            config, game_display, timeout=launch_timeout)
+        if ready is not True:
+            self.logger.error(
+                "[%s] 游戏窗口未就绪（%s），模块任务不启动，避免 runner 空等首帧卡死",
+                game_display, "用户停止" if ready is False else "超时",
+            )
+            return False
+        return True
+
     def _start_module_session(
         self,
         config: dict,
@@ -1377,6 +1416,9 @@ class AutomationController:
             or 1800
         )
         close_game = bool(module_cfg.get("close_game", True))
+
+        if not self._ensure_game_running_for_module(config, game_display):
+            return False, None
 
         session = None
         try:

@@ -648,6 +648,54 @@ def _scene_exit_stage_page(logger: logging.Logger, hwnd, results, stop_check=Non
 
 
 
+# ── 回声猎区战斗布阵页（2026-11-30 #560/#561 补登记）──────────────
+# 回声猎区节点 B 开战后约 2 分钟回到布阵页（角色阵亡、没有「任务失败」战败页），
+# 页面是「开始战斗」+ 体质/防御/攻击/专精/终端 属性栏 + 首次出现的「关卡区域信息」
+# 教学浮层。旧逻辑既不认这页（recover_scene 落 unknown），键盘 ESC 也退不掉
+# （11-30 11:58 连按 3 次仍判 deploy），拟合回归/角色试玩/外勤赠礼全被拖挂。
+# 判据双证据：「开始战斗」按钮 +（「关卡区域信息」或属性栏 ≥3 个）；关卡页只有
+# 「进入关卡/行动力」，快速战斗弹窗没有「开始战斗」，不会互相串页。
+ECHO_DEPLOY_BUTTON = "开始战斗"
+ECHO_DEPLOY_STAT_MARKERS = ("体质", "防御", "攻击", "专精", "终端")
+ECHO_DEPLOY_HINT = "关卡区域信息"
+ECHO_DEPLOY_ESC_REGION = (0.0, 0.0, 0.20, 0.20)
+
+
+def _echo_deploy_page_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
+    """战斗布阵页 = 「开始战斗」+（「关卡区域信息」或属性栏 ≥3）。"""
+    texts = [str(r.get("text") or "") for r in (results or [])]
+    if not any(ECHO_DEPLOY_BUTTON in t for t in texts):
+        return None
+    stats = [m for m in ECHO_DEPLOY_STAT_MARKERS if any(m in t for t in texts)]
+    has_hint = any(ECHO_DEPLOY_HINT in t for t in texts)
+    if not has_hint and len(stats) < 3:
+        return None
+    return {"text": f"战斗布阵页:开始战斗+{len(stats)}属性", "confidence": 1.0, "center": (0, 0)}
+
+
+def _scene_exit_echo_deploy(logger: logging.Logger, hwnd, results, stop_check=None) -> bool:
+    """战斗布阵页：点左上屏显「Esc」退场（与键盘 ESC 同义的返回键），兜底按 ESC。"""
+    if not _echo_deploy_page_hit(logger, hwnd, results):
+        return False
+    esc_hit = _ocr_best_match(
+        logger, ("Esc",), hwnd, frac_region=ECHO_DEPLOY_ESC_REGION, min_conf=0.5
+    )
+    if esc_hit:
+        _pyautogui_click_guarded(*esc_hit["center"])
+        logger.info(
+            f"[白荆回廊·日常] 场景退出·战斗布阵页：点屏显「Esc」@ {esc_hit['center']}"
+        )
+        time.sleep(1.2)
+        return True
+    _focus_game_window(logger, hwnd)
+    pyautogui.press("escape")
+    logger.info("[白荆回廊·日常] 场景退出·战斗布阵页：未见屏显 Esc，按键盘 ESC")
+    time.sleep(1.2)
+    return True
+
+
+
+
 def _loading_screen_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
     """加载过场 = 中央 logo + 进度百分比，两样都在才算。
 
@@ -681,6 +729,10 @@ SCENE_RULES = (
     # 战斗结算在遮罩后：结算页若是带「点击屏幕继续」的变体，先让遮罩点掉再 Escape
     {"name": "战斗结算", "markers": BATTLE_RESULT_MARKERS, "min_conf": 0.55,
      "detector": _battle_result_hit, "exit": _scene_exit_battle_result},
+    # 回声猎区战败后回到的布阵页（2026-11-30 #560/#561）：开始战斗+属性栏，
+    # 没有「返回」，键盘 ESC 也退不掉——点屏显 Esc 键标退场
+    {"name": "战斗布阵页", "markers": (ECHO_DEPLOY_BUTTON,), "min_conf": 0.55,
+     "detector": _echo_deploy_page_hit, "exit": _scene_exit_echo_deploy},
     # 快速战斗设置弹窗/关卡页：2026-11-28 补登记（#535，结算 ESC 后游戏自动
     # 重弹设置窗、取消后停在关卡页，都曾落 unknown 假失败）
     {"name": "快速战斗设置", "markers": (QUICK_BATTLE_DIALOG_TITLE,), "min_conf": 0.55,

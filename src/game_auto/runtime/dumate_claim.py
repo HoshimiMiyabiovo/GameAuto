@@ -23,7 +23,16 @@ from typing import List, Optional, Sequence, Tuple
 LOGGER = logging.getLogger("GameAutomation")
 
 CLAIM_BUTTON_TEXT = "立即签到"
-CLAIMED_TEXTS = ("今日已签到", "已签到", "签到成功", "明日再来")
+# 2026-11-30：搭子 1.0.99 实包（app.asar）里的成功态按钮是「今日已签（3s）」
+# 倒计时（卡片 3 秒后自动收起），不是「今日已签到」——旧文案表只认「已签到」，
+# 命中不了真实成功态。
+CLAIMED_TEXTS = ("今日已签到", "今日已签", "已签到", "签到成功", "明日再来")
+# 服务端拒绝 / 前端兜底错误提示（卡片保留、按钮回到「立即签到」）——见到就
+# 把真实原因写进失败文案，别再只报「未出现已签到文案」。
+SIGNIN_ERROR_TEXTS = (
+    "签到失败", "稍后重试", "登录失效", "请先登录", "请重新登录",
+    "已经签到", "已签到过", "网络异常", "请求失败",
+)
 POINTS_ENTRY_TEXT = "可用积分"
 SIGNIN_PAGE_TEXTS = ("积分账单", "赠送积分", "每日签到", "快来签到领积分啦")
 
@@ -76,6 +85,16 @@ def claimed_text(results: Sequence[dict]) -> Optional[str]:
         text = str((item or {}).get("text") or "").strip()
         normalized = _norm_text(text)
         if normalized and any(_norm_text(keyword) in normalized for keyword in CLAIMED_TEXTS):
+            return text
+    return None
+
+
+def signin_error_text(results: Sequence[dict]) -> Optional[str]:
+    """服务端/前端签到失败提示（卡片保留时的 toast），用于把真实原因带回上层。"""
+    for item in results or []:
+        text = str((item or {}).get("text") or "").strip()
+        normalized = _norm_text(text)
+        if normalized and any(_norm_text(keyword) in normalized for keyword in SIGNIN_ERROR_TEXTS):
             return text
     return None
 
@@ -229,6 +248,27 @@ def _wait_for(logger, hwnd, judge, timeout_sec, stop_check=None):
 _ANNOUNCE_BLOCKED = object()  # verify 哨兵：核验帧里见到公告弹窗（点击被遮罩吞了）
 
 
+class _SigninRejected:
+    """verify 判据：核验帧里看到服务端/前端签到失败提示（toast）。"""
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+
+
+def _log_screen_texts(logger, hwnd) -> None:
+    """失败时把当前页文字打进日志，便于定位服务端拒绝原因/卡在哪个状态。"""
+    try:
+        texts = [
+            str(item.get("text") or "").strip()
+            for item in _ocr(logger, hwnd)
+            if str(item.get("text") or "").strip()
+        ]
+    except Exception as exc:  # noqa: BLE001 - 诊断日志失败不影响主判定
+        logger.debug("[DuMate] 失败取证 OCR 异常: %s", exc)
+        return
+    logger.warning("[DuMate] 签到失败时页面文字: %s", " | ".join(texts)[:1200])
+
+
 def _click_claim_and_verify(logger, hwnd, rect, deadline, stop_check=None) -> Tuple[bool, str]:
     results = _ocr(logger, hwnd)
     already = claimed_text(results)
@@ -254,9 +294,18 @@ def _click_claim_and_verify(logger, hwnd, rect, deadline, stop_check=None) -> Tu
             # 别把 25 秒核验白等满
             _dismiss_announce_popup(logger, hwnd, rect, ocr_results)
             return _ANNOUNCE_BLOCKED
+        rejected = signin_error_text(ocr_results)
+        if rejected:
+            # 2026-11-30：卡片保留 + toast 报错 = 服务端拒绝（登录失效/已签过等），
+            # 不再空等满 25s，把真实原因带回失败文案。
+            return _SigninRejected(rejected)
         return None
 
     evidence = _wait_for(logger, hwnd, verify_judge, min(VERIFY_POLL_SEC, remaining), stop_check)
+    if isinstance(evidence, _SigninRejected):
+        logger.warning("[DuMate] 签到被拒绝: %s", evidence.message)
+        _log_screen_texts(logger, hwnd)
+        return False, f"签到失败（服务端提示：{evidence.message}）"
     if evidence and evidence is not _ANNOUNCE_BLOCKED:
         logger.info("[DuMate] 签到核验通过: %s", evidence)
         return True, f"签到成功（页面显示「{evidence}」）"
@@ -277,10 +326,15 @@ def _click_claim_and_verify(logger, hwnd, rect, deadline, stop_check=None) -> Tu
             if _click(hwnd, lx, ly):
                 logger.info("[DuMate] 公告弹窗关闭后重点「立即签到」@ (%d, %d)", point[0], point[1])
                 remaining = max(1.0, deadline - time.time())
-                evidence = _wait_for(logger, hwnd, claimed_text, min(VERIFY_POLL_SEC, remaining), stop_check)
-                if evidence:
+                evidence = _wait_for(logger, hwnd, verify_judge, min(VERIFY_POLL_SEC, remaining), stop_check)
+                if isinstance(evidence, _SigninRejected):
+                    logger.warning("[DuMate] 签到被拒绝: %s", evidence.message)
+                    _log_screen_texts(logger, hwnd)
+                    return False, f"签到失败（服务端提示：{evidence.message}）"
+                if evidence and evidence is not _ANNOUNCE_BLOCKED:
                     logger.info("[DuMate] 签到核验通过: %s", evidence)
                     return True, f"签到成功（页面显示「{evidence}」）"
+    _log_screen_texts(logger, hwnd)
     return False, "点击「立即签到」后未出现已签到/签到成功文案"
 
 

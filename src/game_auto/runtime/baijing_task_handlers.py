@@ -1438,6 +1438,16 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
                 cup_confirmed = True
                 logger.info(f"[白荆回廊·日常] 第 {rnd} 杯已被游戏受理（画面推进到话题/摘要）")
         else:
+            if rnd > 1 and cup_confirmed:
+                # 2026-11-30 #559（11-29 #547 同款）：第 2 杯轮询结束时画面已
+                # 停在茶憩房间（只剩 结束茶憩/茶憩纪念函，没有对话和气泡）——
+                # 本会话没有再提供「喝茶/再来一杯」，是会话自然结束，不是卡死。
+                # 直接进「结束茶憩」摘要，成功与否仍以摘要为硬证据。
+                logger.info(
+                    f"[白荆回廊·日常] 第 {rnd} 杯：本会话未再提供「喝茶/再来一杯」，"
+                    "按会话自然结束处理（前一杯已受理），进入结束茶憩"
+                )
+                break
             logger.warning(f"[白荆回廊·日常] 第 {rnd} 杯：未轮询到喝茶按钮（可能按钮形态与文字不符）")
             # 2026-11-22 用户拍板：轮询没命中就当场取证，别等退出后画面已不是茶憩
             _record_step_failure(

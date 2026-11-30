@@ -47,6 +47,10 @@ class FakeTime:
         self.t += 0.05
         return self.t
 
+    def monotonic(self):
+        self.t += 0.05
+        return self.t
+
     def sleep(self, s):
         self.t += float(s)
 

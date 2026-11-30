@@ -70,6 +70,7 @@ EVENT_CLOSE_XY = (1752, 258)   # 定巡之礼右上 X（比例 0.913,0.239 换�
 ANNOUNCE_BLANK_XY = (192, 540)  # 活动公告点空白关闭（比例 0.10,0.50 换算值）
 MAIL_CLOSE_XY = (1800, 205)    # 邮件面板右上 X（比例 0.938,0.19 换算值）
 CANCEL_XY = (751, 860)         # 快速战斗设置弹窗「取消」（#535 当帧 OCR 位置）
+DEPLOY_ESC_XY = (90, 125)      # 战斗布阵页左上屏显「Esc」（#561 当帧 OCR 位置）
 
 
 # 2026-11-21 19:41:36 #456 生产当帧（19 个文本区域，原样抄录；坐标按 1919x1079）：
@@ -228,6 +229,16 @@ class Screen:
             # 右下「进入关卡」「快速战斗」按钮 + 左上「返回」（15:35:09 OCR 命中）。
             data = {"进入关卡": (1713, 962), "快速战斗": (1504, 962),
                     "行动力": (733, 531), "返回": BACK_XY}
+        elif self.state == "battle_deploy":
+            # 2026-11-30 11:58:59 #561 生产当帧（32 个文本区域，摘录关键行）：
+            # 回声猎区节点 B 战败后回到的布阵页，带「关卡区域信息」教学浮层。
+            data = {"【关卡区域信息】": (300, 40), "体质": (1100, 45), "防御": (1290, 45),
+                    "攻击": (1480, 45), "专精": (1670, 45), "终端": (1830, 45),
+                    "1392+50%": (1100, 90), "1129": (1300, 90),
+                    "此处展示了当前关卡的战斗区域": (450, 100),
+                    "Esc": DEPLOY_ESC_XY, "刻印提": (100, 400),
+                    "6/10 施放主动技能后触发": (200, 430),
+                    "开始战斗": (1746, 980), "01": (100, 700), "02": (300, 700)}
         elif self.state == "panel":
             # 任务列表里也有「午后茶憩」任务行文字，绝不能被当成休息室特征
             data = {"累计活跃度": ACTIVITY_XY, "午后茶憩": TEA_ROW_XY}
@@ -296,6 +307,9 @@ class Screen:
         elif self.state == "stage_page" and _near((x, y), BACK_XY):
             # 关卡页左上返回 → 任务面板
             self.state = "panel"
+        elif self.state == "battle_deploy" and _near((x, y), DEPLOY_ESC_XY):
+            # 布阵页点屏显 Esc → 退回猎区地图（之后交给常规返回链）
+            self.state = "main"
         elif self.state == "friend" and _near((x, y), BACK_XY):
             # 好友入口在主界面左上图标行，返回即到家
             self.state = "main"
@@ -840,10 +854,39 @@ def test_quick_battle_dialog_20261128():
     check("证据零落证", scr.failures == [], scr.failures)
 
 
+# ── 4.10 2026-11-30 #560/#561：回声猎区战败回到的战斗布阵页 ─────────
+def test_echo_battle_deploy_20261130():
+    print("[4.10] #560/#561：战斗布阵页（开始战斗+属性栏，点屏显 Esc 退场）")
+    scr = Screen(state="battle_deploy")
+    frame = scr.ocr(LOG, 1)
+    rule, _ = bd._match_scene_rule(LOG, 1, frame)
+    check("真帧命中「战斗布阵页」",
+          rule is not None and rule["name"] == "战斗布阵页", rule["name"] if rule else None)
+
+    only_button = [{"text": "开始战斗", "confidence": 1.0, "center": (1746, 980)}]
+    rule_b, _ = bd._match_scene_rule(LOG, 1, only_button)
+    check("只有「开始战斗」不判布阵页（防拟合布阵页误挂）", rule_b is None,
+          rule_b["name"] if rule_b else None)
+
+    stage = [{"text": "进入关卡", "confidence": 1.0, "center": (1713, 962)},
+             {"text": "行动力", "confidence": 1.0, "center": (733, 531)},
+             {"text": "返回", "confidence": 1.0, "center": BACK_XY}]
+    rule_s, _ = bd._match_scene_rule(LOG, 1, stage)
+    check("关卡页不被布阵页抢走",
+          rule_s is not None and rule_s["name"] == "关卡页", rule_s["name"] if rule_s else None)
+
+    state, acted = scr.run(lambda: bd.recover_scene(LOG, 2, context="t-echo-deploy"))
+    check("布阵页 → 点屏显 Esc → 主界面", state == "main", state)
+    check("做过动作", acted is True, acted)
+    check("点击＝屏显 Esc", scr.clicks == [DEPLOY_ESC_XY], scr.clicks)
+    check("不按键盘 ESC", scr.esc == 0, scr.esc)
+
+
 # ── 8. 登记表顺序 ─────────────────────────────────────────────────
 def test_rule_order():
     print("[8] 登记表顺序：面板特征优先，绝不在任务面板上点「返回」")
     check("规则顺序", [r["name"] for r in bd.SCENE_RULES] == ["加载过场", "活动公告", "过场遮罩", "战斗结算",
+                                                              "战斗布阵页",
                                                               "快速战斗设置", "关卡页",
                                                               "计划等级提升", "定巡之礼", "茶憩摘要", "关注特写",
                                                               "休息室", "烙痕详情", "烙痕列表", "茶憩房间",
@@ -929,6 +972,7 @@ def main():
     test_mail_panel_20261122()
     test_battle_result_and_outer_combat_20261127()
     test_quick_battle_dialog_20261128()
+    test_echo_battle_deploy_20261130()
     test_event_announce_20261107()
     test_single_ocr_per_round()
     test_unknown_scene_evidence()

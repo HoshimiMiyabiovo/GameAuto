@@ -656,11 +656,23 @@ def _echo_wait_battle_settled(
     last_heartbeat = 0.0
     last_page, last_items = "unknown", []
     defeated = False  # 本场点过战败页 → 回图也不算收录（防假清标记）
+    seen_non_deploy = False
+    started = time.time()
     while time.time() < deadline:
         if _stopped(stop_check):
             return False, "用户停止", last_items
         page, items = _page_now(logger, hwnd)
         last_page, last_items = page, items
+        if page != "deploy":
+            seen_non_deploy = True
+        else:
+            # 2026-11-30 #560：节点 B 开战约 2 分钟后回到布阵页（角色阵亡，没有
+            # 「任务失败」战败页），旧逻辑把 deploy 当"还在打"空等到 480s；随后
+            # 布阵页也没登记场景，把拟合/试玩/外勤整条链拖挂。离开过布阵页又回来
+            # = 本轮没打赢；开场 30s 仍停在布阵页 = 根本没开打。都直接判失败，
+            # 交给场景恢复（「战斗布阵页」登记）退场。
+            if seen_non_deploy or time.time() - started >= 30:
+                return False, "战斗退回布阵页（deploy，疑似战败/未开打）", items
         if _echo_map_confirmed(items):
             return True, ("map_defeated" if defeated else "map"), items
         if _echo_result_frame(items):
@@ -1371,6 +1383,25 @@ def _run_club_activity_echo_zone(logger: logging.Logger, hwnd, stop_check=None) 
     if content["status"] == "failed":
         result["detail"] += "（分支失败不影响每日任务主状态）"
         logger.warning(f"[白荆回廊·俱乐部] {result['detail']}")
+        # 节点战败会停在战斗布阵页（2026-11-30 #560）；先按场景登记退场再走
+        # boss/领奖，否则从布阵页找不到 boss 面板，后面的奖励全跳过。
+        try:
+            from .baijing_scene import _match_scene_rule, recover_scene
+
+            frame = _scene_results(logger, hwnd)
+            rule, _hit = _match_scene_rule(logger, hwnd, frame)
+            if rule is not None and rule["name"] == "战斗布阵页":
+                for _ in range(2):
+                    state, acted = recover_scene(
+                        logger, hwnd, stop_check=stop_check,
+                        context="回声猎区节点失败退场",
+                    )
+                    if not acted or state == "main":
+                        break
+                    time.sleep(1.0)
+                logger.info("[白荆回廊·俱乐部] 回声猎区战败停在布阵页，已按场景登记尝试退场")
+        except Exception as exc:  # noqa: BLE001 - 退场尽力而为，失败不影响收尾链
+            logger.warning(f"[白荆回廊·俱乐部] 回声猎区战败退场异常: {exc}")
     else:
         logger.info(f"[白荆回廊·俱乐部] {result['detail']}")
     # boss + 奖励领取：闸门内只领奖励（本期分数达标/已打过），重置期自动重开

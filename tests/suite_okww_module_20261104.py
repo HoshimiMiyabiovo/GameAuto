@@ -207,6 +207,9 @@ def test_controller_module_branch():
             beat=lambda: None, start=lambda *a, **k: None, stop=lambda: None
         )
         controller._click_game_window_after_launch = lambda *a, **k: None
+        # 2026-11-30：模块启动前会先确保游戏在跑（拉起+等窗口），本用例只测
+        # session/监控协议，游戏拉起单测在 suite_okhna_module_20261128。
+        controller._ensure_game_running_for_module = lambda *a, **k: True
         config = {
             "game": {"process_name": "Wuthering Waves.exe"},
             "timeouts": {"monitor": 30},

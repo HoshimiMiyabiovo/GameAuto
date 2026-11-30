@@ -136,12 +136,12 @@ def test_normalized_match_in_source():
 
 
 def test_verify_exhausted_fails():
-    print("[6] 复核 3 次均未见任务行 → 重试耗尽判失败")
+    print("[6] 复核 4 次均未见任务行 → 重试耗尽判失败")
     frame = list(ACCIDENT_FRAME_RESULTS)
     clicks = _patch_env(frame, verify_results=list(frame))
     ok, msg = scl._click_tab(__import__("logging").getLogger("test"), 1234, "Unity", "限时活动")
     check("返回 False", ok is False, msg)
-    check("共点击 3 次", len(clicks) == 3, clicks)
+    check("共点击 4 次", len(clicks) == 4, clicks)
     check("失败消息含切换失败", "仍未切换" in msg, msg)
 
 
@@ -165,6 +165,29 @@ def test_stop_check_aborts():
     check("没有点击", clicks == [], clicks)
 
 
+def test_graded_settle_20261130():
+    print("[9] 2026-11-30 #556：重试间隔逐次加长 + 步骤级可配置")
+    check("默认间隔阶梯 1.5→6→12→18s",
+          scl.TAB_CLICK_SETTLE_SECS == (1.5, 6.0, 12.0, 18.0), scl.TAB_CLICK_SETTLE_SECS)
+    sig = inspect.signature(scl._click_tab)
+    check("默认最多 4 次点击", sig.parameters["max_attempts"].default == 4)
+    check("支持 settle_secs 覆盖", "settle_secs" in sig.parameters)
+    src = inspect.getsource(scl._click_tab)
+    check("区分点击被吞/切错页", "点击疑似被吞" in src and "画面已变化" in src)
+    check("截图前后文字签名对比", "before_sig" in src and "after_sig" in src)
+    sync_src = inspect.getsource(scl.sync_checklist)
+    check("步骤可配 tab_click_attempts", "tab_click_attempts" in sync_src)
+    check("步骤可配 tab_settle_secs", "tab_settle_secs" in sync_src)
+    # 自定义节奏：每次点击后只等 1 tick，仍能走满 4 次
+    frame = list(ACCIDENT_FRAME_RESULTS)
+    clicks = _patch_env(frame, verify_results=list(frame))
+    ok, msg = scl._click_tab(
+        __import__("logging").getLogger("test"), 1234, "Unity", "限时活动",
+        settle_secs=(0.25,),
+    )
+    check("自定义间隔仍 4 次后失败", ok is False and len(clicks) == 4, (ok, clicks))
+
+
 def main():
     test_ocr_split_repro()
     test_exact_text_still_hits()
@@ -174,6 +197,7 @@ def main():
     test_verify_exhausted_fails()
     test_verify_retry_second_click_passes()
     test_stop_check_aborts()
+    test_graded_settle_20261130()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")
