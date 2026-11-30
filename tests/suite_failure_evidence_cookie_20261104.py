@@ -91,15 +91,22 @@ def test_window_dead_stop():
         check("最小化/句柄失效 → 不可用", ff._window_available_for_ocr(123) is False)
     with mock.patch.object(oc, "_ensure_window_region", return_value=(0, 0, 1920, 1080)):
         check("窗口有效 → 可用", ff._window_available_for_ocr(123) is True)
-    helper = ast.get_source_segment(
+    # 2026-11-30：实现搬到 runtime/flow_vision.py，runner 侧只留转发层。
+    # 断言原意（只判窗口可用性、不碰遮挡判据）不变，故同时检查两条函数体：
+    # 转发层负责接线，实现体必须仍用 _ensure_window_region 判定。
+    helper_sources = [
         Path(ff.__file__).read_text(encoding="utf-8"),
-        next(
-            n for n in ast.parse(Path(ff.__file__).read_text(encoding="utf-8")).body
-            if isinstance(n, ast.FunctionDef) and n.name == "_window_available_for_ocr"
-        ),
-    ) or ""
+        (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "flow_vision.py").read_text(encoding="utf-8"),
+    ]
+    impl_segments = []
+    for source_text in helper_sources:
+        for node in ast.parse(source_text).body:
+            if isinstance(node, ast.FunctionDef) and node.name == "_window_available_for_ocr":
+                impl_segments.append(ast.get_source_segment(source_text, node) or "")
     check("只判窗口可用性，不碰遮挡判据",
-          "_window_obscured_ratio" not in helper and "_ensure_window_region" in helper)
+          bool(impl_segments)
+          and all("_window_obscured_ratio" not in seg for seg in impl_segments)
+          and any("_ensure_window_region" in seg for seg in impl_segments))
     src = _run_flow_source()
     check("run_flow 有连续不可用计时", "window_dead_since" in src and "dead_window_timeout" in src)
     check("提前 break 而不是空转到 timeout", "提前结束本轮匹配" in src)

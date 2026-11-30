@@ -16,6 +16,7 @@ import win32api
 import win32con
 import win32process
 from PIL import Image
+from . import flow_vision as _flow_vision
 from ..settings.paths import BASE_DIR, CACHE_DIR, ensure_flow_config_path
 from ..services.task_heartbeat_watchdog import beat_thread_heartbeat
 
@@ -33,27 +34,13 @@ pyautogui.FAILSAFE = False
 Rect = Tuple[int, int, int, int]
 _LOGGER = logging.getLogger("GameAutomation")
 
-# ── 模板图缓存：避免每次匹配都 Image.open 读盘（抄 ok-script FeatureSet 预加载思路）──
-_TEMPLATE_IMAGE_CACHE: Dict[str, Any] = {}
+# ── 模板图缓存：已搬到 runtime/flow_vision.py（2026-11-30），此处保留同名转发 ──
+# 为什么不直接 from ... import：调用方与测试都按 `foreground_flow_runner._xxx`
+# 这个全局名访问/打桩，转发层让这条路径继续成立（详见 flow_vision 模块 docstring）。
 
 
 def _get_cached_template(template_path: str) -> Optional[Any]:
-    if not template_path or not os.path.exists(template_path):
-        return None
-    img = _TEMPLATE_IMAGE_CACHE.get(template_path)
-    if img is not None:
-        return img
-    try:
-        # PIL 先加载规避 OpenCV 中文路径问题，与 _find_by_template 一致
-        img = Image.open(template_path)
-        img.load()
-        # 简单上限防内存膨胀
-        if len(_TEMPLATE_IMAGE_CACHE) > 64:
-            _TEMPLATE_IMAGE_CACHE.clear()
-        _TEMPLATE_IMAGE_CACHE[template_path] = img
-        return img
-    except Exception:
-        return None
+    return _flow_vision._get_cached_template(template_path)
 
 
 def _match_template_cv2_once(
@@ -62,55 +49,7 @@ def _match_template_cv2_once(
     confidences,
     use_color: bool = False,
 ) -> Optional[Tuple[int, int]]:
-    """单张截图上对单个尺度模板匹配一次，返回截图内中心坐标。
-
-    同一张 matchTemplate 结果只取全局最大值，与最低阈值比一次即可
-    （等价于旧高→低逐阈值循环，但少做 N-1 次 minMaxLoc）。
-
-    use_color=True 走 BGR 三通道匹配：灰度过不了的红/蓝同形图标
-    （异环质感骰子 vs 捏造骰子，灰度互匹配 0.976、彩色 0.689）靠这个分开。
-    代价是单次匹配慢 2~3 倍，而且对渲染色差更敏感；**默认关闭**，
-    只有 step/item 显式配 color_match 才开。
-    """
-    try:
-        import cv2
-        import numpy as np
-
-        def _to_array(src):
-            if hasattr(src, "convert"):
-                return np.asarray(src.convert("RGB"))
-            arr = np.asarray(src)
-            # 非 PIL 输入按 OpenCV 约定当 BGR，转成 RGB 与 PIL 分支统一
-            if arr.ndim == 3 and arr.shape[2] >= 3:
-                return arr[:, :, 2::-1] if arr.shape[2] == 3 else cv2.cvtColor(arr, cv2.COLOR_BGRA2RGB)
-            return arr
-
-        scr_arr = _to_array(screenshot)
-        tpl_arr = _to_array(tpl)
-        if use_color:
-            scr_img = scr_arr
-            tpl_img = tpl_arr
-            if scr_img.ndim != 3 or tpl_img.ndim != 3:
-                return None   # 彩色匹配遇到灰度图直接放弃，不瞎猜
-            if scr_img.shape[2] != tpl_img.shape[2]:
-                return None
-        else:
-            scr_img = cv2.cvtColor(scr_arr, cv2.COLOR_RGB2GRAY) if scr_arr.ndim == 3 else scr_arr
-            tpl_img = cv2.cvtColor(tpl_arr, cv2.COLOR_RGB2GRAY) if tpl_arr.ndim == 3 else tpl_arr
-        if tpl_img.shape[0] > scr_img.shape[0] or tpl_img.shape[1] > scr_img.shape[1]:
-            return None
-        res = cv2.matchTemplate(scr_img, tpl_img, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        try:
-            min_conf = float(min(float(c) for c in confidences))
-        except Exception:
-            return None
-        if max_val >= min_conf:
-            h, w = tpl_img.shape[:2]
-            return int(max_loc[0] + w // 2), int(max_loc[1] + h // 2)
-    except Exception as exc:
-        _LOGGER.debug("[模板] 匹配异常: %s", exc)
-    return None
+    return _flow_vision._match_template_cv2_once(screenshot, tpl, confidences, use_color=use_color)
 TEXT_TEMPLATE_OCR_MEMORY: Dict[str, Tuple[str, ...]] = {
     "异环-进入游戏.png": ("进入游戏",),
     "异环-开始游戏.png": ("开始游戏",),
@@ -1012,21 +951,10 @@ def _resolve_background_click(step: Dict, cfg: Dict, attempt: int) -> bool:
 def _window_available_for_ocr(hwnd: int) -> bool:
     """窗口当前能否被 OCR 取到有效区域（最小化/句柄失效/尺寸为 0 → False）。
 
-    与 `ocr_click_tester._ocr_scan` 的「窗口不可用」分支同源：那种状态下 OCR
-    一定返回空结果，上层却只会当「未匹配」继续轮询到 timeout_sec。
-    2026-11-04 异环启动器在启动器/游戏本体间反复换窗口，就是这样空转了
-    12 分钟（20:35:31→20:47:23）却连一条失败记录都没留下。
-
-    注意只判「窗口不可用」，**不判被遮挡**：异环可后台点击，被别的窗口挡住
-    不影响操作，不该因此把流程判死。
+    实现已搬到 `runtime/flow_vision.py`（2026-11-30），此处只做转发；
+    保留 runner 侧的 `not _window_available_for_ocr(hwnd)` 接线不被测试断言打断。
     """
-    try:
-        from .ocr_click_tester import _ensure_window_region
-
-        return _ensure_window_region(hwnd) is not None
-    except Exception as exc:  # noqa: BLE001 - 探测失败也按不可用，靠连续时长阈值兜底
-        logging.getLogger("GameAutomation").debug("[流程] 窗口可用性探测失败: %s", exc)
-        return False
+    return _flow_vision._window_available_for_ocr(hwnd)
 
 
 def _locate_template_on_screen(
@@ -1037,6 +965,12 @@ def _locate_template_on_screen(
     throttle_sec: float = 0.1,
     use_color: bool = False,
 ) -> Optional[Tuple[int, int]]:
+    """全屏区域内模板定位（返回屏幕坐标）。
+
+    **刻意留在 runner 而非 flow_vision**：它要走 `_get_cached_template` 与
+    `_match_template_cv2_once` 的 runner 全局名，测试对这两个名字的打桩才生效
+    （见 flow_vision 模块 docstring 的兼容契约）。
+    """
     tpl0 = _get_cached_template(template_path)
     if tpl0 is None:
         return None
@@ -1097,6 +1031,11 @@ def _locate_template_in_window(
     confidences,
     use_color: bool = False,
 ) -> Optional[Tuple[int, int]]:
+    """窗口内模板定位（返回窗口局部坐标）。
+
+    **刻意留在 runner**：它要调 runner 全局名的 `_window_rect` 与
+    `_locate_template_on_screen`，`mock.patch.object(ffr, ...)` 打桩才生效。
+    """
     if not os.path.exists(template_path):
         return None
     rect = _window_rect(hwnd)
@@ -1168,65 +1107,28 @@ def _ocr_locate_labeled_in_window(
     """
     使用OCR在窗口中定位目标文字，并返回命中的候选词（_ocr_locate_in_window 的带标签版）。
     返回 (命中的候选词, 窗口局部坐标) 或 None。
-    单次截图+单次 OCR 同时匹配全部候选（dismiss_texts 与目标文字共用一次扫描）。
-    engine: 指定推理引擎（None 用默认 onnxocr v6；高精度步骤同引擎）。
+
+    实现已搬到 `runtime/flow_vision.py`（2026-11-30）。此处转发时**注入 runner 的
+    `_window_rect` 与 `_normalize_target_text_candidates`**，让测试对这些名字的打桩
+    继续生效（见 flow_vision 模块 docstring 的兼容契约）。
     """
-    target_candidates = _normalize_target_text_candidates(target_text)
-    if not target_candidates:
-        return None
-
-    try:
-        from .ocr_click_tester import ocr_find_any_text
-
-        # 单次截图+单次 OCR 匹配全部候选（抄 ok-script match=[...] 一次过滤）
-        if search_region:
-            result = ocr_find_any_text(
-                target_texts=target_candidates,
-                logger=logger,
-                hwnd=None,
-                region=search_region,
-                min_confidence=min_confidence,
-                exclude_texts=exclude_texts,
-                match_mode=match_mode or "legacy",
-                anchor=anchor,
-                near=near,
-                ambiguous_action=ambiguous_action,
-                debug_tag=debug_tag,
-                save_debug=save_debug,
-                engine=engine,
-            )
-        else:
-            result = ocr_find_any_text(
-                target_texts=target_candidates,
-                logger=logger,
-                hwnd=hwnd,
-                min_confidence=min_confidence,
-                exclude_texts=exclude_texts,
-                match_mode=match_mode or "legacy",
-                anchor=anchor,
-                near=near,
-                ambiguous_action=ambiguous_action,
-                debug_tag=debug_tag,
-                save_debug=save_debug,
-                engine=engine,
-            )
-        if not result:
-            return None
-        center = result["center"]
-        matched = str(result.get("matched_target") or target_candidates[0])
-        if not hwnd:
-            return (matched, center)
-        rect = _window_rect(hwnd)
-        if not rect:
-            # 目标窗口当前不可用（最小化/已关闭，rect 是 -32000 占位值或空）：
-            # 无法把屏幕坐标换算成窗口局部坐标，此时给坐标必然错位。
-            # 返回 None 让上层按"未匹配"重试（步骤会重新 focus/还原窗口）。
-            return None
-        l, t, _, _ = rect
-        return (matched, (center[0] - l, center[1] - t))
-    except Exception as e:
-        logger.debug(f"OCR定位失败: {str(e)}")
-    return None
+    return _flow_vision._ocr_locate_labeled_in_window(
+        logger,
+        hwnd,
+        target_text,
+        min_confidence=min_confidence,
+        search_region=search_region,
+        exclude_texts=exclude_texts,
+        match_mode=match_mode,
+        anchor=anchor,
+        near=near,
+        ambiguous_action=ambiguous_action,
+        debug_tag=debug_tag,
+        save_debug=save_debug,
+        engine=engine,
+        window_rect_fn=_window_rect,
+        normalize_texts_fn=_normalize_target_text_candidates,
+    )
 
 
 def _ocr_locate_in_window(
@@ -1245,13 +1147,10 @@ def _ocr_locate_in_window(
     engine: Optional[object] = None,
 ) -> Optional[Tuple[int, int]]:
     """
-    使用OCR在窗口中定位目标文字（备选方案）。
-    返回窗口局部坐标或None。
-    search_region: 屏幕坐标的局部搜索区域 (left, top, width, height)，限制OCR搜索范围
-    match_mode / anchor / near: 结构化匹配配置（精确>前缀>子串 + 锚点几何）
-    engine: 指定推理引擎（None 用默认 onnxocr v6）。
+    使用OCR在窗口中定位目标文字（备选方案），返回窗口局部坐标或 None。
+    实现已搬到 `runtime/flow_vision.py`（2026-11-30），此处转发并注入 runner 依赖。
     """
-    hit = _ocr_locate_labeled_in_window(
+    return _flow_vision._ocr_locate_in_window(
         logger,
         hwnd,
         target_text,
@@ -1265,8 +1164,9 @@ def _ocr_locate_in_window(
         debug_tag=debug_tag,
         save_debug=save_debug,
         engine=engine,
+        window_rect_fn=_window_rect,
+        normalize_texts_fn=_normalize_target_text_candidates,
     )
-    return hit[1] if hit else None
 
 
 def _locate_with_ocr_fallback(
@@ -1685,23 +1585,9 @@ def _check_element_exists(
 def _step_ocr_region(frac, rect) -> Optional[Tuple[int, int, int, int]]:
     """窗口相对比例 [x0,y0,x1,y1] → 屏幕绝对 (left, top, width, height)。
 
-    每轮用当前窗口矩形实时换算：窗口移动/换屏自动跟随；窗口尺寸变化时按比例
-    缩放（对固定布局的应用如 XM 脚本窗口是稳定的）。算不出返回 None（回退全窗扫描）。
+    实现已搬到 `runtime/flow_vision.py`（2026-11-30）。纯换算、无外部依赖。
     """
-    try:
-        fx0, fy0, fx1, fy1 = (float(v) for v in frac)
-    except (TypeError, ValueError):
-        return None
-    if not rect or len(rect) != 4:
-        return None
-    l, t, w, h = rect
-    if w <= 0 or h <= 0:
-        return None
-    x0, y0 = l + fx0 * w, t + fy0 * h
-    return (
-        int(x0), int(y0),
-        max(1, int((fx1 - fx0) * w)), max(1, int((fy1 - fy0) * h)),
-    )
+    return _flow_vision._step_ocr_region(frac, rect)
 
 
 def _calc_local_search_region(
@@ -1711,27 +1597,13 @@ def _calc_local_search_region(
     scale: float = 2.0,
 ) -> Optional[Tuple[int, int, int, int]]:
     """
-    以识别位置为中心，按模板的scale倍大小计算局部搜索区域（屏幕坐标）。
-    用于限制OCR搜索范围，防止页面其他内容（如通知）干扰识别。
-    返回：(left, top, width, height) 屏幕坐标，或None
+    以识别位置为中心，按模板的 scale 倍大小计算局部搜索区域（屏幕坐标）。
+    实现已搬到 `runtime/flow_vision.py`（2026-11-30），转发并注入 runner 的
+    `_window_rect`，使测试对窗口矩形的打桩继续生效。
     """
-    if not template_path or not os.path.exists(template_path):
-        return None
-    try:
-        tpl = Image.open(template_path)
-        region_w = int(tpl.width * scale)
-        region_h = int(tpl.height * scale)
-        rect = _window_rect(hwnd)
-        if not rect:
-            return None
-        l, t, _, _ = rect
-        screen_x = l + center_local[0]
-        screen_y = t + center_local[1]
-        x1 = max(0, screen_x - region_w // 2)
-        y1 = max(0, screen_y - region_h // 2)
-        return (x1, y1, region_w, region_h)
-    except Exception:
-        return None
+    return _flow_vision._calc_local_search_region(
+        center_local, template_path, hwnd, scale=scale, window_rect_fn=_window_rect,
+    )
 
 
 def confirm_disappear(

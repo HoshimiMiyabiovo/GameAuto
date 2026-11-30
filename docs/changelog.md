@@ -373,4 +373,6 @@ odejs（npmmirror，免 UAC），meoo CLI 0.5.8 已登录（OAuth）。回归 te
 
 - 类型检查接入云端 CI（2026-11-30）：新增 `.github/workflows/typecheck.yml`（只装 mypy、不拉运行时重依赖，与回归解耦）+ 门禁脚本 `tools/typecheck_gate.py`（`--check/--update/--print`）。口径为**增量**而非全库清零——注解率约 75%，直接开必红一片，故把水位钉在 `.github/typecheck_baseline.json`，只拦比基线更差的情况；基线 `errors` 为 null 时视为未标定，只报告不阻断。`pyproject.toml` 增 `[tool.mypy]`（check_untyped_defs、ignore_missing_imports、缓存落 data/cache/mypy、exclude 与 ruff 同口径排除 onnxocr/旧 Flet/参考副本）；`requirements-dev.txt` 增 mypy。约定写进 01-workflow「类型检查」条目。起因：本机沙箱内 Python 的 ctypes 动态库加载受限、pip 无法安装任何包，类型检查只能放云端跑。
 
+
+- 视觉定位原子能力拆出独立模块（2026-12-01）：新增 `runtime/flow_vision.py`（353 行），迁入 `_get_cached_template` / `_match_template_cv2_once` / `_window_available_for_ocr` / `_ocr_locate_labeled_in_window` / `_ocr_locate_in_window` / `_step_ocr_region` / `_calc_local_search_region` / `_normalize_target_text_candidates`。**runner 保留同名转发层**，并把 `_window_rect`、文本归一化以参数注入，让 86 处 `mock.patch.object(ffr, ...)` 打桩继续生效（打桩一旦失效，测试会去截真实屏幕）。`_locate_template_on_screen` / `_locate_template_in_window` / `_locate_with_ocr_fallback` / `_wait_any_template` **刻意留在 runner**：它们既被上述打桩包裹、又处在调用链上游，搬走会静默破坏回归套件。收益如实记录：runner 3858→3730 行（仅减 128 行），远低于「降到 1400 行」的预期——剩余体量被 96 处模块属性打桩锁死，真要压缩必须先改测试的打桩方式（涉及 64 个套件），不在本次范围。`suite_failure_evidence_cookie_20261104` 的「只判可用性、不碰遮挡判据」断言改为同时检查转发层与实现体，原意不变。
 > AI生成
