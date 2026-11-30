@@ -109,7 +109,6 @@ class UiBridge(
     diskScanChanged = Signal(str)
     flowFailuresChanged = Signal(str)
 
-
     # ── 固定点击序列（录制 / 回放）──
     clickSeqRecordingChanged = Signal(bool)
     clickSeqCountChanged = Signal(int)

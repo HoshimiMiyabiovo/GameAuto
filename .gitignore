@@ -35,9 +35,6 @@ flow_configs.json
 /data/okww/
 /data/okhna/
 /data/reference/
-
-# 用户 2026-11-08 拍板**永不可进远端**——删掉本行前先想清楚。
-
 /data/*.sqlite3
 /data/*.sqlite3.*
 /data/*.bak*
@@ -114,27 +111,6 @@ storage/cache/
 # 清理，这里再兜一层防误提交）
 /tmp*/
 /pytest-of-*/
-
-# Trae 分享会话抓取产物（含聊天正文，按 2026-11-17 changelog 约定落 data/ 不入库）
-
-
-
-
-
-
-# Kilo Desktop 本地会话导出（含聊天正文与内核 API 密码，不入库）
-
-
-# TeleAgent 本地会话导出（含聊天正文，不入库）
-
-
-# 码道（CodeArts Agent）内核会话导出（含聊天正文，不入库）
-
-
-# DSH NEXT 本地会话导出（含聊天正文，不入库）
-
-
-
 
 # 工作区根 _tmp_* 取证/探针脚本与缓存快照（2026-11-17 Kilo 排查产物，防误提交）
 /_tmp_*

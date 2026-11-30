@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 from PySide6.QtCore import Slot
 
 from ...settings.paths import WORKFLOW_DB_PATH
-from .common import TONE_DANGER, TONE_INFO, TONE_SUCCESS, TONE_WARNING, logger
+from .common import logger
 
 
 class DailyView:
@@ -712,53 +712,3 @@ class DailyView:
             tasks = list(game.get("tasks") or [])
             tasks.insert(0, sign_task)
             game["tasks"] = tasks
-
-
-
-    @Slot(result=str)
-    def getAiHistoryStatus(self) -> str:
-        """同步返回最近一次刷新状态（只读缓存态，无 IO，QML 初始化用）。"""
-        try:
-
-            return status_json()
-        except Exception as exc:  # noqa: BLE001 - 状态不可用不崩 QML
-
-            return '{"running": false, "last_ok": null, "last_ts": 0, "last_msg": ""}'
-
-    @Slot()
-    def refreshAiHistory(self):
-
-
-
-
-        """
-
-
-        # status_json 返回 JSON 字符串（QML 用），这里要 dict 就地解析
-        snap = json.loads(status_json())
-        if snap.get("running"):
-
-            return
-
-
-        def _run() -> None:
-            def _emit(payload: str) -> None:
-                try:
-
-                except Exception as exc:  # noqa: BLE001 - 信号推送失败不影响链路
-
-
-            try:
-                snap = run_refresh(logger, _emit)
-            except Exception as exc:  # noqa: BLE001 - 服务层已收口，这里兜底
-
-                snap = {"running": False, "last_ok": False,
-                        "last_ts": time.time(), "last_msg": f"刷新异常: {exc}"}
-            if snap.get("last_ok"):
-
-                                color=TONE_SUCCESS)
-            else:
-
-                                color=TONE_DANGER)
-
-        threading.Thread(target=_run, daemon=True).start()

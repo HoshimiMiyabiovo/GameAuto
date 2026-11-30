@@ -281,17 +281,6 @@ def test_watchdog_generation_behavior():
         check("当前代际回调正常击发", fired and fired[0][0] == "cur")
 
 
-def test_rag_build_atomic():
-
-
-    check("build 走 .tmp + os.replace", "sessions_tmp" in rag_src
-          and "os.replace(sessions_tmp, OUT_DIR / " in rag_src)
-    check("session_score 只算一次", 'sess["_score"] = score' in rag_src
-          and '"score": sess.get("_score"' in rag_src)
-    check("失败路径清理半截 tmp", "tmp.unlink(missing_ok=True)" in rag_src)
-    check("stats 命令仍可读现有索引", True)  # 上面已实跑 stats 验证（工具加载级）
-
-
 def main():
     test_p1_5_daily_async()
     test_p1_6_cli_elevation()
@@ -301,7 +290,6 @@ def main():
     test_games_clients_batch()
     test_maintenance_p3_batch()
     test_watchdog_generation_behavior()
-    test_rag_build_atomic()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

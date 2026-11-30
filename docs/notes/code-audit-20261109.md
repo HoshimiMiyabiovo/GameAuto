@@ -140,7 +140,6 @@ msvcrt 文件锁（同 instance_lock 手法）。
 | `runtime/click_sequence.py:121-153` | `_EXE_CACHE` pid→exe 只进不出，GUI 长驻数周累积 + Windows PID 复用后返回错误 exe 名（内存量级小但兼正确性问题） | 确认 |
 | `services/utils.py:69-96` | `read_file_with_timeout` 超时后遗弃线程+句柄**无上限**：IO 挂起期间 watcher 每轮轮询泄一个线程一个句柄（有意取舍但缺护栏）；修法：同 (path, offset) 在途去重或并发限 1 | 确认 |
 | `ui/webui/static/app.js:275,296` | WebUI 前端日志 DOM 无上限（`textContent +=` 只追加，挂机监控长开必涨，仅 `#btnLogClear` 手动清；后端环形 500 条有界，泄漏纯在前端） | 确认 |
-
 | services 6 个每日解析器 | 全量 `read_text` 无大小上限（bettergi:81 / zzz:109 四遍正则 / starrail:83 嵌套循环 TASK_MARKERS×lines / ok_ww:113 / whimbox:214 / ok_nte:163），且各 `_xxx_log_dir()` 每次调用重读整个 app_config.json；任务收尾/视图刷新反复触发，几十 MB 级瞬时分配。修法：流式逐行或尾部 N MB（各解析器只认"最后一次 run"，尾部语义等价）+ 按 mtime 缓存 | 确认 |
 | `services/script_tool_installer.py:390` | sha256 整包 `read_bytes()`（数百 MB 安装包瞬时尖峰）；`:103-109` `_download_to` 是无大小上限的死代码，删 | 确认 |
 | `services/stamina_configs/base.py:248-258` | 刷本配置备份目录无清理策略（45KB/份、低频，以年计缓慢累积） | 确认（低） |
@@ -177,7 +176,6 @@ msvcrt 文件锁（同 instance_lock 手法）。
 | `ui/bridge_views/scheduler.py:54` | 每 30s 主线程 `load(force=True)` 全量重读 + 逐字段 DPAPI 解密 + 全树明文扫描（叠加 P1-1 无锁竞态）。修法：定时任务元数据单独文件或 mtime 校验缓存 | 确认 |
 | `ui/webui/api/daily.py:92-103` | `/api/daily/check` sync 端点直打外部 API（逐游戏、120s 口径），多击可耗尽 uvicorn 线程池（40 令牌）拖死 status 轮询。修法：照 `/api/apps/run` 模式起线程即返 | 确认 |
 | `maintenance/debug_github.py:11` | 硬编码占位 token 模板（`token YOUR_GITHUB_TOKEN_HERE`），诱导填真 token 随仓库提交。改读 `GITHUB_TOKEN` 环境变量 | 确认 |
-
 
 ---
 

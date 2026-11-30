@@ -81,27 +81,6 @@ Item {
             }
             root.failuresLoading = false
         }
-        function onAiHistoryChanged(jsonStr) {
-            // 状态通道只承载 JSON；非 JSON 负载（如进度文本）直接忽略，
-            // 避免在控制台刷「解析失败」假警报。
-            if (!jsonStr || jsonStr.charAt(0) !== "{") return
-            try {
-                var d = JSON.parse(jsonStr || "{}")
-                root.aiHistRunning = !!d.running
-                if (d.last_ts) {
-                    var dt = new Date(d.last_ts * 1000)
-                    var pad = function(n) { return (n < 10 ? "0" : "") + n }
-                    var stamp = pad(dt.getMonth() + 1) + "-" + pad(dt.getDate()) + " " +
-                                pad(dt.getHours()) + ":" + pad(dt.getMinutes())
-                    root.aiHistStatus = (d.running ? ("更新中: " + (d.step || ""))
-                                        : ((d.last_ok ? "✔ " : "✘ ") + stamp + " " + (d.last_msg || "")))
-                } else if (!d.running) {
-                    root.aiHistStatus = "未刷新过"
-                }
-            } catch(e) {
-
-            }
-        }
         function onStatusTitleChanged() {
             if (bridge.statusTone === "running") {
                 root.isLoading = true
@@ -179,11 +158,6 @@ Item {
     property bool failuresLoading: false
     property double _lastFailuresTs: 0
 
-
-
-    property bool aiHistRunning: false
-    property string aiHistStatus: "未刷新过"
-
     // 2026-11-09 审计 P1-5：改纯异步——槽立即返回（不再同步等 3s 冻结主线程），
     // 数据经 bridge.flowFailuresChanged 事件推送（下方 Connections 接收）。
     function loadFailures() {
@@ -199,9 +173,6 @@ Item {
         bridge.loadDailyDates()
         bridge.loadDailyStats(root.statsDays)
         loadFailures()
-        var initAi = JSON.parse(bridge.getAiHistoryStatus() || '{}')
-        aiHistRunning = !!initAi.running
-        if (initAi.last_ts) aiHistStatus = (initAi.last_ok ? '上次成功' : '上次失败') + ' · ' + (initAi.last_msg || '')
     }
     onVisibleChanged: {
         if (visible) {
@@ -1039,41 +1010,6 @@ Item {
                                 }
                             }
                         }
-                    }
-                }
-            }
-
-
-            HusCard {
-                Layout.fillWidth: true
-
-                padding: 14
-
-                contentItem: ColumnLayout {
-                    spacing: 8
-                    Layout.fillWidth: true
-
-                    RowLayout {
-                        spacing: 10
-
-                        HusButton {
-
-                            enabled: !root.aiHistRunning
-                            onClicked: bridge.refreshAiHistory()
-                        }
-                        Item { Layout.fillWidth: true }
-                        HusText {
-                            text: root.aiHistStatus
-                            color: "#71717a"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            Layout.fillWidth: true
-                        }
-                    }
-                    HusText {
-
-                        color: "#a1a1aa"
-                        font.pixelSize: Math.round(11 * root.fs)
-                        Layout.fillWidth: true
                     }
                 }
             }

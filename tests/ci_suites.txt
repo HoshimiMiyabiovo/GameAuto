@@ -1,19 +1,11 @@
 # CI 套件清单（tests/test_suites.py 漂移闸门 consumer）。
 # 行格式：`suite_x.py` = 进 CI；`!suite_y.py  # 原因` = 不进 CI（本机全量照跑）。
 # 分类依据（2026-11-14）：仿真 CI 探针——临时隐藏 flow_configs.json / app_config.json /
-
+# data/{logs,artifacts,cache,okww,backups,reference}/workflow.sqlite3 后全量
 # 实测 107 套件，98 通过；外加个人路径（C:/Users/admin/...）扫描。CI 机器只有仓库内
 # 资源：src / assets/templates(92) / data/models(6，OCR+flash 模型) / tests。
 # 注意：本清单只约束 GAMEAUTO_TEST_TIER=ci；本机 `pytest tests` 仍然全量照跑。
 
-
-
-
-
-
-
-
-suite_dsh_session_time_20261121.py
 suite_astudio_wool_20261117.py
 suite_audit_p2p3_20261109.py
 suite_auto_run_pause_20261104.py
@@ -43,7 +35,6 @@ suite_bridge_batch_email_20261021.py
 suite_builtin_okww_gui_20261119.py
 suite_cj_script_update_20261107.py
 suite_click_guard_20261117.py
-
 suite_config_lock_robustness_20261109.py
 suite_confirm_button_guard_20261107.py
 suite_confirm_disappear_poll_20261021.py
@@ -67,14 +58,12 @@ suite_genshin_verdict_20261024.py
 suite_hsr_monthly_handoff_20261104.py
 suite_hsr_resin_craft_20261101.py
 suite_hsr_version_shop_20261112.py
-
 suite_login_agreement_scroll_20261104.py
 suite_mihoyo_cookie_alias_20261122.py
 suite_minimax_dismiss_cta_20261126.py
 suite_minimax_ocr_exclude_20261031.py
 suite_minimax_sign_20261026.py
 suite_dumate_wool_20261117.py
-suite_model_recover_memory_20261117.py
 suite_module_runtime_shutdown_20261117.py
 suite_monthly_auto_schedule_20261101.py
 suite_monthly_scroll_find_20261102.py
@@ -101,9 +90,6 @@ suite_ok_ap_daily_20261126.py
 suite_azur_enter_main_20261128.py
 suite_azur_monthly_20261129.py
 suite_okww_module_20261104.py
-
-
-
 suite_codearts_wool_20261116.py
 suite_okww_module_pythonpath_20261116.py
 suite_onnxocr_precision_20261107.py
@@ -125,10 +111,8 @@ suite_starrail_activity_20261024.py
 suite_starrail_instance_marker_20261127.py
 suite_start_from_main_20261104.py
 suite_step_ocr_region_20261107.py
-
 suite_teleagent_sign_20261114.py
 suite_tool_manager_20261103.py
-
 suite_ui_coords_scaling_20261106.py
 suite_uipi_guard_20261020.py
 suite_update_calendar_20261021.py
@@ -177,3 +161,7 @@ suite_okww_runner_idle_exit_20261128.py
 suite_okww_stall_focus_guard_20261128.py
 suite_baijing_tea_dialogue_20261128.py
 suite_okhna_module_20261128.py
+suite_baijing_echo_deploy_return_20261130.py
+suite_baijing_tea_second_cup_20261130.py
+suite_nikki_draw_order_20261129.py
+suite_nikki_gacha_credentials_20261129.py
