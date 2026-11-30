@@ -6,6 +6,9 @@
 > 历史技术说明（原 `overview.md`）已归档到
 > [notes/overview-2026-11.md](notes/overview-2026-11.md)。
 
+## 2026-12-01
+- chore: 移除仅由已迁出工具链使用的 `backports.zstd` 依赖（requirements.txt / requirements.lock 与 dependency_manager 的 import 名例外一并删除），仓库不再安装该包，回归照跑。
+
 ## 2026-11-30
 - chore: 移除仓库内与游戏自动化无关的独立工具链（GUI 开关、服务、工具、回归套件与文档），相关本机路径与文档记录一并清理，其维护不在本仓库。
 - fix: 11-30 批次七组失败根因修复——①**蓝色星原 ok-ap 一键日常**：安装副本 `base_game_task.py` 的 `any(handle_login(), handle_confirm(), handle_claim_popup())` 三参数调用必抛 `TypeError: any() takes exactly one argument`，主界面未识别（游戏尚在登录/加载）时把整条一键日常 exception stopped；改成 `or` 短路链（外部安装补丁，ok-ap 更新会覆盖）。②**因缘精灵 ok-hna 模块死锁**：模块模式 GameAuto 不启动游戏，而 ok-hna 的 LauncherTask 写在 DailyActivityTask.run() 里，runner 在 run() 前等首帧 → `next_frame` 无窗口永久阻塞、12 分钟被 stall guard 杀（11-29/11-30 两天同形态）；`automation_controller` 新增 `_ensure_game_running_for_module`——模块任务启动前按 launcher 拉起游戏并等窗口就绪（已在跑直接接管，无 launcher/窗口超时快速失败），suite_okhna_module 新增 8 组打桩断言。③**白荆战斗布阵页**：回声猎区节点 B 开战约 2 分钟后回到布阵页（开始战斗+体质/防御/攻击/专精/终端属性栏，非「任务失败」战败页），`_echo_wait_battle_settled` 把 deploy 当"还在打"空等 480s，之后布阵页未登记场景、ESC 退不掉，把拟合回归/角色试玩/外勤赠礼/联合训练场全链拖挂；`baijing_scene` 补登记「战斗布阵页」（双证据 + 点屏显 Esc 退场），结算 wait 见 deploy 立即判败并先按场景退场再走 boss/领奖。④**白荆午后茶憩第 2 杯**（11-29 #547 同款）：第 1 杯受理后游戏不再给第 2 杯、画面停在结束茶憩页，旧逻辑 90s 判失败；改为第 2 杯轮询落空且前一杯已受理 → 按会话自然结束进摘要（摘要仍是唯一完成证据，第 1 杯落空照旧失败）。⑤**XM 清单同步标签切换**（11-29 #542 复现）：点击标签后的复核间隔固定 1.5s×3 全落在登录后数据加载窗口里；改为 1.5→6→12→18s 逐次加长（默认 4 次，步骤可配 `tab_click_attempts`/`tab_settle_secs`），失败时区分「点击被吞」与「切到别的页签」，XM pre_click_wait_sec 5→12。⑥**搭子签到连续四天失败**（11-27~11-30）：1.0.99 实包成功态是「今日已签（3s）」倒计时（卡片 3 秒后收起），旧文案表只认「已签到」；补「今日已签」，并把服务端/前端拒绝 toast（签到失败/稍后重试/登录失效…）带进失败原因、失败时落当帧页面文字，告别只报「未出现已签到文案」。新增 `suite_baijing_echo_deploy_return_20261130`/`suite_baijing_tea_second_cup_20261130`、扩展四个既有套件；顺带修 `suite_baijing_tea_false_positive` 的 FakeTime 缺 `monotonic`（11-28 引入 `_TeaProgressTracker` 后该套件一直崩）。
