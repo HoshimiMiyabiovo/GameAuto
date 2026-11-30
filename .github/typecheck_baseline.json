@@ -1,0 +1,15 @@
+{
+  "_comment": [
+    "mypy 增量基线：只允许『不比这里更差』，新增类型错误一律拦下。",
+    "为什么需要它：全库注解率约 75%，直接开 mypy 会成百上千条飘红（含大量第三方库缺 stub），",
+    "一次性清零不现实；先把水位钉住，再靠日常改动只降不升。",
+    "怎么生成的：tools/typecheck_gate.py --update 从 CI 实际运行结果回写，不手写、不猜数字。",
+    "怎么收敛：修掉一批错误后重跑 --update 把数字调低；数字降到 0 时可把 allow_failure 置 false 转为硬门禁。",
+    "字段：errors 为 mypy 报告的错误总数；files 为按文件归因的错误数（只记录非零项）；",
+    "       allow_failure 为 true 时门禁只报红不阻断构建。"
+  ],
+  "tool": "mypy",
+  "errors": null,
+  "files": {},
+  "allow_failure": true
+}

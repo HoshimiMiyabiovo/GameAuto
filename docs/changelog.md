@@ -449,4 +449,6 @@ odejs（npmmirror，免 UAC），meoo CLI 0.5.8 已登录（OAuth）。回归 te
 - 图鉴图标缓存定调长期（2026-11-29，用户拍板「已上线的物品一般不会改动」）：图标文件按 URL 哈希落盘后永久复用——`_icon_path` 本就是「文件在（size>0）即返回 file:/// URI、缺失才联网下载」，无 TTL；核实全库无任何清理策略触碰 `data/cache/gacha_catalog/icons`。24h 刷新只作用于名称/URL 元数据表（新物品要靠它露头），失败 URL 仅会话内记忆、每次启动只重试缺失项便于新图上架后自动补齐。把口径写进 catalog docstring 与 `_icon_path` 注释，纠正 commit 信息「图鉴头像 24h 缓存」易被读成图片 24h 过期重下的歧义，防止日后误改回 TTL 图片缓存。
 - 蓝原每月商店停买纯粹忆痕（2026-11-29 用户拍板）：AZUR_MONTHLY 星轨回归页只买璀璨/析光忆痕各满，纯粹忆痕从 `items` 移除（本地 + example 两份 flow_configs 同步，`_comment` 注明下架原因与复开方式；模板 item_chuncui.png 保留）。runner docstring、04-game-flows、项目说明文档、`suite_azur_monthly_20261129` 断言同步改两件口径。
 
+
+- 类型检查接入云端 CI（2026-11-30）：新增 `.github/workflows/typecheck.yml`（只装 mypy、不拉运行时重依赖，与回归解耦）+ 门禁脚本 `tools/typecheck_gate.py`（`--check/--update/--print`）。口径为**增量**而非全库清零——注解率约 75%，直接开必红一片，故把水位钉在 `.github/typecheck_baseline.json`，只拦比基线更差的情况；基线 `errors` 为 null 时视为未标定，只报告不阻断。`pyproject.toml` 增 `[tool.mypy]`（check_untyped_defs、ignore_missing_imports、缓存落 data/cache/mypy、exclude 与 ruff 同口径排除 onnxocr/旧 Flet/参考副本）；`requirements-dev.txt` 增 mypy。约定写进 01-workflow「类型检查」条目。起因：本机沙箱内 Python 的 ctypes 动态库加载受限、pip 无法安装任何包，类型检查只能放云端跑。
 > AI生成

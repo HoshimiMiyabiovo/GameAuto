@@ -127,6 +127,16 @@
   pip install（`run_full_dependency_check` 已无 auto_install 参数）。
 - **静态检查**：`pyproject.toml` 配 ruff 窄规则（E9/F821/F822/F823/E722/W292/W293/F541，2026-11-18 扩入后三个零噪音类），
   开发工具在 `requirements-dev.txt`；`pyproject.toml` 不放运行时依赖，避免第三份清单。
+- **类型检查（2026-11-30 起，只走云端）**：mypy 配置在 `pyproject.toml` 的 `[tool.mypy]`，
+  CI 是 `.github/workflows/typecheck.yml`，门禁脚本 `tools/typecheck_gate.py`。
+  口径是**增量**不是全库清零——注解率约 75%，直接开必红一片，所以把当前水位钉在
+  `.github/typecheck_baseline.json`，只拦"比基线更差"。
+  - **基线数字只能 `python tools/typecheck_gate.py --update` 回写，禁止手改**，否则水位失真。
+  - 修掉一批错误后重跑 `--update` 把水位调低；降到 0 后把 `allow_failure` 改 `false` 转硬门禁。
+  - 本机沙箱装不上 mypy 时走云端：手动触发 typecheck workflow 并勾 `update_baseline`，
+    把产物里的 json 提交回仓库。
+  - 新报错优先**收窄检查范围或补注解**，不要靠调高基线数字绕过去。
+  - 与 ruff 分工：ruff 管语法级（E9/F821 等），mypy 管类型，两者互不替代。
 - **Bridge 拆分**：`ui/bridge.py` 只保留核心状态、Qt 属性/信号与事件分发；各视图的
   `@Slot` 实现在 `ui/bridge_views/`（click_sequence / setup / automation / scheduler /
   daily / gacha / disk_manager / tool_manager 八个 mixin，PySide6 会把 mixin 里的 Slot/Property/Signal 注册进最终

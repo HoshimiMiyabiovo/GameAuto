@@ -2,4 +2,5 @@
 #   uv pip install --python .venv/Scripts/python.exe -r requirements-dev.txt
 pytest>=8.0
 ruff>=0.5
+mypy>=1.11        # 类型检查（CI 走 .github/workflows/typecheck.yml；本地可选）
 
