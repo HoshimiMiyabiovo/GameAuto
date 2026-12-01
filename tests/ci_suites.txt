@@ -132,6 +132,7 @@ suite_zzz_click_hold_20261104.py
 suite_zzz_direct_launcher_20261107.py
 suite_zzz_enter_loading_20261109.py
 suite_zzz_enter_popup_dismiss_20261107.py
+suite_zzz_friend_scene_20261201.py
 suite_zzz_main_screen_match_20261021.py
 suite_zzz_menu_key_20261107.py
 suite_zzz_monthly_shop_20261021.py
@@ -165,3 +166,10 @@ suite_baijing_echo_deploy_return_20261130.py
 suite_baijing_tea_second_cup_20261130.py
 suite_nikki_draw_order_20261129.py
 suite_nikki_gacha_credentials_20261129.py
+suite_flow_focus_topmost_20261201.py
+suite_window_wgc_ocr_20261201.py
+suite_baijing_echo_phase_20261201.py
+suite_starrail_monthly_markers_20261201.py
+
+
+AI生成

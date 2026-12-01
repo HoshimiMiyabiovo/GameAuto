@@ -188,6 +188,195 @@ def grab_screen(region=None):
     return pyautogui.screenshot()
 
 
+# ── 窗口级 WGC：目标窗口被其他进程遮挡时，抓窗口自身表面做 OCR ──
+# 整屏 WGC 抓的是屏幕合成结果，被盖住就只剩遮挡窗口的画面；窗口 WGC
+# （GraphicsCaptureItem::CreateForWindow）拿的是目标窗口自己的表面，窗口
+# 可见但被盖住也能读。会话按 hwnd 常驻缓存；窗口句柄失效/关闭后重建。
+_WINDOW_WGC_MAX_SESSIONS = 4
+_WINDOW_WGC_FIRST_FRAME_TIMEOUT_SEC = 1.5
+_window_wgc_lock = threading.Lock()
+_window_wgc_sessions: Dict[int, "_WindowWgcSession"] = {}
+
+
+class _WindowWgcSession:
+    """单个 hwnd 的窗口 WGC 会话（常驻，按需重建）。"""
+
+    def __init__(self, hwnd: int):
+        self.hwnd = hwnd
+        self.latest = None
+        self.latest_ts = 0.0
+        self.control = None
+        self.capture = None
+        self.failed = False
+        self.failed_until = 0.0
+        self.last_error = ""
+        self.last_error_logged = 0.0
+        self.closed = False
+        self.last_used = time.time()
+
+    def _store_frame(self, frame, _control):
+        try:
+            buf = frame.frame_buffer
+            if buf is None:
+                return
+            self.latest = buf
+            self.latest_ts = time.time()
+        except Exception:
+            pass
+
+    def start(self) -> bool:
+        if self.closed:
+            return False
+        if self.failed and time.time() < self.failed_until:
+            return False
+        if self.control is not None and self.latest is not None:
+            return True
+        if self.failed:
+            self.failed = False
+            self.latest = None
+        try:
+            import windows_capture as wc
+        except ImportError:
+            self.failed = True
+            self.failed_until = time.time() + 300.0
+            return False
+        try:
+            # 库按回调函数名识别事件，闭包必须叫 on_frame_arrived / on_closed
+            def on_frame_arrived(frame, control):
+                self._store_frame(frame, control)
+
+            def on_closed():
+                self.closed = True
+
+            cap = wc.WindowsCapture(
+                window_hwnd=self.hwnd,
+                cursor_capture=False,
+                draw_border=False,
+            )
+            cap.event(on_frame_arrived)
+            cap.event(on_closed)
+            self.capture = cap
+            self.control = cap.start_free_threaded()
+        except Exception as exc:
+            self.failed = True
+            self.failed_until = time.time() + 30.0
+            self.last_error = str(exc)
+            self.stop()
+            return False
+        deadline = time.time() + _WINDOW_WGC_FIRST_FRAME_TIMEOUT_SEC
+        while time.time() < deadline:
+            if self.latest is not None:
+                return True
+            if self.closed:
+                break
+            time.sleep(0.05)
+        self.failed = True
+        self.failed_until = time.time() + 30.0
+        self.stop()
+        return False
+
+    def stop(self) -> None:
+        control, self.control = self.control, None
+        self.capture = None
+        if control is not None:
+            try:
+                control.stop()
+            except Exception:
+                pass
+
+
+def _drop_window_wgc(hwnd: int) -> None:
+    with _window_wgc_lock:
+        session = _window_wgc_sessions.pop(hwnd, None)
+    if session is not None:
+        session.stop()
+
+
+def _window_capture_region(
+    hwnd: int, frame_w: int, frame_h: int
+) -> Optional[Tuple[int, int, int, int]]:
+    """把窗口 WGC 帧映射到屏幕矩形；尺寸对不上返回 None（宁可不切）。"""
+    try:
+        client = win32gui.GetClientRect(hwnd)
+        cw, ch = client[2] - client[0], client[3] - client[1]
+        if (frame_w, frame_h) == (cw, ch):
+            left, top = win32gui.ClientToScreen(hwnd, (0, 0))
+            return (int(left), int(top), int(frame_w), int(frame_h))
+    except Exception:
+        pass
+    rect = _get_window_region(hwnd)
+    if rect and (frame_w, frame_h) == (rect[2], rect[3]):
+        return rect
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        bounds = wintypes.RECT()
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            hwnd, 9, ctypes.byref(bounds), ctypes.sizeof(bounds)  # DWMWA_EXTENDED_FRAME_BOUNDS
+        )
+        dw, dh = bounds.right - bounds.left, bounds.bottom - bounds.top
+        if (frame_w, frame_h) == (dw, dh):
+            return (int(bounds.left), int(bounds.top), int(frame_w), int(frame_h))
+    except Exception:
+        pass
+    return None
+
+
+def _grab_window_wgc(logger: logging.Logger, hwnd: int):
+    """抓一次目标窗口的 WGC 帧，返回 (PIL.Image, 屏幕矩形) 或 None。"""
+    if not hwnd or not win32gui.IsWindow(hwnd):
+        _drop_window_wgc(hwnd)
+        return None
+    with _window_wgc_lock:
+        session = _window_wgc_sessions.get(hwnd)
+        if session is None:
+            if len(_window_wgc_sessions) >= _WINDOW_WGC_MAX_SESSIONS:
+                oldest_hwnd, oldest = min(
+                    _window_wgc_sessions.items(), key=lambda kv: kv[1].last_used
+                )
+                _window_wgc_sessions.pop(oldest_hwnd, None)
+                oldest.stop()
+            session = _WindowWgcSession(hwnd)
+            _window_wgc_sessions[hwnd] = session
+            logger.info("[OCR防护] 启动窗口 WGC 会话 HWND=%s", hwnd)
+        session.last_used = time.time()
+    if not session.start():
+        if session.last_error and session.last_error_logged != session.failed_until:
+            logger.warning(
+                "[OCR防护] 窗口 WGC 会话失败（回退整屏/置顶）: %s", session.last_error
+            )
+            session.last_error_logged = session.failed_until
+        return None
+    buf = session.latest
+    if buf is None:
+        return None
+    try:
+        import cv2
+
+        arr = np.asarray(buf)
+        if arr.ndim == 3 and arr.shape[2] == 4:
+            rgb = cv2.cvtColor(arr[:, :, :3], cv2.COLOR_BGR2RGB)
+        elif arr.ndim == 3 and arr.shape[2] == 3:
+            rgb = cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
+        else:
+            rgb = arr
+        if rgb.size == 0 or int(rgb.max()) < 20:
+            logger.debug("[OCR防护] 窗口 WGC 帧为空/全黑，放弃")
+            return None
+        h, w = rgb.shape[:2]
+        region = _window_capture_region(hwnd, w, h)
+        if region is None:
+            logger.warning(
+                "[OCR防护] 窗口 WGC 帧尺寸 %sx%s 无法映射到窗口矩形，放弃", w, h
+            )
+            return None
+        return Image.fromarray(np.ascontiguousarray(rgb)), region
+    except Exception as exc:
+        logger.debug("[OCR防护] 窗口 WGC 帧转换失败: %s", exc)
+        return None
+
+
 try:
     import pytesseract
 except ImportError:
@@ -1578,28 +1767,39 @@ def _ocr_scan(
         current_region = None
 
     # 防护1：目标窗口被遮挡告警（只在指定了 hwnd 且未显式限定 region 时检查）
+    window_frame = None
     if hwnd and not region:
         ratio = _window_obscured_ratio(hwnd)
         if ratio is not None and ratio >= 0.3:
             _alert_window_obscured(logger, hwnd, ratio)
             if ratio >= _OCCLUSION_REFUSE_RATIO:
                 # 几乎完全被挡住：截图内容基本是遮挡窗口的，识别结果必假。
-                # 先尝试把目标提到前台；仍不可见就拒绝识别（返回空结果），
-                # 让上层按"未匹配"重试，而不是拿着假坐标去点。
+                # _window_obscured_ratio 已放行同 PID 弹窗/子窗，这里的高比例
+                # 说明遮挡来自其他进程。先置顶，仍不可见就切窗口 WGC
+                # （抓目标窗口自身表面，不受遮挡影响）；再不行才拒绝识别。
                 if not _try_raise_target(logger, hwnd):
-                    logger.error(
-                        f"[OCR防护] ❌ 目标窗口几乎完全被遮挡（{ratio * 100:.0f}%），"
-                        f"置顶后仍不可见，本次拒绝识别（返回空结果），"
-                        f"避免把遮挡窗口的文字当成目标"
+                    window_frame = _grab_window_wgc(logger, hwnd)
+                    if window_frame is None:
+                        logger.error(
+                            f"[OCR防护] ❌ 目标窗口几乎完全被遮挡（{ratio * 100:.0f}%），"
+                            f"置顶后仍不可见且窗口 WGC 不可用，本次拒绝识别（返回空结果），"
+                            f"避免把遮挡窗口的文字当成目标"
+                        )
+                        return [], None, None
+                    logger.debug(
+                        "[OCR防护] 目标窗口仍被遮挡，改用窗口 WGC 识别 HWND=%s 帧=%sx%s",
+                        hwnd, window_frame[0].width, window_frame[0].height,
                     )
-                    return [], None, None
 
     # 防护3：无任何区域约束时说明本次是全屏识别，日志/其他窗口的内容会全部进来。
     # 这是历史上"自己干扰自己"的直接成因，必须显式留痕（节流）。
     if current_region is None and hwnd is None and not region:
         _alert_fullscreen_scope(logger)
 
-    screenshot = grab_screen(region=current_region) if current_region else grab_screen()
+    if window_frame is not None:
+        screenshot, current_region = window_frame
+    else:
+        screenshot = grab_screen(region=current_region) if current_region else grab_screen()
 
     # 防护2：坐标系自检。WGC 抓的是 monitor_index=1 那一块屏，若窗口区域
     # 超出该屏范围，裁剪出来的坐标会整体错位，必须先发现再告警（不静默出错）。

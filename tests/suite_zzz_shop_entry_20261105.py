@@ -127,16 +127,35 @@ def test_esc_gate_and_config():
               abs(frac[0] * 1920 - 1348) < 3 and abs(frac[1] * 1080 - 950) < 3,
               (frac[0] * 1920, frac[1] * 1080))
     # 2026-11-15 起邦布币流程 ZZZ_BANGBOO_MONTHLY 合法共用同一商城入口坐标
-    # （同一家 24HOUR 商城），守卫从「仅 ZZZ_MONTHLY 可用」放宽为「用该键的
-    # 流程坐标必须同源」，防止某个流程抄到过期/偏移的旧坐标。
+    # （同一家 24HOUR 商城）；2026-11-29 起蓝色星原 AZUR_MONTHLY 有自己的星轨兑换
+    # 入口（不同商城、不同坐标）。守卫从「全仓只允许一个坐标」改成「按流程分别
+    # 校验」：同源商城必须一致、不同商城各用各的，未登记的新流程直接报错（逼着
+    # 补期望值，而不是让它悄悄抄一个旧坐标）。
+    expected_frac = {
+        "ZZZ_MONTHLY": [0.7021, 0.8796],          # 24HOUR 信源清单（11-06 实机）
+        "ZZZ_BANGBOO_MONTHLY": [0.7021, 0.8796],  # 同一家 24HOUR 商城
+        "AZUR_MONTHLY": [0.754, 0.799],           # 星轨兑换（11-29 实机）
+    }
     users = [
-        s for v in a.values() if isinstance(v, dict)
+        (flow_key, s)
+        for flow_key, v in a.items() if isinstance(v, dict)
         for s in v.get("steps", []) if isinstance(s, dict)
         if "shop_entry_point_frac" in s
     ]
-    check("用 shop_entry_point_frac 的流程坐标同源（商城入口唯一）",
-          users and all(s["shop_entry_point_frac"] == [0.7021, 0.8796] for s in users),
-          [s["shop_entry_point_frac"] for s in users])
+    unregistered = sorted({fk for fk, _ in users} - set(expected_frac))
+    check("用 shop_entry_point_frac 的流程都已登记期望坐标", users and not unregistered,
+          unregistered)
+    check("各流程坐标与所属商城期望值一致（按游戏分别校验）",
+          all(s["shop_entry_point_frac"] == expected_frac[fk]
+              for fk, s in users if fk in expected_frac),
+          [(fk, s["shop_entry_point_frac"]) for fk, s in users])
+    zzz_fracs = {tuple(s["shop_entry_point_frac"]) for fk, s in users
+                 if fk in ("ZZZ_MONTHLY", "ZZZ_BANGBOO_MONTHLY")}
+    check("绝区零两条月流程共用同一商城入口坐标",
+          zzz_fracs == {(0.7021, 0.8796)}, zzz_fracs)
+    azur = next((s["shop_entry_point_frac"] for fk, s in users if fk == "AZUR_MONTHLY"), None)
+    check("蓝色星原用自己的星轨入口坐标（不与绝区零混用）",
+          azur == [0.754, 0.799], azur)
 
 
 def test_evidence_files():

@@ -44,6 +44,11 @@ LOADING_MARKERS = ("zenlesszonezero", "绝·区·零")
 # 功能菜单底部栏有「丽都城募/调频/代理人/助战编队/绳网/公告」；活动页只有顶部页签，
 # 两者词表无交集，单词「丽都城募」在活动页 OCR 里不出现（页签是「城募赠礼」）。
 CITY_FUND_MARKERS = ("选择奖励", "兑换商店", "等级回馈", "成长任务", "城募赠礼")
+# 好友页（手机 → 我的好友）：2026-12-01 09:08:59 取证帧（#575/#576/#577）——
+# 顶部页签组「我的好友/添加好友/寻找好友」+「好友数量 5/60」+「黑名单」，
+# 任 2 词才算认领（「好友」单词在别处也出现，禁止裸判）。用户 12-01 实机确认：
+# 这页按 ESC 直接退回大世界，不需要点返回箭头。
+FRIEND_MARKERS = ("我的好友", "添加好友", "寻找好友", "好友数量", "黑名单")
 # 活动页左上角红色返回箭头：占窗口宽/高各 12% 的左上区（11-09 22:28 取证帧：
 # 顶部横条最左端，红色描边斜切框内弯曲返回箭头；限定左上区域防误点页签/正文）
 _CITY_FUND_BACK_RATIO = (0.12, 0.12)
@@ -176,6 +181,28 @@ def _exit_city_fund_page(logger: logging.Logger, hwnd, stop_check) -> str:
     return "gone" if _count_markers(texts, CITY_FUND_MARKERS) < 2 else "still"
 
 
+def _exit_friend_page(logger: logging.Logger, hwnd, stop_check) -> str:
+    """好友页（手机 → 我的好友）→ 扫描码 ESC 退回大世界。
+
+    返回 "gone"（页签词已消失）/"stopped"/"still"（ESC 两次仍在好友页）。
+
+    2026-12-01 09:08:59 实锤（#575/#576/#577）：后勤商店模板误命中好友入口，
+    点进去停在好友列表，「等待商店界面」空等 6 分钟超时；邦布流程紧接着进来也
+    卡在同一页，场景校正 2 轮 unknown 直接失败。用户确认这页 ESC 即可退出，
+    按完必须 OCR 复核页签词消失才算数——绝不假成功，也绝不盲点其它坐标。
+    """
+    for attempt in (1, 2):
+        _press_escape(logger)
+        logger.info("%s 好友页按 ESC 退出（第 %d 次）", LOG_TAG, attempt)
+        time.sleep(_ACTION_COOLDOWN_SEC)
+        if _stopped(stop_check):
+            return "stopped"
+        results = ocr_window_content(logger, hwnd=hwnd) or []
+        if _count_markers(_texts(results), FRIEND_MARKERS) < 2:
+            return "gone"
+    return "still"
+
+
 def _record_unknown(logger: logging.Logger, hwnd, flow_key: str,
                     results: Sequence[Dict], detail: str) -> None:
     """unknown 场景兜底：截图 + 当帧文字落 flow_failures（白荆同款语义）。"""
@@ -234,8 +261,9 @@ def ensure_main_world(
 
     返回 (是否到达大世界, 说明)。每轮单次 OCR 共享给所有判定（白荆同款，
     避免一轮恢复跑多次识别）；规则按序认领：月卡弹窗点掉 → 功能菜单 ESC →
-    登录页点进入 → 商店页 ESC → unknown 计数落证据。电台模板与「星期」任一
-    命中即终态。动作后短暂等待画面稳定再进下一轮。
+    丽都城募活动页返回图标 → 好友页 ESC → 登录页点进入 → 商店页 ESC →
+    unknown 计数落证据。电台模板与「星期」任一命中即终态。动作后短暂等待画面
+    稳定再进下一轮。
     """
     unknown_streak = 0
     age = _process_age_sec(hwnd)
@@ -278,6 +306,20 @@ def ensure_main_world(
                 return False, detail
             logger.info("%s 第 %d 轮丽都城募活动页已退出（%s）", LOG_TAG, round_no,
                         "返回图标" if state == "gone" else "ESC")
+            unknown_streak = 0
+            continue
+        # 规则 2.6：好友页残留（手机误入好友列表）→ 扫描码 ESC 退回大世界
+        # 2026-12-01 09:08:59 实锤：#575 后勤商店模板误命中好友入口后停在这页，
+        # 邦布流程紧跟着进来 2 轮 unknown 直接失败（#576/#577）；用户确认 ESC 可退
+        if _count_markers(texts, FRIEND_MARKERS) >= 2:
+            state = _exit_friend_page(logger, hwnd, stop_check)
+            if state == "stopped":
+                return False, "用户停止"
+            if state == "still":
+                detail = f"{context}: 好友页 ESC 两次未退出"
+                _record_unknown(logger, hwnd, flow_key, results, detail)
+                return False, detail
+            logger.info("%s 第 %d 轮好友页已按 ESC 退出", LOG_TAG, round_no)
             unknown_streak = 0
             continue
         # 规则 3：登录页 → 前台短按住点「点击进入游戏」

@@ -11,6 +11,15 @@
   失败时打「清体力未完成 {error}」（config.yaml 消息模板 InstanceNotCompleted）
 - 每日实训已完成 / 实训分数已达标
 - 邮件奖励已领取
+
+月度任务标志（2026-12-01 接入，v2026.11.24 真实日志 11-01~12-01）：
+- 余烬兑换：当月首跑逐件打「余烬兑换购买成功：{商品名}」；已购满后每天打
+  「余烬兑换每月自动购买尚未刷新」（11-01 首跑 / 11-02~11-30 / 12-01 实锤，
+  30/30 天都有标志行 → 无行补「未执行 → failed」）
+- 自塑尘脂合成：当月首跑「自塑尘脂合成完成」×2（每月上限 2 个）；老版本
+  （≤11-19 日志）已购满后打「自塑尘脂自动合成尚未刷新」，v2026.11.24 起
+  已购满后**不打任何行**（11-20~11-30 实锤）→ 无行不产出任务、不补判，
+  口径与余烬兑换刻意不对等（见 MONTHLY_TASK_MARKERS 注释）
 """
 
 from __future__ import annotations
@@ -42,6 +51,76 @@ TASK_MARKERS: List[Dict[str, Any]] = [
     {"key": "邮件", "name": "邮件",
      "success": ["邮件奖励已领取"], "failed": []},
 ]
+
+# 月度任务（2026-12-01 用户要求接入日报："知道跑没跑"）。三月七每天一条龙都会
+# 尝试：当月首跑执行并打成功行，之后每天打「尚未刷新」。
+# - 余烬兑换 30/30 天都有标志行（11-01~12-01 实锤）→ 无标志行 = 任务被禁用/
+#   没跑到，走通用「未执行 → failed」补判；
+# - 自塑尘脂合成 v2026.11.24 起已购满后不打任何行（11-20~11-30 连续 11 天零行
+#   且当天其余任务全部正常，是**新版常态**）→ 无行不产出、不补判，刻意与
+#   余烬兑换口径不对等——统一成"无行即失败"会造成 11 天误报红叉。
+# failed 标志不设：30 天日志从未出现失败文案（不重蹈「副本任务完成」之鉴，
+# 参照 05-daily-progress 2026-11-27 条目——没见过的文案不写进标志表）。
+MONTHLY_TASK_MARKERS: List[Dict[str, Any]] = [
+    {"key": "ember_exchange", "name": "余烬兑换",
+     "success_prefix": "余烬兑换购买成功：",
+     "not_refresh": "余烬兑换每月自动购买尚未刷新",
+     "require_daily": True},
+    {"key": "resin_craft", "name": "自塑尘脂合成",
+     "success_prefix": "自塑尘脂合成完成",
+     "not_refresh": "自塑尘脂自动合成尚未刷新",
+     "require_daily": False},
+]
+
+
+def _parse_monthly_task(lines: List[str], task_def: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """解析月度任务（余烬兑换/自塑尘脂合成），行序最后一次命中说了算。
+
+    当月首跑：逐件「余烬兑换购买成功：{商品名}」/「自塑尘脂合成完成」×N
+      → success，message 聚合明细（已购商品列表 / 合成次数）；
+    已购满：「…尚未刷新」→ already（本月份额已用完，UI 显示 ✔）；
+    无任何标志行 → None（由调用方按 require_daily 决定是否补「未执行」）。
+    同一天先买成功再补跑（第二次打「尚未刷新」）→ 最后命中 already。
+    """
+    success_prefix = task_def["success_prefix"]
+    not_refresh = task_def["not_refresh"]
+    status: Optional[str] = None
+    message = ""
+    last_time = ""
+    bought: List[str] = []   # 余烬兑换已购商品名（去重保序）
+    done_count = 0           # 合成完成次数
+
+    for line in lines:
+        m = LOG_LINE_RE.match(line)
+        if not m:
+            continue
+        date_str, time_str, body = m.group(1), m.group(2), m.group(4)
+        if not_refresh in body:
+            status = "already"
+            message = "本月份额已用完（脚本提示尚未刷新）"
+            last_time = f"{date_str} {time_str}"
+        elif success_prefix in body:
+            status = "success"
+            done_count += 1
+            if task_def["key"] == "ember_exchange":
+                item = body.split("：", 1)[-1].strip()
+                if item and item not in bought:
+                    bought.append(item)
+            last_time = f"{date_str} {time_str}"
+
+    if status is None:
+        return None
+    if status == "success" and task_def["key"] == "ember_exchange":
+        message = f"已购 {len(bought)} 件：{'、'.join(bought)}" if bought else "购买成功"
+    elif status == "success":
+        message = f"合成完成 ×{done_count}"
+    return {
+        "task_key": task_def["key"],
+        "task_name": task_def["name"],
+        "status": status,
+        "message": message,
+        "last_time": last_time,
+    }
 
 
 def _today_key() -> str:
@@ -158,6 +237,21 @@ def parse_starrail_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
                 "message": message,
             })
 
+    # 月度任务（余烬兑换/自塑尘脂合成）：解析见 _parse_monthly_task；
+    # 「尚未刷新」→ already 也计入 success_count，不拖垮整体完成度。
+    for task_def in MONTHLY_TASK_MARKERS:
+        monthly = _parse_monthly_task(lines, task_def)
+        if monthly is None:
+            continue
+        subtasks.append({
+            "task_key": monthly["task_key"],
+            "task_name": monthly["task_name"],
+            "status": monthly["status"],
+            "message": monthly["message"],
+        })
+        if monthly["last_time"] and monthly["last_time"] > report_time:
+            report_time = monthly["last_time"]
+
     if activity is None and daily_training_done:
         activity = {"current": 500, "total": 500}
     if activity is not None and activity.get("total", 0) > 0:
@@ -177,7 +271,10 @@ def parse_starrail_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
     progress_percent = int(success_count / max(len(subtasks), 1) * 100)
 
     errors: List[str] = []
-    for task_def in TASK_MARKERS:
+    # 月度任务只有 require_daily=True（余烬兑换，30/30 天有标志行）参与
+    # 「未执行」补判；自塑尘脂合成无行是 v2026.11.24 起的新版常态，不补判
+    # （见 MONTHLY_TASK_MARKERS 注释，口径刻意不对等）。
+    for task_def in TASK_MARKERS + [td for td in MONTHLY_TASK_MARKERS if td.get("require_daily")]:
         found = any(t["task_key"] == task_def["key"] for t in subtasks)
         if not found:
             subtasks.append({

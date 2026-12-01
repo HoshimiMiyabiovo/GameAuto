@@ -10,11 +10,16 @@
 
 本套件锁：
 [1] flow_configs 双份配置静态断言（example 必查；本地文件存在才查镜像）：
-    六步结构 / OCR-only 无模板 / 更新弹窗可选忽略 / 第 5 步 optional_if_missing（幂等）/
-    第 6 步 fail-closed 核验 / 锚与区域防误点主界面悬浮福利社卡片；
+    七步结构 / OCR-only 无模板 / 更新弹窗可选忽略 / 积分到账弹窗只点「开心收下」且不带区域闸 /
+    第 6 步 optional_if_missing（幂等）/ 第 7 步 fail-closed 核验 / 锚与区域防误点主界面悬浮福利社卡片；
 [2] 接线锁：WOOL_FLOW_KEYS 含 TELEAGENT（GUI 薅羊毛页 / WebUI /flows /
     WoolFlow 集合全自动获得）、两处显示名 meta、WoolFlow friendly_note、
     本机 flow_exe_paths 路径映射（存在才查）。
+
+2026-12-01 追加（#589 实锤）：月初登录弹「积分到账 3000 积分 / 月度积分赠礼 已到账」整屏模态，
+遮罩吃掉点 user_ 的点击、面板从未打开，步骤 5/6 找不到字整条失败。修法 = 独立一步「关闭积分
+到账弹窗」（只点「开心收下」，optional 12s，刻意不配区域闸：按钮在窗口正中）+ 等主界面/等用户
+面板配 dismiss_texts，等待途中命中就点掉再继续等（不算步骤命中、不吃重试）。
 
 跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_teleagent_sign_20261114.py -q
 （经 tests/test_suites.py 子进程跑；直接文件调用有 stdout 包装 capture 老毛病）
@@ -36,8 +41,24 @@ import game_auto.services.launch_task_catalog as catalog  # noqa: E402
 
 FAILURES = []
 
-STEP_NAMES = ["等待主界面", "关闭更新提示", "点击左下角用户名", "等待用户面板", "点击立即领取", "核验今日已领"]
-STEP_ACTIONS = ["wait_template", "click_template", "click_template", "wait_template", "click_template", "wait_template"]
+STEP_NAMES = [
+    "等待主界面",
+    "关闭更新提示",
+    "关闭积分到账弹窗",
+    "点击左下角用户名",
+    "等待用户面板",
+    "点击立即领取",
+    "核验今日已领",
+]
+STEP_ACTIONS = [
+    "wait_template",
+    "click_template",
+    "click_template",
+    "click_template",
+    "wait_template",
+    "click_template",
+    "wait_template",
+]
 
 
 def check(label, ok, detail=None):
@@ -70,9 +91,9 @@ def test_flow_configs():
         check(f"{name}: 跑完关游戏（含失败）", flow.get("close_process_on_finish") is True
               and flow.get("close_process_on_fail") is True)
         steps = flow.get("steps") or []
-        check(f"{name}: 六步且顺序锁定", [s.get("name") for s in steps] == STEP_NAMES,
+        check(f"{name}: 七步且顺序锁定", [s.get("name") for s in steps] == STEP_NAMES,
               [s.get("name") for s in steps])
-        check(f"{name}: 动作序列 等→关更新→点→等→点→核验",
+        check(f"{name}: 动作序列 等→关更新→关积分到账→点→等→点→核验",
               [s.get("action") for s in steps] == STEP_ACTIONS,
               [s.get("action") for s in steps])
         check(f"{name}: 全 OCR 路线（不裁模板）",
@@ -88,6 +109,22 @@ def test_flow_configs():
               dismiss_update.get("optional_if_missing") is True)
         region = dismiss_update.get("ocr_region_frac") or []
         check(f"{name}: 更新弹窗区域锁左下（y2≤0.9）", len(region) == 4 and region[3] <= 0.9, region)
+        dismiss_reward = by_name.get("关闭积分到账弹窗") or {}
+        check(f"{name}: 奖励弹窗只点开心收下（不碰立即领取）",
+              "开心收下" in (dismiss_reward.get("target_text") or []),
+              dismiss_reward.get("target_text"))
+        check(f"{name}: 无奖励弹窗时幂等跳过（optional_if_missing）",
+              dismiss_reward.get("optional_if_missing") is True)
+        check(f"{name}: 奖励弹窗不配区域闸（按钮在窗口正中，区域会把弹窗裁掉）",
+              not dismiss_reward.get("ocr_region_frac"), dismiss_reward.get("ocr_region_frac"))
+        check(f"{name}: 奖励弹窗等待上限覆盖活动数据加载（6~20s）",
+              6 <= int(dismiss_reward.get("timeout_sec") or 0) <= 20,
+              dismiss_reward.get("timeout_sec"))
+        for step_name in ("等待主界面", "等待用户面板"):
+            pending = by_name.get(step_name) or {}
+            check(f"{name}: {step_name} 等待途中点掉奖励弹窗",
+                  "开心收下" in (pending.get("dismiss_texts") or []),
+                  pending.get("dismiss_texts"))
         click_user = by_name.get("点击左下角用户名") or {}
         check(f"{name}: 用户名 prefix 可容忍改名", "user_" in (click_user.get("target_text") or []))
         region = click_user.get("ocr_region_frac") or []

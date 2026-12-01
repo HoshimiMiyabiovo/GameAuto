@@ -179,6 +179,10 @@ ECHO_HEARTBEAT_SEC = 20.0    # 战斗挂机心跳
 
 ECHO_BATTLE_TIMEOUT = 480.0  # 单节点战斗上限（拟合 25 波 420s，boss 级留余量）
 
+# 转阶段重开上限：节点 B 战斗分两阶段（2026-12-01 用户实锤），第 1 阶段打完
+# 正常回布阵页重新布阵开打第 2 阶段；限 1 次防「2/2」另有含义时无限重打。
+ECHO_PHASE_MAX_RESTARTS = 1
+
 
 
 # ── 中央 boss「不协和音·鱼叉将军」+ 奖励领取（2026-11-14 提权会话实测） ──
@@ -632,6 +636,23 @@ def _echo_defeat_frame(items: List[Dict]) -> bool:
 
 
 
+def _echo_deploy_phase_pending(items: List[Dict]) -> bool:
+    """布阵页帧读到阶段指示「2/2」→ 还有下一阶段待打（转阶段，不是战败）。
+
+    2026-11-30 #560 与 12-01 #581 两张回布阵页取证帧都在 (~195,77) 稳定读到
+    「2/2」置信度 1.00，用户确认是两阶段战斗的阶段指示（1/2 起打、2/2 转阶段）。
+    只认整框「2/2」或「2/2…」前缀（防「12/2」这类截断误配）；布阵页其它数字
+    （属性/刻印激励 6/10、8/10）都不以 2/2 开头。
+    """
+    for it in items or []:
+        t = _normalize_text(str(it.get("text") or ""))
+        if t == "2/2" or t.startswith("2/2"):
+            return True
+    return False
+
+
+
+
 def _echo_wait_battle_settled(
     logger: logging.Logger, hwnd, stop_check, deadline: float
 ) -> Tuple[bool, str, List[Dict]]:
@@ -657,6 +678,7 @@ def _echo_wait_battle_settled(
     last_page, last_items = "unknown", []
     defeated = False  # 本场点过战败页 → 回图也不算收录（防假清标记）
     seen_non_deploy = False
+    phase_restarts = 0   # 转阶段重开次数（见 deploy 回落分支）
     started = time.time()
     while time.time() < deadline:
         if _stopped(stop_check):
@@ -666,12 +688,35 @@ def _echo_wait_battle_settled(
         if page != "deploy":
             seen_non_deploy = True
         else:
-            # 2026-11-30 #560：节点 B 开战约 2 分钟后回到布阵页（角色阵亡，没有
-            # 「任务失败」战败页），旧逻辑把 deploy 当"还在打"空等到 480s；随后
-            # 布阵页也没登记场景，把拟合/试玩/外勤整条链拖挂。离开过布阵页又回来
-            # = 本轮没打赢；开场 30s 仍停在布阵页 = 根本没开打。都直接判失败，
-            # 交给场景恢复（「战斗布阵页」登记）退场。
+            # 2026-11-30 #560：节点 B 开战约 2 分钟后回到布阵页，旧逻辑把 deploy
+            # 当"还在打"空等到 480s；离开过布阵页又回来 = 本轮没打赢；开场 30s
+            # 仍停在布阵页 = 根本没开打。都直接判失败，交给场景恢复退场。
+            #
+            # 2026-12-01 #581（用户实锤）：回声猎区节点战斗**分两阶段**，第 1 阶段
+            # 打完会正常回到布阵页等重新布阵开打第 2 阶段——11-30/12-01 两帧
+            # 都在布阵页稳定读到「2/2」（置信度 1.00），即转阶段信号，不是战败。
+            # 命中「2/2」且尚未转过阶段 → 重新布阵点「开始战斗」继续等收敛
+            # （期限共用本场 deadline）；没读到「2/2」或已转过仍回布阵页 →
+            # 维持战败/未开打判定落证据。
             if seen_non_deploy or time.time() - started >= 30:
+                if (
+                    seen_non_deploy
+                    and phase_restarts < ECHO_PHASE_MAX_RESTARTS
+                    and _echo_deploy_phase_pending(items)
+                ):
+                    phase_restarts += 1
+                    started = time.time()   # 重置开场计时，别让下一轮 30s 闸误判没开打
+                    logger.info(
+                        f"[白荆回廊·俱乐部] 回声猎区：战斗回布阵页且读到阶段「2/2」，"
+                        f"判定转阶段（重开 {phase_restarts}/{ECHO_PHASE_MAX_RESTARTS}），"
+                        f"重新布阵点「开始战斗」"
+                    )
+                    ok2, why2, page2, items2 = _echo_deploy_and_start(logger, hwnd, stop_check)
+                    last_page, last_items = page2, items2
+                    if ok2:
+                        time.sleep(1.0)
+                        continue
+                    return False, f"转阶段重新布阵未开打（{why2}）", items2
                 return False, "战斗退回布阵页（deploy，疑似战败/未开打）", items
         if _echo_map_confirmed(items):
             return True, ("map_defeated" if defeated else "map"), items
@@ -1147,6 +1192,54 @@ def _echo_boss_and_map_rewards(logger: logging.Logger, hwnd, stop_check=None) ->
 
 
 
+def _echo_deploy_and_start(
+    logger: logging.Logger, hwnd, stop_check
+) -> Tuple[bool, str, str, List[Dict]]:
+    """布阵页稳定等待 + 补点「开始战斗」直到离开布阵/编队页（echo 口径）。
+
+    echo 战斗页对 OCR 是盲页（2026-11-13 #283 取证帧只有「01/02/uid/关卡号」
+    4 个文本），判定口径是「页面不再 team/deploy 即算已开打」；稳定等待沿用
+    拟合的 _wait_deploy_settled（11-09 布阵按钮未稳点击被吞的教训）。
+    首次开打与转阶段重开共用本函数，别两处各点各的。
+    返回 (是否已开打, 失败原因, 末次页面, 末帧 OCR)。
+    """
+    from .baijing_fitting import (
+        _click,
+        _page_now,
+        _wait_deploy_settled,
+        BATTLE_START_MAX_ATTEMPTS,
+        BATTLE_VERIFY_DELAY_SEC,
+        P_BATTLE_START,
+    )
+
+    if not _wait_deploy_settled(logger, hwnd, stop_check):
+        return False, "用户停止", "deploy", []
+    last_page, last_items = "deploy", []
+    for attempt in range(1, BATTLE_START_MAX_ATTEMPTS + 1):
+        if _stopped(stop_check):
+            return False, "用户停止", last_page, last_items
+        if not _click(logger, hwnd, P_BATTLE_START, "开始战斗"):
+            return False, "「开始战斗」点击失败", last_page, last_items
+        time.sleep(BATTLE_VERIFY_DELAY_SEC)
+        last_page, last_items = _page_now(logger, hwnd)
+        if last_page in ("battle", "result") or last_page not in ("team", "deploy"):
+            logger.info(
+                f"[白荆回廊·俱乐部] 回声猎区：开始战斗第 {attempt} 次点击后"
+                f"布阵页已离开（页面={last_page}），按已进战斗处理"
+            )
+            return True, "", last_page, last_items
+        logger.warning(
+            f"[白荆回廊·俱乐部] 回声猎区：开始战斗第 "
+            f"{attempt}/{BATTLE_START_MAX_ATTEMPTS} 次点击后仍停在「{last_page}」"
+            f"{'，准备补点' if attempt < BATTLE_START_MAX_ATTEMPTS else ''}"
+        )
+    return False, (
+        f"布阵页未离开（{last_page}，开始战斗已点 {BATTLE_START_MAX_ATTEMPTS} 次）"
+    ), last_page, last_items
+
+
+
+
 def _echo_zone_fight_node(
     logger: logging.Logger, hwnd, letter: str, claim_xy, stop_check=None
 ) -> Tuple[bool, str]:
@@ -1160,11 +1253,7 @@ def _echo_zone_fight_node(
     from .baijing_fitting import (
         _click,
         _page_now,
-        _wait_deploy_settled,
         _wait_page,
-        BATTLE_START_MAX_ATTEMPTS,
-        BATTLE_VERIFY_DELAY_SEC,
-        P_BATTLE_START,
         P_TEAM_START,
         WAIT_DEPLOY,
         WAIT_TEAM,
@@ -1191,40 +1280,15 @@ def _echo_zone_fight_node(
     if not entered:
         return False, f"节点 {letter} 点「作战开始」后未进布阵/战斗（{page}）"
     if page == "deploy":
-        # 回声猎区战斗页对 OCR 是盲页（2026-11-13 #283 取证帧只有
-        # 「01/02/uid/关卡号」4 个文本，拟合的「当前波次/战术终端」特征全无），
-        # 「开始战斗」点完不能靠页面分类判进战斗——改判「布阵页已离开」：
-        # 当帧不再是 team/deploy 即算开打（战斗自动挂机，收敛交给
-        # _echo_wait_battle_settled 等回地图）。稳定等待沿用拟合的
-        # _wait_deploy_settled（11-09 布阵按钮未稳点击被吞的教训）。
-        if not _wait_deploy_settled(logger, hwnd, stop_check):
-            return False, "用户停止"
-        ok_started = False
-        last_page = "deploy"
-        for attempt in range(1, BATTLE_START_MAX_ATTEMPTS + 1):
-            if _stopped(stop_check):
-                return False, "用户停止"
-            if not _click(logger, hwnd, P_BATTLE_START, "开始战斗"):
-                return False, f"节点 {letter} 「开始战斗」点击失败"
-            time.sleep(BATTLE_VERIFY_DELAY_SEC)
-            last_page, _items = _page_now(logger, hwnd)
-            if last_page in ("battle", "result") or last_page not in ("team", "deploy"):
-                ok_started = True
-                logger.info(
-                    f"[白荆回廊·俱乐部] 回声猎区节点 {letter}：开始战斗第 {attempt} 次"
-                    f"点击后布阵页已离开（页面={last_page}），按已进战斗处理"
-                )
-                break
-            logger.warning(
-                f"[白荆回廊·俱乐部] 回声猎区节点 {letter}：开始战斗第 "
-                f"{attempt}/{BATTLE_START_MAX_ATTEMPTS} 次点击后仍停在「{last_page}」"
-                f"{'，准备补点' if attempt < BATTLE_START_MAX_ATTEMPTS else ''}"
-            )
+        # 回声猎区战斗页对 OCR 是盲页，「开始战斗」点完不能靠页面分类判进
+        # 战斗——改判「布阵页已离开」：当帧不再是 team/deploy 即算开打（战斗
+        # 自动挂机，收敛交给 _echo_wait_battle_settled 等回地图）。开打序列
+        # 与转阶段重开共用 _echo_deploy_and_start。
+        ok_started, why_start, _last_page, _items2 = _echo_deploy_and_start(
+            logger, hwnd, stop_check
+        )
         if not ok_started:
-            return False, (
-                f"节点 {letter} 布阵页未离开（{last_page}，"
-                f"开始战斗已点 {BATTLE_START_MAX_ATTEMPTS} 次）"
-            )
+            return False, f"节点 {letter} {why_start}"
     ok, reason, _items = _echo_wait_battle_settled(
         logger, hwnd, stop_check, time.time() + ECHO_BATTLE_TIMEOUT
     )

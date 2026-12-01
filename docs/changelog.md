@@ -7,7 +7,15 @@
 > [notes/overview-2026-11.md](notes/overview-2026-11.md)。
 
 ## 2026-12-01
+- fix(白荆回廊): 回声猎区节点战斗两阶段转阶段重开（#560/#581 误判战败翻案，用户实锤）——节点战斗**分两阶段**，第 1 阶段打完正常回布阵页等重新布阵开打第 2 阶段，11-30/12-01 两张回布阵页取证帧都在 (~195,77) 稳定读到阶段指示「2/2」（置信度 1.00），旧规则「离开过布阵页又回 deploy=疑似战败」把两天转阶段都判成战败、节点 B 本周期从未打下来（已清标记只有 A），还把拟合/试玩/训练场/每月有猫整链拖挂。`_echo_wait_battle_settled` 见 deploy 回落先查 `_echo_deploy_phase_pending`（整框「2/2」或前缀，防「12/2」误配）：命中且未转过阶段（限 1 次）→ 新抽 `_echo_deploy_and_start`（与首次开打共用）重新布阵点「开始战斗」继续等收敛；没读到「2/2」或已转过仍回落 → 维持战败判定；开场 30s 未开打规则原样保留。连锁补登记「战斗内设置面板」场景（#582/#583：布阵页 Esc 弹出的系统设置面板，恢复接力此前断在这）——「离开战斗」+≥1 面板独有词双证据，退出点「离开战斗」+确认框同轮补点，登记在「战斗布阵页」之前。新增 `suite_baijing_echo_phase_20261201`（6 组，登记 CI）+ scene_registry [4.12]（5 组）；受影响的 echo_deploy_return/club_activity/allclaimed 三套件与漂移闸门清单校验 ALL PASS，真实导入链冒烟过；未实机重跑，等次日批次验证。
+- fix(薅羊毛): TeleAgent 月初「积分到账 3000 积分」模态挡住整条签到（#589，12-01 11:41 失败）——那是月度赠礼自动到账的全屏弹窗（居中白卡 + 深色遮罩，两侧只露边），登录后活动数据加载完才弹：11:40:42 主界面已就绪、11:40:53 才在场，正好夹在点 `user_` 与等面板之间，点击被遮罩吃掉、用户面板从未打开，步骤 5/6 自然找不到字。流程六步扩到七步：新增「关闭积分到账弹窗」（只点「开心收下」，optional 12s，**刻意不配 ocr_region_frac**——按钮在窗口正中，任何区域闸都会把它裁在框外），并给「等待主界面」「等待用户面板」配 `dismiss_texts: ["开心收下"]`（与目标文字共用一次 OCR 扫描，等待途中命中即点掉再继续等，不算步骤命中、不吃重试）。双份 flow_configs 同步；`suite_teleagent_sign_20261114` 补 12 项结构断言（双份配置各 6 项：只点开心收下 / optional / 无区域闸 / 超时区间 / 两处 dismiss_texts）ALL PASS，ruff 过；未实机重跑，等下个月初弹窗复现验证。
 - chore: 移除仅由已迁出工具链使用的 `backports.zstd` 依赖（requirements.txt / requirements.lock 与 dependency_manager 的 import 名例外一并删除），仓库不再安装该包，回归照跑。
+
+- fix(绝区零场景): 好友页登记进 `zzz_scene` 场景表（12-01 09:08:59 取证 #575/#576/#577）——后勤商店模板误命中好友入口（历史成功坐标 (1360,597)，这次 (1629,770)），步骤配 `confirm_type=none` 没拦住，点完停在手机「我的好友」页，步骤 4 等「哨站后勤」页签 6 分钟超时；邦布币流程紧接着进来仍在同页，场景校正 2 轮 unknown 直接失败。新增 `FRIEND_MARKERS`（我的好友/添加好友/寻找好友/好友数量/黑名单）≥2 词才认领，退出只按扫描码 ESC 并 OCR 复核页签词消失才算数（两次不退落证据失败），不点任何坐标。新增 `suite_zzz_friend_scene_20261201`（4 组）登记 CI；相关 zzz 套件与 `suite_audit_p2p3` ALL PASS，ruff 通过。
+
+- fix(绝区零后勤商店): 步骤 3「点击后勤商店」误点兜底——加 `template_require_texts: ["后勤商店"]`（模板命中还必须 OCR 见到该词，否则丢弃命中改走 OCR），`confirm_type` 由 `none` 改为 `template_match`（确认模板 `绝区零-商店-哨站后勤页签.png`，`confirm_timeout_sec: 20`），点错 20s 内失败重试，不再像 12-01 09:08:59 那样空等 6 分钟（#575：模板在手机菜单误命中 (1629,770)，历史成功坐标 (1360,597)）；`flow_configs.json` 与 `flow_configs.example.json` 同步。相关 zzz 套件与 `suite_audit_p2p3` ALL PASS，ruff 通过。
+
+- test(绝区零后勤商店): `suite_zzz_shop_entry_20261105` 的「商城入口唯一坐标」断言改成**按流程分别校验**——原断言假设全仓只有一个 `shop_entry_point_frac`，11-29 加 `AZUR_MONTHLY`（星轨兑换 `[0.754, 0.799]`）后必挂。现在维护「流程 → 期望坐标」表：绝区零两条月流程必须同为 24HOUR 的 `[0.7021, 0.8796]`、蓝色星原用自家星轨坐标、出现未登记流程直接报错；ALL PASS，ruff 通过。
 
 ## 2026-11-30
 - chore: 移除仓库内与游戏自动化无关的独立工具链（GUI 开关、服务、工具、回归套件与文档），相关本机路径与文档记录一并清理，其维护不在本仓库。
@@ -373,6 +381,14 @@ odejs（npmmirror，免 UAC），meoo CLI 0.5.8 已登录（OAuth）。回归 te
 
 - 类型检查接入云端 CI（2026-11-30）：新增 `.github/workflows/typecheck.yml`（只装 mypy、不拉运行时重依赖，与回归解耦）+ 门禁脚本 `tools/typecheck_gate.py`（`--check/--update/--print`）。口径为**增量**而非全库清零——注解率约 75%，直接开必红一片，故把水位钉在 `.github/typecheck_baseline.json`，只拦比基线更差的情况；基线 `errors` 为 null 时视为未标定，只报告不阻断。`pyproject.toml` 增 `[tool.mypy]`（check_untyped_defs、ignore_missing_imports、缓存落 data/cache/mypy、exclude 与 ruff 同口径排除 onnxocr/旧 Flet/参考副本）；`requirements-dev.txt` 增 mypy。约定写进 01-workflow「类型检查」条目。起因：本机沙箱内 Python 的 ctypes 动态库加载受限、pip 无法安装任何包，类型检查只能放云端跑。
 
-
 - 视觉定位原子能力拆出独立模块（2026-12-01）：新增 `runtime/flow_vision.py`（353 行），迁入 `_get_cached_template` / `_match_template_cv2_once` / `_window_available_for_ocr` / `_ocr_locate_labeled_in_window` / `_ocr_locate_in_window` / `_step_ocr_region` / `_calc_local_search_region` / `_normalize_target_text_candidates`。**runner 保留同名转发层**，并把 `_window_rect`、文本归一化以参数注入，让 86 处 `mock.patch.object(ffr, ...)` 打桩继续生效（打桩一旦失效，测试会去截真实屏幕）。`_locate_template_on_screen` / `_locate_template_in_window` / `_locate_with_ocr_fallback` / `_wait_any_template` **刻意留在 runner**：它们既被上述打桩包裹、又处在调用链上游，搬走会静默破坏回归套件。收益如实记录：runner 3858→3730 行（仅减 128 行），远低于「降到 1400 行」的预期——剩余体量被 96 处模块属性打桩锁死，真要压缩必须先改测试的打桩方式（涉及 64 个套件），不在本次范围。`suite_failure_evidence_cookie_20261104` 的「只判可用性、不碰遮挡判据」断言改为同时检查转发层与实现体，原意不变。
+
+- 流程窗口置顶修复（2026-12-01）：`_focus_window` 的 `SetWindowPos(TOPMOST/NOTOPMOST)` 从 `SetForegroundWindow` 的 try 中拆出并前置，前台抢焦点抛 error 5 时置顶仍执行，并加 1.5s 置顶租约（等待循环续租，停止调用后自动取消）；修复异环 NTE_MONTHLY 启动器被遮挡时 OCR 防护「置顶后仍不可见」空转 20 分钟/次。新增 `suite_flow_focus_topmost_20261201`（6 组）。
+
+- 共鸣商店页签定标随 12 月版本更新（2026-12-01）：游戏改版把「澎湃浪花兑换 / 静谧水滴兑换」从顶部水平并排改为左上纵向排列，旧搜索区域 `(0.22,0.07,0.78,0.18)` 扫不到新页签，OCR 全屏 conf 1.00 读到却被 region 过滤 → 失败记录 #579「未找到静谧水滴兑换页签」，本月静谧水滴未购买。按 12-01 失败截图实跑 onnxocr v6 重新定标 `RESONANCE_TAB_REGION=(0.08,0.10,0.30,0.40)`（实测澎湃 (0.152,0.212) / 静谧 (0.152,0.325) 均 conf 1.00 落入区域内），文档字符串与 04-game-flows 分篇同步。12-01 已错过的本月兑换待下次任务跑时按月门控自动补买。
+
+- 窗口 WGC 遮挡兜底（2026-12-01）：`_ocr_scan` 在 hwnd 高遮挡且置顶失败时改用目标窗口 WGC（`window_hwnd`）抓自身表面，按 hwnd 常驻缓存、窗口失效重建、帧尺寸映射客户区/窗口矩形/DWM 边界，黑帧/映射失败回退原拒绝路径；**2026-12-01 提权实测同一库抓 Qoder 窗口成功（1920x1032 BGRA 帧）；同一库在 Qoder agent 的非提权沙箱进程里对所有窗口报 `Failed to convert item to GraphicsCaptureItem`（上游 issue #163 同现象）。game_auto 本身提权运行，窗口 WGC 兜底在生产可用；只有非提权 shell 不可用**。新增 `suite_window_wgc_ocr_20261201`（4 组，mock 库路径）。
+
+- 崩铁月度任务接入三月七日志判定（2026-12-01）：HSR_MONTHLY enabled=false 交给三月七后，余烬兑换/每月合成（自塑尘脂）的采购结果此前只在其自身日志里、日报不可见。解析器新增 `MONTHLY_TASK_MARKERS`：余烬兑换（首跑购买成功逐件行 → success 聚合明细；已购满「尚未刷新」→ already；30/30 天有行 → 无行补「未执行 → failed」）与自塑尘脂合成（合成完成 ×2 → success；老版「尚未刷新」→ already；v2026.11.24 起已购满不打行 → 无行不产出不补判，口径刻意不对等防 11 天误报）。月度失败不影响活跃度 KEY_PROGRESS 判定（达标时 completed 不改判）。新增 `suite_starrail_monthly_markers_20261201`（31 项，登记 CI，含 12-01/11-30/11-25 真实日志回放）；instance_marker 套件 11-26 fixture 补月度行对齐真实形态。
+
 > AI生成

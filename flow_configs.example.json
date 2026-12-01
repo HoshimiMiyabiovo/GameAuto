@@ -850,6 +850,10 @@
           "随时待命"
         ],
         "enable_ocr_fallback": true,
+        "dismiss_texts": [
+          "开心收下"
+        ],
+        "_comment_dismiss": "2026-12-01 #589 实拍：月初登录弹「积分到账 3000 积分」月度赠礼模态（居中白卡 + 深色遮罩，两侧只露边）。它是登录后活动数据加载完才弹（11:40:22 启动 / 11:40:42 主界面已就绪 / 11:40:53 才在场），本步 60s 等待窗口正好覆盖：dismiss_texts 与目标文字共用一次 OCR 扫描，命中即点掉再继续等主界面，不算步骤命中、不消耗重试次数。",
         "confirm_type": "none",
         "timeout_sec": 60,
         "post_delay_sec": 1.0,
@@ -877,7 +881,25 @@
         "optional_if_missing": true,
         "on_fail": "fail",
         "search_interval_sec": 1.0,
-        "_comment": "2026-11-17 20:08 实拍：TeleAgent 冷启动弹「检测到当前有可更新版本，是否更新？」盖住左下角用户名，步骤 3 三轮都找不到 user_。这里只点「忽略」，绝不自动更新；没有弹窗时 optional 3s 后跳过。"
+        "_comment": "2026-11-17 20:08 实拍：TeleAgent 冷启动弹「检测到当前有可更新版本，是否更新？」盖住左下角用户名，后面点头像那步三轮都找不到 user_。这里只点「忽略」，绝不自动更新；没有弹窗时 optional 3s 后跳过。"
+      },
+      {
+        "name": "关闭积分到账弹窗",
+        "action": "click_template",
+        "template": "",
+        "target_text": [
+          "开心收下"
+        ],
+        "ocr_debug_snapshot": true,
+        "enable_ocr_fallback": true,
+        "confirm_type": "none",
+        "timeout_sec": 12,
+        "clicks": 1,
+        "post_delay_sec": 1.0,
+        "optional_if_missing": true,
+        "on_fail": "fail",
+        "search_interval_sec": 1.0,
+        "_comment": "2026-12-01 #589 实锤：月初登录弹「积分到账 / 恭喜获得 3000 积分 / 月度积分赠礼 已到账」模态，居中白卡 + 深色遮罩盖住整屏（取证 20261201_114152_TELEAGENT_核验今日已领_ocr.jpg）。当时点 user_ 的点击被遮罩吃掉、用户面板从未打开，第 5/6 步自然找不到字，整条记失败。弹窗自带唯一按钮「开心收下」——只点它，绝不动「立即领取」（那是主界面左下悬浮卡片）。刻意不配 ocr_region_frac：按钮在窗口正中，任何区域闸都会把它裁在框外。没有弹窗时 optional 12s 后跳过（月度外每天白等 12s，换月初不再整条失败）。"
       },
       {
         "name": "点击左下角用户名",
@@ -913,6 +935,10 @@
         ],
         "ocr_debug_snapshot": true,
         "enable_ocr_fallback": true,
+        "dismiss_texts": [
+          "开心收下"
+        ],
+        "_comment_dismiss": "12-01 兜底：若奖励弹窗在主界面就绪之后才弹、正好落在本步 10s 窗口里，同样先点掉再等面板（本步没有区域闸，是全窗扫描）。",
         "confirm_type": "none",
         "timeout_sec": 10,
         "post_delay_sec": 0.5,
@@ -1362,14 +1388,17 @@
         "action": "click_template",
         "template": "assets/templates\\绝区零-后勤商店入口.png",
         "target_text": "后勤商店",
+        "template_require_texts": ["后勤商店"],
         "enable_ocr_fallback": true,
-        "confirm_type": "none",
+        "confirm_type": "template_match",
+        "confirm_templates": ["assets/templates\\绝区零-商店-哨站后勤页签.png"],
+        "confirm_timeout_sec": 20,
         "timeout_sec": 60,
         "clicks": 1,
         "post_delay_sec": 4.0,
         "on_fail": "retry_step",
         "max_attempts": 3,
-        "_comment": "模板是手机菜单里的粉色「后勤商店 / 攻略」卡片，10-21 裁图来源正是这一页；按 · 打开手机后直接点它即可，不再经过任何「丽都」中间层。"
+        "_comment": "模板是手机菜单里的粉色「后勤商店 / 攻略」卡片，10-21 裁图来源正是这一页；按 · 打开手机后直接点它即可。2026-12-01 09:08:59 实锤（#575）：模板在手机菜单里误命中右侧 (1629,770)（历史成功坐标 (1360,597)），confirm_type=none 没拦住，点进「我的好友」页后步骤 4 空等 6 分钟；现加 template_require_texts 页面特征校验（模板命中还必须 OCR 见到「后勤商店」），并把 confirm_type 改 template_match（确认模板=哨站后勤页签，20s），点错 20s 内就失败重试，不再空等。"
       },
       {
         "name": "等待商店界面",

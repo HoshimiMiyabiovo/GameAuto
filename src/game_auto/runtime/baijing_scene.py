@@ -648,6 +648,58 @@ def _scene_exit_stage_page(logger: logging.Logger, hwnd, results, stop_check=Non
 
 
 
+# ── 战斗内设置面板（2026-12-01 #582/#583 补登记）──────────────
+# 布阵页/战斗中按 ESC（或点屏显 Esc 键标）弹出的系统设置面板：左侧「基础/图像/
+# 声音/战斗/隐私」导航 + 音量滑杆，底部红字「离开战斗」+「确认设置」，右上角 X。
+# 11-30 给战斗布阵页登记的 Esc 退场正是弹它的入口，恢复接力断在这一帧：
+# 未登记 → 连续 unknown（#582/#583）→ 拟合/试玩/训练场/每月有猫整链拖挂。
+# 退出点「离开战斗」；可能弹确认框，同轮内补点「确认/确定」（仿休息室退场），
+# 最终落点交下一轮恢复重新识别。判据双证据：「离开战斗」+ ≥1 面板独有词
+# （确认设置/后台静音/主音量/游戏版本），防战斗 UI 里的同类词串场。
+BATTLE_SETTING_MARKERS = ("离开战斗",)
+BATTLE_SETTING_AUX_MARKERS = ("确认设置", "后台静音", "主音量", "游戏版本")
+
+
+def _battle_settings_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
+    """战斗内设置面板 = 「离开战斗」+ ≥1 面板独有词（双证据，铁律禁单词）。"""
+    texts = [str(r.get("text") or "") for r in (results or [])]
+    if not any("离开战斗" in t for t in texts):
+        return None
+    aux = [m for m in BATTLE_SETTING_AUX_MARKERS if any(m in t for t in texts)]
+    if not aux:
+        return None
+    return {"text": f"战斗内设置面板:离开战斗+{aux[0]}", "confidence": 1.0, "center": (0, 0)}
+
+
+def _scene_exit_battle_settings(logger: logging.Logger, hwnd, results, stop_check=None) -> bool:
+    """战斗内设置面板：点「离开战斗」退场（确认框仿休息室模式同轮补点）。"""
+    if not _battle_settings_hit(logger, hwnd, results):
+        return False
+    btn = _pick_result(logger, hwnd, results, ("离开战斗",), min_conf=0.55)
+    if btn:
+        _pyautogui_click_guarded(*btn["center"])
+        logger.info(
+            f"[白荆回廊·日常] 场景退出·战斗内设置面板：点「离开战斗」@ {btn['center']}"
+        )
+    else:
+        _click_ratio(logger, hwnd, (0.547, 0.820), "战斗内设置面板「离开战斗」（比例兜底）")
+        logger.info("[白荆回廊·日常] 场景退出·战斗内设置面板：比例兜底点「离开战斗」")
+    time.sleep(1.5)
+    # 确认框是点了「离开战斗」之后才弹的，重新识别一轮补点（无证据不盲点，
+    # 没弹框就静默交回下一轮恢复重新识别落点）
+    fresh = _scene_results(logger, hwnd)
+    confirm = _pick_result(logger, hwnd, fresh, ("确认", "确定"), min_conf=0.6)
+    if confirm:
+        _pyautogui_click_guarded(*confirm["center"])
+        logger.info(
+            f"[白荆回廊·日常] 场景退出·战斗内设置面板：确认框「{confirm['text']}」@ {confirm['center']}"
+        )
+    time.sleep(1.2)
+    return True
+
+
+
+
 # ── 回声猎区战斗布阵页（2026-11-30 #560/#561 补登记）──────────────
 # 回声猎区节点 B 开战后约 2 分钟回到布阵页（角色阵亡、没有「任务失败」战败页），
 # 页面是「开始战斗」+ 体质/防御/攻击/专精/终端 属性栏 + 首次出现的「关卡区域信息」
@@ -729,6 +781,11 @@ SCENE_RULES = (
     # 战斗结算在遮罩后：结算页若是带「点击屏幕继续」的变体，先让遮罩点掉再 Escape
     {"name": "战斗结算", "markers": BATTLE_RESULT_MARKERS, "min_conf": 0.55,
      "detector": _battle_result_hit, "exit": _scene_exit_battle_result},
+    # 战斗内设置面板在布阵页前：它是 ESC 从布阵页/战斗里弹出的覆盖层
+    # （2026-12-01 #582/#583），同帧同时看到面板与布阵页特征时必须先点
+    # 「离开战斗」退面板，别再给布阵页按一次 ESC 把面板弄丢。
+    {"name": "战斗内设置面板", "markers": BATTLE_SETTING_MARKERS, "min_conf": 0.55,
+     "detector": _battle_settings_hit, "exit": _scene_exit_battle_settings},
     # 回声猎区战败后回到的布阵页（2026-11-30 #560/#561）：开始战斗+属性栏，
     # 没有「返回」，键盘 ESC 也退不掉——点屏显 Esc 键标退场
     {"name": "战斗布阵页", "markers": (ECHO_DEPLOY_BUTTON,), "min_conf": 0.55,

@@ -71,6 +71,7 @@ ANNOUNCE_BLANK_XY = (192, 540)  # 活动公告点空白关闭（比例 0.10,0.50
 MAIL_CLOSE_XY = (1800, 205)    # 邮件面板右上 X（比例 0.938,0.19 换算值）
 CANCEL_XY = (751, 860)         # 快速战斗设置弹窗「取消」（#535 当帧 OCR 位置）
 DEPLOY_ESC_XY = (90, 125)      # 战斗布阵页左上屏显「Esc」（#561 当帧 OCR 位置）
+LEAVE_XY = (1050, 886)         # 战斗内设置面板「离开战斗」（#582/#583 当帧 OCR 位置）
 
 
 # 2026-11-21 19:41:36 #456 生产当帧（19 个文本区域，原样抄录；坐标按 1919x1079）：
@@ -123,13 +124,15 @@ class Screen:
     """界面状态机：lounge / focus / confirm / overlay / tea_summary / main / panel / blank。"""
 
     def __init__(self, state="lounge", leave_works=True, panel_marker_too=False,
-                 switch_after=0, next_state="main", switch_from="loading"):
+                 switch_after=0, next_state="main", switch_from="loading",
+                 leave_confirm=False):
         self.state = state
         self.leave_works = leave_works
         self.panel_marker_too = panel_marker_too
         self.switch_after = switch_after      # ocr_calls 达到后切 next_state（模拟加载完成）
         self.next_state = next_state
         self.switch_from = switch_from
+        self.leave_confirm = leave_confirm    # 战斗内设置面板点「离开战斗」后是否弹确认框
         self.claimed = False
         self.clicks = []
         self.ratios = []
@@ -239,6 +242,17 @@ class Screen:
                     "Esc": DEPLOY_ESC_XY, "刻印提": (100, 400),
                     "6/10 施放主动技能后触发": (200, 430),
                     "开始战斗": (1746, 980), "01": (100, 700), "02": (300, 700)}
+        elif self.state == "battle_settings":
+            # 2026-12-01 11:26:29 #582 生产当帧（26 个文本区域，摘录关键行）：
+            # 布阵页 Esc 弹出的战斗内设置面板（导航+音量滑杆+底部双按钮）。
+            data = {"X": (1787, 218), "游戏版本：1.0.2.1112 (DirectX 12)": (1427, 231),
+                    "基础": (183, 296), "主音量": (508, 299),
+                    "调整游戏整体音量的大小": (601, 333), "图像": (183, 407),
+                    "声音": (223, 517), "战斗": (183, 628), "隐私": (184, 739),
+                    "后台静音": (523, 743), "离开战斗": LEAVE_XY, "确认设置": (1474, 886)}
+        elif self.state == "settings_confirm":
+            # 点「离开战斗」后可能弹的确认框（无实机证据，仿休息室确认框建模）
+            data = {"确认": CONFIRM_XY, "取消": (700, 684)}
         elif self.state == "panel":
             # 任务列表里也有「午后茶憩」任务行文字，绝不能被当成休息室特征
             data = {"累计活跃度": ACTIVITY_XY, "午后茶憩": TEA_ROW_XY}
@@ -309,6 +323,11 @@ class Screen:
             self.state = "panel"
         elif self.state == "battle_deploy" and _near((x, y), DEPLOY_ESC_XY):
             # 布阵页点屏显 Esc → 退回猎区地图（之后交给常规返回链）
+            self.state = "main"
+        elif self.state == "battle_settings" and _near((x, y), LEAVE_XY):
+            # 面板点「离开战斗」→ 直回主界面，或先弹确认框
+            self.state = "settings_confirm" if self.leave_confirm else "main"
+        elif self.state == "settings_confirm" and _near((x, y), CONFIRM_XY):
             self.state = "main"
         elif self.state == "friend" and _near((x, y), BACK_XY):
             # 好友入口在主界面左上图标行，返回即到家
@@ -882,10 +901,66 @@ def test_echo_battle_deploy_20261130():
     check("不按键盘 ESC", scr.esc == 0, scr.esc)
 
 
+# ── 4.12 2026-12-01 #582/#583：战斗内设置面板 ─────────────────────
+def test_battle_settings_20261201():
+    print("[4.12] #582/#583：战斗内设置面板（离开战斗+面板独有词双证据，点「离开战斗」退场）")
+    # 真帧（#582 当帧 OCR 原样摘录）双证据命中
+    real = [{"text": "X", "confidence": 0.96, "center": (1787, 218)},
+            {"text": "游戏版本：1.0.2.1112 (DirectX 12)", "confidence": 0.99, "center": (1427, 231)},
+            {"text": "基础", "confidence": 1.0, "center": (183, 296)},
+            {"text": "主音量", "confidence": 1.0, "center": (508, 299)},
+            {"text": "声音", "confidence": 0.97, "center": (223, 517)},
+            {"text": "后台静音", "confidence": 1.0, "center": (523, 743)},
+            {"text": "离开战斗", "confidence": 1.0, "center": LEAVE_XY},
+            {"text": "确认设置", "confidence": 1.0, "center": (1474, 886)}]
+    rule, _hit = bd._match_scene_rule(LOG, 1, real)
+    check("真帧命中「战斗内设置面板」",
+          rule is not None and rule["name"] == "战斗内设置面板",
+          rule["name"] if rule else None)
+
+    # 双证据闸：只有「离开战斗」单词不许认领（防战斗 UI 同名按钮串场）
+    only_leave = [{"text": "离开战斗", "confidence": 1.0, "center": LEAVE_XY}]
+    rule_l, _ = bd._match_scene_rule(LOG, 1, only_leave)
+    check("只有「离开战斗」不判设置面板", rule_l is None,
+          rule_l["name"] if rule_l else None)
+
+    # 主界面设置页同框音量词但没有「离开战斗」也不许认领
+    main_settings = [{"text": "主音量", "confidence": 1.0, "center": (508, 299)},
+                     {"text": "游戏版本：1.0.2.1112", "confidence": 0.99, "center": (1427, 231)},
+                     {"text": "确认设置", "confidence": 1.0, "center": (1474, 886)}]
+    rule_m, _ = bd._match_scene_rule(LOG, 1, main_settings)
+    check("无「离开战斗」的主设置页不判战斗内面板", rule_m is None,
+          rule_m["name"] if rule_m else None)
+
+    # 布阵页帧（无面板词）不被新规则抢走：仍判「战斗布阵页」
+    scr0 = Screen(state="battle_deploy")
+    frame0 = scr0.ocr(LOG, 1)
+    rule_d, _ = bd._match_scene_rule(LOG, 1, frame0)
+    check("布阵页仍判「战斗布阵页」（面板规则不抢）",
+          rule_d is not None and rule_d["name"] == "战斗布阵页",
+          rule_d["name"] if rule_d else None)
+
+    # 退场主链：点「离开战斗」→ 直回主界面，零 ESC
+    scr = Screen(state="battle_settings")
+    state, acted = scr.run(lambda: bd.recover_scene(LOG, 2, context="t-battle-settings"))
+    check("设置面板 → 点离开战斗 → main", state == "main", state)
+    check("点击＝离开战斗按钮", scr.clicks == [LEAVE_XY], scr.clicks)
+    check("零 ESC", scr.esc == 0, scr.esc)
+    check("做过动作", acted is True, acted)
+
+    # 带确认框变体：离开战斗 → 确认框 → main
+    scr2 = Screen(state="battle_settings", leave_confirm=True)
+    state2, acted2 = scr2.run(lambda: bd.recover_scene(LOG, 2, context="t-battle-settings-confirm"))
+    check("确认框变体 → main", state2 == "main", state2)
+    check("点击＝离开战斗→确认", scr2.clicks == [LEAVE_XY, CONFIRM_XY], scr2.clicks)
+    check("确认框变体零 ESC", scr2.esc == 0, scr2.esc)
+
+
 # ── 8. 登记表顺序 ─────────────────────────────────────────────────
 def test_rule_order():
     print("[8] 登记表顺序：面板特征优先，绝不在任务面板上点「返回」")
     check("规则顺序", [r["name"] for r in bd.SCENE_RULES] == ["加载过场", "活动公告", "过场遮罩", "战斗结算",
+                                                              "战斗内设置面板",
                                                               "战斗布阵页",
                                                               "快速战斗设置", "关卡页",
                                                               "计划等级提升", "定巡之礼", "茶憩摘要", "关注特写",
@@ -973,6 +1048,7 @@ def main():
     test_battle_result_and_outer_combat_20261127()
     test_quick_battle_dialog_20261128()
     test_echo_battle_deploy_20261130()
+    test_battle_settings_20261201()
     test_event_announce_20261107()
     test_single_ocr_per_round()
     test_unknown_scene_evidence()

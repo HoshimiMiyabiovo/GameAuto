@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -837,10 +838,80 @@ def _recover_flow_window(
     return alt[0], alt[1]
 
 
+# 置顶租约：SetWindowPos(TOPMOST) 后不立刻取消——OCR/点击发生在之后
+# 0.5~1s 内，取消太早会被遮挡窗口重新盖住（2026-12-01 NTE_MONTHLY：启动器
+# 被遮挡 100% 时 OCR 防护一直拒绝，流程空转 20 分钟/次）。等待循环每轮调用
+# _focus_window 会续租；停止调用后 _TOPMOST_LEASE_SEC 秒自动取消，避免窗口
+# 永久 topmost 挡住其他窗口。
+_TOPMOST_LEASE_SEC = 1.5
+_TOPMOST_LOCK = threading.Lock()
+_TOPMOST_TIMER: Optional[threading.Timer] = None
+_TOPMOST_HWND: Optional[int] = None
+
+
+def _restore_topmost(hwnd: int) -> None:
+    try:
+        win32gui.SetWindowPos(
+            hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
+            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
+        )
+    except Exception as exc:
+        _LOGGER.debug("[窗口] 取消置顶失败: %s", exc)
+
+
+def _expire_topmost(hwnd: int) -> None:
+    global _TOPMOST_TIMER, _TOPMOST_HWND
+    with _TOPMOST_LOCK:
+        if _TOPMOST_HWND != hwnd:
+            return
+        _TOPMOST_HWND = None
+        timer, _TOPMOST_TIMER = _TOPMOST_TIMER, None
+    if timer is not None:
+        timer.cancel()
+    _restore_topmost(hwnd)
+
+
+def _hold_topmost(hwnd: int) -> None:
+    global _TOPMOST_TIMER, _TOPMOST_HWND
+    old = None
+    with _TOPMOST_LOCK:
+        if _TOPMOST_TIMER is not None:
+            _TOPMOST_TIMER.cancel()
+        if _TOPMOST_HWND is not None and _TOPMOST_HWND != hwnd:
+            old = _TOPMOST_HWND
+        _TOPMOST_HWND = hwnd
+        timer = threading.Timer(_TOPMOST_LEASE_SEC, _expire_topmost, args=(hwnd,))
+        timer.daemon = True
+        _TOPMOST_TIMER = timer
+        timer.start()
+    if old is not None:
+        _restore_topmost(old)
+
+
 def _focus_window(hwnd: int):
+    # 置顶与抢前台分成两步、各自独立 try：SetForegroundWindow 受前台锁/窗口
+    # 状态影响会直接抛异常（2026-12-01 NTE_MONTHLY 实跑报 error 5），若把
+    # SetWindowPos 放在它后面，异常会整块跳过置顶——OCR 随即按「被遮挡」拒绝，
+    # 流程空转 20 分钟/次。置顶不依赖前台权限，必须无条件执行。
     try:
         if win32gui.IsIconic(hwnd):
             win32gui.ShowWindow(hwnd, 9)
+    except Exception as exc:
+        _LOGGER.debug("[窗口] 还原最小化失败: %s", exc)
+
+    # 先置顶并保持一个短租约；取消交给定时器或下一次续租，OCR/点击期间
+    # 窗口保持在上层。抢前台失败也不影响置顶。
+    try:
+        win32gui.SetWindowPos(
+            hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
+            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
+        )
+        _hold_topmost(hwnd)
+    except Exception as exc:
+        _LOGGER.debug("[窗口] SetWindowPos 置顶失败: %s", exc)
+
+    # 再尝试抢前台；失败不影响已经完成的置顶
+    try:
         # 绕过 Windows 前台锁限制：模拟 ALT 键让系统认为用户在操作
         try:
             win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
@@ -848,16 +919,8 @@ def _focus_window(hwnd: int):
         except Exception as exc:
             _LOGGER.debug("[窗口] 模拟 Alt 键失败: %s", exc)
         win32gui.SetForegroundWindow(hwnd)
-        # 先设 TOPMOST 压过可能也是 TOPMOST 的启动器窗口，再立即取消 TOPMOST
-        # 这样 CJ 窗口被提到最上层，但不会一直遮挡后续其他窗口
-        flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE
-        try:
-            win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0, flags)
-            win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
-        except Exception as exc:
-            _LOGGER.debug("[窗口] SetWindowPos 置顶失败: %s", exc)
     except Exception as exc:
-        _LOGGER.debug("[窗口] SetForegroundWindow 失败: %s", exc)
+        _LOGGER.debug("[窗口] SetForegroundWindow 失败（置顶已单独执行）: %s", exc)
 
 
 _SCANCODE_VK_ALIASES = {
