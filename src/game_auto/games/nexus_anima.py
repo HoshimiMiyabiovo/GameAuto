@@ -10,9 +10,11 @@ ok-hna 的 `.venv` / runtime_root（机器路径不进仓库）。ok-hna 要求�
 游戏是管理员进程，游戏内 UI 只接受 Pynput 真实输入，GameAuto/runner 需要同级
 完整性；非管理员启动时 ok-hna 会明确报「需要管理员权限」而不是假成功。
 
-启动方式与崩铁/绝区零同形态：HoYo 系游戏本体 exe 可直接拉起（本机已登录时
-无需经过 launcher 的「开始游戏」）。若哪天直启被拒绝，把 app_config 里的
-apps.NexusAnima.launcher 改成安装根下的官方 launcher.exe 即可。
+启动方式与 ok-nte 同形态（2026-12-02 起）：app 配置 `script_starts_game: true`
+时 GameAuto 不预启动游戏，由 ok-hna 的 AutoStartGameTask/LauncherTask 经官方
+启动器拉起并进入主世界（启动阶段交互保持 PostMessage，进入游戏后再切 Pynput，
+否则无窗口冷启动会卡在框架取首帧）。module runner 启动前只在游戏已运行时接管；
+未配置该开关时仍沿用旧的直启游戏本体链路。
 """
 
 from .base import GameProfile

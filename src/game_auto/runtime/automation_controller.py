@@ -1346,18 +1346,28 @@ class AutomationController:
             )
 
     def _ensure_game_running_for_module(self, config: dict, game_display: str) -> bool:
-        """模块模式由 GameAuto 负责把游戏拉起并等窗口就绪。
+        """模块模式启动前检查游戏是否在跑。
 
-        ok 框架的 TaskExecutor 在 task.run() 之前就要拿一帧，游戏没窗口时
-        next_frame 会永久阻塞——ok-hna 的 LauncherTask 写在 DailyActivityTask
-        run() 里，根本轮不到执行（11-29/11-30 因缘精灵连续 12 分钟停滞实锤）。
-        这里沿用普通链路：已在运行直接接管；否则按 launcher 拉起并等窗口。
+        默认由 GameAuto 预启动游戏并等窗口就绪：ok 框架的 TaskExecutor 在
+        task.run() 之前就要拿一帧，游戏没窗口且启动交互是前台型（Pynput）时
+        next_frame 会永久阻塞，脚本的启动任务根本轮不到执行（11-29/11-30
+        因缘精灵连续 12 分钟停滞实锤）。
+
+        app 配置 `script_starts_game: true` 时跳过预启动，交给脚本自己拉起
+        （ok-hna 的 AutoStartGameTask/LauncherTask 走官方启动器）。前提是脚本
+        启动阶段的 interaction 不能有前台门禁（ok-hna 已在 config.py 启动时把
+        devices.json 的交互重置为 PostMessage），否则仍会卡在取首帧。
         """
         game_name = self._configured_game_process_name(config)
         if not game_name:
             return True
         if ProcessSupervisor.find_process_snapshot(game_name, exact_name=True) is not None:
             self.logger.info("[%s] 游戏已在运行，模块任务直接接管", game_display)
+            return True
+        if config.get("script_starts_game"):
+            self.logger.info(
+                "[%s] 游戏未运行；script_starts_game=true，交由脚本的启动前置任务"
+                "（ok-hna AutoStartGameTask/LauncherTask）经启动器拉起", game_display)
             return True
         launcher = str(config.get("launcher") or "").strip()
         if not launcher:
@@ -1583,6 +1593,12 @@ class AutomationController:
             if snapshot is not None:
                 runtime_processes["game"] = snapshot
                 self._log_detected_process("游戏进程", snapshot, source="模块任务")
+            elif config.get("script_starts_game"):
+                self.logger.info(
+                    "[%s] 游戏进程尚不存在（script_starts_game=true，由脚本启动任务拉起）: %s",
+                    game_display,
+                    game_name,
+                )
             else:
                 self.logger.error(
                     "[%s] 模块任务开始前未找到游戏进程: %s",

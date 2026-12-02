@@ -70,7 +70,11 @@ def test_hotkey_parsing():
     check("win+shift+f12", gss.to_pynput_hotkey("win+shift+f12") == "<cmd>+<shift>+<f12>")
     check("已是 pynput 形态", gss.to_pynput_hotkey("<ctrl>+<alt>+p") == "<ctrl>+<alt>+p")
     check("control/super 别名", gss.to_pynput_hotkey("control+super+k") == "<ctrl>+<cmd>+k")
-    for bad in ("", "ctrl+alt", "ctrl+alt+abc", "ctrl+alt+?", "ctrl+alt+a+b"):
+    # 裸键（无修饰）与符号主键：2026-12-01 起支持 "-" 这类单键截图热键
+    check("裸 - 单键", gss.to_pynput_hotkey("-") == "-")
+    check("符号键可带修饰", gss.to_pynput_hotkey("ctrl+alt+-") == "<ctrl>+<alt>+-")
+    check("其它符号主键", gss.to_pynput_hotkey("ctrl+alt+.") == "<ctrl>+<alt>+.")
+    for bad in ("", "ctrl+alt", "ctrl+alt+abc", "ctrl+alt+?", "ctrl+alt+a+b", "ctrl+alt+-+="):
         try:
             gss.to_pynput_hotkey(bad)
             check(f"非法 {bad!r} 应报错", False, gss.to_pynput_hotkey(bad))
@@ -174,11 +178,55 @@ def test_static_wiring():
     check("manager 合并默认段", "game_shot" in manager._default_config())
 
 
+def test_game_window_gate():
+    print("[6] 裸键热键的游戏库前台门禁")
+    procs = {"yuanshen.exe", "wuthering waves.exe"}
+    titles = {"原神", "鸣潮"}
+    with mock.patch.object(gss, "_library_game_identity", return_value=(procs, titles)):
+        for front, expect, name in (
+            ((1, "原神", "YuanShen.exe"), True, "进程名命中（大小写无关）"),
+            ((1, "鸣潮", "CustomShell.exe"), True, "进程名没登记时靠中文标题兜底"),
+            ((1, "Some Editor", "Code.exe"), False, "非游戏窗口不命中"),
+            ((None, "", ""), False, "拿不到前台 → 不命中"),
+        ):
+            with mock.patch.object(gss, "_front_window_info", return_value=front):
+                check(name, gss._is_library_game_window() is expect, front)
+
+    # 门禁只作用在热键回调，svc.capture() 本身保持无条件（WebUI/脚本调用不受影响）
+    with tempfile.TemporaryDirectory() as td:
+        svc, _ = _service(td, game_window_only=True)
+        with mock.patch.object(gss, "_is_library_game_window", return_value=False), \
+             mock.patch.object(svc, "capture") as cap:
+            svc._on_hotkey()
+        check("非游戏前台不截图且不通知", cap.call_count == 0, cap.call_count)
+
+        with mock.patch.object(gss, "_is_library_game_window", return_value=True), \
+             mock.patch.object(svc, "capture") as cap:
+            svc._on_hotkey()
+        check("游戏前台照常截图", cap.call_count == 1, cap.call_count)
+
+    with tempfile.TemporaryDirectory() as td:
+        svc, _ = _service(td)  # 未显式配置 → 默认关闭门禁
+        with mock.patch.object(gss, "_is_library_game_window", return_value=False), \
+             mock.patch.object(svc, "capture") as cap:
+            svc._on_hotkey()
+        check("默认不开门禁（组合键行为不变）", cap.call_count == 1, cap.call_count)
+
+    # 登记表真从游戏档案来，且不把脚本/启动器进程当游戏
+    real_procs, real_titles = gss._library_game_identity()
+    check("档案进程名已登记", "yuanshen.exe" in real_procs, sorted(real_procs)[:3])
+    check("脚本进程不算游戏", not any(n.startswith("ok-") or n == "bettergi.exe" for n in real_procs),
+          sorted(real_procs))
+    check("显示名兜底可用", bool(real_titles))
+    check("默认段含门禁开关", DEFAULT_GAME_SHOT["game_window_only"] is False)
+
+
 def main():
     test_hotkey_parsing()
     test_window_region()
     test_capture_and_save()
     test_debounce_and_errors()
+    test_game_window_gate()
     test_static_wiring()
     print("-" * 60)
     if FAILURES:

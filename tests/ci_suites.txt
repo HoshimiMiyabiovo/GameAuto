@@ -170,6 +170,7 @@ suite_flow_focus_topmost_20261201.py
 suite_window_wgc_ocr_20261201.py
 suite_baijing_echo_phase_20261201.py
 suite_starrail_monthly_markers_20261201.py
+suite_zzz_shop_entry_gate_20261202.py
 
 
 AI生成

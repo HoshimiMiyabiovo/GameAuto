@@ -173,6 +173,12 @@ def test_module_prelaunch_guard():
               controller._ensure_game_running_for_module(cfg, "因缘精灵") is True)
         check("已运行不重复拉启动器", calls["launch"] == [cfg_launcher["launcher"]], calls["launch"])
         running["flag"] = False
+        cfg_script = dict(cfg, script_starts_game=True)
+        check("script_starts_game 时游戏未运行也不预启动",
+              controller._ensure_game_running_for_module(cfg_script, "因缘精灵") is True)
+        check("script_starts_game 不拉启动器",
+              calls["launch"] == [cfg_launcher["launcher"]], calls["launch"])
+        check("script_starts_game 不等游戏窗口", calls["window"] == 1, calls["window"])
         controller._wait_game_window_ready = lambda *a, **k: None
         check("窗口超时 -> 快速失败",
               controller._ensure_game_running_for_module(cfg_launcher, "因缘精灵") is False)
@@ -206,6 +212,7 @@ def test_static_wiring():
     check("runner 识别 TaskDisabledException", "_extract_task_disabled_error" in runner_src)
     check("模块启动前先确保游戏在跑",
           "self._ensure_game_running_for_module(config, game_display)" in ctrl_src)
+    check("script_starts_game 交给脚本拉起", "script_starts_game" in ctrl_src)
     check("游戏窗口未就绪不启动 runner 空等",
           "避免 runner 空等首帧卡死" in ctrl_src or "runner 空等首帧卡死" in ctrl_src)
 

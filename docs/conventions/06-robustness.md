@@ -185,6 +185,13 @@
   「Buddy加油站 / 每日可领 / 今日已领取」），看不到就丢弃本次命中、改走 OCR 判定
   （OCR 侧另有 ocr_anchor: {texts:[...], required:true} 同口径拦截）。步骤3/4 同时开
   ocr_debug_snapshot，下次再出问题先看标注图再改配置。
+- **页面级特征校验拦不住「同页隔壁卡片」**：`template_require_texts` 只回答「这页
+  有没有这个词」，控件密集/配色雷同的页面（绝区零手机菜单粉色双卡）页面对、点错
+  照样放行。需要几何上下文时配 **`template_require_near`**（特征命中点距模板命中点
+  的容差，按窗口高度比例，1080p 下 0.16≈173px）：超容差即丢弃模板、改走 OCR；
+  不配就保持页面级语义（WorkBuddy 的特征是页标题，本来就离按钮很远）。
+  实锤与数值见 04-game-flows「后勤商店入口误点兜底」，回归
+  `tests/suite_zzz_shop_entry_gate_20261202.py`。
 - **回归**：tests/suite_wool_overlay_guard_20261126.py（实锤帧 22 条 OCR 命中 3 条特征 / 聊天页
   「做任务赢积分好礼」不误报 / 动作顺序与预算 / settle 被停止 / 模板门控四态 / 双份配置接线）。
 - 配置位置：flow_configs(.example).json → WORKBUDDY.overlay_guard（texts / require /

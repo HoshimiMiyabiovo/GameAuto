@@ -18,6 +18,9 @@
   一律退回全屏，避免 WGC 的 crop 截偏（monthly_shop_evidence._window_region 同口径）。
 - **独占全屏**：游戏全屏时 GUI 窗口在后台，应用内 toast 看不见，所以默认发一个
   系统提示音作为即时反馈；不做 topmost 覆盖窗，那会与"不抢前台"冲突。
+- **裸键热键要配游戏门禁**：``game_window_only=true`` 时只有前台进程命中游戏档案才截图。
+  单键（如 ``-``）在任意应用都会触发，不加门禁就是打字每敲一个减号落一张图；
+  跳过时静默（只留 debug 日志），否则在别的窗口里按符号会弹 toast 干扰。
 - **UIPI**：低完整性进程收不到发给高完整性窗口的键盘事件，GUI 需与游戏同级权限
   （管理员启动脚本），与点击自动化的口径一致。
 """
@@ -30,7 +33,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Set, Tuple
 
 import win32gui
 import win32process
@@ -58,13 +61,19 @@ _MODIFIER_MAP = {
 }
 _PLAIN_KEY_RE = re.compile(r"[a-z0-9]")
 _FKEY_RE = re.compile(r"f(?:1[0-2]|[1-9])")
+# 允许当主键的符号键：只收标准布局下**不按住 Shift 就能打出**的字符。pynput 的
+# HotKey.parse 对单字符走 KeyCode.from_char → VkKeyScan，`?`/`@` 这类会解析成
+# "shift+那个键"，实际按键永远不触发——收进白名单等于配出一个看起来生效的假热键。
+_SYMBOL_KEYS = set("-=[];',./\\`")
 _TAG_INVALID_RE = re.compile(r"[^0-9A-Za-z\u4e00-\u9fff._-]+")
 
 
 def to_pynput_hotkey(spec: str) -> str:
     """把 ``ctrl+alt+s`` 这类写法转成 pynput 的 ``<ctrl>+<alt>+s``。
 
-    支持普通字符键、F1~F12、以及已经是 pynput 形态的 ``<ctrl>`` 片段。
+    支持普通字符键、``_SYMBOL_KEYS`` 里的符号键、F1~F12、以及已经是 pynput 形态的
+    ``<ctrl>`` 片段。修饰键可以整体省略（裸 ``-`` 即单键热键），但裸键在任意应用
+    都会触发，需要配 ``game_window_only`` 门禁，见 :meth:`GameShotService._on_hotkey`。
     :raises ValueError: 空串或含无法识别的键名（此时服务不启动，不静默降级）。
     """
     parts = [p.strip().lower() for p in str(spec or "").split("+") if p.strip()]
@@ -82,10 +91,12 @@ def to_pynput_hotkey(spec: str) -> str:
             plain.append(part)
         elif _FKEY_RE.fullmatch(part):
             specials.append(f"<{part}>")
+        elif part in _SYMBOL_KEYS:
+            plain.append(part)
         else:
             raise ValueError(f"不支持的按键 {part!r}")
     if len(plain) > 1 or (not plain and not specials):
-        raise ValueError("必须且只能有一个主键（字母/数字/F1~F12）")
+        raise ValueError("必须且只能有一个主键（字母/数字/F1~F12/符号键）")
     return "+".join(mods + specials + plain)
 
 
@@ -141,6 +152,70 @@ def _front_window_info() -> Tuple[Optional[int], str, str]:
         return None, "", ""
 
 
+def _library_game_identity() -> Tuple[Set[str], Set[str]]:
+    """游戏档案登记的 (进程名, 窗口标题关键词) 两个集合，全部小写。
+
+    两处来源合并：注册表里每个档案 ``default_app.game.process_name``（共享默认），
+    以及 app_config ``apps.*.game.process_name``（本机值——自动发现的真实 exe 落那边）。
+    新增游戏只要在 ``games/<game>.py`` 登记进程名就自动生效，本模块无需再改。
+    脚本进程（ok-ww.exe / BetterGI.exe）和启动器不算游戏画面，故不收录。
+    """
+    procs: Set[str] = set()
+    titles: Set[str] = set()
+
+    def _add(dst: Set[str], value) -> None:
+        text = str(value or "").strip().lower()
+        if text:
+            dst.add(text)
+
+    try:
+        from ..games import registry
+
+        profiles = list(registry.iter_profiles())
+    except Exception as exc:  # noqa: BLE001 - 档案读不了退回 app_config 一侧，别拦住截图
+        LOGGER.warning("[游戏截图] 读取游戏档案失败: %s", exc)
+        profiles = []
+    for profile in profiles:
+        game_cfg = (profile.default_app or {}).get("game")
+        if isinstance(game_cfg, dict):
+            _add(procs, game_cfg.get("process_name"))
+        _add(titles, profile.display_name)
+    try:
+        apps = cfg_manager.get_apps() or {}
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.warning("[游戏截图] 读取本机 app 配置失败: %s", exc)
+        apps = {}
+    for app_cfg in apps.values():
+        if not isinstance(app_cfg, dict):
+            continue
+        game_cfg = app_cfg.get("game")
+        if isinstance(game_cfg, dict):
+            _add(procs, game_cfg.get("process_name"))
+        _add(titles, app_cfg.get("display_name"))
+    return procs, titles
+
+
+def _is_library_game_window() -> bool:
+    """前台窗口是否属于游戏库里的游戏（裸键热键的门禁）。
+
+    先按进程名精确命中；命中不了再按窗口标题含游戏显示名兜底——档案里只登记了一个
+    进程名，国服/国际服或换壳 exe 会漏（进程名还可能根本拿不到）。
+    标题匹配是宽松信号（浏览器标签页标题带游戏名也会放行），只为少漏不为用户设限。
+    """
+    try:
+        _hwnd, title, proc = _front_window_info()
+        if not (proc or title):
+            return False
+        procs, titles = _library_game_identity()
+        if proc and proc.lower() in procs:
+            return True
+        lowered = title.lower()
+        return any(tag in lowered for tag in titles)
+    except Exception as exc:  # noqa: BLE001 - 判定失败按"不是游戏"处理，不误导出截图
+        LOGGER.debug("[游戏截图] 前台窗口判定失败: %s", exc)
+        return False
+
+
 class GameShotService:
     """随 GUI 启动的全局热键截图服务。
 
@@ -176,6 +251,13 @@ class GameShotService:
     @property
     def hotkey(self) -> str:
         return str(self._config.get("hotkey") or DEFAULT_GAME_SHOT["hotkey"])
+
+    @property
+    def game_window_only(self) -> bool:
+        """热键是否只在前台为游戏库里的游戏时截图（默认关，组合键行为不变）。"""
+        return bool(self._config.get(
+            "game_window_only", DEFAULT_GAME_SHOT["game_window_only"],
+        ))
 
     def start(self) -> bool:
         """注册全局热键并后台预热 WGC。失败时明确报错 + toast，不静默假装启用。"""
@@ -217,6 +299,15 @@ class GameShotService:
 
     def _on_hotkey(self) -> None:
         try:
+            if self.game_window_only and not _is_library_game_window():
+                # 静默跳过：裸键（如单独一个 "-"）在任何输入框都会触发热键，
+                # 此时弹 toast 或响提示音本身就成了新的干扰。
+                _hwnd, title, proc = _front_window_info()
+                LOGGER.debug(
+                    "[游戏截图] 前台不是游戏库里的窗口（%s / %s），跳过",
+                    proc or "-", title or "-",
+                )
+                return
             self.capture()
         except Exception as exc:
             # 回调在 pynput 线程，未捕获异常会静默杀死监听，必须留痕

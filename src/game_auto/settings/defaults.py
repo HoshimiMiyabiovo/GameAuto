@@ -109,9 +109,14 @@ DEFAULT_APPS: Dict[str, Dict] = {
 # 默认 Ctrl+Alt+S 而不是 Win+Alt+PrtSc —— 后者被 Xbox Game Bar 自己占着，注册会失败。
 # capture: window=只截前台窗口 / screen=整屏；format: png / jpg；
 # sound 必须在：游戏独占全屏时 GUI 窗口在后台，应用内 toast 用户根本看不见。
+# game_window_only（2026-12-01 加）：只在前台进程命中游戏档案
+# （games/registry 的 game.process_name + app_config 本机值）时才截图。想用单个
+# "-" 之类裸键当热键就该开——否则打字每敲一个减号都落一张图。默认关：组合键
+# 不会误触，没必要改变已有机器的行为。
 DEFAULT_GAME_SHOT: Dict = {
     "enabled": True,
     "hotkey": "ctrl+alt+s",
+    "game_window_only": False,
     "capture": "window",
     "format": "png",
     "jpeg_quality": 90,

@@ -1389,6 +1389,7 @@
         "template": "assets/templates\\绝区零-后勤商店入口.png",
         "target_text": "后勤商店",
         "template_require_texts": ["后勤商店"],
+        "template_require_near": 0.16,
         "enable_ocr_fallback": true,
         "confirm_type": "template_match",
         "confirm_templates": ["assets/templates\\绝区零-商店-哨站后勤页签.png"],
@@ -1398,7 +1399,7 @@
         "post_delay_sec": 4.0,
         "on_fail": "retry_step",
         "max_attempts": 3,
-        "_comment": "模板是手机菜单里的粉色「后勤商店 / 攻略」卡片，10-21 裁图来源正是这一页；按 · 打开手机后直接点它即可。2026-12-01 09:08:59 实锤（#575）：模板在手机菜单里误命中右侧 (1629,770)（历史成功坐标 (1360,597)），confirm_type=none 没拦住，点进「我的好友」页后步骤 4 空等 6 分钟；现加 template_require_texts 页面特征校验（模板命中还必须 OCR 见到「后勤商店」），并把 confirm_type 改 template_match（确认模板=哨站后勤页签，20s），点错 20s 内就失败重试，不再空等。"
+        "_comment": "模板是手机菜单里的粉色「后勤商店 / 攻略」卡片，10-21 裁图来源正是这一页；按 · 打开手机后直接点它即可。2026-12-01 09:08:59 实锤（#575）：模板在手机菜单里误命中右侧 (1629,770)（历史成功坐标 (1360,597)），confirm_type=none 没拦住，点进「我的好友」页后步骤 4 空等 6 分钟；现加 template_require_texts 页面特征校验（模板命中还必须 OCR 见到「后勤商店」），并把 confirm_type 改 template_match（确认模板=哨站后勤页签，20s），点错 20s 内就失败重试，不再空等。2026-12-02 00:17 二次实锤（#594）：同一模板又打在 (1629,770)，而「后勤商店」就在正确卡片 (1301,623)（conf 1.00）——页面级校验只看「这页有没有这个词」，页面对、控件错照样放行，两次都被它放过。补 template_require_near=0.16（特征文字命中点距模板命中点 ≤0.16×窗高，1080p 约 173px）：正确时相距 59px、误命中相距 328px，超容差即丢弃模板、改点 OCR 找到的卡片文字。"
       },
       {
         "name": "等待商店界面",

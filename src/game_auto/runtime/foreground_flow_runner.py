@@ -1232,6 +1232,48 @@ def _ocr_locate_in_window(
     )
 
 
+def _template_hit_corroborated(
+    logger: logging.Logger,
+    hwnd: Optional[int],
+    center: Tuple[int, int],
+    gate: Any,
+    near_frac: Optional[float],
+) -> bool:
+    """模板命中点附近是否真的看得到页面特征文字（同页误命中防护，2026-12-02 ZZZ）。
+
+    `template_require_texts` 只回答「这页有没有这个词」，同页多卡片的界面拦不住：
+    12-01 09:08 与 12-02 00:17 两次 `绝区零-后勤商店入口.png` 都在手机菜单里误命中
+    右侧 (1629,770)，而「后勤商店」文字就写在正确卡片 (1301,623) 上——页面是对的，
+    控件是错的，页面级校验照样放行。
+
+    配上 `template_require_near`（容差按窗口高度比例，换分辨率/DSR 不失效）后，
+    特征文字必须落在模板命中点 ±near_frac×窗高 内，否则丢弃模板命中、改走 OCR。
+    未配置 / 取不到窗口尺寸 / 特征命中点不成形 → 放行，保持旧的页面级语义
+    （WorkBuddy 的「Buddy加油站」是页标题，本来就离按钮很远）。
+    """
+    if near_frac is None:
+        return True
+    rect = _window_rect(hwnd)
+    if not rect:
+        return True
+    try:
+        limit = float(near_frac) * int(rect[3])
+        feature_center = gate[1]
+        offset = max(
+            abs(int(feature_center[0]) - int(center[0])),
+            abs(int(feature_center[1]) - int(center[1])),
+        )
+    except (TypeError, ValueError, IndexError, KeyError):
+        return True
+    if offset <= limit:
+        return True
+    logger.warning(
+        f"模板命中 @ {center} 与页面特征命中 @ {tuple(feature_center)} 相距 {offset}px，"
+        f"超出容差 {int(limit)}px（页面对、控件错），丢弃本次模板命中，改走 OCR 判定"
+    )
+    return False
+
+
 def _locate_with_ocr_fallback(
     logger: logging.Logger,
     hwnd: int,
@@ -1251,6 +1293,7 @@ def _locate_with_ocr_fallback(
     dismiss_texts: Optional[List[str]] = None,
     engine: Optional[object] = None,
     require_template_texts: Optional[List[str]] = None,
+    require_template_near_frac: Optional[float] = None,
 ) -> Tuple[Optional[Tuple[int, int]], str]:
     """
     模板匹配+OCR联合定位。
@@ -1266,6 +1309,10 @@ def _locate_with_ocr_fallback(
         WorkBuddy 实锤）。模板是"长得像的一个按钮"，界面一改/侧栏卡片轮换就会
         在别处稳定命中；只按模板点等于闭眼点。配上页面特征后，特征不在场就
         丢弃本次模板命中、继续走 OCR（OCR 侧另有 ocr_anchor 同口径拦截）。
+    require_template_near_frac: 特征文字离模板命中点的最远距离（窗口高度比例，
+        2026-12-02 绝区零后勤商店入口实锤）。只在 require_template_texts 在场时
+        生效：页面正确但点在隔壁卡片上时，页面级校验拦不住，需要这道几何闸。
+        见 `_template_hit_corroborated`。
     """
     target_candidates = _resolve_target_text_candidates(template_path, target_text)
     target_label = _display_target_text(target_candidates, os.path.basename(template_path or ""))
@@ -1277,10 +1324,15 @@ def _locate_with_ocr_fallback(
         required = _normalize_target_text_candidates(require_template_texts)
         if required:
             gate = _ocr_locate_labeled_in_window(logger, hwnd, required)
+            if gate and not _template_hit_corroborated(
+                logger, hwnd, center, gate, require_template_near_frac
+            ):
+                gate = None
             if not gate:
                 logger.warning(
-                    f"[{target_label}] 模板命中 @ {center}，但页面特征 {required} 不在场，"
-                    "判为误命中（不在错误页面上闭眼点击），改走 OCR 判定"
+                    f"[{target_label}] 模板命中 @ {center} 未通过页面特征校验"
+                    f"（{required} 不在场，或离命中点超出容差），"
+                    "判为误命中（不在错误页面/错误控件上闭眼点击），改走 OCR 判定"
                 )
                 center = None
         if center:
@@ -3201,6 +3253,13 @@ def run_flow(
             step_template_require_texts = _normalize_target_text_candidates(
                 step.get("template_require_texts")
             )
+            # 特征文字离模板命中点的容差（窗口高度比例，2026-12-02 绝区零后勤商店）
+            try:
+                step_template_require_near = float(step.get("template_require_near"))
+            except (TypeError, ValueError):
+                step_template_require_near = None
+            if not (step_template_require_near and 0.0 < step_template_require_near < 1.0):
+                step_template_require_near = None
             step_ocr_match_mode = step.get("ocr_match_mode", step.get("match_mode"))
             if step_ocr_match_mode is None:
                 step_ocr_match_mode = flow_ocr_match_mode
@@ -3526,6 +3585,7 @@ def run_flow(
                             dismiss_texts=step_dismiss_texts or None,
                             engine=step_engine,
                             require_template_texts=step_template_require_texts or None,
+                            require_template_near_frac=step_template_require_near,
                         )
                     if center and match_method == "ocr_dismiss":
                         # 等待途中出现弹窗（如绝区零月卡「今日到账」）：点掉后继续等

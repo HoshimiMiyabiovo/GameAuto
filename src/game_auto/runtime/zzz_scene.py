@@ -46,9 +46,20 @@ LOADING_MARKERS = ("zenlesszonezero", "绝·区·零")
 CITY_FUND_MARKERS = ("选择奖励", "兑换商店", "等级回馈", "成长任务", "城募赠礼")
 # 好友页（手机 → 我的好友）：2026-12-01 09:08:59 取证帧（#575/#576/#577）——
 # 顶部页签组「我的好友/添加好友/寻找好友」+「好友数量 5/60」+「黑名单」，
-# 任 2 词才算认领（「好友」单词在别处也出现，禁止裸判）。用户 12-01 实机确认：
-# 这页按 ESC 直接退回大世界，不需要点返回箭头。
+# 任 2 词才算认领（「好友」单词在别处也出现，禁止裸判）。用户 12-01 实机确认
+# 这页不用点返回箭头、按 ESC 就退；但 12-02 00:32 取证纠正了退到哪：**ESC 回到
+# 手机菜单**（好友列表本身在手机里），不是大世界，所以手机菜单必须一起登记。
 FRIEND_MARKERS = ("我的好友", "添加好友", "寻找好友", "好友数量", "黑名单")
+# 手机菜单（大世界按 ·/` 打开的 App 宫格）：2026-12-02 00:32:22 取证帧（#596/#597）
+# 补登记。起因：好友页在手机里，ESC 只回到这一页而**不是大世界**（12-01 那句
+# "ESC 直接退回大世界"是错的，12-02 实跑推翻），旧表没这页 → 连续 2 轮 unknown
+# 失败，游戏被留在手机打开状态。词表取 App 名，任 2 词才算认领；「ANGELS OF
+# DELUSION」「FREQUENT/COMMUNITY」是手机皮肤与分区文案，换皮肤会变，不作判据。
+# 12-02 对 12 张 ZZZ 场景帧跑 onnxocr v6 全量互斥矩阵：这 5 词在手机菜单帧
+# 全中（5），好友页/后勤商店页/协会物资页/信号残响页/兑换弹窗/邦布币页/大世界/
+# 按ESC后/加载页全 0。「旅程」被剔出词表——ESC 功能菜单的活动卡名「返天空的旅程」
+# 会子串命中它（矩阵里唯一一次跨页碰撞），虽然 ≥2 闸门不吃，但没必要留隐患。
+PHONE_MARKERS = ("音像店", "改装店", "情报板", "个人主页", "合作者")
 # 活动页左上角红色返回箭头：占窗口宽/高各 12% 的左上区（11-09 22:28 取证帧：
 # 顶部横条最左端，红色描边斜切框内弯曲返回箭头；限定左上区域防误点页签/正文）
 _CITY_FUND_BACK_RATIO = (0.12, 0.12)
@@ -203,6 +214,31 @@ def _exit_friend_page(logger: logging.Logger, hwnd, stop_check) -> str:
     return "still"
 
 
+def _exit_phone_menu(logger: logging.Logger, hwnd, stop_check) -> str:
+    """手机菜单 → 扫描码 ·/`（VK_OEM_3）toggle 关回大世界。
+
+    返回 "gone"（App 名已消失）/"stopped"/"still"（按两次仍在手机菜单）。
+
+    为什么不用 ESC：12-02 00:32 取证实测，ESC 只是**在手机内部后退**（好友页 →
+    手机菜单），手机本身没关。为什么用 · 键：它就是打开手机的键，且
+    ZZZ_LOGISTICS_MONTHLY 步骤 2 的实锤记录写着「手机菜单是 toggle，重按会把刚
+    打开的手机又关掉」——关闭走同一个键是唯一有出处的路径。按完必须 OCR 复核
+    App 名消失才算关掉，绝不按完就当大世界。
+    """
+    from .foreground_flow_runner import press_key_scancode
+
+    for attempt in (1, 2):
+        press_key_scancode("oem3")
+        logger.info("%s 手机菜单按 ·/` 关闭（第 %d 次）", LOG_TAG, attempt)
+        time.sleep(_ACTION_COOLDOWN_SEC)
+        if _stopped(stop_check):
+            return "stopped"
+        results = ocr_window_content(logger, hwnd=hwnd) or []
+        if _count_markers(_texts(results), PHONE_MARKERS) < 2:
+            return "gone"
+    return "still"
+
+
 def _record_unknown(logger: logging.Logger, hwnd, flow_key: str,
                     results: Sequence[Dict], detail: str) -> None:
     """unknown 场景兜底：截图 + 当帧文字落 flow_failures（白荆同款语义）。"""
@@ -243,6 +279,7 @@ def _wait_loading_scene(logger: logging.Logger, hwnd, stop_check) -> str:
         if (_has_word(texts, MAIN_WORLD_OCR) or _first_hit(results, LOGIN_TEXTS)
                 or _first_hit(results, POPUP_MARKERS)
                 or _count_markers(texts, MENU_MARKERS) >= 2
+                or _count_markers(texts, PHONE_MARKERS) >= 2
                 or _count_markers(texts, CITY_FUND_MARKERS) >= 2):
             return "gone"
     return "cap"
@@ -320,6 +357,21 @@ def ensure_main_world(
                 _record_unknown(logger, hwnd, flow_key, results, detail)
                 return False, detail
             logger.info("%s 第 %d 轮好友页已按 ESC 退出", LOG_TAG, round_no)
+            unknown_streak = 0
+            continue
+        # 规则 2.7：手机菜单残留（按 · 打开的 App 宫格）→ 再按 · 关掉
+        # 2026-12-02 00:32:22 实锤（#596/#597）：后勤商店步骤 3 失败时手机是开着的，
+        # 邦布币流程的场景校正认不出这页，连续 2 轮 unknown 就失败，还把手机开着
+        # 扔给下一个流程。排在好友页之后：好友页本身也在手机里，先按更具体的规则退。
+        if _count_markers(texts, PHONE_MARKERS) >= 2:
+            state = _exit_phone_menu(logger, hwnd, stop_check)
+            if state == "stopped":
+                return False, "用户停止"
+            if state == "still":
+                detail = f"{context}: 手机菜单按 ·/` 两次未关闭"
+                _record_unknown(logger, hwnd, flow_key, results, detail)
+                return False, detail
+            logger.info("%s 第 %d 轮手机菜单已按 ·/` 关闭", LOG_TAG, round_no)
             unknown_streak = 0
             continue
         # 规则 3：登录页 → 前台短按住点「点击进入游戏」
