@@ -31,6 +31,7 @@ from ..settings import (
     get_app_display_name,
     get_script_display_name,
     resolve_app_key,
+    resolve_game_key,
 )
 from ..settings.discovery import remember_process_snapshot
 from ..services.utils import clear_keyboard_buffer, get_saved_script_choice
@@ -206,6 +207,12 @@ class AutomationController:
         self._module_session = None
         self._module_task_thread = None
         self._module_task_result = None
+        # 当前任务的 BetterGI 日志监控（仅原神：task_batch_runner 在 execute_task
+        # 前挂载、execute_task 的 finally 里清空）。_monitor_game 每轮
+        # poll_stall() 轮询，命中"等待主界面后日志停滞"即提前强杀
+        # （2026-12-03 #629 事故：卡等待主界面 89 分钟空转到超时）。
+        # 测试桩 __new__ 绕过构造时，读取侧一律 getattr 防御。
+        self.active_bettergi_monitor = None
         # 任务线程心跳看门狗：任务线程卡死（IO 挂起/死锁）时留现场并止损。
         # 与 hang_watchdog（只盯主线程）互补，见 services/task_heartbeat_watchdog。
         from ..services.task_heartbeat_watchdog import TaskHeartbeatWatchdog
@@ -1853,6 +1860,10 @@ class AutomationController:
                     self.logger.error(
                         f"[{game_display}] [{watcher.name}] 检测到脚本报错，提前结束任务: {error_line[:160]}"
                     )
+                    self._capture_monitor_evidence(
+                        app_name, game_display, "script_error", start_time,
+                        detail=error_line[:160],
+                    )
                     self._kill_related_processes(
                         config,
                         script_pid=script_pid,
@@ -1862,6 +1873,31 @@ class AutomationController:
                     )
                     duration = int(time.time() - start_time)
                     return False, duration, "script_error"
+
+            # BetterGI 卡主界面停滞检测（2026-12-03 #629：等待主界面后 89 分钟
+            # 零日志空转到监控超时）。monitor 由 task_batch_runner 挂载（仅原神），
+            # 特征行置位 + 日志停滞超阈值即提前强杀（先游戏后脚本的既有顺序），
+            # 失败判进统一重试。getattr 防御：测试桩 __new__ 绕过构造。
+            bettergi_monitor = getattr(self, "active_bettergi_monitor", None)
+            if bettergi_monitor is not None:
+                stall_reason = bettergi_monitor.poll_stall()
+                if stall_reason:
+                    self.logger.error(
+                        f"[{game_display}] BetterGI 等待主界面停滞，提前结束任务: {stall_reason}"
+                    )
+                    self._capture_monitor_evidence(
+                        app_name, game_display, "bettergi_stall", start_time,
+                        detail=stall_reason,
+                    )
+                    self._kill_related_processes(
+                        config,
+                        script_pid=script_pid,
+                        include_game=True,
+                        include_script=True,
+                        runtime_processes=runtime_processes,
+                    )
+                    duration = int(time.time() - start_time)
+                    return False, duration, "bettergi_stall"
 
             current_game = runtime_processes.get("game")
             if current_game and not self._is_pid_running(current_game.pid):
@@ -1937,8 +1973,55 @@ class AutomationController:
             time.sleep(CHECK_INTERVAL)
         duration = int(time.time() - start_time)
         self.logger.warning(f"游戏监控超时 (运行: {duration//60}分{duration%60}秒)")
+        self._capture_monitor_evidence(app_name, game_display, "timeout", start_time)
         self._kill_related_processes(config, script_pid, runtime_processes=runtime_processes)
         return False, duration, "timeout"
+
+    def _capture_monitor_evidence(
+        self,
+        app_name: str,
+        game_display: str,
+        end_reason: str,
+        start_time: float,
+        detail: str = "",
+    ) -> None:
+        """监控强杀出口在杀进程**之前**抓一张全屏取证截图（永不抛异常）。
+
+        2026-12-03 #629：BetterGI 卡等待主界面 89 分钟被超时杀，事后 #629 取证
+        「截图=无」（_run_single_task 的失败取证 save_image=False，且调用时机在
+        任务结束、游戏进程已死），画面永久丢失，无法定位卡在哪个界面。截图
+        必须放在 _kill_related_processes 之前——这是唯一还能看到游戏画面的时机。
+
+        hwnd=None → capture_failure_image 走全屏截图：监控场景游戏基本在前台，
+        全屏一定看得到画面；按窗口 rect 抓反而有「窗口取不到区域 → 跳过截图」
+        的洞（游戏窗口不可见时取证就没了）。即使拍到桌面（游戏被切后台）本身
+        也是诊断信息。save_image=True 显式覆盖 _run_single_task 那次的 False。
+        """
+        try:
+            from .flow_diagnostics import record_failure
+
+            record_failure(
+                self.logger,
+                flow_key=app_name,
+                step=str(end_reason),
+                error=(
+                    f"{game_display} 监控提前终止({end_reason})"
+                    + (f": {detail}" if detail else "")
+                ),
+                game_key=resolve_game_key(app_name),
+                save_image=True,
+                extra={
+                    "kind": "monitor_evidence",
+                    "end_reason": str(end_reason),
+                    "duration_sec": int(time.time() - start_time),
+                },
+            )
+        except Exception as exc:
+            try:
+                self.logger.debug(f"[{game_display}] 监控取证截图异常（已忽略）: {exc}")
+            except Exception:
+                # 取证自身失败不能影响强杀主流程，静默兜底
+                pass
 
     def _kill_related_processes(
         self,
@@ -2447,6 +2530,8 @@ class AutomationController:
                 status = GAME_UPDATING_SKIP
             elif end_reason == "script_error":
                 status = "脚本报错"
+            elif end_reason == "bettergi_stall":
+                status = "BetterGI 卡等待主界面（提前强杀）"
             elif not monitor_result:
                 status = "超时"
             elif duration < MIN_RUN_TIME and not script_daily_done:
@@ -2469,6 +2554,9 @@ class AutomationController:
             return False, f"执行异常: {str(e)}", 0
 
         finally:
+            # 先清 BetterGI 监控挂载再停看门狗：任务线程到此为止，
+            # 残留引用可能被下一个任务/重试轮次误读（重试会重新挂载）
+            self.active_bettergi_monitor = None
             self._heartbeat.stop()
             # 先摘 thread-local 再停看门狗：任务线程到此为止，残留回调
             # 可能被线程池复用后的下一个任务误用

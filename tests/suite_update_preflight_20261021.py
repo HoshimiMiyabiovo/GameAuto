@@ -15,6 +15,7 @@
 """
 
 import sys
+import threading
 from datetime import datetime
 
 sys.path.insert(0, r"E:\GithubProject\game_auto\src")
@@ -136,6 +137,9 @@ def make_backend_bridge(split_result):
     b._email_sent_date = ""
     b._email_report = []
     b._email_warnings = []
+    # 2026-12-02 推迟上限引入的新状态（__new__ 绕过 __init__ 需手动补）
+    b._email_deferred_since = None
+    b._email_send_lock = threading.Lock()
     b._shutdown_pending = False
     b._shutdown_deferred = False
     b._shutdown_scheduled = False

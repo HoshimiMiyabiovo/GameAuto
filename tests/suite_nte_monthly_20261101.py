@@ -158,12 +158,63 @@ def main():
     else:
         print("  SKIP 缺少商品列表截图")
 
+    print("[9] 游戏自启切锚（2026-12-03）：点「开始更新」后游戏本体自启全屏盖住启动器，")
+    print("    步骤2 等待期间探测到 HTGame.exe 即把窗口锚切到游戏窗口，不再 20min×3 盲等")
+    wait_step = next((s for s in steps if s.get("name") == "等待开始游戏"), {})
+    follow = wait_step.get("switch_window_to_process_on_appear")
+    check("步骤2 配置 switch_window_to_process_on_appear=HTGame.exe", follow == "HTGame.exe", follow)
+    check("双份配置同步（flow_configs.json 与 example 一致）", _both_configs_have_follow_key(), None)
+
+    class _FakeProc:
+        pid = 4321
+
+    with patch.object(ffr, "_find_process_by_exact_name", return_value=_FakeProc()), \
+            patch.object(ffr, "_find_window_by_pid", return_value=987654):
+        got = ffr._follow_process_window(ffr._LOGGER, "NTE_MONTHLY", "HTGame.exe", 111222)
+    check("进程在且有新窗口 → 返回 (hwnd, pid)", got == (987654, 4321), got)
+
+    with patch.object(ffr, "_find_process_by_exact_name", return_value=None), \
+            patch.object(ffr, "_find_window_by_pid", return_value=987654):
+        got = ffr._follow_process_window(ffr._LOGGER, "NTE_MONTHLY", "HTGame.exe", 111222)
+    check("进程不在 → 返回 None", got is None, got)
+
+    with patch.object(ffr, "_find_process_by_exact_name", return_value=_FakeProc()), \
+            patch.object(ffr, "_find_window_by_pid", return_value=111222):
+        got = ffr._follow_process_window(ffr._LOGGER, "NTE_MONTHLY", "HTGame.exe", 111222)
+    check("窗口就是当前锚 → 返回 None（不重复切）", got is None, got)
+
+    with patch.object(ffr, "_find_process_by_exact_name", return_value=_FakeProc()), \
+            patch.object(ffr, "_find_window_by_pid", return_value=None):
+        got = ffr._follow_process_window(ffr._LOGGER, "NTE_MONTHLY", "HTGame.exe", 111222)
+    check("进程在但窗口未就绪 → 返回 None（下轮再探）", got is None, got)
+
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} 项 → {FAILURES}")
         return 1
     print("ALL PASS")
     return 0
+
+
+def _both_configs_have_follow_key():
+    """双份配置的 NTE_MONTHLY 步骤2 都要带 switch_window_to_process_on_appear。"""
+    import json
+
+    ok = True
+    for rel in ("flow_configs.json", "flow_configs.example.json"):
+        path = PROJECT_ROOT / rel
+        if not path.is_file():
+            ok = False
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            steps = (data.get("NTE_MONTHLY") or {}).get("steps") or []
+            ws = next((s for s in steps if s.get("name") == "等待开始游戏"), {})
+            if ws.get("switch_window_to_process_on_appear") != "HTGame.exe":
+                ok = False
+        except Exception:
+            ok = False
+    return ok
 
 
 if __name__ == "__main__":

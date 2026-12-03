@@ -160,6 +160,61 @@ def _log(logger, level: str, message: str):
         log_func(message)
 
 
+def _version_dir_key(name: str) -> Tuple[int, ...]:
+    """把「1.1.1.7」这类版本目录名转成可比较的整数元组；非版本目录返回空元组。"""
+    parts = _as_str(name).split(".")
+    if len(parts) < 2:
+        return ()
+    numbers: List[int] = []
+    for part in parts:
+        if not part.isdigit():
+            return ()
+        numbers.append(int(part))
+    return tuple(numbers)
+
+
+def _resolve_version_dir_launcher(launcher_path: str) -> str:
+    """启动器在版本目录里时（如 `<安装根>/1.1.1.7/`），自动迁移到最新的同级版本目录。
+
+    2026-12-03 事故背景：白荆回廊启动器装在 `<安装根>/1.1.1.7/Seed_OB_Prod.exe`，
+    目录名就是客户端版本号，维护更新后会出现 `1.1.1.8` 之类的新目录，旧路径
+    要么失效、要么拉起过期客户端（还得再更新一遍）。这里按「同级兄弟目录里
+    版本号最大且含同名 exe 的那个」自愈；找不到就原样返回，绝不返回空路径
+    把已有配置搞坏。
+
+    只在父目录里找兄弟目录，不做全盘扫描——版本目录必然与旧目录同级。
+    """
+    path_str = _as_str(launcher_path)
+    if not path_str:
+        return ""
+
+    launcher = Path(path_str)
+    exe_name = launcher.name
+    version_dir = launcher.parent
+    if not exe_name or not _version_dir_key(version_dir.name):
+        # 不在版本目录里，不需要迁移
+        return path_str
+
+    install_root = version_dir.parent
+    candidates: List[Tuple[Tuple[int, ...], Path]] = []
+    try:
+        for sibling in install_root.iterdir():
+            if not sibling.is_dir():
+                continue
+            key = _version_dir_key(sibling.name)
+            if key and (sibling / exe_name).is_file():
+                candidates.append((key, sibling))
+    except OSError:
+        return path_str
+
+    if not candidates:
+        return path_str
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    newest_path = candidates[0][1] / exe_name
+    return str(newest_path) if str(newest_path) != path_str else path_str
+
+
 def _search_roots(hints: Iterable[object]) -> List[Path]:
     """构建全盘搜索根（去重、必须真实存在）。
 
@@ -390,6 +445,19 @@ def _discover_launcher_path(app_key: str, app_cfg: Dict, target_cfg: Dict, optio
     # 第 1 层：配置路径已是有效文件（权威来源，用户手填或上次回写）
     current_launcher = _existing_file(target_cfg.get("launcher"))
     if current_launcher:
+        # 启动器在版本目录里时，优先迁移到最新的同级版本目录：
+        # 游戏维护更新会换目录名（1.1.1.7 → 1.1.1.8），旧目录里的启动器
+        # 要么已被清掉、要么拉起的是过期客户端（2026-12-03 白荆维护日）。
+        moved_launcher = _resolve_version_dir_launcher(current_launcher)
+        if moved_launcher and moved_launcher != current_launcher:
+            if _existing_file(moved_launcher):
+                _log(
+                    logger,
+                    "info",
+                    f"[路径发现] {app_key} 启动器已随版本目录迁移: {current_launcher} -> {moved_launcher}",
+                )
+                current_launcher = moved_launcher
+                changed |= _remember_launcher(target_cfg, target_cache, current_launcher)
         changed |= _remember_launcher(target_cfg, target_cache, current_launcher)
         script_process_name = _as_str(target_cfg.get("script_process_name"))
         if script_process_name:
@@ -398,9 +466,32 @@ def _discover_launcher_path(app_key: str, app_cfg: Dict, target_cfg: Dict, optio
 
     cached_launcher = _existing_file(target_cache.get("launcher"))
     if cached_launcher:
+        moved_cached = _resolve_version_dir_launcher(cached_launcher)
+        if moved_cached and moved_cached != cached_launcher and _existing_file(moved_cached):
+            _log(
+                logger,
+                "info",
+                f"[路径发现] {app_key} 启动器缓存已随版本目录迁移: {cached_launcher} -> {moved_cached}",
+            )
+            cached_launcher = moved_cached
+            changed |= _remember_launcher(target_cfg, target_cache, cached_launcher)
         target_cfg["launcher"] = cached_launcher
         _log(logger, "info", f"[路径发现] {app_key} 启动器命中缓存: {cached_launcher}")
         return cached_launcher, changed
+
+    # 第 1 层补充：配置路径已失效，但它原本在版本目录里 → 先在同级找新版本目录。
+    # 游戏维护更新删掉旧目录时，Step 1 的 `_existing_file` 直接归零；此时若
+    # 直接跳到全盘搜索，既慢又可能命中别的副本（2026-12-03 白荆维护日）。
+    for stale in (target_cfg.get("launcher"), target_cache.get("launcher")):
+        migrated = _resolve_version_dir_launcher(_as_str(stale))
+        if migrated and migrated != _as_str(stale) and _existing_file(migrated):
+            _log(
+                logger,
+                "info",
+                f"[路径发现] {app_key} 旧版本目录已失效，迁移到同级新版本: {migrated}",
+            )
+            changed |= _remember_launcher(target_cfg, target_cache, migrated)
+            return migrated, changed
 
     cached_script_exe = _existing_file(target_cache.get("script_exe_path"))
     if cached_script_exe and Path(cached_script_exe).name.lower() not in WRAPPER_PROCESS_NAMES:

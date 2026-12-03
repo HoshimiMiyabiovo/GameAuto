@@ -5,7 +5,9 @@
 ----
 给「奖励只认当天打开过客户端、不需要点任何按钮」的应用做统一的
 **停留 + 关闭** 收尾。首个用户是商汤小浣熊桌面端（用户口径：
-「每天打开一次再关闭就行了」）。启动、找窗口仍由
+「每天打开一次再关闭就行了」）；2026-12-02 起豆包工作（DoubaoWork，
+本 Agent 的宿主应用）也走这条动作（用户口径「每天打开 5s 关闭即可」）。
+启动、找窗口仍由
 `foreground_flow_runner.run_flow` 既有链路负责（它是所有流程的公共骨架），
 本模块只接管「窗口已经在了，接下来要不要关、怎么关」。
 
@@ -23,8 +25,11 @@
    只告警不关闭（双保险，防 `_wait_window_for_flow` 的陈旧窗口兜底把
    宿主 pid 当成"本轮新进程"交回来）。
 3. **只关本轮自己拉起的进程**：pid 的创建时间早于 `max_process_age_sec`
-   （默认 10 分钟）视为"本来就在跑"，不关；关闭只按 pid 精确结束进程树，
-   **不按进程名批量清理**（同批兄弟流程的 by-name 清理会误杀宿主）。
+   （默认 10 分钟）视为"本来就在跑"，不关；2026-12-02 起还把 run_flow 的
+   启动时刻作为硬判据（`launched_after`，见 `_process_started_before`）——
+   比启动时刻早的进程一律不关，避免单实例交接把用户刚开的客户端当成本轮
+   拉起的进程。关闭只按 pid 精确结束进程树，**不按进程名批量清理**
+   （同批兄弟流程的 by-name 清理会误杀宿主）。
    因此 flow 配置必须 `close_process_on_finish/fail=false`，否则
    `background_template_runner._close_wool_flow` 会按进程名兜底开杀。
 
@@ -68,6 +73,27 @@ def _pid_is_self_ancestor(pid: int) -> bool:
     except Exception:  # noqa: BLE001 - 护栏判定失败按"不是祖先"处理，另有年龄闸
         logging.getLogger("GameAutomation").debug("祖先链判定失败 pid=%s", pid, exc_info=True)
     return False
+
+
+def _process_started_before(pid: int, timestamp: float, tolerance_sec: float = 2.0) -> bool:
+    """目标进程是否在 timestamp 之前就已存在（容 2s 创建时间误差）。
+
+    「打开一次」型流程只应关闭**本轮自己拉起的**进程。run_flow 把本轮启动
+    时刻传进来：Electron 单实例会把新进程的窗口交回已有实例，
+    `_wait_window_for_flow` 的陈旧窗口兜底会返回那个既有进程的 pid——它的
+    create_time 明显早于启动时刻，必须按「今天已打开过」记成功、不关闭。
+    年龄闸（默认 600s）只是粗兜底：用户刚打开客户端没几分钟就最小化时，
+    年龄闸会失效（2026-12-02 接入 DoubaoWork 时补强，见 07-operations 分篇）。
+    """
+    if not pid or timestamp <= 0:
+        return False
+    try:
+        started = psutil.Process(int(pid)).create_time()
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+    return started < float(timestamp) - max(0.0, float(tolerance_sec))
 
 
 def _process_age_sec(pid: int) -> Optional[float]:
@@ -160,6 +186,7 @@ def open_close_app_once(
     hwnd: Optional[int],
     pid: Optional[int],
     reused_window: bool = False,
+    launched_after: float = 0.0,
     step: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str]:
     """停留若干秒后关闭本轮拉起的客户端；复用已有实例时原样保留。
@@ -169,6 +196,8 @@ def open_close_app_once(
     hwnd / pid : run_flow 已定位到的目标窗口与进程（pid 可能被窗口承载进程改写）。
     reused_window : run_flow 是否复用了"执行前就已存在"的窗口。True 时本函数
         只记账不动作（今天已经被打开过，关掉等于打断用户）。
+    launched_after : run_flow 本轮拉起进程的时刻（time.time()；复用窗口时为 0）。
+        目标 pid 在这之前就已存在 → 不是本轮拉起的进程，只记账不关闭。
     step : 流程配置里的步骤字典，可含 hold_sec / close_timeout_sec /
         graceful_close / max_process_age_sec / app_label。
 
@@ -203,6 +232,13 @@ def open_close_app_once(
             "为避免打断当前会话改为不关闭"
         )
         return True, f"{app_label} 由本程序宿主承载，跳过关闭"
+
+    if _process_started_before(pid, float(launched_after)):
+        logger.info(
+            f"[{flow_key}] 目标进程 PID={pid} 在本轮启动前就已存在（单实例交接/陈旧窗口），"
+            "按「今天已打开」记成功、不关闭"
+        )
+        return True, f"{app_label} 为既有实例，跳过关闭"
 
     age = _process_age_sec(pid)
     if age is not None and age > max_age:

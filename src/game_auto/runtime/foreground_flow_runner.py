@@ -286,6 +286,7 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
     """解析流程 exe 路径。
 
     顺序：exe_from_game（apps 里该游戏"本体"路径 _discovery.game_exe_path）
+    → exe_from_official_launcher（apps 里该游戏的官方启动器，见下）
     → exe_from_app（apps 里该游戏的启动路径，GUI 可改）
     → flow_exe_paths 覆盖（独立程序如 MiniMax，GUI 可改，无默认值）
     → exe_path / exe_glob（flow_configs 遗留机制，其他流程仍在用）。
@@ -293,7 +294,36 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
     exe_from_game 与 exe_from_app 分开的原因：原神的 apps.launcher 是 BetterGI（一条龙
     脚本），而每月流程需要直接启动游戏本体 YuanShen.exe；发现模块会把游戏本体路径写在
     _discovery.game_exe_path，这里直接复用，避免在 flow_configs 里硬编码绝对路径。
+
+    exe_from_official_launcher（2026-12-03 蓝色星原）：**有些游戏本体不能直接拉**，
+    必须经官方启动器走登录/更新/环境注入，直拉本体只会拉起一个空壳窗口就退出
+    （AZUR_MONTHLY 实锤：直拉 AzurPromilia.exe 只跑到 renderer 初始化就
+    `MJUnionSDK: game quitting`，从没进登录页）。此字段从 apps 配置里取游戏官方
+    启动器路径，优先 `official_launcher`（显式字段），其次 `_discovery.official_launcher`；
+    与 `launcher` 分开是因为蓝原的 `launcher` 是 ok-ap 脚本、原神是 BetterGI，
+    都不能当官方启动器用。解析出启动器后流程还需一步点「启动游戏」（见 flow_configs
+    的 `azur_launcher_start` 步骤）。
     """
+    official_app = str(cfg.get("exe_from_official_launcher") or "").strip()
+    if official_app:
+        try:
+            from ..settings import APPS
+            app_cfg = APPS.get(official_app) or {}
+            launcher_path = str(
+                app_cfg.get("official_launcher")
+                or (app_cfg.get("_discovery") or {}).get("official_launcher")
+                or ""
+            ).strip()
+        except Exception:
+            launcher_path = ""
+        if launcher_path and os.path.exists(launcher_path):
+            return launcher_path
+        if logger:
+            logger.warning(
+                f"[{flow_key}] apps.{official_app}.official_launcher 未配置或路径不存在"
+                f"（当前: {launcher_path or '空'}），请先在「路径配置」页填写该游戏的官方启动器"
+            )
+
     game_app = str(cfg.get("exe_from_game") or "").strip()
     if game_app:
         try:
@@ -836,6 +866,39 @@ def _recover_flow_window(
         f"[{flow_key}] 目标窗口已失效（HWND={hwnd}），按进程名重新接管到 HWND={alt[0]} PID={alt[1]}"
     )
     return alt[0], alt[1]
+
+
+def _follow_process_window(
+    logger: logging.Logger,
+    flow_key: str,
+    process_name: str,
+    current_hwnd: Optional[int],
+) -> Optional[Tuple[int, int]]:
+    """等待期间目标进程（如游戏本体）自启时，返回它的 (hwnd, pid)；未出现返回 None。
+
+    2026-12-03 异环 NTE_MONTHLY：步骤1 点「开始更新」后补丁秒级应用、游戏本体
+    自启并全屏盖住启动器（11-04 配置注释即「更新完游戏自己起来」）。步骤2 锚在
+    启动器窗口上 → 模板在游戏画面里永不命中、OCR 防护按「被遮挡 100%」拒绝
+    识别，11-04 设计的「OCR 兜底命中游戏本体进入游戏」失效 → 20min×3 盲等
+    失败（11-30~12-03 四天同型，12-02 失败取证图即干净的游戏登录页）。
+    等待循环里每轮探测一次该进程，出现即把锚切到它的窗口——后续模板/OCR 都
+    对着游戏窗口做，「进入游戏」直接可见。置顶/WGC 修复（2026-12-01）救不了
+    这个场景：它们让被盖住的启动器可见，而该看的本就是前面的游戏窗口。
+    """
+    try:
+        proc = _find_process_by_exact_name(process_name)
+    except Exception:
+        return None
+    if not proc:
+        return None
+    hwnd = _find_window_by_pid(proc.pid)
+    if not hwnd or hwnd == current_hwnd:
+        return None
+    logger.info(
+        f"[{flow_key}] 等待期间目标进程已出现，窗口锚切换: {process_name} "
+        f"PID={proc.pid} HWND={hwnd}"
+    )
+    return hwnd, proc.pid
 
 
 # 置顶租约：SetWindowPos(TOPMOST) 后不立刻取消——OCR/点击发生在之后
@@ -2149,6 +2212,7 @@ def _dispatch_step_action(
     confidences: List[float],
     stop_check: Optional[Callable[[], bool]],
     reused_window: bool = False,
+    launched_after: float = 0.0,
 ) -> Tuple[bool, str, int, Optional[int]]:
     """执行内建动作步骤（采购/兑换/进入主界面/Qoder 领取/日志核验）。
 
@@ -2157,6 +2221,8 @@ def _dispatch_step_action(
 
     `reused_window`：run_flow 是否复用了执行前就存在的窗口。目前只有
     `wool_open_close_app` 用它决策「今天已打开过 → 不关，别打断用户」。
+    `launched_after`：本轮启动进程的时刻，供 `wool_open_close_app` 判定
+    「pid 是不是本轮自己拉起的」（单实例交接会把既有进程的 pid 交回来）。
     """
     if action == "zzz_shop_buy":
         # 绝区零后勤商店采购：内部完成页签切换 + 逐商品「点商品→确认」循环
@@ -2335,6 +2401,7 @@ def _dispatch_step_action(
             hwnd=hwnd,
             pid=pid,
             reused_window=bool(reused_window),
+            launched_after=float(launched_after or 0.0),
             step=step,
         )
         if not session_ok:
@@ -3452,6 +3519,22 @@ def run_flow(
                                 logger.warning(f"[{flow_key}] 目标进程已出现，但未找到可见窗口: {process_name} PID={proc.pid}")
                         break
                 else:
+                    # 等待期间目标进程自启（2026-12-03）：NTE_MONTHLY 点完
+                    # 「开始更新」后游戏本体自启并全屏盖住启动器，继续锚在被
+                    # 盖住的启动器上只会模板永不命中 + OCR 全盲拒绝识别，
+                    # 20min×3 盲等（11-30~12-03 四天同型）。步骤配置
+                    # switch_window_to_process_on_appear 指定进程名，出现即切锚。
+                    follow_process_name = step.get(
+                        "switch_window_to_process_on_appear"
+                    ) or cfg.get("switch_window_to_process_on_appear")
+                    if follow_process_name:
+                        followed = _follow_process_window(
+                            logger, flow_key, str(follow_process_name), hwnd
+                        )
+                        if followed:
+                            hwnd, pid = followed
+                            local_region = None
+                            step_local_region.pop(i, None)
                     refreshed_hwnd = _refresh_flow_window(
                         pid,
                         current_hwnd=hwnd,
@@ -3751,6 +3834,7 @@ def run_flow(
                     confidences=confidences,
                     stop_check=stop_check,
                     reused_window=reused_window,
+                    launched_after=launch_ts,
                 )
                 if not dispatch_ok:
                     if "用户停止" in str(dispatch_msg):

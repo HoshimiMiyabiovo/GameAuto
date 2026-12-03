@@ -53,6 +53,7 @@ from .baijing_daily import (
     _wait_page_markers,
     _wait_purchase_settled,
 )
+from .baijing_common import read_dialog_total
 from .baijing_flow import _focus_game_window, _window_region, detect_baijing_main_ui
 from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text, ocr_window_content
@@ -182,9 +183,21 @@ def _buy_one_target(logger: logging.Logger, hwnd, target: Dict, stop_check=None)
         return "no_dialog"
     # 弹窗已出现 → 先把购买数量设为「最大」（+ 号右侧蓝色双箭头图标，无文字可 OCR，
     # 按弹窗固定比例点）。不点这一步每次都只买 1 件（2026-10-20 用户反馈）。
-    # 失败也无害：没点中就是数量保持 1，购买照常进行。
+    # 这是本模块唯一保留的无文字比例点击：它在**已用页面特征确认过的弹窗**里，
+    # 且点完立刻比对「合计」金额验证是否真生效——没生效就写进日志与 detail，
+    # 让"只买 1 件"变成可见事实而不是运气（2026-12-02 用户口径：盲点必须可证伪）。
+    total_before = read_dialog_total(logger, hwnd)
     _click_ratio(logger, hwnd, SHOP_MAX_QTY_FALLBACK, "「最大」数量按钮")
     time.sleep(0.4)
+    total_after = read_dialog_total(logger, hwnd)
+    if total_before is not None and total_after is not None:
+        if total_after > total_before:
+            logger.info(f"[白荆回廊·俱乐部商店] 「最大」已生效：合计 {total_before} → {total_after}")
+        elif total_after == total_before:
+            logger.warning(
+                f"[白荆回廊·俱乐部商店] 点「最大」后合计仍是 {total_after}，未生效（本件按 1 件买）"
+                f"——该按钮位置可能已随版本变化，需要重新定标"
+            )
     hit = _ocr_best_match(
         logger, SHOP_DIALOG_BUY_TEXTS, hwnd, frac_region=SHOP_DIALOG_BUY_REGION, min_conf=0.55
     )

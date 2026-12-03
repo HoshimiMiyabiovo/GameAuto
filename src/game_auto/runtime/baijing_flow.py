@@ -92,6 +92,25 @@ PROCESS_WAIT_DIAGNOSIS_SEC = 60
 LAUNCHER_UPDATE_MARKERS = ("检测到游戏有新版本", "确认是否更新", "游戏有新版本")
 LAUNCHER_UPDATE_CONFIRM_TEXTS = ("确定",)
 UPDATE_WAIT_TIMEOUT_SEC = 1800
+# 启动器仍在下载/校验时的界面特征（按钮文案会变成「更新中 xx%」「暂停」等）。
+# 2026-12-03 事故：确认更新后脚本只等游戏进程、从不回头再点「开始游戏」，
+# 下载完成（10:48:38）到超时（11:13:54）这 25 分钟全在空等。
+LAUNCHER_BUSY_MARKERS = (
+    "更新中",
+    "下载中",
+    "校验中",
+    "正在更新",
+    "正在下载",
+    "正在校验",
+    "暂停",
+    "取消更新",
+)
+# 更新完成、启动器恢复可点后，重试点击「开始游戏」的最大轮数
+UPDATE_RELAUNCH_MAX_ROUNDS = 30
+# 每轮重试点击的间隔秒数（下载完成后通常第一轮就能命中）
+UPDATE_RELAUNCH_INTERVAL_SEC = 20.0
+# 判定「下载已完成」后，等启动器把按钮画回来再点的宽限秒数
+UPDATE_RELAUNCH_SETTLE_SEC = 5.0
 # 常态匹配阶段最大循环次数（每轮约 1~2s，足够覆盖正常载入与过场）
 MAIN_LOOP_MAX_CYCLES = 150
 # 连续 ESC 恢复的最大次数
@@ -633,6 +652,20 @@ def _confirm_launcher_update(
     return True
 
 
+def _launcher_still_updating(results) -> bool:
+    """启动器界面是否仍在下载/校验（按钮文案是「更新中 xx%」这类）。
+
+    2026-12-03：维护日确认更新后，启动器等下载完才把按钮变回「开始游戏」。
+    下载期间点「开始游戏」是无效的，必须先判断忙碌态，避免把空点击当成
+    「已重新发起启动」。
+    """
+    for item in results or []:
+        text = _compact_ocr_text(item.get("text"))
+        if any(marker in text for marker in LAUNCHER_BUSY_MARKERS):
+            return True
+    return False
+
+
 def _diagnose_launcher_state(logger: logging.Logger, hwnd: Optional[int]) -> str:
     """点完「开始游戏」后仍没等到游戏进程时，给出可行动的诊断文本。
 
@@ -913,23 +946,87 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
 
     logger.info(f"[白荆回廊] 启动: 等待游戏本体进程 {GAME_PROCESS}")
     diagnosis = {"text": ""}
+    # 更新下载完成后需要再点一次「开始游戏」；这里记录已经重新点击过几次，
+    # 避免每轮轮询都无脑重点（点完还没拉起进程时，重点无效且会干扰启动器）。
+    relaunch_state = {"rounds": 0}
 
     def _diagnose():
         text = _diagnose_launcher_state(logger, launcher_hwnd)
         diagnosis["text"] = text
         logger.warning(f"[白荆回廊] 等待游戏进程已超过 60s 仍未启动：{text}")
 
-    def _poll_update():
-        """点完「开始游戏」后才弹更新提示的启动器也要兜住。"""
+    def _relaunch_after_update() -> bool:
+        """更新下载完成后重新点击「开始游戏」，返回本轮是否成功点下。
+
+        2026-12-03 事故根因（维护日）：确认更新后 `update_confirmed=True`
+        直接短路返回，脚本从此只等进程、不再碰启动器；启动器下载完
+        （10:48:38 资源落地）需要再点一次「开始游戏」才会拉起游戏本体，
+        于是空等到 11:13:54 的 1800s 上限失败。这里补上重新点击：
+          1. 仍弹更新提示 → 继续点「确定」；
+          2. 仍显示「更新中/下载中」→ 什么都不做，继续等；
+          3. 界面已恢复可点 → 按模板+OCR 点「开始游戏」，并限制次数。
+        """
         nonlocal launcher_hwnd, update_confirmed
-        if update_confirmed:
-            return None
         fresh = _resolve_launcher_window(logger)
         if fresh:
             launcher_hwnd = fresh
+        if not launcher_hwnd:
+            return False
+
+        # 1) 又冒出更新提示（下载分批时会出现）→ 继续确认
         if _confirm_launcher_update(logger, launcher_hwnd, stop_check=stop_check):
             update_confirmed = True
-            return UPDATE_WAIT_TIMEOUT_SEC
+            logger.warning("[白荆回廊] 更新过程中再次出现更新提示，已重新确认")
+            return False
+
+        # 2) 还在下载/校验 → 等，别乱点
+        try:
+            results = ocr_window_content(logger, hwnd=launcher_hwnd) or []
+        except Exception as exc:  # noqa: BLE001 - 识别失败按「不确定」处理，继续等
+            logger.debug(f"[白荆回廊] 检查启动器下载状态失败（已忽略）: {exc}")
+            return False
+        if _launcher_still_updating(results):
+            logger.debug("[白荆回廊] 启动器仍在下载/校验，继续等待")
+            return False
+
+        # 3) 界面已恢复 → 重新点击「开始游戏」
+        if relaunch_state["rounds"] >= UPDATE_RELAUNCH_MAX_ROUNDS:
+            return False
+        relaunch_state["rounds"] += 1
+        logger.warning(
+            "[白荆回廊] 更新下载已完成，重新点击「开始游戏」"
+            f"（第 {relaunch_state['rounds']}/{UPDATE_RELAUNCH_MAX_ROUNDS} 轮）"
+        )
+        _focus_game_window(logger, launcher_hwnd)
+        time.sleep(min(UPDATE_RELAUNCH_SETTLE_SEC, 3.0))
+        clicked = _find_and_click(
+            logger,
+            "launcher_start",
+            "开始游戏",
+            timeout=UPDATE_RELAUNCH_INTERVAL_SEC,
+            stop_check=stop_check,
+            hwnd=launcher_hwnd,
+        )
+        if clicked:
+            logger.info("[白荆回廊] 更新完成后已重新点击「开始游戏」，继续等待游戏进程")
+        else:
+            logger.warning(
+                "[白荆回廊] 更新已结束但没找到「开始游戏」按钮"
+                "（可能已自动启动或界面尚未就绪），下轮继续尝试"
+            )
+        return clicked
+
+    def _poll_update():
+        """等待进程期间的轮询：先兜更新弹窗，再兜「下载完成后重新点击」。"""
+        nonlocal update_confirmed
+        if not update_confirmed:
+            # 点完「开始游戏」后才弹更新提示的启动器也要兜住
+            if _confirm_launcher_update(logger, launcher_hwnd, stop_check=stop_check):
+                update_confirmed = True
+                return UPDATE_WAIT_TIMEOUT_SEC
+            return None
+        # 已确认过更新：下载完成后必须再点一次「开始游戏」，否则永远起不来
+        _relaunch_after_update()
         return None
 
     process_timeout = UPDATE_WAIT_TIMEOUT_SEC if update_confirmed else 300
@@ -941,7 +1038,8 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         on_wait=_diagnose,
         on_poll=_poll_update,
         poll_after=8.0,
-        poll_interval=30.0,
+        # 2026-12-03：更新期间要尽早发现「下载完成」，30s 一轮太粗
+        poll_interval=8.0 if update_confirmed else 30.0,
     )
     if not game_pid:
         if _stopped():

@@ -34,6 +34,12 @@ PROFILE = GameProfile(
         # ok/util/process.py 才是 add_help=False + "-h/--headless" 那一套，
         # "--headless" 两侧都安全，语义与 "-h" 完全等价。
         "launcher_params": ["-t", "DailyTask", "--headless", "-e"],
+        # 游戏本体的启动方式：**必须经官方启动器**，不能直接拉
+        # AzurPromilia.exe（2026-12-03 实锤：直拉只跑到 renderer 初始化就
+        # `MJUnionSDK: game quitting`，从没进登录页，AZUR_MONTHLY 因「游戏
+        # 进程已退出」当场失败）。这里留空，真实路径由发现模块/路径配置写在
+        # app_config.apps.AzurPromilia.official_launcher。
+        "official_launcher": "",
         "script_process_name": "ok-ap.exe",
         "game": {"process_name": "AzurPromilia.exe"},
         "timeouts": {"launch": 600, "monitor": 3600},

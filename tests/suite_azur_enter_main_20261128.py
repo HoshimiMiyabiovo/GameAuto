@@ -24,6 +24,10 @@ def _common_patches(stack: ExitStack, *, process_name=azur.GAME_PROCESS):
     stack.enter_context(patch.object(azur, "_hwnd_pid", return_value=1234))
     stack.enter_context(patch.object(azur, "_process_name", return_value=process_name))
     stack.enter_context(patch.object(azur, "_window_alive", return_value=True))
+    # 2026-12-02 窗口重抓口径：入口句柄失效/进程不符时会按进程名枚举重抓，
+    # 打桩成「无候选窗口 + 游戏进程未运行」，让旧用例继续走快速失败路径。
+    stack.enter_context(patch.object(azur, "_iter_game_windows", return_value=[]))
+    stack.enter_context(patch.object(azur, "_game_process_running", return_value=False))
     stack.enter_context(patch.object(azur, "_window_region", return_value=(0, 0, 960, 540)))
     stack.enter_context(patch.object(azur, "_focus"))
     stack.enter_context(patch.object(azur, "_heartbeat"))

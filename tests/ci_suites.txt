@@ -31,6 +31,8 @@ suite_baijing_tea_stall_evidence_20261122.py
 suite_wuwa_launcher_cleanup_20261115.py
 suite_wuwa_launcher_update_modal_20261118.py
 suite_baijing_update_prompt_20261105.py
+suite_bettergi_stall_kill_20261203.py
+suite_ok_monitor_rotation_restart_20261203.py
 suite_bridge_batch_email_20261021.py
 suite_builtin_okww_gui_20261119.py
 suite_cj_script_update_20261107.py
@@ -171,6 +173,13 @@ suite_window_wgc_ocr_20261201.py
 suite_baijing_echo_phase_20261201.py
 suite_starrail_monthly_markers_20261201.py
 suite_zzz_shop_entry_gate_20261202.py
+suite_azur_window_refind_20261202.py
+suite_email_defer_cap_20261202.py
+suite_doubaowork_wool_20261202.py
+suite_baijing_column_entry_20261202.py
+suite_azur_official_launcher_20261203.py
+suite_baijing_update_relaunch_20261203.py
 
 
+suite_zzz_bangboo_non_monthly_20261203.py
 AI生成

@@ -12,8 +12,9 @@
 
 本套件锁：
 [1] 配置契约：双份 flow_configs 的 RACCOON 存在/启用/窗口关键词/进程名/
-    单步内建动作/停留与年龄参数；**close_process_on_finish/fail 必须为 false**
-    （否则收尾按进程名开杀）。
+    单步内建动作/停留与年龄参数；**close_process_on_finish/fail 在 example
+    必须为 false**（否则收尾按进程名开杀）；本机 flow_configs.json 的 GUI
+    个人开关只报告不判红（口径见 tests/wool_config_contract.py）。
 [2] 安全闸行为（真函数 + 桩）：
     - 复用既有实例 → 不关闭、直接成功（今天已打开过）；
     - 目标 PID 是自身祖先进程 → 不关闭；
@@ -43,6 +44,7 @@ import game_auto.runtime.background_template_runner as btr  # noqa: E402
 import game_auto.runtime.foreground_flow_runner as ffr  # noqa: E402
 import game_auto.runtime.wool_app_session as was  # noqa: E402
 import game_auto.services.launch_task_catalog as catalog  # noqa: E402
+from wool_config_contract import personal_switch_checks, report_personal_switches  # noqa: E402
 
 FAILURES = []
 
@@ -68,7 +70,17 @@ def test_flow_configs():
         check(f"{name}: flow key 存在", flow is not None)
         if flow is None:
             continue
-        check(f"{name}: enabled=true", flow.get("enabled") is True)
+        if required:
+            # example = 仓库契约（默认安全值，严格锁）；本机 flow_configs.json 是
+            # GUI「薅羊毛」页写个人开关的地方，用户随时可改，套件不锁本机值
+            # （口径见 tests/wool_config_contract.py；同 CODEARTS 2026-11-18）。
+            check(f"{name}: enabled=true（example 默认启用）", flow.get("enabled") is True)
+        else:
+            for text, ok in personal_switch_checks(name, flow):
+                check(text, ok)
+            report_personal_switches(
+                name, flow,
+                close_consequence="小浣熊桌面端用户日常在用，关掉会打断正在开的窗口")
         check(f"{name}: 窗口标题关键词 商汤小浣熊",
               (flow.get("window_title_keywords") or []) == ["商汤小浣熊"],
               flow.get("window_title_keywords"))
@@ -77,13 +89,17 @@ def test_flow_configs():
               flow.get("window_process_names"))
         check(f"{name}: reuse_existing_window=true（已在跑=今天已打开过，不重拉）",
               flow.get("reuse_existing_window") is True)
-        # 核心安全约束：集合收尾是按进程名批量清理的，置 true 会连宿主一起杀。
-        check(f"{name}: close_process_on_finish=false（关闭由内建动作按 pid 精确做）",
-              flow.get("close_process_on_finish") is False,
-              flow.get("close_process_on_finish"))
-        check(f"{name}: close_process_on_fail=false（失败也不按名清理宿主）",
-              flow.get("close_process_on_fail") is False,
-              flow.get("close_process_on_fail"))
+        # 核心安全约束（example 锁默认）：集合收尾是按进程名批量清理的，置 true
+        # 会连宿主/用户正在用的其它实例一起杀。本机文件里这两个是 GUI 可改的
+        # 个人开关，只报告不判红（同 CODEARTS 2026-11-18）。
+        if required:
+            check(f"{name}: close_process_on_finish=false（关闭由内建动作按 pid 精确做）",
+                  flow.get("close_process_on_finish") is False,
+                  flow.get("close_process_on_finish"))
+            check(f"{name}: close_process_on_fail=false（失败也不按名清理宿主）",
+                  flow.get("close_process_on_fail") is False,
+                  flow.get("close_process_on_fail"))
+        # 本机文件的两个 close 开关是 GUI 个人偏好，已随上面的个人开关一并报告
         check(f"{name}: 单步且名称锁定",
               [s.get("name") for s in (flow.get("steps") or [])] == STEP_NAMES,
               [s.get("name") for s in (flow.get("steps") or [])])
@@ -184,8 +200,10 @@ def test_safety_gates():
 def test_wiring():
     print("[3] 接线锁：WOOL_FLOW_KEYS / 显示名 meta / friendly_note / .lnk 解析")
     check("WOOL_FLOW_KEYS 含 RACCOON", "RACCOON" in btr.WOOL_FLOW_KEYS, btr.WOOL_FLOW_KEYS)
-    check("RACCOON 排末位（后接入的不打断既有顺序）",
-          btr.WOOL_FLOW_KEYS[-1] == "RACCOON", btr.WOOL_FLOW_KEYS)
+    check("RACCOON 在 DUMATE 之后、DOUBAOWORK 之前（末位锁移交 doubaowork 套件）",
+          btr.WOOL_FLOW_KEYS.index("RACCOON") > btr.WOOL_FLOW_KEYS.index("DUMATE")
+          and btr.WOOL_FLOW_KEYS.index("RACCOON") < btr.WOOL_FLOW_KEYS.index("DOUBAOWORK"),
+          btr.WOOL_FLOW_KEYS)
     from game_auto.ui.bridge_views.automation import AutomationView
     check("GUI _WOOL_FLOW_META 含 RACCOON",
           AutomationView._WOOL_FLOW_META.get("RACCOON") == "商汤小浣熊 每日打开",

@@ -32,6 +32,7 @@ from .baijing_common import (
     _ocr_best_match,
     _pick_result,
     _record_step_failure,
+    _resolve_column_entry,
     _scene_results,
     _stopped,
     _template_center,
@@ -90,16 +91,14 @@ SHOP_ENTRY_FALLBACK = (0.712, 0.935)
 
 
 # 零售页特征文字（不用「客服」：主界面左下角有「Q客服」，子串匹配会假命中）
-SHOP_PAGE_MARKERS = ("有猫推荐", "精选礼包", "已购礼包自动收起", "X晶体验值")
+# 「X晶体充值」是左列条目的实测 OCR 文本（参考图 1.00），「X晶体验值」是早期误录，
+# 两个写法都留着当特征，别删——列首「有猫推荐」已在 2026-11-26 更新中下架。
+SHOP_PAGE_MARKERS = (
+    "有猫推荐", "精选礼包", "已购礼包自动收起", "X晶体充值", "X晶体验值",
+)
 
 
 SHOP_SIDE_TEXTS = ("精选礼包",)
-
-
-SHOP_SIDE_REGION = (0.0, 0.10, 0.20, 0.95)   # 左侧功能列
-
-
-SHOP_SIDE_FALLBACK = (0.105, 0.217)
 
 
 SHOP_TAB_TEXTS = ("有猫精选",)
@@ -212,15 +211,25 @@ def _open_retail_shop(logger: logging.Logger, hwnd, stop_check=None) -> bool:
 
 
 def _select_featured_gift_tab(logger: logging.Logger, hwnd, stop_check=None) -> bool:
-    """左侧「精选礼包」→ 顶部「有猫精选」tab，确认首张卡是「每日外勤赠礼」。"""
-    side = _ocr_best_match(
-        logger, SHOP_SIDE_TEXTS, hwnd, frac_region=SHOP_SIDE_REGION, min_conf=0.55
-    )
-    if side:
-        _pyautogui_click_guarded(*side["center"])
-        logger.info(f"[白荆回廊·日常] 点击左侧「精选礼包」@ {side['center']}")
-    else:
-        _click_ratio(logger, hwnd, SHOP_SIDE_FALLBACK, "左侧「精选礼包」（比例兜底）")
+    """左侧「精选礼包」→ 顶部「有猫精选」tab，确认首张卡是「每日外勤赠礼」。
+
+    左列按文字定位（`_resolve_column_entry`），定不出来就诚实失败：以前的
+    (0.105,0.217) 比例兜底在 2026-11-26 列首条目下架、整列上移一行后已指向错行。
+    """
+    results = _scene_results(logger, hwnd)
+    side = _resolve_column_entry(logger, hwnd, results, SHOP_SIDE_TEXTS)
+    if not side["point"]:
+        logger.warning(
+            f"[白荆回廊·日常] 左列未定位到「精选礼包」：{side['how']}"
+            f"｜{side['dump'] or '本列无文本'}"
+        )
+        _record_step_failure(
+            logger, hwnd, "每日外勤赠礼", f"左列未定位到「精选礼包」：{side['how']}",
+            ocr_results=results,
+        )
+        return False
+    _pyautogui_click_guarded(*side["point"])
+    logger.info(f"[白荆回廊·日常] 点击左侧「精选礼包」@ {side['point']}（{side['how']}）")
     time.sleep(1.5)
     tab = _ocr_best_match(
         logger, SHOP_TAB_TEXTS, hwnd, frac_region=SHOP_TAB_REGION, min_conf=0.55
@@ -962,7 +971,6 @@ from .baijing_task_handlers import (  # noqa: F401
     IMAGING_DIALOG_MARKERS as IMAGING_DIALOG_MARKERS,
     IMAGING_DIALOG_OK_BTN as IMAGING_DIALOG_OK_BTN,
     IMAGING_DIALOG_PLUS_BTN as IMAGING_DIALOG_PLUS_BTN,
-    IMAGING_QUICK_BATTLE_BTN as IMAGING_QUICK_BATTLE_BTN,
     IMAGING_QUICK_BATTLE_REGION as IMAGING_QUICK_BATTLE_REGION,
     IMAGING_QUICK_BATTLE_TEXTS as IMAGING_QUICK_BATTLE_TEXTS,
     IMAGING_SETTLEMENT_MARKERS as IMAGING_SETTLEMENT_MARKERS,
@@ -1055,7 +1063,6 @@ from .baijing_echo import (  # noqa: F401
     ECHO_BOSS_FIGHT_TEXTS as ECHO_BOSS_FIGHT_TEXTS,
     ECHO_BOSS_ICON_FALLBACK as ECHO_BOSS_ICON_FALLBACK,
     ECHO_BOSS_LADDER_CLICK_OFFSET as ECHO_BOSS_LADDER_CLICK_OFFSET,
-    ECHO_BOSS_LADDER_FALLBACK as ECHO_BOSS_LADDER_FALLBACK,
     ECHO_BOSS_LADDER_REGION as ECHO_BOSS_LADDER_REGION,
     ECHO_BOSS_LADDER_TIERS as ECHO_BOSS_LADDER_TIERS,
     ECHO_BOSS_PANEL_MARKS as ECHO_BOSS_PANEL_MARKS,

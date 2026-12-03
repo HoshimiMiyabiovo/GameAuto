@@ -485,6 +485,38 @@ def _scene_exit_cat_retail(logger: logging.Logger, hwnd, results, stop_check=Non
     return _exit_via_top_left_back(logger, hwnd, results, "有猫零售")
 
 
+# ── 角色试玩编队页（2026-12-03 #637 补登记）──────────────────────────
+# 角色试玩「开始试玩」后停在的编队页：左侧「编队队长」标题 + 左下角色卡
+# （长按同调者可查看详情/系统锁定）+ 右下「作战开始」。这一版式没有拟合回归
+# 编队页的「队伍/载入队列/自动编队」，`_is_team_page` 当时只凑到「详细属性」
+# 一个标记 → 试玩判 unknown 失败（#604/#636），紧接着日常恢复主界面也不认
+# 这页（#603/#637）只能靠连按 ESC 掉出去，白烧 2 轮。
+# 判据双证据（铁律）：「作战开始」+ 「编队队长」（实测 OCR 0.92~0.93，常带
+# 前后噪字「三编队队长三」，子串匹配）。敌方布阵页的按钮是「开始战斗」，关卡页
+# 是「进入关卡」，互斥不串页；拟合回归编队页同样带「作战开始」，其退出走
+# 屏显 Esc 规则更靠前，不受影响。
+# 退出点左上「返回」（实测帧 OCR 1.00 @ (193,50)）——与休息室/关卡页同款，
+# 有「返回」文字就点命中点，漏识才按实测比例兜底，不依赖键盘 ESC。
+TRIAL_TEAM_PAGE_MARKERS = ("作战开始", "编队队长")
+
+
+def _trial_team_page_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
+    """角色试玩编队页 = 「作战开始」+「编队队长」双证据（铁律禁单词）。"""
+    texts = [str(r.get("text") or "") for r in (results or [])]
+    if not any(m in t for m in TRIAL_TEAM_PAGE_MARKERS[:1] for t in texts):
+        return None
+    if not any(TRIAL_TEAM_PAGE_MARKERS[1] in t for t in texts):
+        return None
+    return {"text": "角色试玩编队页:作战开始+编队队长", "confidence": 1.0, "center": (0, 0)}
+
+
+def _scene_exit_trial_team_page(logger: logging.Logger, hwnd, results, stop_check=None) -> bool:
+    """角色试玩编队页：点左上「返回」退回试玩关卡页（试玩页自己也在流程收尾链里）。"""
+    if not _trial_team_page_hit(logger, hwnd, results):
+        return False
+    return _exit_via_top_left_back(logger, hwnd, results, "角色试玩编队页")
+
+
 
 
 # 好友页：2026-11-13 10:18 取证（#282，友情勋章任务领完留在好友页，恢复认不出
@@ -790,6 +822,11 @@ SCENE_RULES = (
     # 没有「返回」，键盘 ESC 也退不掉——点屏显 Esc 键标退场
     {"name": "战斗布阵页", "markers": (ECHO_DEPLOY_BUTTON,), "min_conf": 0.55,
      "detector": _echo_deploy_page_hit, "exit": _scene_exit_echo_deploy},
+    # 角色试玩编队页（2026-12-03 #603/#604 与 #636/#637 两轮）：排在战斗布阵页
+    # 之后——那页的按钮是「开始战斗」，本页是「作战开始」，两词互不子串；排在
+    # 关卡页之前，避免「作战开始」被别的规则抢走。
+    {"name": "角色试玩编队页", "markers": TRIAL_TEAM_PAGE_MARKERS, "min_conf": 0.55,
+     "detector": _trial_team_page_hit, "exit": _scene_exit_trial_team_page},
     # 快速战斗设置弹窗/关卡页：2026-11-28 补登记（#535，结算 ESC 后游戏自动
     # 重弹设置窗、取消后停在关卡页，都曾落 unknown 假失败）
     {"name": "快速战斗设置", "markers": (QUICK_BATTLE_DIALOG_TITLE,), "min_conf": 0.55,

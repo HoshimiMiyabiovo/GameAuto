@@ -34,6 +34,9 @@
     与关卡选择页（「进入关卡」+「行动力」双词，点左上「返回」）——
     结算页 ESC 后游戏自动重弹设置窗、取消后停在关卡页，两张都曾落
     unknown 假失败
+16. 2026-12-03 #603/#604、#636/#637：角色试玩编队页（「作战开始」+
+    「编队队长」双证据，点左上「返回」）——该版式没有拟合编队页的
+    队伍/载入队列标记，试玩等 15s 判 unknown、日常恢复也只能靠连按 ESC
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_baijing_scene_registry_20261026.py
 """
@@ -232,6 +235,13 @@ class Screen:
             # 右下「进入关卡」「快速战斗」按钮 + 左上「返回」（15:35:09 OCR 命中）。
             data = {"进入关卡": (1713, 962), "快速战斗": (1504, 962),
                     "行动力": (733, 531), "返回": BACK_XY}
+        elif self.state == "trial_team":
+            # 2026-12-03 20:39:16 #637 生产当帧（21 个文本区域，摘录关键行）：
+            # 角色试玩「开始试玩」后停在的编队页（左侧编队队长 + 右下作战开始）。
+            # 与拟合编队页不同：没有「队伍/载入队列/自动编队」。
+            data = {"返回": BACK_XY, "三编队队长三": (312, 300), "品详细属性": (1737, 52),
+                    "作战开始": (1579, 1002), "长按同调者可查看详情": (355, 849),
+                    "言雀": (544, 404), "系统锁定": (1270, 407), "查看详情": (901, 703)}
         elif self.state == "battle_deploy":
             # 2026-11-30 11:58:59 #561 生产当帧（32 个文本区域，摘录关键行）：
             # 回声猎区节点 B 战败后回到的布阵页，带「关卡区域信息」教学浮层。
@@ -321,6 +331,10 @@ class Screen:
         elif self.state == "stage_page" and _near((x, y), BACK_XY):
             # 关卡页左上返回 → 任务面板
             self.state = "panel"
+        elif self.state == "trial_team" and _near((x, y), BACK_XY):
+            # 编队页左上返回 → 回试玩关卡页（2026-12-03 #637 实测；试玩页本身
+            # 不在本套件桩集合里，退回后用 blank 表示"不在链上"，如实报 unknown）
+            self.state = "blank"
         elif self.state == "battle_deploy" and _near((x, y), DEPLOY_ESC_XY):
             # 布阵页点屏显 Esc → 退回猎区地图（之后交给常规返回链）
             self.state = "main"
@@ -956,12 +970,63 @@ def test_battle_settings_20261201():
     check("确认框变体零 ESC", scr2.esc == 0, scr2.esc)
 
 
+# ── 4.13 2026-12-03 #603/#604、#636/#637：角色试玩编队页 ────────────
+def test_trial_team_page_20261203():
+    print("[4.13] 角色试玩编队页（作战开始+编队队长双证据，点左上「返回」退场）")
+    # 生产当帧 OCR 原样（data/artifacts/flow_failures/20261203_203916_*_ocr.jpg
+    # 实测：作战开始 1.00 @(1579,1002)、三编队队长三 0.93 @(312,300)）
+    real = [
+        {"text": "返回", "confidence": 1.0, "center": BACK_XY},
+        {"text": "三编队队长三", "confidence": 0.93, "center": (312, 300)},
+        {"text": "品详细属性", "confidence": 0.97, "center": (1737, 52)},
+        {"text": "作战开始", "confidence": 1.0, "center": (1579, 1002)},
+        {"text": "长按同调者可查看详情", "confidence": 1.0, "center": (355, 849)},
+        {"text": "言雀", "confidence": 1.0, "center": (544, 404)},
+        {"text": "系统锁定", "confidence": 1.0, "center": (1270, 407)},
+    ]
+    rule, _hit = bd._match_scene_rule(LOG, 1, real)
+    check("真帧命中「角色试玩编队页」",
+          rule is not None and rule["name"] == "角色试玩编队页",
+          rule["name"] if rule else None)
+
+    # 铁律双证据：只有「作战开始」不许认领（拟合布阵页也有同名按钮）
+    only_go = [{"text": "作战开始", "confidence": 1.0, "center": (1579, 1002)}]
+    rule_go, _ = bd._match_scene_rule(LOG, 1, only_go)
+    check("只有「作战开始」不判角色试玩编队页",
+          rule_go is None or rule_go["name"] != "角色试玩编队页",
+          rule_go["name"] if rule_go else None)
+    only_leader = [{"text": "编队队长", "confidence": 0.9, "center": (312, 300)}]
+    rule_l, _ = bd._match_scene_rule(LOG, 1, only_leader)
+    check("只有「编队队长」不判角色试玩编队页",
+          rule_l is None or rule_l["name"] != "角色试玩编队页",
+          rule_l["name"] if rule_l else None)
+
+    # 不串页：敌方布阵页是「开始战斗」、关卡页是「进入关卡」
+    deploy = [{"text": "开始战斗", "confidence": 1.0, "center": (1746, 980)},
+              {"text": "编队队长", "confidence": 0.9, "center": (312, 300)}]
+    rule_d, _ = bd._match_scene_rule(LOG, 1, deploy)
+    check("「开始战斗」帧不被编队页抢走",
+          rule_d is None or rule_d["name"] != "角色试玩编队页",
+          rule_d["name"] if rule_d else None)
+
+    # 退出：点左上「返回」，零 ESC（编队页吃得到「返回」，不该再靠兜底 ESC）
+    scr = Screen(state="trial_team")
+    state, acted = scr.run(lambda: bd.recover_scene(LOG, 1, context="t-trial-team"))
+    check("编队页点左上「返回」", scr.clicks == [BACK_XY], scr.clicks)
+    check("编队页零 ESC", scr.esc == 0, scr.esc)
+    check("编队页做过动作", acted is True, acted)
+    # 返回后落回试玩关卡页——那页没有「作战开始/编队队长」，不在本登记表，
+    # 如实报 unknown 交回调用方兜底（不假装恢复到主界面）
+    check("返回后的试玩页如实报 unknown（不假装成功）", state == "unknown", state)
+
+
 # ── 8. 登记表顺序 ─────────────────────────────────────────────────
 def test_rule_order():
     print("[8] 登记表顺序：面板特征优先，绝不在任务面板上点「返回」")
     check("规则顺序", [r["name"] for r in bd.SCENE_RULES] == ["加载过场", "活动公告", "过场遮罩", "战斗结算",
                                                               "战斗内设置面板",
                                                               "战斗布阵页",
+                                                              "角色试玩编队页",
                                                               "快速战斗设置", "关卡页",
                                                               "计划等级提升", "定巡之礼", "茶憩摘要", "关注特写",
                                                               "休息室", "烙痕详情", "烙痕列表", "茶憩房间",
@@ -1049,6 +1114,7 @@ def main():
     test_quick_battle_dialog_20261128()
     test_echo_battle_deploy_20261130()
     test_battle_settings_20261201()
+    test_trial_team_page_20261203()
     test_event_announce_20261107()
     test_single_ocr_per_round()
     test_unknown_scene_evidence()

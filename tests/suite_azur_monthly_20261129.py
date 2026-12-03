@@ -54,9 +54,39 @@ def test_config():
         if not cfg:
             continue
         steps = cfg.get("steps") or []
-        check(f"{path} 两步：azur_enter_main → monthly_exchange",
-              [s.get("action") for s in steps] == ["azur_enter_main", "monthly_exchange"],
+        # 2026-12-03 用户口径：必须经官方启动器启动，禁止直拉 AzurPromilia.exe。
+        # 步骤链变成 启动游戏 → 等游戏进程 → 进主世界 → 月商店。
+        check(f"{path} 四步：启动器 click → wait_process → azur_enter_main → monthly_exchange",
+              [s.get("action") for s in steps]
+              == ["click_template", "wait_process", "azur_enter_main", "monthly_exchange"],
               [s.get("action") for s in steps])
+        check(f"{path} 走官方启动器（exe_from_official_launcher）",
+              cfg.get("exe_from_official_launcher") == "AzurPromilia"
+              and not cfg.get("exe_from_game")
+              and not cfg.get("exe_path"),
+              {"exe_from_official_launcher": cfg.get("exe_from_official_launcher"),
+               "exe_from_game": cfg.get("exe_from_game"), "exe_path": cfg.get("exe_path")})
+        if steps:
+            launch = steps[0]
+            check(f"{path} 启动器按钮文案",
+                  "启动游戏" in (launch.get("target_text") or []),
+                  launch.get("target_text"))
+            check(f"{path} 启动器不点就跳过（已登录直接进游戏）",
+                  launch.get("optional_if_missing") is True)
+            wait_step = steps[1]
+            check(f"{path} 等的是游戏本体进程",
+                  wait_step.get("process_name") == "AzurPromilia.exe"
+                  and wait_step.get("switch_window_to_process") is True)
+            # launcher.exe 是通用启动器名，禁止进 window_process_names
+            # （close_flow_processes 按名兜底会误杀别家启动器，2026-12-03 探针实锤）。
+            check(f"{path} 窗口只认游戏本体进程",
+                  cfg.get("window_process_names") == ["AzurPromilia.exe"],
+                  cfg.get("window_process_names"))
+            check(f"{path} 关闭时不按名兜底清理",
+                  cfg.get("close_process_on_fail") is False
+                  and cfg.get("close_process_on_finish") is False,
+                  {"fail": cfg.get("close_process_on_fail"),
+                   "finish": cfg.get("close_process_on_finish")})
         step = steps[-1]
         check(f"{path} 买满模式", step.get("buy_mode") == "max")
         check(f"{path} 底部导航拖动", isinstance(step.get("nav_drag"), dict))

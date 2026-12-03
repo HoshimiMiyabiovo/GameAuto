@@ -93,14 +93,30 @@ CONFIRM_GONE_FAIL = "confirm_gone_fail"  # 点了确认但弹窗不关（如余�
 REWARD_POPUP_STUCK = "reward_popup_stuck"  # 「获得物品」浮层关不掉，后续采购不可信
 PURCHASE_UNVERIFIED = "purchase_unverified"  # 点完确认但余额/库存没变，疑似假成功
 STOPPED = "stopped"              # 用户请求停止
+# 定位到的卡片是「不限购」常驻商品，不是本月折扣券 —— 不点击，由上层结合售罄标记收口。
+NON_MONTHLY_CARD = "non_monthly_card"
 
-# 「本月已经买过」的两种表现，都不计失败（用户 2026-11-01 拍板）：
+# 2026-12-03 实机（#630 / #638，两次同型）：绝区零「邦布币」页改版后，主货架多出一张
+# **常驻「不限购」邦布券**（原价 40 邦布币），月度 5 折券挪到底部「珍藏兑换」条，
+# 买完显示「已售罄」。邦布券模板只裁了图标区、两张卡图标相同 → 命中常驻券照点，
+# 每次白扣 40 币；而页面上 4 张带「月剩余」的卡（礼盒1/冷却液10/控件25/玛瑟尔1）
+# 一个数字没变，签名恒为 (1,1,10,25) → 又被防假成功判失败，月度标记永不落，
+# 下次批次再扣 40。护栏：点之前读卡片附近文字，命中「不限购」= 这不是月度券。
+NON_MONTHLY_MARKERS = ("不限购",)
+# OCR 实测（12-03 同一张图两次识别）：游戏内窗口截图读成「已售罄」(1.00)，
+# 重跑图片读成「已售帮」(0.88) ——「罄」字识别不稳，只写精确串会时灵时不灵。
+# 该页只有「已售罄」这一种「已售X」，用前缀兜底足够，且不会误伤可购买的月剩余卡。
+SOLD_OUT_MARKERS = ("已售罄", "已售帮", "售罄")
+
+# 「本月已经买过」的三种表现，都不计失败（用户 2026-11-01 / 2026-12-03 拍板）：
 #   1. 点了商品不出弹窗 —— 已达上限
 #   2. 页面上根本看不到商品 —— 到上限后商店直接不展示该商品
+#   3. 只剩「不限购」常驻券且月度券已售罄 —— 月度份额买完（含用户手动买完）
 # 买之前已确认进对页签，所以"看不到"按已购买处理，不是失败。
 ALREADY_BOUGHT_REASONS = (
     "已达上限或无弹窗",
     "页面上没看到该商品，按已购买处理",
+    "月度券已售罄，按本月已完成处理",
 )
 
 
@@ -562,6 +578,116 @@ def _read_item_remaining(
     return best_val
 
 
+def _read_card_badges(
+    logger: logging.Logger,
+    hwnd: int,
+    center: Tuple[int, int],
+    dx_tol: int = 130,
+    dy_tol: int = 300,
+) -> Tuple[bool, bool]:
+    """读目标卡片上的限购角标 → (是否「不限购」, 是否出现「已售罄」)。
+
+    2026-12-03 实机（#630 / #638）：绝区零邦布币页改版后主货架多出一张**常驻
+    「不限购」邦布券**（原价 40 币），月度 5 折券挪到底部「珍藏兑换」条、买完显示
+    「已售罄」。商品模板只裁图标区，两张卡图标一模一样 → 模板命中常驻券就点，
+    每跑一次白扣 40 币；而剩下 4 张带「月剩余」的卡（礼盒1/冷却液10/控件25/
+    玛瑟尔1）一个数没变，防假成功签名恒为 (1,1,10,25) → 判假成功、月度标记不落，
+    下批再扣 40，可以无限循环。
+
+    判定**只认文字不认图标**（模板认不出价格和限购标签）。
+
+    半径为什么分 x/y 而不是圆形 320：实测 12-03 1080p 坐标，同一排商品卡横向
+    间距只有 ~218px（邦布券 572 / 玛瑟尔 790 / 礼盒 1010 / 冷却液 1232 / 控件
+    1452 / 丁尼 1676），而角标就在本卡名字正下方 ~172px。圆形 320 会把邻卡的
+    「不限购」一起收进来（实测玛瑟尔/控件被误判成不限购）。故按**列对齐**判：
+    x 方向只认本卡列（±130 = 半张卡宽），y 方向允许到 300（覆盖图标→角标）。
+    """
+    from .ocr_click_tester import ocr_window_content
+
+    try:
+        results = ocr_window_content(logger, hwnd=hwnd) or []
+    except Exception as exc:  # noqa: BLE001 - 读不到就交给旧路径，不能拖垮采购
+        LOGGER.debug(f"[商店采购] 读取卡片限购角标失败: {exc}")
+        return False, False
+
+    cx, cy = int(center[0]), int(center[1])
+    unlimited = False
+    sold_out = False
+    for r in results:
+        try:
+            c = r.get("center") or (0, 0)
+            x, y = int(c[0]), int(c[1])
+            if abs(x - cx) > dx_tol or abs(y - cy) > dy_tol:
+                continue
+            compact = str(r.get("text") or "").replace(" ", "")
+            if not compact:
+                continue
+            if any(m in compact for m in NON_MONTHLY_MARKERS):
+                unlimited = True
+            if any(m in compact for m in SOLD_OUT_MARKERS):
+                sold_out = True
+        except Exception:
+            continue
+    return unlimited, sold_out
+
+
+def _monthly_share_sold_out(
+    logger: logging.Logger,
+    hwnd: int,
+    name_radius: int = 320,
+) -> bool:
+    """「邦布券」这张卡的月度份额是否已售罄（含用户手动买完）。
+
+    用户 2026-12-03 口径：**「不限购」只说明这张不是月度券，不能直接判完成**——
+    否则下月市场刷新、脚本还没买时会误判「已完成」而永远不买。必须再有一个
+    「月度份额确实没了」的正证据才收口。
+
+    正证据 =「邦布券」名字旁边挂着「已售罄」。**不能做全窗扫描**：底部
+    「珍藏兑换」一整条每格都可能挂已售罄（12-03 实测 5 格全是 EMPTY/已售罄），
+    全窗看到一个就判完成，会把「邦布券还在卖」误判成买完，从此每月不买。
+    也**不能只按"定位到的卡片半径"**：模板命中的是主货架那张常驻券，
+    距底部珍藏条 600+px，同样判不到。
+
+    改为名字锚定：只有「邦布券」文字在 radius 内**同时**出现售罄标记才算。
+    实测（12-03 1080p 窗口坐标）：底部珍藏格「邦布券」→「已售罄」≈246px
+    （radius 320 覆盖）；主货架「邦布券」→ 底部售罄 ≈614px（不会误连）。
+    OCR 两次识别分别读成「已售罄」(1.00)/「已售帮」(0.88)，故用前缀兜底。
+    """
+    from .ocr_click_tester import ocr_window_content
+
+    try:
+        results = ocr_window_content(logger, hwnd=hwnd) or []
+    except Exception as exc:  # noqa: BLE001 - 读不到就当没有，交回诚实失败
+        LOGGER.debug(f"[商店采购] 读取售罄标记失败: {exc}")
+        return False
+
+    names: List[Tuple[int, int]] = []
+    sold: List[Tuple[int, int]] = []
+    for r in results:
+        try:
+            c = r.get("center") or (0, 0)
+            x, y = int(c[0]), int(c[1])
+            compact = str(r.get("text") or "").replace(" ", "")
+            if not compact:
+                continue
+            if "邦布券" in compact:
+                names.append((x, y))
+            elif any(m in compact for m in SOLD_OUT_MARKERS):
+                sold.append((x, y))
+        except Exception:
+            continue
+    if not names or not sold:
+        return False
+    for nx, ny in names:
+        for sx, sy in sold:
+            if abs(sx - nx) <= name_radius and abs(sy - ny) <= name_radius:
+                LOGGER.info(
+                    f"[商店采购] 检测到「邦布券」已售罄 @ ({nx},{ny})/售罄标记 ({sx},{sy})"
+                )
+                return True
+    return False
+
+
 def _reward_popup_present(logger: logging.Logger, hwnd: int) -> bool:
     """整窗 OCR 是否挂着「获得物品」奖励浮层（OCR 不可用按没有处理）。"""
     from .ocr_click_tester import ocr_window_content
@@ -691,6 +817,20 @@ def _buy_once(
             return STOPPED
         logger.warning(f"[{label}] {item_name} 定位失败（模板/OCR 均未命中）")
         return ITEM_MISSING
+
+    # 2026-12-03 护栏：定位到的卡片带「不限购」= 常驻商品，不是本月折扣券。
+    # 绝区零邦布币页两张券图标相同，模板只认图标 → 必须靠文字区分，命中就绝不点击
+    # （点一次白扣 40 币且防假成功签名不变，会每批重跑再扣）。翻页兜底找回来的
+    # 卡片同样要在点之前过这道闸。
+    unlimited, sold_out_near = _read_card_badges(logger, hwnd, center)
+    if unlimited:
+        logger.warning(
+            f"[{label}] {item_name} 卡片标记「不限购」，不是本月折扣券，拒绝点击"
+        )
+        return NON_MONTHLY_CARD
+    if sold_out_near:
+        logger.info(f"[{label}] {item_name} 卡片附近已标「已售罄」，本月份额买完")
+        return NON_MONTHLY_CARD
 
     _click_window_local(hwnd, center[0], center[1], clicks=1)
     time.sleep(SETTLE_SEC)

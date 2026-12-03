@@ -85,9 +85,11 @@ class BattleEnv:
         bd._ocr_best_match = self._ocr
         bd._click_ratio = self._ratio
         bd._return_to_task_panel = lambda *a, **k: True
-        bd._record_step_failure = lambda logger, hwnd, step, detail: self.failures.append((step, detail))
+        bd._record_step_failure = lambda logger, hwnd, step, detail, **k: self.failures.append(
+            (step, detail))
         bd._ensure_window = lambda logger, hwnd: hwnd
         bd._stopped = lambda stop_check: False
+        bd._scene_results = self._results
         bd.time = FakeTime()
         # 2026-11-14 拆分：同名桩镜像到符号实际所属模块（common/scene/tasklist）——
         # 各模块函数在自己的模块全局里解析名字，只打 handlers 不生效。
@@ -134,6 +136,15 @@ class BattleEnv:
                 return {"text": "快速战斗", "confidence": 0.78, "center": (1185, 861)}
             return None
         return None
+
+    def _results(self, logger, hwnd):
+        """关卡页当帧 OCR 快照（2026-12-02 起入口判定改用同帧快照 + _pick_result）。"""
+        rows = []
+        if self.ocr_quick:
+            rows.append({"text": "快速战斗", "confidence": 0.78, "center": (1185, 861)})
+        if self.use_prompt:
+            rows.append({"text": "确认使用", "confidence": 0.80, "center": (1181, 740)})
+        return rows
 
     def _ratio(self, logger, hwnd, ratio, label=""):
         self.ratios.append((tuple(ratio), label))
@@ -214,7 +225,7 @@ def test_4_confirm_only_matches_confirm_use():
 
 
 def test_5_quick_battle_ocr_first():
-    print("[5] 关卡页「快速战斗」：OCR 命中就点 OCR 坐标，认不出才退回固定比例")
+    print("[5] 关卡页「快速战斗」：只点 OCR 命中的坐标，认不出就不点")
     env = BattleEnv(ocr_quick=True)
     env.install()
     try:
@@ -232,11 +243,9 @@ def test_5_quick_battle_ocr_first():
     finally:
         env2.restore()
     check("OCR 未命中返回 False", used_ocr2 is False, used_ocr2)
-    check(
-        "退回固定比例 (0.784,0.893)",
-        any(r == bd.IMAGING_QUICK_BATTLE_BTN for r, _ in env2.ratios),
-        env2.ratios,
-    )
+    check("认不出时一个坐标都不点（体力代价不接受盲点）", not env2.ratios and not env2.clicks,
+          (env2.ratios, env2.clicks))
+    check("拒绝盲点留了取证", any("拒绝盲点" in d for _, d in env2.failures), env2.failures)
 
 
 def main():

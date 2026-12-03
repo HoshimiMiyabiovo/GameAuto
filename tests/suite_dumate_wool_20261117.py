@@ -2,7 +2,9 @@
 """DuMate 每日签到回归（2026-11-17 接入，2026-11-26 改为真实签到）。
 
 覆盖：
-[1] 双份 flow_configs：等待主界面 + dumate_claim_daily，复用窗口、默认不关；
+[1] 双份 flow_configs：等待主界面 + dumate_claim_daily，复用窗口、默认不关
+    （example 锁默认安全值；本机 flow_configs.json 的 GUI 个人开关只报告不判红，
+    口径见 tests/wool_config_contract.py）；
 [2] 接线：WOOL_FLOW_KEYS / GUI/WebUI 显示名 / friendly_note / exe 路径 / 内建动作；
 [3] 纯函数：独立按钮识别、已签到优先、积分入口并块、积分页特征、礼盒坐标；
 [4] 打桩流程：旧版首页直点、新版礼盒→积分页、已签到幂等、入口缺失/点击被拦/
@@ -25,6 +27,7 @@ import game_auto.runtime.dumate_claim as dclaim  # noqa: E402
 import game_auto.runtime.tray_activation as tray_activation  # noqa: E402
 import game_auto.services.launch_task_catalog as catalog  # noqa: E402
 from game_auto.runtime.foreground_flow_runner import _BUILTIN_ACTIONS  # noqa: E402
+from wool_config_contract import personal_switch_checks, report_personal_switches  # noqa: E402
 
 FAILURES = []
 STEP_NAMES = ["等待搭子主界面", "执行每日签到"]
@@ -49,7 +52,20 @@ def test_flow_configs():
         check(f"{name}: DUMATE 存在", flow is not None)
         if flow is None:
             continue
-        check(f"{name}: enabled=true", flow.get("enabled") is True)
+        if required:
+            # example = 仓库契约（默认安全值，严格锁）；本机 flow_configs.json 是
+            # GUI「薅羊毛」页写个人开关的地方，用户随时可改，套件不锁本机值
+            # （口径见 tests/wool_config_contract.py；同 CODEARTS 2026-11-18）。
+            check(f"{name}: enabled=true（example 默认启用）", flow.get("enabled") is True)
+            check(f"{name}: 默认不关闭用户客户端（example 安全默认）",
+                  flow.get("close_process_on_finish") is False
+                  and flow.get("close_process_on_fail") is False)
+        else:
+            for text, ok in personal_switch_checks(name, flow):
+                check(text, ok)
+            report_personal_switches(
+                name, flow,
+                close_consequence="DuMate 是用户日常在用的搭子，关掉会打断正在开的窗口")
         check(
             f"{name}: 标题关键词兼容百度搭子/DuMate",
             "百度搭子" in (flow.get("window_title_keywords") or [])
@@ -59,8 +75,6 @@ def test_flow_configs():
         check(f"{name}: 进程名 DuMate.exe", "DuMate.exe" in (flow.get("window_process_names") or []))
         check(f"{name}: 复用已开窗口", flow.get("reuse_existing_window") is True)
         check(f"{name}: 配置托盘图标恢复", flow.get("tray_icon_name") == "百度搭子")
-        check(f"{name}: 默认不关闭用户客户端", flow.get("close_process_on_finish") is False
-              and flow.get("close_process_on_fail") is False)
         steps = flow.get("steps") or []
         check(f"{name}: 两步顺序", [s.get("name") for s in steps] == STEP_NAMES,
               [s.get("name") for s in steps])

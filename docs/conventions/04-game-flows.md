@@ -30,7 +30,30 @@
   星轨回归页签 → 璀璨/析光忆痕各买满（纯粹忆痕不买，同日拍板，模板保留便于
   复开）；页签用「幻彩的灵粹/永耀之星辰」等
   专属商品做内容校验，弹窗先点 MAX 再「兑换」，以卡片「本月限购」剩余数归零
-  为买满依据（`buy_mode=max`）；分类条/页签位置变化时只调 step 配置。
+   为买满依据（`buy_mode=max`）；分类条/页签位置变化时只调 step 配置。
+   **窗口口径（2026-12-02，#607/#620）**：进程存在 ≠ 窗口存在——月商店自拉游戏后
+   `run_flow` 按启动 PID 抓到的常是引导期临时窗口，Unity 起真窗口/换进程承载时会
+   把它关掉，句柄失效**不判死**：`azur_enter_main` 按 `AzurPromilia.exe` 进程名在
+   预算内（step `window_refind_sec`，默认 120s）轮询重抓可见窗口继续恢复；进程
+   持续缺席超过宽限（`window_process_grace_sec`，默认 15s）才判「游戏进程已退出」，
+   进程在但窗口没出则等到预算耗尽报「等待游戏窗口超时」。配套
+   `AZUR_MONTHLY.startup_wait_sec` 20→60s。回归：`suite_azur_window_refind_20261202`。
+  **启动方式（2026-12-03 用户拍板，必读）**：蓝原**必须经官方启动器 `1.0.2.2\launcher.exe`
+  启动，禁止直拉游戏本体 `AzurPromilia_Game\AzurPromilia.exe`**。直拉只跑到 renderer
+  初始化就打 `MJUnionSDK: game quitting`（Player.log 全长 393 行、从未进登录页），
+  `azur_enter_main` 当场判「游戏进程已退出」——2026-12-03 11:41 / 21:05 两次月商店
+  都栽在这。实现：flow 字段 `exe_from_official_launcher: AzurPromilia` 从
+  `apps.AzurPromilia.official_launcher`（回落 `_discovery.official_launcher`）取启动器，
+  **优先级高于 `exe_from_game`**；步骤链变成
+  `click_template(启动游戏) → wait_process(AzurPromilia.exe, switch_window_to_process) →
+  azur_enter_main → monthly_exchange`。启动器按钮文案「启动游戏」（繁中「啟動遊戲」），
+  标 `optional_if_missing`（启动器记住登录时会直接进游戏，按钮可能不在场）。
+  **两个坑**：①`window_process_names` **绝不能放 `launcher.exe`**——它是通用启动器名，
+  `close_flow_processes` 的按名兜底会把本机其他游戏的启动器一起杀掉（2026-12-03 探针
+  实锤误杀 5 个）；启动器窗口靠**启动 PID 快路径**定位，实测足够。②因此
+  `close_process_on_fail` / `close_process_on_finish` 必须为 `false`，只按 PID 关本轮那棵树
+  （WuwaLauncher/NikkiLauncher 敢配 `window_process_names: [launcher.exe]` 是因为它们
+  本来就要管理启动器生命周期，蓝原不是）。回归：`suite_azur_official_launcher_20261203`。
 - 星布谷地（Petit Planet，2026-12-02 **预注册**）：`games/petit_planet.py` 目前只有身份
   与启动配置（`normal` 型、`PetitPlanet.exe`、`disk_root_up_levels=0`），**没有任何
   进入主界面/日常/月度流程与模板**。HoYoPlay 系、exe 直挂安装根，与因缘精灵同形态；
@@ -246,6 +269,20 @@ This file mirrors important repository-level development notes inside the projec
     原来白等 180s×4 + 45s×4 再失败）；步骤6「进入游戏」（点 `异环-进入游戏.png`）保留。
   - **通用教训**：「等某个按钮」时先确认按钮属于哪个窗口。启动器按钮 ≠ 游戏内按钮，
     两者同名/同义时，模板必须在**对应那个窗口**里找，OCR 兜底要覆盖另一种形态。
+  - **2026-12-03 补盲区（11-30~12-03 四天同型复现）**：11-04 的「OCR 兜底命中游戏本体按钮」
+    设计后来被 OCR 遮挡防护掐死——月商店永远紧跟日常游戏会话之后打开启动器，游戏会话触发
+    更新标记（ok-nte 脚本 11-03 日志实锤：日常开启动器时按钮就是「开始游戏」无更新，月商店
+    重开就变「开始更新」），点「开始更新」后补丁秒级应用、游戏自启全屏盖住启动器，窗口范围
+    OCR 按「被遮挡 100%」拒绝识别（防把遮挡窗口文字当目标），步骤2 重新盲等 1200s×3（12-02
+    失败取证图 `20261202_131515_NTE_MONTHLY_等待开始游戏.jpg` 就是干净的游戏登录页）。
+    修法：步骤2 配 `switch_window_to_process_on_appear: "HTGame.exe"`——等待循环每轮探测该
+    进程，出现即把流程窗口锚切到游戏窗口（runner `_follow_process_window`），模板/OCR 直接
+    对着游戏窗口做。**通用教训升级**：等「另一个窗口的按钮」时，锚也要跟着换——遮挡防护会
+    挡住「透过 A 窗口区域看 B 窗口内容」的老路，正确做法是把锚切到 B。另注：12-01 的置顶 +
+    WGC 兜底救不了这种场景（置顶压不过全屏游戏；窗口 WGC 对被全屏游戏盖住的窗口
+    CreateForWindow 拿不到 item——生产 12-02 全天 1821 条窗口会话全失败零成功，而
+    ok-nte 脚本对可见的同一启动器窗口 WGC 成功），与并行加入的 `skip_steps_if_process`
+    （流程启动时游戏已在跑则跳过启动器步骤）互补：前者管「等待期间自启」，后者管「启动时已在」。
 
 - **绝区零邦布币商店 ZZZ_BANGBOO_MONTHLY（2026-11-15 用户新增）**：主界面 → `zzz_enter_main`
   场景校正 → ESC → 商城(24HOUR) → 信源清单 → **邦布币** 页签，**只买邦布券×5**
@@ -799,9 +836,11 @@ This file mirrors important repository-level development notes inside the projec
 - **显影行动等四个关卡战斗「前往」任务已自动化**（`_handle_stage_battle_task`，
   同日用户截图实测 + 用户确认操作相同）：显影行动/自由贸易/定向物资保障/光刻协议
   共用 `STAGE_BATTLE_TASKS` 配置（task_key, 行关键词, 展示名）。流程：点行内「前往」
-  → 关卡选择页（进入关卡/行动力特征）→ 点右下「快速战斗」(0.78,0.89) →「快速战斗设置」
+  → 关卡选择页（进入关卡/行动力特征）→ 点右下「快速战斗」→「快速战斗设置」
   弹窗（指定次数默认 1）→ 再点弹窗内蓝色「快速战斗」(0.62,0.80，精确匹配防标题截胡）
-  → 战斗结算页随意点击屏幕中心 → ESC 逐层返回。
+  → 战斗结算页随意点击屏幕中心 → ESC 逐层返回。**关卡页那一下只认 OCR**：
+  2026-12-02 删掉固定比例 (0.784,0.893)（11-03 已实锤它会把「进入关卡/行动力」确认框点出来），
+  认不出「快速战斗」文字就不点、落取证并回任务面板报失败——点下去是真扣体力，不接受盲点。
 - **`_find_row_button` 滚动重试**（重要，2026-10-20 修复）：扫描阶段会把列表滚到底部，
   而每个处理器返回面板时滚动位置不确定。找不到时用 `_scroll_row_list_to_top` 足量回顶
   （原实现只发 6 格，扫描累计下滚 12 格，导致第 3 行「研发室」永远不可见），再用
@@ -870,7 +909,10 @@ This file mirrors important repository-level development notes inside the projec
   以避开「家具兑换」) → **反复全屏扫描**价格按钮（`^[¥￥]?\d{1,6}$` 或 免费/兑换）
   → 逐个点开 → 弹窗**先点「最大」把购买数量拉满**（+ 号右侧蓝色双箭头，
   `SHOP_MAX_QTY_FALLBACK=(0.713,0.524)`@1919x1079，无文字只能按比例点；
-  2026-10-20 用户反馈不点永远只买 1 件）→ 点「购买」→ 等弹窗关闭 → **重新扫描**
+  2026-10-20 用户反馈不点永远只买 1 件。**2026-12-02 起这一下必须可证伪**：点前后各读一次
+  「合计」（`baijing_common.read_dialog_total`，锚在弹窗里的「合计」文字上），金额没涨就
+  WARNING「未生效（本件按 1 件买）」——这是白荆模块里唯一保留的无文字比例点击，
+  理由是它在已用页面特征确认过的弹窗内，且效果当场核对）→ 点「购买」→ 等弹窗关闭 → **重新扫描**
   （买过的卡片不再有价格按钮，扫不到新目标即收敛）。挂在 `baijing_flow._maybe_run_weekly`（周一次，meta 键不变），
   **视觉版失败时回退旧坐标序列**，别把每周购买能力直接删掉。每日免费礼包（`_buy_in_dialog`）
   无数量选择，**不要**套用最大点击。
@@ -979,7 +1021,9 @@ This file mirrors important repository-level development notes inside the projec
   → 跳过战斗只领奖励（重置期分数归零自动重开）；开面板顺序「点标题 → 没面板再点
   图标」（标题只弹「已收录」条）；空编队弹窗点「确认」自动编队；
   `_echo_boss_wait_settled` 处理作战完成→总结页→返回面板的 boss 专属收敛；
-  阶梯领取 OCR 档位金额（x<0.20 列）+ 实测偏移点击、认不出走固定比例兜底，
+  阶梯领取 OCR 档位金额（x<0.20 列）+ 实测偏移点击、**认不出档位就不点**（2026-12-02 删掉
+  原来的固定比例逐档盲点 `ECHO_BOSS_LADDER_FALLBACK`，改为返回「未领取」并落 flow_failures，
+  detail 带面板当帧文字），
   已领档点击幂等；「猎区累计分贝奖励」页双证据（标题+一键领取，防地图同名入口
   字样误判）后「一键领取」→ 关 X → 回地图。回归：club_activity 套件 [12]+[13]~
   [17]（面板判定/分数读取/战斗闸门/空编队弹窗/阶梯偏移/分贝奖励页/接线不连坐）
@@ -1058,6 +1102,18 @@ This file mirrors important repository-level development notes inside the projec
   `data/artifacts/ref_baijing_trial_20261119.png`；回归
   `tests/suite_baijing_trial_20261119.py`（文本快照+截图矩阵+门控+打桩全流程）。
   **待实机校正**：完成态 UI、试玩结算页文案是否同拟合、超过 5 个角色时的滚动。
+  **编队页版式与拟合不同（2026-12-03 补，两轮同型失败）**：试玩「开始试玩」后停的
+  编队页只有「作战开始 + 详细属性 + 编队队长」，**没有**拟合编队页的「队伍/载入队列/
+  自动编队」——`_is_team_page` 要求「作战开始」AND 编队标记 ≥2 因此恒不成立，白等
+  `WAIT_TEAM` 15s 判 unknown 失败（12-02 09:17 #604、12-03 20:39 #636，两帧截图
+  分别是伊琅相思 / 言雀版式）。同时日常「恢复主界面」也不认这页（#603/#637），只能
+  连按 2 次 ESC 硬退。修法两处：① `baijing_fitting.TEAM_MARKERS` 补「编队队长」
+  （实拍三帧 OCR 0.92~0.93，稳定带噪字「三编队队长三」）；② `baijing_scene.SCENE_RULES`
+  补「角色试玩编队页」（`_trial_team_page_hit` = 作战开始 + 编队队长双证据，退出走
+  左上「返回」零 ESC；排在战斗布阵页之后、关卡页之前——那两页按钮分别是「开始战斗」
+  「进入关卡」，互斥不串）。**新增同类活动前先确认编队页版式是否复用拟合那套标记**，
+  否则整套 `_is_*_page` 双证据会集体落空。回归 `suite_baijing_trial_20261119`
+  [2b]（含 12-03 真实失败帧回放）+ `suite_baijing_scene_registry_20261026` [4.13]。
 - **有猫兑换每月购买**（`runtime/baijing_cat_exchange.py`，2026-10-25 用户新增需求）：
   「有猫零售 → 有猫兑换」页每月刷新，可以每月买点小东西；清单做成配置
   `app_config.json → baijing.cat_exchange.items`（2026-10-25 时待定；**2026-11-01 用户
@@ -1067,12 +1123,21 @@ This file mirrors important repository-level development notes inside the projec
   一条龙里排在周常之后、关游戏之前；结果落 daily_progress（task_key=`monthly`）。
   定位策略与俱乐部商店**相反**：那边「扫价格按钮全量买」，这边「按清单点名买」，
   主锚是**商品名**（名称 OCR 置信度下限 0.45），价格只做预算校验：
-  - 几何（2026-10-25 用户截图 1919x1079 实跑 RapidOCR 定标，参考图
-    `artifacts/ref_baijing_cat_exchange_20261025.png`）：左列「有猫兑换」中心 frac
-    (0.105,0.489)（上邻「特别供应」0.423、下邻「特级商店」0.559 → 窄带 fy 0.44~0.53 隔离）；
+  - 左列入口（**2026-12-02 改为语义定位，别再写死坐标**）：`open_cat_exchange` 走
+    `baijing_common._resolve_column_entry`——命中「有猫兑换」就点它自己的中心，
+    漏识才按列序表 `RETAIL_SIDE_ORDER` 取最近的具名邻居 × 实测行距推算，两级都给不出
+    坐标就失败并落 `flow_failures`（flow_key=`BaiJingCatExchange`，detail 带整列快照）。
+    点完页面标记不出现会再取一帧重定位（零售子页共用同一条左列，能自愈）。
+    旧写法是窄带 fy 0.44~0.53 + 兜底点 (0.105,0.489)（2026-10-25 参考图
+    `artifacts/ref_baijing_cat_exchange_20261025.png` 实测定标）：**2026-11-26 更新撤掉
+    列首「有猫推荐」后整列上移一行**，「有猫兑换」实际到了 fy 0.421（159/233 行位由日常侧
+    「精选礼包」命中点从 11-25 的 y=233 变成 11-27 起的 y=159 交叉证实），窄带拦掉命中、
+    兜底点落到下一行「特级商店」→ 12 月购买连续落空（12-01 是主界面判定、12-02 是入口定位）。
     页签行 fy 0.200（小猫礼品/大猫兑换/橘猫尊享/活动拾遗/动态立绘，页面特征取后两个）；
     商品名行 fy 0.483/0.795，五列 fx 0.280/0.433/0.587/0.741/0.895；
-    价格数字在名下方 0.035 窗高、数字中心比名中心右移 0.013 窗宽。
+    价格数字在名下方 0.035 窗高、数字中心比名中心右移 0.013 窗宽（这两处仍是窗内比例，
+    但都是**相对商品名**的偏移，不是绝对行位）。
+    列里新增/改名条目时补 `RETAIL_SIDE_ORDER` 一行即可；回归 `suite_baijing_column_entry_20261202`。
   - **价格数字 OCR 召回只有约 60%**（个位价 6/6/6/6 全部漏检）→ 价格读不到时按
     「名+0.013w / 名+0.035h」比例兜底点价格按钮，**不要**因为读不到价格就放弃；
     但**设了 max_price 又读不到「合计」金额时一律不买**（宁可漏买不可超支）。
@@ -1086,7 +1151,8 @@ This file mirrors important repository-level development notes inside the projec
     **一刹闪回**（记忆烙痕抽卡券）、**心迹**，别的都不换；两张券每月库存各 5（单价 40），
     按用户选择「买满库存」；心迹库存 1（单价 160）。`items[]` 新增 `qty`（缺省 1）：
     逐件走「点商品 → 购买 → 弹窗确认」，**不点「最大」**——本页签的「最大」按钮没实测过，
-    逐件只依赖已验证的单件路径。部分买到（库存不足/点击失败）仍报 success，但 detail 带
+    逐件只依赖已验证的单件路径；2026-12-02 起配置里写 `max_qty` 直接返回 `max_unsupported`
+    并落取证（无文字 + 未定标 = 不盲点），不再是"顺手按比例点一下"。部分买到（库存不足/点击失败）仍报 success，但 detail 带
     `未买满：同调线索 3/5(sold_out)`；中途停止不写 success（避免月度 meta 误记完成）；
     全部买到 `purchased` 按件计数（同调线索×5 → `items=["同调线索×5"]`）。
     新参考图 `data/artifacts/ref_baijing_cat_exchange_20261101.png`（1919x1079）：OCR 实测

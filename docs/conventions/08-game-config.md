@@ -106,6 +106,8 @@
   会丢个人开关）。这是拆分换来的代价，别再把个人开关提交回仓库。
 - **回归**：`artifacts/test_flow_config_split_20261028.py`（缺失复制/已有不覆盖/
   加载器回退/GUI 只写本地/example 安全默认/接线）。
+- **套件判定口径（2026-12-03 补）**：仓库套件**不得**用本机 `flow_configs.json` 的个人开关值（`enabled` / `close_process_on_finish` / `close_process_on_fail`）判红——这三个字段是 GUI「薅羊毛」页写本机文件的（`saveWoolFlowEnabled` / `saveWoolFlowCloseOnFinish` / WebUI `/flows/{key}/toggle`），用户随时可改；本机 9 个羊毛流程里 8 个是 `close_process_on_finish=true`（长期一致的个人偏好）。口径：`flow_configs.example.json`（入库）= 仓库契约，默认安全值**继续严格断言**；`flow_configs.json`（本机）= 个人偏好，**只锁「开关字段存在」**，值不判红，改为打印当前值 + 后果 WARN（收尾按进程名批量清理会关掉该程序**全部实例**，祖先链由 `_protected_pids` 兜底、用户自己开的实例不兜底）。共享实现见 `tests/wool_config_contract.py`（DUMATE / RACCOON 套件已接）。
+  **例外**：宿主类应用（豆包工作 DoubaoWork）那里 close 开关是**安全闸**不是偏好——置 true 会让收尾按进程名把宿主一起杀——套件继续对本机值严格断言。
 ## 刷本配置第二期（YAML：崩铁 March7th / 绝区零 OneDragon，2026-10-29）
 
 - **适配器**：`services/stamina_configs/march7th.py`（`game_key=honkai_sr`）与

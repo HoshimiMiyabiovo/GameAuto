@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import threading
+import time
 from pathlib import Path
 from typing import Iterable, List, Optional
 
@@ -85,6 +86,7 @@ class BetterGILogMonitor:
         poll_interval: float = 2.0,
         encoding: str = "utf-8",
         read_timeout: float = 10.0,
+        stall_threshold_sec: float = 300.0,
     ):
         self.logger = logger
         self.log_dir = Path(log_dir)
@@ -95,6 +97,11 @@ class BetterGILogMonitor:
         # 读超时：IO 卡住时放弃本轮，绝不死等（2026-10-15 三层防护第 2 条；
         # 此前只覆盖 script_error/ok_ww 两套监控，bettergi 漏接，审计 P2 补课）
         self.read_timeout = max(1.0, float(read_timeout))
+        # 卡主界面停滞阈值：特征行（等待进入主界面）置位后日志再停滞这么久，
+        # poll_stall() 即判定卡死。2026-12-03 实证正常流程 30 秒内必有动作日志
+        # （等主界面 → 30s 后「一条龙任务执行: 1/5」），卡死形态是 89 分钟零日志，
+        # 300s 远大于正常等待、远小于 90 分钟监控超时。
+        self.stall_threshold_sec = max(60.0, float(stall_threshold_sec))
 
         self.stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -111,6 +118,15 @@ class BetterGILogMonitor:
         self.error_count = 0
         self.error_samples: List[str] = []
         self._pending_error = False
+
+        # 卡主界面停滞检测（2026-12-03 #629 事故：等待主界面后 89 分钟零日志被
+        # 超时杀，一条龙 5 个任务一个没跑）。waiting_main_ui 由特征行置位、
+        # 进流行（任务启动/一条龙任务执行）清除；last_activity_at 每读到新行刷新。
+        # 两者组合判定：单看特征行会误杀正常等待（正常也先等主界面），
+        # 单看日志无增长会踩"脚本不一定持续输出"的历史坑（ok_ww stall_without_update
+        # 已被移除的教训）——必须在特征行置位的前提下日志停滞才判死。
+        self.waiting_main_ui = False
+        self.last_activity_at = time.time()
 
     def start(self) -> "BetterGILogMonitor":
         if self._thread and self._thread.is_alive():
@@ -142,6 +158,27 @@ class BetterGILogMonitor:
             error_samples=list(self.error_samples),
         )
 
+    def poll_stall(self) -> Optional[str]:
+        """卡主界面停滞裁决：由 _monitor_game 主循环每轮调用（CHECK_INTERVAL=10s）。
+
+        判定 = 特征行已置位（BetterGI 在等主界面，且此后从未看到任务启动）
+        且 日志停滞超 stall_threshold_sec（2026-12-03 #629：特征行后 89 分钟
+        零日志，一条龙 5 个任务一个没跑；正常等待 30 秒内必有动作日志）。
+
+        返回触发原因文案（触发强杀），未触发返回 None。误杀安全网：即使
+        真跑完了（委托+派遣确认完成），事后 _apply_bettergi_verdict 会
+        一票否决改判成功，不改变当日完成结论。
+        """
+        if not self.waiting_main_ui:
+            return None
+        idle = time.time() - self.last_activity_at
+        if idle < self.stall_threshold_sec:
+            return None
+        return (
+            f"等待进入主界面后日志已停滞 {int(idle)} 秒"
+            f"（阈值 {int(self.stall_threshold_sec)} 秒），判定 BetterGI 卡死"
+        )
+
     def _today_token(self) -> str:
         return datetime.now().strftime(self.date_format)
 
@@ -168,6 +205,24 @@ class BetterGILogMonitor:
 
     def _process_line(self, line: str):
         if not line:
+            return
+
+        # 任何新行都证明 BetterGI 进程活着且在动，刷新停滞计时基准。
+        # 卡主界面的实锤形态（2026-12-03 #629）是特征行后 89 分钟零日志。
+        self.last_activity_at = time.time()
+
+        # 卡主界面特征行优先于 [ERR] 分支判定：即使它紧跟在 ERR 头行之后被
+        # 当成错误正文，也不能丢掉置位——这是提前止损的关键信号。
+        # 正常流程同样会打这行（等 30 秒自动回主界面），单看它不算卡死，
+        # 必须由 poll_stall() 结合"日志停滞超阈值"裁决。
+        if "当前不在游戏主界面" in line and "等待进入主界面" in line:
+            self.waiting_main_ui = True
+            return
+
+        # 进流行：一条龙开始跑任务（正文行 `→ "任务启动！"` /
+        # `一条龙任务执行: 1/5`），等待主界面阶段结束，停滞检测解除武装。
+        if "任务启动！" in line or "一条龙任务执行" in line:
+            self.waiting_main_ui = False
             return
 
         # BetterGI 自身报错：日志格式是「[HH:mm:ss.f] [ERR] [...] 类名」+ 下一行正文，
@@ -279,6 +334,7 @@ def start_bettergi_log_monitor(config: dict, logger) -> Optional[BetterGILogMoni
         poll_interval=float(monitor_config.get("poll_interval", 2.0) or 2.0),
         encoding=str(monitor_config.get("encoding", "utf-8") or "utf-8"),
         read_timeout=float(monitor_config.get("read_timeout", 10.0) or 10.0),
+        stall_threshold_sec=float(monitor_config.get("stall_threshold_sec", 300.0) or 300.0),
     ).start()
 
 

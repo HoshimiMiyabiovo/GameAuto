@@ -228,6 +228,37 @@
   强杀兜底四条路径均实测通过。
 - 回归 `tests/suite_raccoon_wool_20261122.py`（配置契约/三道闸行为/接线锁/.lnk 解析）。
 
+### DoubaoWork 每日打开 5 秒（2026-12-02 接入薅羊毛集合）
+
+- **任务事实**：豆包工作（`F:\Program Files\DoubaoWork\DoubaoWork.exe`，进程 `DoubaoWork.exe`，
+  窗口标题 `<会话名> - 豆包工作`）。用户口径「**每天打开 5s 关闭即可**」——打开动作本身
+  即完成当天任务，零点击、零 OCR。WOOL_FLOW_KEYS 追加 DOUBAOWORK（排末位），
+  GUI/WebUI/WoolFlow 自动获得；exe 走 `flow_exe_paths.DOUBAOWORK`。
+- **⚠ 最高风险：DoubaoWork 就是本 Agent 的宿主应用**（2026-12-02 实测：pwsh 的
+  父进程链即 `DoubaoWork.exe`，`pwsh 13436 → DoubaoWork 40208 → DoubaoWork 32384`）。
+  `background_template_runner._close_wool_flow` 是**按进程名批量**清理
+  （`close_flow_processes` 的 `process_names` 分支），置 `close_process_on_finish/fail=true`
+  会把宿主和用户正在开的会话一起杀掉。所以本流程两份配置固定 **false**；真正的关闭只由
+  内建动作 `wool_open_close_app` 按 pid 精确完成。**不要**在 GUI 给它勾「完成后关闭」，
+  也不要改成 `close_reused_window: true`。
+- **实现**：单步内建动作 `wool_open_close_app`，`hold_sec=5`、`close_timeout_sec=20`、
+  `max_process_age_sec=600`；流程 `reuse_existing_window=true`、`startup_wait_sec=8`。
+  窗口关键词只取固定后缀「豆包工作」（前缀是当前会话名，会变），进程名 `DoubaoWork.exe`。
+- **四道安全闸**：①执行前已有实例 → 只记「今天已打开」、不打开也不关闭（用户正在
+  聊天时绝不关它）；②目标 PID 在本程序祖先链上（宿主）→ 不关闭；③**新增
+  `launched_after` 硬判据**：`run_flow` 把本轮启动时刻透传进 `open_close_app_once`，
+  pid 在这之前就存在（Electron 单实例交接、`_wait_window_for_flow` 的陈旧窗口兜底会把
+  既有 pid 交回来）→ 不关闭。旧实现的年龄闸 600s 挡不住「用户刚打开客户端几分钟就
+  最小化」这种场景，所以补上这条（同族 RACCOON 一并受益）；④存活超过
+  `max_process_age_sec` 视为既有实例不关闭。
+- 回归 `tests/suite_doubaowork_wool_20261202.py`（双份配置契约 / 四道闸 / dispatch 透传
+  `launched_after` / 接线锁 / 本机窗口标题实拍 `薅羊毛操作 - 豆包工作`），已登记 CI。
+- **实机验证到哪一步**：真机跑过一遍 `run_flow("DOUBAOWORK")`（豆包开着），日志
+  「发现已存在的窗口，直接复用 HWND=… PID=32384」→「复用已开启的 豆包工作，无需打开」，
+  流程成功、进程原样保留——复用闸有效。**「豆包没开 → 拉起 → 5s → 关闭」这条路径
+  未实机跑过**：首次遇到时看日志应有「停留 5s → WM_CLOSE」。若豆包最小化到托盘导致
+  找不到窗口，流程按失败记录但**不关进程**（`close_process_on_fail=false`），不会误杀。
+
 ## 定时任务补跑 (2026-10-21)
 
 - GUI 定时任务保存在 `app_config.json` 的 `scheduled_tasks`，`UiBridge._sched_timer`

@@ -82,6 +82,13 @@ WHITE_HSV_UPPER = (180, 50, 255)
 ACTION_COOLDOWN_SEC = 1.5
 MAIN_RECHECK_SEC = 0.5
 
+# 窗口重抓口径（2026-12-02 #607/#620）：进程存在 ≠ 窗口存在。AZUR_MONTHLY 拉起
+# 游戏后 run_flow 按启动 PID 抓到的常是引导期临时窗口（Unity 起真窗口/换进程
+# 承载时它会被关掉），句柄失效不再直接判死，按进程名重抓可见窗口继续恢复。
+WINDOW_REFIND_BUDGET_SEC = 120.0   # 重抓总预算（step 可配 window_refind_sec）
+WINDOW_POLL_SEC = 2.0              # 重抓轮询间隔
+WINDOW_PROCESS_GRACE_SEC = 15.0    # 进程持续缺席超过宽限才判退出（window_process_grace_sec）
+
 
 def _stopped(stop_check: Optional[Callable[[], bool]]) -> bool:
     try:
@@ -121,6 +128,118 @@ def _window_alive(hwnd: int) -> bool:
         return bool(hwnd) and bool(win32gui.IsWindow(hwnd))
     except Exception:
         return False
+
+
+def _game_process_running() -> bool:
+    """游戏进程是否存在——与窗口是否存在分开判（2026-12-02 用户口径）。"""
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(attrs=("name",)):
+            if (proc.info.get("name") or "").lower() == GAME_PROCESS:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _iter_game_windows():
+    """枚举蓝色星原进程当前可见的顶层窗口，按面积降序。
+
+    引导期可能出现临时小窗（启动器/闪屏），Unity 起真窗口时会把它关掉，
+    所以每次调用都实时枚举，由调用方在预算内轮询重抓。
+    """
+    import win32gui
+    import win32process
+
+    found = []
+
+    def _callback(hwnd, _):
+        try:
+            if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd):
+                return
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            if _process_name(pid) != GAME_PROCESS:
+                return
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            width, height = right - left, bottom - top
+            if width <= 0 or height <= 0:
+                return
+            if left <= -30000 and top <= -30000:  # 最小化窗口的占位矩形
+                return
+            found.append((int(hwnd), int(pid), int(width), int(height)))
+        except Exception:
+            return
+
+    try:
+        win32gui.EnumWindows(_callback, None)
+    except Exception:
+        return []
+    found.sort(key=lambda item: item[2] * item[3], reverse=True)
+    return found
+
+
+def _ensure_game_window(logger, hwnd, budget_sec, stop_check, grace_sec):
+    """拿到一个「进程匹配且活着的可见窗口」，返回 (hwnd, pid, 失败原因)。
+
+    传入句柄健康（IsWindow 且进程匹配）时原样接手，不产生等待、不碰系统枚举；
+    否则按进程名在预算内轮询重抓：进程在但窗口没出就继续等，进程持续缺席
+    超过宽限才判退出。窗口句柄失效 ≠ 游戏没了（#607/#620：引导窗口被
+    Unity 关掉是正常路径）。
+    """
+    if _window_alive(hwnd) and _process_name(_hwnd_pid(hwnd)) == GAME_PROCESS:
+        return hwnd, _hwnd_pid(hwnd), ""
+
+    if _window_alive(hwnd) and not _game_process_running():
+        # 句柄活着但进程不对，且游戏进程根本没在跑：拉起已失败，等不出结果
+        reason = (
+            f"窗口进程不是 {GAME_PROCESS}（当前: {_process_name(_hwnd_pid(hwnd)) or '?'}，"
+            "游戏进程未运行）"
+        )
+        logger.error("%s %s", LOG_TAG, reason)
+        return None, None, reason
+
+    if _window_alive(hwnd):
+        wait_reason = f"传入窗口进程不是 {GAME_PROCESS}（当前: {_process_name(_hwnd_pid(hwnd)) or '?'}）"
+    else:
+        wait_reason = "传入窗口句柄已失效"
+    logger.warning(
+        "%s %s，按进程名重抓游戏窗口（预算 %.0fs，进程缺席宽限 %.0fs）",
+        LOG_TAG, wait_reason, budget_sec, grace_sec,
+    )
+
+    deadline = time.monotonic() + budget_sec
+    absent_since: Optional[float] = None
+    while True:
+        if _stopped(stop_check):
+            return None, None, "用户请求停止"
+        _heartbeat()
+        candidates = _iter_game_windows()
+        if candidates:
+            new_hwnd, new_pid, width, height = candidates[0]
+            logger.info(
+                "%s 已接管游戏窗口 HWND=%s PID=%s（%dx%d）",
+                LOG_TAG, new_hwnd, new_pid, width, height,
+            )
+            return new_hwnd, new_pid, ""
+        now = time.monotonic()
+        if _game_process_running():
+            absent_since = None
+        elif absent_since is None:
+            absent_since = now
+        if absent_since is not None and now - absent_since >= grace_sec:
+            reason = f"游戏进程已退出（连续 {now - absent_since:.0f}s 未检测到 {GAME_PROCESS}）"
+            logger.error("%s %s", LOG_TAG, reason)
+            return None, None, reason
+        if now >= deadline:
+            if absent_since is None:
+                reason = f"等待游戏窗口超时（进程仍在运行，等 {budget_sec:.0f}s 未见可用窗口）"
+            else:
+                reason = f"游戏进程已退出（连续 {now - absent_since:.0f}s 未检测到 {GAME_PROCESS}）"
+            logger.error("%s %s", LOG_TAG, reason)
+            return None, None, reason
+        if not _sleep(WINDOW_POLL_SEC, stop_check):
+            return None, None, "用户请求停止"
 
 
 def _window_region(hwnd: int):
@@ -312,17 +431,29 @@ def enter_main_interface(
     stop_check: Optional[Callable[[], bool]] = None,
     flow_key: str = "",
 ) -> Tuple[bool, str, Optional[int], Optional[int]]:
-    """把蓝色星原画面恢复到主世界，返回 (ok, message, hwnd, pid)。"""
+    """把蓝色星原画面恢复到主世界，返回 (ok, message, hwnd, pid)。
+
+    窗口口径（2026-12-02，#607/#620）：进程存在 ≠ 窗口存在。AZUR_MONTHLY 拉起
+    游戏后 run_flow 按启动 PID 抓到的常是引导期临时窗口，Unity 起真窗口/换进程
+    承载时它会被关掉——句柄失效不再直接判「游戏窗口已关闭」，而是按进程名在
+    预算（step 可配 window_refind_sec，默认 120s）内重抓可见窗口继续恢复；
+    进程持续缺席超过宽限（window_process_grace_sec，默认 15s）才判退出。
+    """
     required = [MAIN_TEMPLATE, LOGIN_TEMPLATE, CLAIM_TEMPLATE, *CONFIRM_TEMPLATES]
     required.extend(os.path.join(TEMPLATE_DIR, item[1]) for item in SUBPAGE_TEMPLATES)
     missing = [path for path in required if not os.path.isfile(path)]
     if missing:
         return False, f"模板缺失: {', '.join(os.path.basename(p) for p in missing)}", hwnd, None
 
-    pid = _hwnd_pid(hwnd)
-    process_name = _process_name(pid)
-    if process_name != GAME_PROCESS:
-        return False, f"窗口进程不是 {GAME_PROCESS}（当前: {process_name or '?'}）", hwnd, pid
+    refind_budget = max(
+        5.0, float(step.get("window_refind_sec", WINDOW_REFIND_BUDGET_SEC) or WINDOW_REFIND_BUDGET_SEC)
+    )
+    grace_sec = max(
+        1.0, float(step.get("window_process_grace_sec", WINDOW_PROCESS_GRACE_SEC) or WINDOW_PROCESS_GRACE_SEC)
+    )
+    hwnd, pid, acquire_reason = _ensure_game_window(logger, hwnd, refind_budget, stop_check, grace_sec)
+    if hwnd is None:
+        return False, acquire_reason, hwnd, None
 
     timeout = max(1.0, float(step.get("timeout_sec", 90) or 90))
     deadline = time.monotonic() + timeout
@@ -342,7 +473,26 @@ def enter_main_interface(
         if _stopped(stop_check):
             return False, "用户请求停止", hwnd, pid
         if not _window_alive(hwnd):
-            return False, "游戏窗口已关闭", hwnd, pid
+            logger.warning(
+                "%s 窗口句柄失效（HWND=%s），按进程名重抓（预算 %.0fs）",
+                LOG_TAG, hwnd, refind_budget,
+            )
+            new_hwnd, new_pid, acquire_reason = _ensure_game_window(
+                logger, hwnd, refind_budget, stop_check, grace_sec
+            )
+            if new_hwnd is None:
+                return False, acquire_reason, hwnd, pid
+            hwnd, pid = new_hwnd, new_pid
+            region = _window_region(hwnd)
+            if region is not None:
+                width = int(region[2])
+                configured_scales = step.get("template_scales") or scales or []
+                scale_candidates = [width / 1920.0, *configured_scales]
+                scale_candidates = sorted(
+                    {round(float(value), 4) for value in scale_candidates if float(value) > 0}
+                )
+            main_hits = 0
+            continue
         _heartbeat()
         _focus(hwnd)
 

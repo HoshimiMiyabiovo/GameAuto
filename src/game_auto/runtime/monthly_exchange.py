@@ -48,6 +48,7 @@ from .zzz_monthly_shop import (
     CONFIRM_GONE_FAIL,
     ITEM_MISSING,
     NO_POPUP,
+    NON_MONTHLY_CARD,
     NOT_FULL,
     PURCHASE_UNVERIFIED,
     REWARD_POPUP_STUCK,
@@ -57,6 +58,7 @@ from .zzz_monthly_shop import (
     _locate,
     _locate_item,
     _locate_ocr,
+    _monthly_share_sold_out,
     _read_item_remaining,
     _wait_gone,
 )
@@ -1115,6 +1117,7 @@ def _buy_items(
         bought = 0
         reason = ""
         remain = None
+        sold_out_done = False
         rounds = max_rounds if max_mode else count
         for _ in range(rounds):
             # step 只在调用方传了配置时才透传：旧回归套件直接打桩 `_buy_once`
@@ -1180,9 +1183,27 @@ def _buy_items(
             if result == PURCHASE_UNVERIFIED:
                 reason = "点完确认但限购/库存数字未变，疑似假成功"
                 break
+            if result == NON_MONTHLY_CARD:
+                # 2026-12-03：定位到的卡带「不限购」= 常驻券，不是本月折扣券
+                # （绝区零邦布币页改版后主货架多出原价常驻券，月度券挪到底部
+                # 「珍藏兑换」条、买完显示「已售罄」）。只有拿到「月度券已售罄」
+                # 的正证据才判本月已完成（用户口径：手动买完要判完成）；没有售罄
+                # 证据说明月度券还没上/还在卖，诚实失败落证据，绝不因为
+                # 「只看到常驻券」就写月度标记——否则下月刷新会永远不买。
+                if _monthly_share_sold_out(logger, hwnd):
+                    sold_out_done = True
+                else:
+                    reason = (
+                        "只找到「不限购」常驻券，未确认月度券已售罄，不能按已购买处理"
+                    )
+                break
 
         if max_mode:
-            if bought and remain is not None and remain <= 0:
+            if sold_out_done:
+                # 2026-12-03：只剩「不限购」常驻券且月度券已售罄 = 本月份额买完
+                logger.info(f"[{label}] {name}: 月度券已售罄，本月已完成（不买常驻券）")
+                summaries.append(f"{name}: 月度券已售罄，本月已完成")
+            elif bought and remain is not None and remain <= 0:
                 logger.info(f"[{label}] {name} 已买满（{bought} 轮）")
                 summaries.append(f"{name}: 买满（{bought} 轮）")
             elif bought and remain is None:
@@ -1199,6 +1220,11 @@ def _buy_items(
                 logger.warning(f"[{label}] {name}: 未买满（{reason or '未知'}）")
                 summaries.append(f"{name}: 未买满（{reason or '未知'}）")
                 all_ok = False
+        elif sold_out_done:
+            # 2026-12-03（用户口径）：月度券已售罄 = 本月份额买完（含手动买完），
+            # 判完成、写月度标记，不再因为「没买到」每月重跑。
+            logger.info(f"[{label}] {name}: 月度券已售罄，本月已完成（不买常驻券）")
+            summaries.append(f"{name}: 月度券已售罄，本月已完成")
         elif bought >= count:
             logger.info(f"[{label}] {name} 完成 {bought}/{count}")
             summaries.append(f"{name}: {bought}/{count}")

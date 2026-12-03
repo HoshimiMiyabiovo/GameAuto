@@ -3,9 +3,9 @@
 
 职责：所有白荆流程模块共用的窗口/OCR/点击/滚动/取证原语——
 窗口定位与守护（_ensure_window/_abs_region）、OCR 与模板定位
-（_ocr_best_match/_template_center）、列表滚动（_wheel_*/_scroll_*）、
-失败取证（_record_step_failure → flow_diagnostics）、遮挡弹窗关闭
-（_dismiss_overlay + 宿主面板关闭区排除）、通用比例点击（_click_ratio）。
+（_ocr_best_match/_template_center）、左侧竖列语义定位（_resolve_column_entry）、
+列表滚动（_wheel_*/_scroll_*）、失败取证（_record_step_failure → flow_diagnostics）、
+遮挡弹窗关闭（_dismiss_overlay + 宿主面板关闭区排除）、通用比例点击（_click_ratio）。
 
 数据流：本模块是白荆模块族的**最底层**，只依赖 baijing_flow 的窗口原语
 （_resolve_baijing_window/_window_region/_focus_game_window/BAIJING_GAME_KEY）
@@ -22,8 +22,10 @@ echo/handlers/daily（会成环）。上层模块一律 `from .baijing_common im
 import ctypes
 import logging
 import os
+import re
+import statistics
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -59,6 +61,33 @@ TASK_ROW_REGION = (0.42, 0.12, 1.00, 0.80)
 
 # 场景/列表 grab 的 OCR 置信度下限（_scene_results 默认值，scene 登记表同款）
 SCENE_OCR_MIN_CONF = 0.5
+
+
+# ── 左侧竖列的语义定位（2026-12-02 用户定口径：识别到文字就等于目标存在） ──
+# 列候选过滤：窗口左侧 20% 宽、纵向 6%~97%（避开顶部返回按钮与底部安全区）。
+COLUMN_X_FRAC_MAX = 0.20
+
+
+COLUMN_Y_FRAC_BAND = (0.06, 0.97)
+
+
+# 条目置信度下限：参考图实测「特别供应」只有 0.93、商品名能低到 0.51，取 0.45
+COLUMN_MIN_CONF = 0.45
+
+
+# 零售页左侧功能列从上到下的固定顺序（2026-10-25 / 11-01 用户截图 OCR 实测，
+# 行距 74px@1079）。目标漏识时按「具名邻居 + 行差」推算坐标，不点写死坐标——
+# 11-26 内容更新撤掉列首「有猫推荐」、整列上移一行，写死的 fy 窄带与兜底点
+# 同时踩空，有猫兑换月度购买因此连续落空（12-01 主界面判定、12-02 入口定位）。
+# 列里新增/改名条目时只需在这里补一行。
+RETAIL_SIDE_ORDER = (
+    "有猫推荐", "精选礼包", "X晶体充值", "白荆通行证", "特别供应", "有猫兑换",
+    "特级商店", "森罗映像", "友情勋章", "家具兑换", "自游盒子", "俱乐部商店",
+)
+
+
+# 行距兜底值（占窗高比例，74/1079）：本帧具名行不足两行、算不出实测行距时用
+RETAIL_SIDE_PITCH_FRAC = 0.069
 
 
 # ── 滚轮发送参数（2026-10-19 修复滚动失效） ──
@@ -102,19 +131,30 @@ DAILY_LIST_SNAPSHOT_QUALITY = 72
 
 
 
-def _record_step_failure(logger: logging.Logger, hwnd, step: str, detail: str) -> None:
-    """白荆各步骤失败时补一条结构化失败记录（截图 + 当帧文字），供事后聚合分析。"""
+def _record_step_failure(
+    logger: logging.Logger,
+    hwnd,
+    step: str,
+    detail: str,
+    flow_key: str = "BaiJingDaily",
+    ocr_results: Optional[List[Dict]] = None,
+) -> None:
+    """白荆各步骤失败时补一条结构化失败记录（截图 + 当帧文字），供事后聚合分析。
+
+    ocr_results 传调用方手上那份当帧结果（复用，别为取证再跑一遍 OCR）。
+    """
     try:
         from .flow_diagnostics import record_failure
 
         record_failure(
             logger,
-            flow_key="BaiJingDaily",
+            flow_key=flow_key,
             step=step,
             error=detail,
             hwnd=hwnd,
             game_key=BAIJING_GAME_KEY,
             save_image=bool(hwnd),
+            ocr_results=ocr_results,
             extra={"kind": "baijing_daily_step"},
         )
     except Exception as e:
@@ -577,6 +617,188 @@ def _pick_result(
                     best_sub, best_sub_conf = r, conf
                 break
     return best_exact if best_exact is not None else best_sub
+
+
+def _resolve_column_entry(
+    logger: logging.Logger,
+    hwnd,
+    results: List[Dict],
+    targets,
+    order: Sequence[str] = RETAIL_SIDE_ORDER,
+    pitch_frac: float = RETAIL_SIDE_PITCH_FRAC,
+    min_conf: float = COLUMN_MIN_CONF,
+) -> Dict:
+    """在左侧竖列里按文字定位一个条目，返回 {"point","how","dump","pitch"}。
+
+    口径（2026-12-02 用户定）：ppocrv6 命中目标文字就等于目标存在，位置只做歧义
+    消解，**不得**再用绝对窗口比例带把命中拦掉。两级定位：
+
+      1. 目标文字命中（精确优先、再子串）→ 用它自己的中心，与它落在第几行无关；
+      2. 目标漏识 → 取本帧已识别的**具名**邻居里离目标行差最近的那个，按 order
+         的行差 × 实测行距（本帧具名行相邻间距的中位数，算不出用 pitch_frac）推算。
+
+    两级都给不出坐标时 point=None——绝不退化成"点一个写死的比例坐标"，那等同于
+    录制回放，内容刷新导致整列位移时必然点错行（且比回放更慢）。调用方据此取证
+    并失败，页面是否切对仍由页面独有内容标记判定，而不是由坐标判定。
+
+    dump 是本列全部识别文本的快照（含非具名条目），出问题时日志里就能看出列形。
+    """
+    win = _window_region(hwnd)
+    if not win:
+        return {"point": None, "how": "窗口区域不可用", "dump": "", "pitch": 0}
+    left, top, width, height = win
+    if width <= 0 or height <= 0:
+        return {"point": None, "how": "窗口尺寸非法", "dump": "", "pitch": 0}
+
+    items: List[Dict] = []
+    for r in results or []:
+        try:
+            conf = float(r.get("confidence") or 0.0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        center = r.get("center")
+        if not center or conf < min_conf:
+            continue
+        fx = (center[0] - left) / float(width)
+        fy = (center[1] - top) / float(height)
+        if fx > COLUMN_X_FRAC_MAX or not (COLUMN_Y_FRAC_BAND[0] <= fy <= COLUMN_Y_FRAC_BAND[1]):
+            continue
+        tnorm = _normalize_text(str(r.get("text") or ""))
+        if not tnorm:
+            continue
+        items.append({"text": tnorm, "raw": str(r.get("text") or ""), "conf": conf,
+                      "center": (int(center[0]), int(center[1]))})
+    dump = "｜".join(
+        f"{it['raw']}@{it['center'][1]}({it['conf']:.2f})"
+        for it in sorted(items, key=lambda x: x["center"][1])[:14]
+    )
+
+    def _pick(names) -> Optional[Dict]:
+        """列内按「精确优先、再子串」取置信度最高的一条（规则同 _pick_result）。"""
+        best_exact = best_sub = None
+        for nm in names:
+            n = _normalize_text(str(nm or ""))
+            if not n:
+                continue
+            for it in items:
+                if it["text"] == n:
+                    if best_exact is None or it["conf"] > best_exact["conf"]:
+                        best_exact = it
+                elif n in it["text"] or (it["text"] in n and len(it["text"]) >= 2):
+                    if best_sub is None or it["conf"] > best_sub["conf"]:
+                        best_sub = it
+        return best_exact or best_sub
+
+    tgt = [t for t in targets if _normalize_text(str(t or ""))]
+    hit = _pick(tgt)
+    if hit:
+        return {"point": hit["center"], "how": f"文字命中 {hit['raw']!r}", "dump": dump, "pitch": 0}
+
+    known: List[Tuple[int, Dict]] = []
+    for idx, name in enumerate(order):
+        it = _pick([name])
+        if it and not any(it is picked for _, picked in known):
+            known.append((idx, it))
+    if not known:
+        return {"point": None, "how": "本列没有任何具名条目可作锚点", "dump": dump, "pitch": 0}
+
+    default_pitch = max(1, int(round(pitch_frac * height)))
+    ys = sorted(it["center"][1] for _, it in known)
+    # 只采信「约等于一行」的相邻间距：跨行的差（中间那条没识别出来）会把行距撑大
+    gaps = [b - a for a, b in zip(ys, ys[1:]) if 0.5 * default_pitch <= b - a <= 1.6 * default_pitch]
+    pitch = int(round(statistics.median(gaps))) if gaps else default_pitch
+
+    target_idx: Optional[int] = None
+    for t in tgt:
+        n = _normalize_text(t)
+        for idx, name in enumerate(order):
+            if _normalize_text(name) == n:
+                target_idx = idx
+                break
+        if target_idx is not None:
+            break
+    if target_idx is None:
+        return {"point": None, "how": f"目标 {tgt} 不在列序表内，无法按行距推算", "dump": dump, "pitch": pitch}
+
+    # 行差越小越可靠：列中间插入新条目时，跨多行的推算会偏
+    for idx, it in sorted(known, key=lambda k: abs(k[0] - target_idx)):
+        delta = target_idx - idx
+        if not delta:
+            continue
+        y = it["center"][1] + delta * pitch
+        if not (0 <= (y - top) <= height):
+            continue
+        return {
+            "point": (it["center"][0], y),
+            "how": f"锚点 {it['raw']!r} {'+' if delta > 0 else ''}{delta}行×{pitch}px",
+            "dump": dump,
+            "pitch": pitch,
+        }
+    return {"point": None, "how": "具名锚点推算均落在窗外", "dump": dump, "pitch": pitch}
+
+
+_TOTAL_TEXT_RE = re.compile(r"(\d[\d,]{0,8})")
+
+
+def _parse_dialog_total(text: str) -> Optional[int]:
+    """从 '合计' 附近的文本里解析金额（兼容 '40[160]' 这种划线价写法，取第一个数字）。"""
+    m = _TOTAL_TEXT_RE.search(_normalize_text(str(text or "")))
+    if not m:
+        return None
+    try:
+        return int(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def read_dialog_total(logger: logging.Logger, hwnd, results: Optional[List[Dict]] = None) -> Optional[int]:
+    """读购买弹窗里的「合计」金额（读不到返回 None，绝不抛）。
+
+    results 传调用方已有的当帧 OCR 结果（复用，别再截一次屏）。金额取「合计」右侧
+    同行或正下方一行的数字——这是**相对锚点**，弹窗整体挪位或改尺寸都跟着走。
+    用途之一：点完无文字的「最大」数量按钮后比对其前后金额，验证那一下是否真生效。
+    """
+    if results is None:
+        try:
+            results = ocr_window_content(logger, hwnd=hwnd)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[白荆回廊] 读合计失败: {e}")
+            return None
+    if not results:
+        return None
+    win_region = _window_region(hwnd)
+    if not win_region:
+        return None
+    left, top, width, height = win_region
+    base = None
+    for r in results:
+        if "合计" in _normalize_text(str(r.get("text") or "")) and r.get("center"):
+            base = r
+            break
+    if base is None:
+        return None
+    bx, by = int(base["center"][0]), int(base["center"][1])
+    best = None
+    for r in results:
+        if r is base:
+            continue
+        amount = _parse_dialog_total(str(r.get("text") or ""))
+        if amount is None or not r.get("center"):
+            continue
+        x, y = int(r["center"][0]), int(r["center"][1])
+        if not (left <= x <= left + width and top <= y <= top + height):
+            continue
+        dx = (x - bx) / float(width)
+        dy = (y - by) / float(height)
+        if (0.0 <= dx <= 0.18 and -0.015 <= dy <= 0.02) or (-0.05 <= dx <= 0.05 and 0.02 <= dy <= 0.08):
+            if best is None or float(r.get("confidence") or 0.0) > float(best.get("confidence") or 0.0):
+                best = r
+    if best is None:
+        return None
+    amount = _parse_dialog_total(str(best.get("text") or ""))
+    if amount is not None:
+        logger.info(f"[白荆回廊] 弹窗合计 {amount}（原文 {best.get('text')!r}）")
+    return amount
 
 
 def _same_click_target(a, b, tol: int = 25) -> bool:

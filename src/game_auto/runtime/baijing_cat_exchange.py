@@ -5,10 +5,13 @@
 （app_config.json → `baijing.cat_exchange.items`），清单为空时本流程只报「待配置」，
 绝不乱买东西、绝不报假成功（对齐 AGENTS「optional/跳过不得报成功」铁律）。
 
-几何定标（2026-10-25 用户截图实跑 RapidOCR，参考图
+几何定标（2026-10-25 用户截图实跑 OCR，参考图
 artifacts/ref_baijing_cat_exchange_20261025.png，1919x1079）：
-  - 左列「有猫兑换」OCR 中心 frac (0.105, 0.489)，conf 0.77；
-    上邻「特别供应」frac y 0.423、下邻「特级商店」frac y 0.559 → 取窄带隔离
+  - 左列入口**按文字定位**，不写死坐标（2026-12-02 改，见
+    `baijing_common._resolve_column_entry`）：命中「有猫兑换」即点它自己，漏识才按
+    具名邻居行距推算。原先的 fy 0.44~0.53 窄带 + (0.105,0.489) 兜底点在 11-26 更新
+    撤掉列首「有猫推荐」、整列上移一行后双双踩空（有猫兑换实际到了 fy 0.421，
+    兜底点落到了「特级商店」），12 月购买因此落空
   - 顶部页签行 frac y = 0.200：小猫礼品 0.272 / 大猫兑换 0.403 / 橘猫尊享 0.534 /
     活动拾遗 0.664 / 动态立绘 0.795（x frac）
   - 商品名行 frac y = 0.483（第一行）/ 0.795（第二行），
@@ -34,7 +37,8 @@ artifacts/ref_baijing_cat_exchange_20261025.png，1919x1079）：
   - qty = 一项买几件（默认 1）。逐件走「点商品→购买」，每件都有购买弹窗确认；
     库存不够会停在「剩余0件」，差额记进 shortfall（部分买到仍算 success，detail 写清）
   - max_price = 单次购买弹窗的**总价**上限（有猫）；设了但读不到合计金额 → 不买（诚实失败）
-  - max_qty = 是否点「最大」一次买满剩余库存（默认 false）；本页签未实测，优先用 qty
+  - max_qty = 点「最大」一次买满剩余库存：**本页签从未定标、按钮又没有文字，一律拒绝盲点**
+    （配置里写了 max_qty 直接失败取证并返回 max_unsupported，请改用 qty 逐件买）
 """
 
 import difflib
@@ -51,7 +55,6 @@ from .baijing_daily import (
     SHOP_DIALOG_BUY_TEXTS,
     SHOP_DIALOG_MARKERS,
     SHOP_DIALOG_REGION,
-    SHOP_MAX_QTY_FALLBACK,
     _abs_region,
     _capture_daily_list_snapshot,
     _click_ratio,
@@ -64,15 +67,20 @@ from .baijing_daily import (
     _wait_page_markers,
     _wait_purchase_settled,
 )
+from .baijing_common import (
+    _record_step_failure,
+    _resolve_column_entry,
+    _same_click_target,
+    _scene_results,
+    read_dialog_total,
+)
 from .baijing_flow import _focus_game_window, _window_region, detect_baijing_main_ui
 from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text, ocr_window_content
 
 # ── 左列入口 ────────────────────────────────────────────────────────
+# 只做文字匹配，不给绝对坐标：入口在第几行由 _resolve_column_entry 现算
 CAT_EXCHANGE_ENTRY_TEXTS = ("有猫兑换",)
-# 左列第 6 项；上邻「特别供应」0.423、下邻「特级商店」0.559，取 0.44~0.53 窄带
-CAT_EXCHANGE_ENTRY_REGION = (0.0, 0.44, 0.20, 0.53)
-CAT_EXCHANGE_ENTRY_FALLBACK = (0.105, 0.489)   # 实测 OCR 中心 (201,528)/1919x1079
 
 # ── 顶部页签 ────────────────────────────────────────────────────────
 CAT_TAB_TEXTS = ("小猫礼品", "大猫兑换", "橘猫尊享", "活动拾遗", "动态立绘")
@@ -95,8 +103,6 @@ CAT_FUZZY_MARGIN = 0.05     # 与次优候选的最小差距（避免两个候�
 
 # 价格文本：纯数字/逗号（排除 "剩余5件"、"x4,000"、"2.5折" 这类）
 _PRICE_TEXT_RE = re.compile(r"^[\d,]{1,9}$")
-# 合计金额（弹窗里）：允许 "40[160]" 这种划线价写法，取第一个数字
-_TOTAL_TEXT_RE = re.compile(r"(\d[\d,]{0,8})")
 
 
 def _parse_price(text: str) -> Optional[int]:
@@ -106,17 +112,6 @@ def _parse_price(text: str) -> Optional[int]:
         return None
     try:
         return int(tnorm)
-    except ValueError:
-        return None
-
-
-def _parse_total(text: str) -> Optional[int]:
-    """从 '合计' 附近的文本里解析金额（兼容 '40[160]' 划线价写法）。"""
-    m = _TOTAL_TEXT_RE.search(_normalize_text(str(text or "")))
-    if not m:
-        return None
-    try:
-        return int(m.group(1).replace(",", ""))
     except ValueError:
         return None
 
@@ -272,80 +267,59 @@ def _find_sold_out_near(results: List[Dict], name_center: Tuple[int, int], win_r
     return None
 
 
-def _read_dialog_total(logger: logging.Logger, hwnd) -> Optional[int]:
-    """读购买弹窗里的「合计」金额（读不到返回 None）。"""
-    try:
-        results = ocr_window_content(logger, hwnd=hwnd)
-    except Exception as e:  # noqa: BLE001
-        logger.debug(f"[白荆回廊·有猫兑换] 读合计失败: {e}")
-        return None
-    if not results:
-        return None
-    win_region = _window_region(hwnd)
-    if not win_region:
-        return None
-    left, top, width, height = win_region
-    base = None
-    for r in results:
-        tnorm = _normalize_text(str(r.get("text") or ""))
-        if "合计" in tnorm and r.get("center"):
-            base = r
-            break
-    if base is None:
-        return None
-    bx, by = int(base["center"][0]), int(base["center"][1])
-    best = None
-    for r in results:
-        if r is base:
-            continue
-        text = str(r.get("text") or "")
-        amount = _parse_total(text)
-        if amount is None:
-            continue
-        center = r.get("center")
-        if not center:
-            continue
-        x, y = int(center[0]), int(center[1])
-        if not (left <= x <= left + width and top <= y <= top + height):
-            continue
-        dx = (x - bx) / float(width)
-        dy = (y - by) / float(height)
-        # 合计金额在「合计」右侧同一行，或正下方一行
-        if (0.0 <= dx <= 0.18 and -0.015 <= dy <= 0.02) or (-0.05 <= dx <= 0.05 and 0.02 <= dy <= 0.08):
-            if best is None or float(r.get("confidence") or 0.0) > float(best.get("confidence") or 0.0):
-                best = r
-    if best is None:
-        return None
-    amount = _parse_total(str(best.get("text") or ""))
-    if amount is not None:
-        logger.info(f"[白荆回廊·有猫兑换] 弹窗合计 {amount}（原文 {best.get('text')!r}）")
-    return amount
-
-
 def open_cat_exchange(logger: logging.Logger, hwnd, stop_check=None) -> bool:
-    """进「有猫零售」→ 左列「有猫兑换」，并确认已切到该页（页签行出现）。"""
+    """进「有猫零售」→ 左列「有猫兑换」，并确认已切到该页（页签行出现）。
+
+    入口按文字定位：命中就用命中点，漏识才按具名邻居的行距推算（见
+    `_resolve_column_entry`）。点完页面标记没出现就再取一帧重定位——零售子页
+    共用同一条左列，上一轮点错行时这一轮能自己纠回来；两轮坐标相同则不再重复点。
+    任何一级都定不出来就直接失败并落当帧证据，不点写死坐标赌一把。
+    """
     if not _open_retail_shop(logger, hwnd, stop_check=stop_check):
         logger.warning("[白荆回廊·有猫兑换] 未打开零售页")
         return False
-    entry = _ocr_best_match(
-        logger,
-        CAT_EXCHANGE_ENTRY_TEXTS,
-        hwnd,
-        frac_region=CAT_EXCHANGE_ENTRY_REGION,
-        min_conf=0.55,
+    clicked: Optional[Tuple[int, int]] = None
+    last_results: List[Dict] = []
+    last_detail = "未尝试点击"
+    for attempt in (1, 2):
+        if _stopped(stop_check):
+            return False
+        hwnd = _ensure_window(logger, hwnd)
+        if not hwnd:
+            logger.warning("[白荆回廊·有猫兑换] 窗口丢失，放弃进入有猫兑换页")
+            return False
+        results = _scene_results(logger, hwnd)
+        last_results = results
+        got = _resolve_column_entry(logger, hwnd, results, CAT_EXCHANGE_ENTRY_TEXTS)
+        logger.info(
+            f"[白荆回廊·有猫兑换] 第 {attempt} 轮左列识别：{got['dump'] or '（本列无文本）'}"
+        )
+        if not got["point"]:
+            last_detail = (
+                f"左列定位失败：{got['how']}｜{got['dump'] or '本列无文本'}（不点写死坐标）"
+            )
+            logger.warning(f"[白荆回廊·有猫兑换] {last_detail}")
+            break
+        if clicked and _same_click_target(clicked, got["point"]):
+            last_detail = (
+                f"两轮定位到同一坐标 {got['point']} 页面仍未切换｜{got['dump'] or '本列无文本'}"
+            )
+            logger.warning(f"[白荆回廊·有猫兑换] {last_detail}")
+            break
+        _pyautogui_click_guarded(*got["point"])
+        clicked = got["point"]
+        last_detail = f"已点 {got['point']}（{got['how']}）仍未出现页签行"
+        logger.info(f"[白荆回廊·有猫兑换] 点击左列「有猫兑换」@ {got['point']}（{got['how']}）")
+        time.sleep(1.8)
+        if _wait_page_markers(logger, hwnd, CAT_PAGE_MARKERS, timeout=8.0, stop_check=stop_check):
+            logger.info("[白荆回廊·有猫兑换] 已进入有猫兑换页")
+            return True
+        logger.warning(f"[白荆回廊·有猫兑换] 点完未出现「有猫兑换」页签行（{got['how']}）")
+    _record_step_failure(
+        logger, hwnd, "有猫兑换入口", last_detail,
+        flow_key="BaiJingCatExchange", ocr_results=last_results,
     )
-    if entry:
-        _pyautogui_click_guarded(*entry["center"])
-        logger.info(f"[白荆回廊·有猫兑换] 点击左列「有猫兑换」@ {entry['center']}")
-    else:
-        logger.warning("[白荆回廊·有猫兑换] 左列未找到「有猫兑换」，用比例兜底点击")
-        _click_ratio(logger, hwnd, CAT_EXCHANGE_ENTRY_FALLBACK, "「有猫兑换」（比例兜底）")
-    time.sleep(1.8)
-    if not _wait_page_markers(logger, hwnd, CAT_PAGE_MARKERS, timeout=8.0, stop_check=stop_check):
-        logger.warning("[白荆回廊·有猫兑换] 未出现「有猫兑换」页签行，页面可能没切过去")
-        return False
-    logger.info("[白荆回廊·有猫兑换] 已进入有猫兑换页")
-    return True
+    return False
 
 
 def switch_cat_tab(logger: logging.Logger, hwnd, tab_name: str, stop_check=None) -> bool:
@@ -366,7 +340,7 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
     """买单个商品。返回 {"state", "name", "price", "detail"}。
 
     state: purchased / missing / sold_out / over_price / price_unknown /
-           no_dialog / unconfirmed / failed
+           no_dialog / unconfirmed / max_unsupported / failed
     """
     name = item["name"]
     out: Dict = {"state": "failed", "name": name, "price": None, "detail": ""}
@@ -443,15 +417,21 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
         logger.warning(f"[白荆回廊·有猫兑换] {name} {out['detail']}")
         return out
 
-    # 需要买满剩余库存时点「最大」（+ 号右侧双箭头，无文字，按比例点）
+    # 需要买满剩余库存时点「最大」：该按钮**无文字**、本页签从未做过锚点定标，
+    # 按 2026-12-02 口径不做无依据盲点（点在弹窗里的别处 = 少买/多买都不自知）→
+    # 直接失败取证，让调用方改用 qty 逐件买（已实测路径）。
     if item.get("max_qty"):
-        _click_ratio(logger, hwnd, SHOP_MAX_QTY_FALLBACK, "「最大」数量按钮")
-        time.sleep(0.4)
+        out.update(state="max_unsupported", detail="配置要求点「最大」，但该按钮无文字未定标，拒绝盲点（请改用 qty）")
+        logger.warning(f"[白荆回廊·有猫兑换] {name} {out['detail']}")
+        _record_step_failure(
+            logger, hwnd, "有猫兑换买满", f"{name}: {out['detail']}", flow_key="BaiJingCatExchange",
+        )
+        return out
 
     # 预算校验：合计金额超过上限 → 不买
     max_price = item.get("max_price")
     if max_price is not None:
-        total = _read_dialog_total(logger, hwnd)
+        total = read_dialog_total(logger, hwnd)
         if total is None:
             _dismiss_overlay(logger, hwnd)
             out.update(state="price_unknown", detail=f"读不到合计金额，无法校验上限 {max_price}，放弃购买")

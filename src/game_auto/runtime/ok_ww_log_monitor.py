@@ -398,6 +398,8 @@ class OkScriptErrorMonitor:
         self.first_error_file = ""
         self.first_error_line = ""
         self.last_error_line = ""
+        self.last_error_file = ""
+        self.last_error_at = 0.0
         self.failure_reason = ""
         self.stall_fallback_attempted = False
 
@@ -445,7 +447,20 @@ class OkScriptErrorMonitor:
             self.logger.warning(f"[OK监控] 检测到 {self.script_name} 错误日志: {path.name}")
         self.error_detected_event.set()
         self.last_error_line = line
+        # 真正的停滞裁决者是"最后一条"异常，不是首次命中的那一条。2026-12-03
+        # #634：首条错误是 Home Daily 早已自愈的 Unknown page（甚至来自轮转前的
+        # 往日日志），真实死因是 22 分钟后 Commission Daily 的 Loop time out，
+        # 失败记录却只写首条，把排查引向完全无关的方向。首条保留供追溯，诊断
+        # 文案优先给最新一条。
+        self.last_error_file = str(path)
+        self.last_error_at = now
         self.last_activity_at = now
+
+    def _describe_last_error(self) -> str:
+        """失败诊断用的异常描述：优先最新一条，退化到首条。"""
+        if self.last_error_line and self.last_error_line != self.first_error_line:
+            return f"最新异常：{self.last_error_line}（首条：{self.first_error_line}）"
+        return self.last_error_line or self.first_error_line
 
     def _process_line(self, path: Path, line: str):
         if not line:
@@ -505,8 +520,9 @@ class OkScriptErrorMonitor:
             idle_seconds = now - self.last_activity_at
             if idle_seconds >= self.stall_after_error_sec:
                 reason = f"{self.script_name} 日志报错后停滞约 {int(idle_seconds)} 秒"
-                if self.first_error_line:
-                    reason = f"{reason}；首条异常：{self.first_error_line}"
+                detail = self._describe_last_error()
+                if detail:
+                    reason = f"{reason}；{detail}"
                 if self._maybe_run_stall_fallback(reason):
                     return
                 self._request_restart(reason)
@@ -514,6 +530,60 @@ class OkScriptErrorMonitor:
 
         # 已移除 stall_without_update_sec 逻辑：脚本正常运行时不一定持续输出日志，
         # 仅在检测到错误且停滞时才触发兜底/重启（见上方 error_detected_event 分支）
+
+    def _read_once(self) -> int:
+        """读一轮新增日志行，返回本轮匹配到的文件数（供主循环与回归套件驱动）。"""
+        files = self._matching_files()
+        if files:
+            self.saw_matching_file = True
+
+        for path in files:
+            file_key = str(path)
+            previous_offset = self._offsets.get(file_key, 0)
+            try:
+                current_size = path.stat().st_size
+            except OSError:
+                continue
+
+            # 启动后才出现的日志文件 = 刚被轮转出来的旧内容，从尾部起读。
+            # 2026-12-03 #634：ok-ap 11:18 启动瞬间仍在写 app.2026-12-02，
+            # 随后轮转成 app.2026-12-03 并继续写——轮转出的新路径若从偏移 0
+            # 读，会把整段历史错误当成"本次运行新报错"，监控一开始就置位
+            # error、last_activity_at 也被历史行不停刷新，真正卡死时的停滞
+            # 判定失去基准。
+            if file_key not in self._offsets:
+                self._offsets[file_key] = current_size
+                self.logger.debug(
+                    f"[OK监控] 新出现日志 {path.name}（{current_size} 字节），从尾部起读")
+                continue
+
+            if current_size < previous_offset:
+                previous_offset = 0
+
+            if current_size == previous_offset:
+                self._offsets[file_key] = previous_offset
+                continue
+
+            # 带超时读取：IO 卡住时放弃本轮，绝不死等
+            # （2026-10-15 复盘：同步 read 会把监控线程钉死在坏盘上）
+            chunk, read_exc = read_file_with_timeout(
+                path, previous_offset, self.encoding, self.read_timeout)
+            if chunk is None and read_exc is None:
+                self.logger.debug(
+                    f"[OK监控] 读取超时({self.read_timeout:.0f}s)，本轮跳过: {path.name}")
+                continue
+            if read_exc is not None:
+                self.logger.debug(f"[OK监控] 读取 {self.script_name} 日志失败 {path}: {str(read_exc)}")
+                continue
+
+            self._offsets[file_key] = current_size
+            if not chunk:
+                continue
+
+            for raw_line in chunk.splitlines():
+                self._process_line(path, raw_line.strip())
+
+        return len(files)
 
     def _watch_loop(self):
         missing_dir_warned = False
@@ -527,43 +597,7 @@ class OkScriptErrorMonitor:
                 self.stop_event.wait(self.poll_interval)
                 continue
 
-            files = self._matching_files()
-            if files:
-                self.saw_matching_file = True
-
-            for path in files:
-                file_key = str(path)
-                previous_offset = self._offsets.get(file_key, 0)
-                try:
-                    current_size = path.stat().st_size
-                except OSError:
-                    continue
-
-                if current_size < previous_offset:
-                    previous_offset = 0
-
-                if current_size == previous_offset:
-                    self._offsets[file_key] = previous_offset
-                    continue
-
-                # 带超时读取：IO 卡住时放弃本轮，绝不死等
-                # （2026-10-15 复盘：同步 read 会把监控线程钉死在坏盘上）
-                chunk, read_exc = read_file_with_timeout(
-                    path, previous_offset, self.encoding, self.read_timeout)
-                if chunk is None and read_exc is None:
-                    self.logger.debug(
-                        f"[OK监控] 读取超时({self.read_timeout:.0f}s)，本轮跳过: {path.name}")
-                    continue
-                if read_exc is not None:
-                    self.logger.debug(f"[OK监控] 读取 {self.script_name} 日志失败 {path}: {str(read_exc)}")
-                    continue
-
-                self._offsets[file_key] = current_size
-                if not chunk:
-                    continue
-
-                for raw_line in chunk.splitlines():
-                    self._process_line(path, raw_line.strip())
+            files_count = self._read_once()
 
             self._maybe_trigger_restart()
 
@@ -577,7 +611,7 @@ class OkScriptErrorMonitor:
                 )
                 self.logger.info(
                     f"[OK监控] 心跳 {self.script_name} state={state} elapsed={elapsed}s "
-                    f"files={len(files)} last_error={self.last_error_line[:120] if self.last_error_line else '-'}"
+                    f"files={files_count} last_error={self.last_error_line[:120] if self.last_error_line else '-'}"
                 )
                 last_heartbeat_at = now
 
@@ -625,11 +659,35 @@ def start_ok_script_log_monitor(
             logger.info(f"[OK监控] 终止进程: {proc_name} (PID: {proc.pid})")
             ProcessSupervisor.safe_kill_process(proc.pid)
 
-    def _handle_restart_requested(_monitor: OkScriptErrorMonitor):
-        # 游戏进程已在运行则跳过重启，避免误杀
-        if game_process_name and ProcessSupervisor.find_processes(game_process_name, exact_name=True):
-            logger.info(f"[OK监控] 游戏进程 {game_process_name} 已在运行，跳过重启杀进程")
+    def _handle_restart_requested(monitor: OkScriptErrorMonitor):
+        # 触发前提是「已判定报错后停滞」——此时脚本必然还活着却不再产出，
+        # 游戏进程自然也在跑。旧版把「游戏在运行」当跳过条件，等于让这个
+        # 回调永不生效（2026-12-03 #634：11:37 打出"准备终止脚本和游戏以便
+        # 重试"后只 return，硬等到 11:40 才被另一条通路收掉，白等 3 分钟）。
+        # 停滞本身就是要收口的状态：脚本和游戏都得重来，重试才有干净的起点。
+        if monitor.completed_event.is_set():
+            logger.info(f"[OK监控] {script_name} 已置完成标记，跳过停滞收口")
             return
+
+        # 脚本引擎已自行退出 = 任务已经结束，游戏留着不杀（可能是别的任务在用，
+        # 也可能是脚本正常跑完后自己关的），只清残留脚本进程。
+        script_alive = bool(
+            script_process_name
+            and ProcessSupervisor.find_processes(script_process_name, exact_name=True)
+        )
+        if not script_alive:
+            logger.info(
+                f"[OK监控] {script_name} 脚本进程已退出，仅清理残留、不杀游戏 "
+                f"(游戏进程 {game_process_name or '-'} 保留)"
+            )
+            if script_process_name:
+                _kill_named_processes(script_process_name)
+            return
+
+        logger.info(
+            f"[OK监控] {script_name} 报错后停滞，终止脚本与游戏以便重试 "
+            f"(游戏进程 {game_process_name or '-'}、脚本 {script_process_name or '-'})"
+        )
         for process_name in process_names:
             _kill_named_processes(process_name)
 

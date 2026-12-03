@@ -1031,6 +1031,9 @@ def _run_single_task(
             except Exception as exc:
                 controller.logger.error(f"[GI监控] BetterGI 日志监控启动失败（按监控不可用处理）: {exc}", exc_info=True)
                 bettergi_monitor = None
+            # 挂载给 execute_task/_monitor_game：每轮 poll_stall() 轮询
+            # "等待主界面 + 日志停滞"，命中即提前强杀（2026-12-03 #629）。
+            controller.active_bettergi_monitor = bettergi_monitor
         if app_key == "InfinityNikki":
             try:
                 nikki_completion_monitor = start_infinity_nikki_log_monitor(
@@ -1045,6 +1048,9 @@ def _run_single_task(
         try:
             success, message, duration = controller.execute_task(app_key, script_choice)
         finally:
+            # 先清挂载再停监控：execute_task 的 finally 也会清一次，这里兜底
+            # 重试轮次/下一个任务不误读旧 monitor
+            controller.active_bettergi_monitor = None
             if bettergi_monitor is not None:
                 bettergi_monitor.stop()
             if nikki_completion_monitor is not None:

@@ -239,9 +239,12 @@ def test_checklist_sync_guards():
         with (
             patch.object(scl, "STATE_FILE", state_file),
             patch.object(scl, "_click_tab", return_value=(True, "已点击标签 Unity")),
+            patch.object(scl, "_scroll_list_to_top", return_value=True),
             patch.object(scl.win32gui, "SetForegroundWindow"),
             patch.object(scl, "_ocr_scan", return_value=(unrelated, image, region)) as scan,
             patch.object(scl.time, "sleep"),
+            patch.object(scl.pyautogui, "scroll"),
+            patch("win32api.SetCursorPos"),
             patch.object(ffr, "_pyautogui_click_guarded") as click,
         ):
             ok, msg = scl.sync_checklist(
@@ -251,8 +254,12 @@ def test_checklist_sync_guards():
                 hwnd=1,
                 stop_check=None,
             )
-        check("OCR 有结果但零任务行 → 失败", not ok, msg)
-        check("零任务行连续扫描 3 轮后收口", scan.call_count == 3, scan.call_count)
+        check("整表滚到底仍无任务行 → 失败", not ok, msg)
+        check("失败消息写明滚动整份清单仍未出现", "滚动整份清单后仍未出现" in msg, msg)
+        # 每次点击后：列表签名连续两轮不变才判到底（1 次初扫 + 2 次确认 = 3 轮），
+        # 默认 4 次点击尝试 → 12 轮。零任务行不再中途早退失败。
+        check("每次点击经历完整滚动扫描（4 次尝试 × 3 轮）",
+              scan.call_count == 12, scan.call_count)
         check("零任务行不点击开始前的复选框", click.call_count == 0)
         check(
             "零任务行不覆盖原基线",
@@ -274,21 +281,29 @@ def test_checklist_sync_guards():
             if y == region[1] + 90:
                 checked["迷糊邮差"] = True
 
-        def fake_checked(_shot, _x, local_y):
-            if local_y == 60:
-                return True
-            return checked["迷糊邮差"]
+        def fake_locate(_shot, box):
+            # 复选框中心 ≈ 行文本垂直中心（与真实定位器的口径一致）
+            cx = box[0] + 8
+            cy = (box[1] + box[3]) // 2
+            if cy == 60:
+                return cx, cy, True
+            return cx, cy, checked["迷糊邮差"]
+
+        # 第 1 轮给未勾选行（触发勾选），之后给勾选后画面：列表签名稳定两轮 → 到底
+        scan_frames = [(rows, image, region)]
+
+        def fake_scan(logger, hwnd=None, **kwargs):
+            if scan_frames:
+                return scan_frames.pop(0)
+            return rows_after_click, image, region
 
         with (
             patch.object(scl, "STATE_FILE", state_file),
             patch.object(scl, "_click_tab", return_value=(True, "已点击标签 Unity")),
+            patch.object(scl, "_scroll_list_to_top", return_value=True),
             patch.object(scl.win32gui, "SetForegroundWindow"),
-            patch.object(
-                scl,
-                "_ocr_scan",
-                side_effect=[(rows, image, region), (rows_after_click, image, region)],
-            ),
-            patch.object(scl, "_checkbox_checked", side_effect=fake_checked),
+            patch.object(scl, "_ocr_scan", side_effect=fake_scan),
+            patch.object(scl, "_locate_checkbox", side_effect=fake_locate),
             patch.object(scl, "grab_screen", return_value=image),
             patch.object(scl.time, "sleep"),
             patch.object(scl.pyautogui, "scroll"),
@@ -323,11 +338,14 @@ def test_checklist_sync_guards():
         with (
             patch.object(scl, "STATE_FILE", state_file),
             patch.object(scl, "_click_tab", return_value=(True, "已点击标签 Unity")),
+            patch.object(scl, "_scroll_list_to_top", return_value=True),
             patch.object(scl.win32gui, "SetForegroundWindow"),
             patch.object(scl, "_ocr_scan", return_value=(rows, image, region)),
-            patch.object(scl, "_checkbox_checked", return_value=False),
+            patch.object(scl, "_locate_checkbox", return_value=(220, 50, False)),
             patch.object(scl, "grab_screen", return_value=image),
             patch.object(scl.time, "sleep"),
+            patch.object(scl.pyautogui, "scroll"),
+            patch("win32api.SetCursorPos"),
             patch.object(ffr, "_pyautogui_click_guarded") as click,
         ):
             ok, msg = scl.sync_checklist(
@@ -346,7 +364,7 @@ def test_checklist_sync_guards():
 
 
 def test_checklist_tab_verify_and_ready():
-    print("[7] 切标签复核 + 前台化告警 + 就绪等待（2026-11-29 #542）")
+    print("[7] 切标签滚动复核 + 前台化告警 + 就绪等待（2026-11-29 #542 / 12-02 改口径）")
     import logging
     from unittest.mock import patch
 
@@ -377,8 +395,9 @@ def test_checklist_tab_verify_and_ready():
             patch.object(scl.win32gui, "SetForegroundWindow",
                          side_effect=Exception("拒绝访问")),
             patch.object(scl, "_click_tab", return_value=(True, "已点击标签 Unity")),
+            patch.object(scl, "_scroll_list_to_top", return_value=True),
             patch.object(scl, "_ocr_scan", return_value=(rows, image, region)),
-            patch.object(scl, "_checkbox_checked", return_value=True),
+            patch.object(scl, "_locate_checkbox", return_value=(220, 60, True)),
             patch.object(scl.pyautogui, "scroll"),
             patch("win32api.SetCursorPos"),
             patch.object(scl.time, "sleep"),
@@ -390,7 +409,7 @@ def test_checklist_tab_verify_and_ready():
                 hwnd=1,
                 stop_check=None,
             )
-        check("前台化失败只告警不阻断（切标签复核兜底）", ok, msg)
+        check("前台化失败只告警不阻断（滚动复核兜底）", ok, msg)
 
         with (
             patch.object(scl, "STATE_FILE", state_file),
@@ -416,7 +435,7 @@ def test_checklist_tab_verify_and_ready():
             patch.object(scl.win32gui, "SetForegroundWindow"),
             patch.object(
                 scl, "_click_tab",
-                return_value=(False, "连续 3 次点击标签 Unity 后界面仍未切换（未见「限时活动」任务行）"),
+                return_value=(False, "未找到标签页 Unity"),
             ),
             patch.object(scl, "_ocr_scan") as scan,
         ):
@@ -427,7 +446,7 @@ def test_checklist_tab_verify_and_ready():
                 hwnd=1,
                 stop_check=None,
             )
-        check("切标签失败 → 流程失败且消息透传", not ok and "仍未切换" in msg, msg)
+        check("找不到标签页 → 流程失败且消息透传", not ok and "未找到标签页" in msg, msg)
         check("切标签失败不进勾选主循环", scan.call_count == 0)
         check("切标签失败不写已见基线",
               json.loads(state_file.read_text(encoding="utf-8"))["XM:限时活动"] == [])
@@ -438,16 +457,21 @@ def test_checklist_tab_verify_and_ready():
             .read_text(encoding="utf-8"))
         sync_step = next(
             (s for s in cfg["XM"]["steps"] if s.get("name") == "同步限时活动勾选"), {})
-        check(f"{cfg_name} 同步步骤配 pre_click_wait_sec=5",
-              sync_step.get("pre_click_wait_sec") == 5, sync_step)
+        check(f"{cfg_name} 同步步骤配 pre_click_wait_sec=12",
+              sync_step.get("pre_click_wait_sec") == 12, sync_step)
 
     src_sync = inspect.getsource(scl.sync_checklist)
     check("sync_checklist 实现就绪等待", "pre_click_wait_sec" in src_sync)
     check("sync_checklist 前台化失败打告警", "前台化窗口" in src_sync)
-    check("sync_checklist 用复核版 _click_tab 返回值收口",
+    check("sync_checklist 用 _click_tab 返回值收口",
           "tab_ok, tab_msg = _click_tab" in src_sync)
+    check("sync_checklist 滚回顶部再核（_scroll_list_to_top）",
+          "_scroll_list_to_top" in src_sync)
+    check("sync_checklist 滚动中发现行才算切换成功",
+          "标签切换复核通过" in src_sync and "nochange" in src_sync)
     src_tab = inspect.getsource(scl._click_tab)
-    check("_click_tab 复核判据在实现里", "_row_prefix_index" in src_tab and "复核" in src_tab)
+    check("_click_tab 只负责定位点击（不再做立即复核）",
+          "_norm_text" in src_tab and "_row_prefix_index" not in src_tab)
 
 
 def main():

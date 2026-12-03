@@ -57,7 +57,7 @@ REGISTRY = {
     ("baijing_fitting.py", "_is_main_page"): "主界面底栏专属标记 ≥3 AND 右侧「外勤」入口",
     ("baijing_fitting.py", "_is_field_page"): "「外勤作战中心」专属标题 AND 左列/节点链 ≥2",
     ("baijing_fitting.py", "_is_activity_page"): "「拟合开始」按钮 AND「本周累积波次」正文双证据",
-    ("baijing_fitting.py", "_is_team_page"): "「作战开始」AND 编队专属标记 ≥2（自动编队/载入队列/队伍）",
+    ("baijing_fitting.py", "_is_team_page"): "「作战开始」AND 编队专属标记 ≥2（自动编队/载入队列/队伍/详细属性/编队队长；编队队长为 2026-12-03 角色试玩版式补入）",
     ("baijing_fitting.py", "_is_deploy_page"): "「开始战斗」AND 刻印提供的激励/深度等级 ≥1",
     ("baijing_fitting.py", "_is_battle_page"): "「当前波次」AND 战术终端/后备队/暂停 ≥1",
     ("baijing_fitting.py", "_is_result_page"): "「作战完成」AND「达成波次」双证据",

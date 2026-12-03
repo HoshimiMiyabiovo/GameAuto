@@ -226,11 +226,6 @@ ECHO_BOSS_LADDER_TIERS = ("9000", "7000", "5000", "3000", "1000")
 ECHO_BOSS_LADDER_CLICK_OFFSET = (118, 20)
 
 
-# OCR 认不出档位时的固定比例兜底（面板布局稳定，无地图平移问题）
-ECHO_BOSS_LADDER_FALLBACK = ((0.137, 0.345), (0.137, 0.460), (0.136, 0.572),
-                             (0.139, 0.688), (0.138, 0.802))
-
-
 ECHO_BOSS_SETTLE_TIMEOUT = 720.0      # boss 计分战实测 ~4min（开场 CG ~90s），留足余量
 
 
@@ -1010,9 +1005,10 @@ def _echo_boss_claim_ladder(logger: logging.Logger, hwnd, stop_check=None) -> Tu
     """领 boss 面板左侧「个人声量奖励」阶梯：OCR 档位金额 → 点右侧奖励图标。
 
     金额→图标实测偏移 (+118,+20)（「7000」(145,477) → 图标 (263,497)）；金额列
-    限 x<0.20 避开右侧分贝/排名数值。OCR 认不出档位（布局改版）→ 固定比例
-    兜底逐档点。已领档图标置灰，点击为无操作（幂等）。点击间隙处理「点击
-    屏幕继续/新物品已存入」弹窗。返回 (点击档位数, detail)。
+    限 x<0.20 避开右侧分贝/排名数值。OCR 认不出档位（布局改版）→ **不盲点写死
+    比例坐标**，直接返回未领取并落当帧证据（2026-12-02 用户口径）。已领档图标置灰，
+    点击为无操作（幂等）。点击间隙处理「点击屏幕继续/新物品已存入」弹窗。
+    返回 (点击档位数, detail)。
     """
     from .baijing_fitting import P_RESULT_CONTINUE  # 延迟导入，防环
 
@@ -1058,13 +1054,17 @@ def _echo_boss_claim_ladder(logger: logging.Logger, hwnd, stop_check=None) -> Tu
                     continue
                 break
     else:
-        logger.warning("[白荆回廊·俱乐部] 回声猎区 boss：阶梯金额未 OCR 命中，比例兜底逐档点")
-        for fy in ECHO_BOSS_LADDER_FALLBACK:
-            if _stopped(stop_check):
-                break
-            _click_ratio(logger, hwnd, fy, "回声猎区 boss 声量阶梯(比例兜底)")
-            clicked += 1
-            time.sleep(1.5)
+        # 档位金额读不出来时按写死比例逐档点 = 在没证据的坐标上连点四下（2026-12-02
+        # 用户口径：识别不到就不点）。阶梯奖励是"没领到"而不是"领错"，宁可留证据少领。
+        logger.warning(
+            "[白荆回廊·俱乐部] 回声猎区 boss：阶梯档位金额未 OCR 命中，不按写死比例盲点"
+        )
+        _record_step_failure(
+            logger, hwnd, "回声猎区boss声量阶梯",
+            f"面板已确认但档位金额未识别，拒绝盲点｜档位区 {region}",
+            ocr_results=items,
+        )
+        return 0, "声量阶梯：档位金额未识别，本轮未领取（不盲点写死坐标）"
     return clicked, f"声量阶梯点击 {clicked} 档"
 
 

@@ -143,6 +143,17 @@ class UiBridge(
         self._email_sent_date = ""
         self._email_report: List[str] = []
         self._email_warnings: List[str] = []
+        # 日报推迟计时：第一次因「还有定时任务/更新补跑未执行」进入推迟状态的
+        # epoch 时间（2026-12-02）。收尾推迟满 2h 或批次卡住满 30min 先发缓冲，
+        # 待发报告只存内存，不能无限等（否则程序一关报告全丢）。
+        self._email_deferred_since: Optional[float] = None
+        # 批次内最近一次任务开始/结束事件（on_before_app/on_after_app）的
+        # epoch 时间（2026-12-03）：批次中途卡死时收尾 finally 永远到不了，
+        # 收尾推迟分支记不了 _email_deferred_since，靠这个时间戳判「30 分钟
+        # 没有任何任务动静」触发兜发。
+        self._email_last_progress_ts: Optional[float] = None
+        # 收尾与 30s tick 兜底可能并发触发发送，用锁保护「检查缓冲→清空」段
+        self._email_send_lock = threading.Lock()
         # 正在发日报的线程句柄：GUI 退出清理用它做有界等待，避免 os._exit 把
         # 发了一半的日报杀掉（2026-11-03 12:41 关机丢日报事故的形态）
         self._active_email_thread: Optional[threading.Thread] = None
@@ -163,6 +174,9 @@ class UiBridge(
         self._sched_timer = QTimer(self)
         self._sched_timer.setInterval(30_000)
         self._sched_timer.timeout.connect(self._check_scheduled_tasks)
+        # 日报卡死兜底单独连接：_check_scheduled_tasks 开头有 _auto_run_paused
+        # 提前 return，用户点了停止也会漏检；兜底不依赖定时任务检查自身
+        self._sched_timer.timeout.connect(self._check_email_stuck)
         self._sched_timer.start()
         # 到点时撞上在跑的任务 → 排队等本轮结束再执行，不直接跳过
         self._pending_scheduled: List[Dict] = []

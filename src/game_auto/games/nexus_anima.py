@@ -15,6 +15,12 @@ ok-hna 的 `.venv` / runtime_root（机器路径不进仓库）。ok-hna 要求�
 启动器拉起并进入主世界（启动阶段交互保持 PostMessage，进入游戏后再切 Pynput，
 否则无窗口冷启动会卡在框架取首帧）。module runner 启动前只在游戏已运行时接管；
 未配置该开关时仍沿用旧的直启游戏本体链路。
+
+官方启动器是两层进程（2026-12-03 实机取证）：安装根目录的 `launcher.exe` 只是
+引导壳，启动后 0.2s 自己退出；真正带窗口的是版本目录下的 `HYP.exe`（标题
+「崩坏：因缘精灵」）。12-03 11:14 走启动器链路时，ok-hna 等的是 `launcher.exe`，
+等满 120s 判超时、整轮 2 分 5 秒白跑（失败记录 #633）；ok-hna 侧已改等 HYP.exe
+（并按 exe 路径前缀 + 窗口标题正则消歧同名启动器）。
 """
 
 from .base import GameProfile

@@ -301,13 +301,10 @@ IMAGING_DIALOG_MARKERS = ("快速战斗设置", "指定次数")        # 快速�
 IMAGING_SETTLEMENT_MARKERS = ("任务完成", "战斗结算", "结算", "挑战成功", "获得道具")
 
 
-# 关键点击位（窗口相对比例，实测 @1919x1079）
-IMAGING_QUICK_BATTLE_BTN = (0.784, 0.893)   # 关卡页「快速战斗」(1505,963)
-
-
-# 2026-11-03 实锤：物资保障点上面这个固定比例，弹出的是「进入关卡/行动力」确认框，
+# 2026-11-03 实锤：物资保障按比例点 (0.784,0.893)，弹出的是「进入关卡/行动力」确认框，
 # 不是「快速战斗设置」——同一天的显影/自由贸易/光刻都正常，说明不同关卡页布局不一样，
-# 比例落点会压到邻居按钮。有文字就先点 OCR 命中的 center，比例只做兜底。
+# 比例落点会压到邻居按钮。2026-12-02 起该固定比例连同"认不出就点它"一起删除：
+# 只认 OCR 命中的「快速战斗」文字，认不出就不点（点下去是真扣体力）。
 IMAGING_QUICK_BATTLE_TEXTS = ("快速战斗",)
 
 
@@ -1569,23 +1566,36 @@ def _click_quick_battle_entry(logger: logging.Logger, hwnd, stop_check=None) -> 
     「进入关卡/行动力」确认框，不是快速战斗设置窗 —— 同一天另外三个关卡用同一
     比例都正常，说明各关卡页布局不一致，比例会压到邻居按钮上。OCR 既然认得出
     「快速战斗」文字，就直接点它的 center（注意只会命中关卡页上的那个按钮，
-    设置弹窗此时还没出现）。
-    返回 True 表示按 OCR 坐标点的，False 表示走了比例兜底。
+    设置弹窗此时还没出现）。2026-12-02 起撤掉这条比例兜底：点下去就真消耗体力，
+    没有文字证据就不点，落取证返回 False，由调用方走「回任务面板 + 报失败」。
+    区域只当候选优先，不再当门禁（带内找不到就整帧再找一次）。
+    返回 True 表示按 OCR 坐标点了。
     """
     if _stopped(stop_check):
         return False
-    hit = _ocr_best_match(
-        logger,
-        IMAGING_QUICK_BATTLE_TEXTS,
-        hwnd,
-        frac_region=IMAGING_QUICK_BATTLE_REGION,
-        min_conf=0.55,
+    results = _scene_results(logger, hwnd)
+    hit = _pick_result(
+        logger, hwnd, results, IMAGING_QUICK_BATTLE_TEXTS,
+        frac_region=IMAGING_QUICK_BATTLE_REGION, min_conf=0.45,
     )
+    if not hit:
+        hit = _pick_result(logger, hwnd, results, IMAGING_QUICK_BATTLE_TEXTS, min_conf=0.45)
     if hit:
         _pyautogui_click_guarded(*hit["center"])
         logger.info(f"[白荆回廊·日常] 点击关卡页「快速战斗」[ocr] @ {hit['center']}")
         return True
-    _click_ratio(logger, hwnd, IMAGING_QUICK_BATTLE_BTN, "「快速战斗」（关卡页，比例兜底）")
+    dump = "｜".join(
+        f"{r.get('text')}@{(r.get('center') or (0, 0))[1]}" for r in (results or [])[-14:]
+    )
+    logger.warning(
+        f"[白荆回廊·日常] 关卡页未 OCR 到「快速战斗」，不点写死坐标（点下去就是真扣体力）"
+        f"｜{dump or '本帧无文本'}"
+    )
+    _record_step_failure(
+        logger, hwnd, "关卡页快速战斗入口",
+        f"未识别到「快速战斗」文字，拒绝盲点｜{dump or '本帧无文本'}",
+        ocr_results=results,
+    )
     return False
 
 
@@ -1619,8 +1629,11 @@ def _handle_stage_battle_task(
         logger.warning(f"[白荆回廊·日常] 未进入{task_label}关卡页")
         return _return_to_task_panel(logger, hwnd, stop_check=stop_check)
     time.sleep(1.0)
-    # 3) 第一次点「快速战斗」→ 设置弹窗（OCR 定位优先，比例兜底）
-    _click_quick_battle_entry(logger, hwnd, stop_check=stop_check)
+    # 3) 第一次点「快速战斗」→ 设置弹窗（只认 OCR 命中；没点到就直接回面板报失败，
+    #    不再"先按比例点一下看看"——后面等的弹窗本来就是因为这一下才可能弹的）
+    if not _click_quick_battle_entry(logger, hwnd, stop_check=stop_check):
+        _return_to_task_panel(logger, hwnd, stop_check=stop_check)
+        return False
     # 4) 等弹窗 → 第二次点「快速战斗」确认（精确匹配优先，不会误点弹窗标题）
     dialog_seen = _wait_page_markers(
         logger, hwnd, IMAGING_DIALOG_MARKERS, timeout=6.0, stop_check=stop_check

@@ -138,6 +138,40 @@ def test_screenshot_matrix():
 
 
 # ── [3] 14 天周期门控 ─────────────────────────────────────────────────
+def test_trial_team_page_recognition():
+    print("[2b] 2026-12-03 #604/#636：试玩编队页版式可识别（作战开始+编队队长）")
+    # 该版式没有拟合编队页的「队伍/载入队列/自动编队」，旧 TEAM_MARKERS 只凑到
+    # 「详细属性」1 个标记 → _is_team_page 恒 False，白等 WAIT_TEAM 15s 判失败。
+    trial_team = ["返回", "三编队队长三", "品详细属性", "作战开始",
+                  "长按同调者可查看详情", "言雀", "系统锁定", "查看详情"]
+    check("试玩编队页帧分类为 team", bt.classify_trial_page(_items(*trial_team)) == "team",
+          f"got={bt.classify_trial_page(_items(*trial_team))}")
+    # 双证据：只有「作战开始」不许判编队页（敌方布阵/其它页同款按钮）
+    check("只有「作战开始」不判 team",
+          bt.classify_trial_page(_items("作战开始")) == "unknown")
+    check("「编队队长」已进 TEAM_MARKERS", "编队队长" in bt._is_team_page.__globals__["TEAM_MARKERS"],
+          bt._is_team_page.__globals__["TEAM_MARKERS"])
+    # 拟合回归自带版式仍判 team（不回归）
+    check("拟合版式仍判 team", bt.classify_trial_page(_items(*TEAM_FRAME)) == "team")
+
+    # 真实失败帧回放（#636 当帧，data/artifacts 被 gitignore：缺图/无引擎 SKIP）
+    shot = ART / "flow_failures" / "20261203_203910_BaiJingTrial_编队页.jpg"
+    if not shot.exists():
+        print("  SKIP 12-03 编队页失败帧不存在（文本快照已覆盖判定逻辑）")
+        return
+    from game_auto.runtime import ocr_click_tester as oc
+
+    getter = getattr(oc, "_get_onnxocr_engine", None)
+    engine = getter() if getter else None
+    if not engine:
+        print("  SKIP onnxocr v6 引擎不可用（文本快照已覆盖判定逻辑）")
+        return
+    rows = _rows_from_image(engine, shot)
+    check("12-03 失败帧分类为 team（改前为 unknown）",
+          bt.classify_trial_page(rows) == "team",
+          f"got={bt.classify_trial_page(rows)} ocr={[r['text'] for r in rows][:12]}")
+
+
 def test_trial_due():
     print("[3] 14 天周期门控")
     today = dt.date(2026, 11, 19)
@@ -335,6 +369,7 @@ def test_failure_frame_regression():
 def main():
     test_text_matrix()
     test_screenshot_matrix()
+    test_trial_team_page_recognition()
     test_trial_due()
     test_wiring()
     test_forbidden_click()

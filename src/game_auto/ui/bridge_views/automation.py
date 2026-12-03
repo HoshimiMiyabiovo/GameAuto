@@ -21,6 +21,18 @@ from ...services.game_update_calendar import (
 )
 from .common import TONE_DANGER, TONE_INFO, TONE_RUNNING, TONE_SUCCESS, TONE_WARNING, logger
 
+# ── 日报推迟上限（2026-12-02）────────────────────────────────────────────
+# 背景：日报统一推迟到「当天所有批次 + 定时任务 + 更新补跑」结束后发送，
+# 但待发报告只存内存（bridge._email_report），批次被补跑卡住时收尾永远到
+# 不了，程序一关报告全丢——当天日报彻底丢失的形态（2026-12-02 异环启动器
+# 卡死 40+ 分钟实锤）。两道保险：
+#   1) 收尾推迟满 FORCE(2h) 仍没等到全部结束 → 先发缓冲；
+#   2) 批次运行中推迟满 STUCK(30min)（批次卡在收尾补跑等内部步骤）→
+#      30s tick 里兜发。
+# 关机不参与强制发送，仍按原逻辑等全部任务结束。
+EMAIL_FORCE_AFTER_SEC = 2 * 3600
+EMAIL_STUCK_AFTER_SEC = 30 * 60
+
 
 class AutomationView:
     """任务批处理、定时启动与更新补跑。"""
@@ -263,6 +275,7 @@ class AutomationView:
         "ASTUDIO": "AStudio 每日福利领取",
         "DUMATE": "DuMate 每日福利",
         "RACCOON": "商汤小浣熊 每日打开",
+        "DOUBAOWORK": "豆包工作 每日打开",
     }
 
     @Slot(result=str)
@@ -493,6 +506,9 @@ class AutomationView:
             from ...runtime.task_batch_runner import run_task_batch, TaskBatchHooks
 
             def on_before_app(app_key, script_choice, display_name):
+                # 批次内「最近任务动静」基准（2026-12-03）：卡死兜底用它判断
+                # 批次是否 30 分钟没有任何任务开始/结束事件
+                self._email_last_progress_ts = time.time()
                 self.emit_event("queue_state", app_key=app_key, state="运行中")
                 self.emit_event("queue_list_update", app_key=app_key, state="运行中")
                 self.emit_event("status", title="正在运行",
@@ -530,12 +546,24 @@ class AutomationView:
                     self._handle_update_retry_result(result)
                 except Exception:
                     logger.warning("[更新补跑] 处理任务结果失败", exc_info=True)
+                # 实时缓冲单任务报告行（2026-12-03）：旧实现报告只在批次收尾
+                # finally 一次性灌入，批次中途卡死（如异环启动器）时缓冲恒为空，
+                # 30min 兜发根本无内容可发（当天日报再丢的根因）。现在每个任务
+                # 结束就把它的 report_lines 灌入日报缓冲；批次正常收尾时整批
+                # report 会再次 extend，重复行由发送时的 dict.fromkeys 去重。
+                task_lines = list(getattr(result, "report_lines", None) or [])
+                if task_lines:
+                    with self._email_send_lock:
+                        self._email_report.extend(task_lines)
+                self._email_last_progress_ts = time.time()
 
             hooks = TaskBatchHooks(
                 on_before_app=on_before_app,
                 on_after_app=on_after_app,
             )
 
+            # 批次开始即起算「最近任务动静」；启动前签到阶段也算动静
+            self._email_last_progress_ts = time.time()
             result = run_task_batch(
                 controller,
                 runnable_apps,
@@ -563,8 +591,11 @@ class AutomationView:
             if email_on_finish:
                 self._email_pending = True
             if self._email_pending:
-                self._email_report.extend(report)
-                self._email_warnings.extend(warnings)
+                # 与 hook 实时缓冲/兜发清空共用一把锁：extend 与「复制后清空」
+                # 交错时行可能丢进旧列表（2026-12-03 起所有缓冲写入统一上锁）
+                with self._email_send_lock:
+                    self._email_report.extend(report)
+                    self._email_warnings.extend(warnings)
             if shutdown_on_finish:
                 self._shutdown_pending = True
 
@@ -575,15 +606,37 @@ class AutomationView:
             if pending_total:
                 if self._email_pending or self._shutdown_pending:
                     self._shutdown_deferred = self._shutdown_pending
-                    logger.info(
-                        "[Bridge] 还有 %d 个定时任务/更新补跑未执行，邮件/关机推迟到全部结束",
-                        pending_total,
+                    # 2026-12-02：推迟满上限就先发掉已累积的日报，不再无限等。
+                    now_ts = time.time()
+                    if self._email_pending and self._email_deferred_since is None:
+                        self._email_deferred_since = now_ts
+                    deferred_age = (
+                        now_ts - self._email_deferred_since
+                        if self._email_deferred_since is not None
+                        else 0.0
                     )
-                    self.emit_event(
-                        "toast",
-                        message=f"还有{pending_total}个定时任务/更新补跑未执行，邮件/关机将等全部结束后统一处理",
-                        color="#b66f1f",
-                    )
+                    if self._email_pending and deferred_age >= EMAIL_FORCE_AFTER_SEC:
+                        logger.info(
+                            "[Bridge] 日报已推迟 %.0f 分钟（超过 %d 分钟上限），先发送已累积的报告，不再等待剩余 %d 个任务",
+                            deferred_age / 60.0,
+                            EMAIL_FORCE_AFTER_SEC // 60,
+                            pending_total,
+                        )
+                        self._request_toast(
+                            f"日报推迟已超 {EMAIL_FORCE_AFTER_SEC // 60} 分钟，先发送已累积的日报",
+                            "#b66f1f",
+                        )
+                        self._send_pending_email_report()
+                    else:
+                        logger.info(
+                            "[Bridge] 还有 %d 个定时任务/更新补跑未执行，邮件/关机推迟到全部结束",
+                            pending_total,
+                        )
+                        self.emit_event(
+                            "toast",
+                            message=f"还有{pending_total}个定时任务/更新补跑未执行，邮件/关机将等全部结束后统一处理",
+                            color="#b66f1f",
+                        )
             else:
                 if self._finalize_run_actions():
                     scheduled_shutdown = True
@@ -606,49 +659,141 @@ class AutomationView:
                 self.emit_event("status", title="运行失败", body=str(run_error), tone=TONE_DANGER)
                 self.emit_event("toast", message=f"执行失败: {run_error}", color="#b04b44")
 
-    def _finalize_run_actions(self) -> bool:
-        """当天全部任务结束后统一收尾：最多发一封日报、最多调度一次关机。"""
-        today = time.strftime("%Y-%m-%d")
+    def _send_pending_email_report(self) -> Optional[threading.Thread]:
+        """发送缓冲中的日报（有内容才发，发完清空缓冲）。
+
+        2026-12-02 从 _finalize_run_actions 拆出：收尾路径（全部任务结束）、
+        推迟上限（推迟满 2h）、卡死兜底（30s tick 里推迟满 30min）三处都需要
+        在不动关机逻辑的前提下单独触发发送。
+
+        防重复改为缓冲驱动：报告只在批次收尾 extend 一次、发送后立即清空、
+        加锁防止收尾与兜底并发双发，同一批内容天然不会被发两次。旧行为是
+        按 _email_sent_date 拦截——当天已发过就整批丢弃，后跑批次的报告
+        永远发不出去；现在当天后续批次若有新报告会补一封续报。
+
+        返回发送线程（缓冲为空返回 None）；关机需等它结束后再调度。
+        """
+        with self._email_send_lock:
+            if not self._email_report and not self._email_warnings:
+                return None
+            report = list(dict.fromkeys(self._email_report))
+            warnings = list(dict.fromkeys(self._email_warnings))
+            self._email_pending = False
+            self._email_report = []
+            self._email_warnings = []
+            self._email_deferred_since = None
+            self._email_sent_date = time.strftime("%Y-%m-%d")
         generation = self._run_generation
-        email_thread = None
-        if self._email_pending:
-            if self._email_sent_date == today:
-                self._email_pending = False
-                self._email_report.clear()
-                self._email_warnings.clear()
-                logger.info("[Bridge] 今日日报已发送，本批次不再重复发送")
-            else:
-                report = list(dict.fromkeys(self._email_report))
-                warnings = list(dict.fromkeys(self._email_warnings))
-                self._email_pending = False
-                self._email_report.clear()
-                self._email_warnings.clear()
-                self._email_sent_date = today
-                logger.info("[Bridge] 全部任务结束，统一发送日报（累积报告 %d 行）", len(report))
+        logger.info("[Bridge] 发送日报（累积报告 %d 行）", len(report))
 
-                def _send_email_async(report=report, warnings=warnings):
-                    try:
-                        email_ok, email_error = self._send_daily_email_report(
-                            automation_report=report,
-                            automation_warnings=warnings,
-                        )
-                        if not email_ok:
-                            self._email_sent_date = ""
-                            self._request_toast(f"邮件发送失败：{email_error}", "#b66f1f")
-                            logger.warning("[Bridge] 邮件发送失败: %s", email_error)
-                    except Exception:
-                        self._email_sent_date = ""
-                        logger.exception("[Bridge] 邮件发送异常")
-                    finally:
-                        # 发信前会实时刷新进度（最长 120s），关机必须等它结束，
-                        # 否则 60 秒关机可能抢在日报发出之前。
-                        self._schedule_pending_shutdown(generation)
+        def _send_email_async(report=report, warnings=warnings):
+            try:
+                email_ok, email_error = self._send_daily_email_report(
+                    automation_report=report,
+                    automation_warnings=warnings,
+                )
+                if not email_ok:
+                    self._email_sent_date = ""
+                    self._request_toast(f"邮件发送失败：{email_error}", "#b66f1f")
+                    logger.warning("[Bridge] 邮件发送失败: %s", email_error)
+                    with self._email_send_lock:
+                        # 发送失败的内容放回缓冲，等下一次收尾/兜底触发重试，
+                        # 不再像旧实现那样直接丢掉
+                        self._email_report = report + list(self._email_report)
+                        self._email_warnings = warnings + list(self._email_warnings)
+            except Exception:
+                self._email_sent_date = ""
+                with self._email_send_lock:
+                    self._email_report = report + list(self._email_report)
+                    self._email_warnings = warnings + list(self._email_warnings)
+                logger.exception("[Bridge] 邮件发送异常")
+            finally:
+                # 发信前会实时刷新进度（最长 120s），关机必须等它结束，
+                # 否则 60 秒关机可能抢在日报发出之前。
+                # 2026-12-02：推迟上限兜发（满 2h/卡死 30min）时可能仍有
+                # 定时任务/更新补跑没跑完，发完信要重新检查——未全部结束
+                # 就不放行推迟的关机，保持推迟等下一次正常收尾。
+                try:
+                    remaining = (
+                        len(self._unfired_scheduled_today())
+                        + len(self._pending_update_retries())
+                    )
+                except Exception:
+                    remaining = 0
+                if remaining:
+                    logger.info(
+                        "[Bridge] 日报已先发，仍有 %d 个定时任务/更新补跑未结束，关机继续推迟",
+                        remaining,
+                    )
+                    self._shutdown_deferred = self._shutdown_pending
+                else:
+                    self._schedule_pending_shutdown(generation)
 
-                email_thread = threading.Thread(target=_send_email_async, daemon=True)
-                email_thread.start()
-                # GUI 退出清理按这个句柄做有界等待（os._exit 会跳过 daemon 线程）
-                self._active_email_thread = email_thread
+        email_thread = threading.Thread(target=_send_email_async, daemon=True)
+        email_thread.start()
+        # GUI 退出清理按这个句柄做有界等待（os._exit 会跳过 daemon 线程）
+        self._active_email_thread = email_thread
+        return email_thread
 
+    def _check_email_stuck(self) -> None:
+        """日报卡死兜底（2026-12-02/12-03）：推迟满 30 分钟先发，两条触发线。
+
+        ①收尾推迟态（2026-12-02）：批次已到收尾、因定时任务/更新补跑未结束
+        而推迟（_email_deferred_since 已记录），推迟满 30min 兜发。
+
+        ②批次中途卡死（2026-12-03 补）：批次卡在批次内部（如异环启动器
+        「等待开始游戏」70 分钟）时，_run_automation_backend 的 finally 永远
+        到不了，缓冲与推迟状态全都没建立——2026-12-02 版对此场景完全失明，
+        12-03 日报再丢一次。判据改用任务动静：距最近一次任务开始/结束
+        （on_before_app/on_after_app 刷新 _email_last_progress_ts）满
+        EMAIL_STUCK_AFTER_SEC 且缓冲非空 → 兜发缓冲内容并在正文标注部分
+        日报，批次收尾时续报补全量。正常长任务（>30min 无任务切换）会多收
+        一封部分日报，属「宁可早发也不丢」的可接受代价。
+        """
+        if not self._is_running:
+            return
+        deferred_ts = self._email_deferred_since
+        if deferred_ts is not None and self._email_pending:
+            age = time.time() - deferred_ts
+            if age < EMAIL_STUCK_AFTER_SEC:
+                return
+            buffered = len(self._email_report) + len(self._email_warnings)
+            logger.info(
+                "[Bridge] 批次仍在运行且日报已推迟 %.0f 分钟（超过 %d 分钟兜底线），先发送缓冲中的 %d 行报告",
+                age / 60.0,
+                EMAIL_STUCK_AFTER_SEC // 60,
+                buffered,
+            )
+            self._request_toast(
+                f"批次疑似卡住，日报推迟已超 {EMAIL_STUCK_AFTER_SEC // 60} 分钟，先发送已累积的日报",
+                "#b66f1f",
+            )
+            self._send_pending_email_report()
+            return
+        # 批次中途卡死：无推迟状态时看「最近任务动静」，缓冲非空才发
+        progress_ts = self._email_last_progress_ts
+        if progress_ts is None or not (self._email_report or self._email_warnings):
+            return
+        age = time.time() - progress_ts
+        if age < EMAIL_STUCK_AFTER_SEC:
+            return
+        buffered = len(self._email_report) + len(self._email_warnings)
+        logger.info(
+            "[Bridge] 批次 %.0f 分钟无任务开始/结束事件（疑似卡住），先发送缓冲中的 %d 行部分日报",
+            age / 60.0,
+            buffered,
+        )
+        self._request_toast(
+            f"批次 {EMAIL_STUCK_AFTER_SEC // 60} 分钟无任务动静（疑似卡住），先发送部分日报",
+            "#b66f1f",
+        )
+        with self._email_send_lock:
+            self._email_report.insert(0, "⏳ 部分日报：批次仍在运行，收尾后另有完整日报")
+        self._send_pending_email_report()
+
+    def _finalize_run_actions(self) -> bool:
+        """当天全部任务结束后统一收尾：发送缓冲日报、最多调度一次关机。"""
+        email_thread = self._send_pending_email_report()
         if not self._shutdown_pending:
             return False
         if email_thread is not None:

@@ -252,13 +252,15 @@ def test_reference_ocr():
         import numpy as np
         from PIL import Image
 
-        from game_auto.runtime.ocr_click_tester import _get_rapidocr_engine
+        from game_auto.runtime.ocr_click_tester import _get_onnxocr_engine
     except Exception as e:  # noqa: BLE001 - 缺依赖就跳过，不误报失败
         print(f"  SKIP 依赖不可用: {e}")
         return
-    engine = _get_rapidocr_engine()
+    import logging
+
+    engine = _get_onnxocr_engine(logging.getLogger("suite_baijing_cat_exchange_qty"))
     if not engine:
-        print("  SKIP RapidOCR 不可用")
+        print("  SKIP onnxocr v6 不可用")
         return
 
     img = Image.open(REF_IMG).convert("RGB")

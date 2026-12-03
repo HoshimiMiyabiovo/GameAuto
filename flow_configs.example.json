@@ -492,11 +492,27 @@
     "ocr_match_mode": "smart",
     "overlay_guard": {
       "_comment": "2026-11-26 事故 #514：点完立即领取后弹「WorkBuddy 成长计划」整屏遮罩（✕ 不带文字，步骤级 dismiss_texts 覆盖不到），步骤6 纯 OCR 找字 0 命中，retry_prev 回退的头像步也被遮罩压住，4 轮后失败。命中 ≥require 条特征就依次试 ESC → 点 ✕ 模板，每次动作后重扫，遮罩消失即继续当前步骤；max_dismiss 防止关不掉的遮罩反复拖慢每一步。",
-      "texts": ["WorkBuddy成长计划", "我的Buddy", "做任务攒能量"],
+      "texts": [
+        "WorkBuddy成长计划",
+        "我的Buddy",
+        "做任务攒能量"
+      ],
       "require": 2,
       "actions": [
-        {"type": "key", "key": "escape"},
-        {"type": "template", "template": "assets/templates\\hy4-成长计划关闭.png", "scales": [1.0], "confidences": [0.9]}
+        {
+          "type": "key",
+          "key": "escape"
+        },
+        {
+          "type": "template",
+          "template": "assets/templates\\hy4-成长计划关闭.png",
+          "scales": [
+            1.0
+          ],
+          "confidences": [
+            0.9
+          ]
+        }
       ],
       "settle_sec": 1.5,
       "max_dismiss": 2
@@ -523,7 +539,7 @@
       {
         "name": "点击左下角头像（固定区域）",
         "action": "click_fixed",
-        "x_frac": 0.022395833333333332,
+        "x_frac": 0.022395833333333334,
         "y_frac": 0.9719806763285024,
         "_comment": "2026-11-27：头像模板随用户头像变化失效；固定区锚定历史成功点击 (43,1006)@1920x1035（参照 x=95 左移 52），不跟随轮播广告卡。",
         "target_text": "头像",
@@ -557,8 +573,19 @@
         "action": "wait_template",
         "template": "assets/templates\\hy4-立即领取.png",
         "target_text": "立即领取",
-        "template_require_texts": ["Buddy加油站", "每日可领", "今日已领取"],
-        "ocr_anchor": {"texts": ["Buddy加油站", "每日可领", "今日已领取"], "required": true},
+        "template_require_texts": [
+          "Buddy加油站",
+          "每日可领",
+          "今日已领取"
+        ],
+        "ocr_anchor": {
+          "texts": [
+            "Buddy加油站",
+            "每日可领",
+            "今日已领取"
+          ],
+          "required": true
+        },
         "ocr_debug_snapshot": true,
         "enable_ocr_fallback": true,
         "confirm_type": "none",
@@ -575,8 +602,19 @@
         "action": "click_template",
         "template": "assets/templates\\hy4-立即领取.png",
         "target_text": "立即领取",
-        "template_require_texts": ["Buddy加油站", "每日可领", "今日已领取"],
-        "ocr_anchor": {"texts": ["Buddy加油站", "每日可领", "今日已领取"], "required": true},
+        "template_require_texts": [
+          "Buddy加油站",
+          "每日可领",
+          "今日已领取"
+        ],
+        "ocr_anchor": {
+          "texts": [
+            "Buddy加油站",
+            "每日可领",
+            "今日已领取"
+          ],
+          "required": true
+        },
         "ocr_debug_snapshot": true,
         "enable_ocr_fallback": true,
         "confirm_type": "none",
@@ -592,7 +630,7 @@
         "name": "重新点击左下角头像（固定区域）",
         "_comment": "2026-11-27：头像区改固定坐标，避免换头像/轮播卡导致模板失效；2026-10-27：领取后加油站页关闭，需重新导航才能验证「今日已领取」。",
         "action": "click_fixed",
-        "x_frac": 0.022395833333333332,
+        "x_frac": 0.022395833333333334,
         "y_frac": 0.9719806763285024,
         "target_text": "头像",
         "enable_ocr_fallback": false,
@@ -1388,11 +1426,15 @@
         "action": "click_template",
         "template": "assets/templates\\绝区零-后勤商店入口.png",
         "target_text": "后勤商店",
-        "template_require_texts": ["后勤商店"],
+        "template_require_texts": [
+          "后勤商店"
+        ],
         "template_require_near": 0.16,
         "enable_ocr_fallback": true,
         "confirm_type": "template_match",
-        "confirm_templates": ["assets/templates\\绝区零-商店-哨站后勤页签.png"],
+        "confirm_templates": [
+          "assets/templates\\绝区零-商店-哨站后勤页签.png"
+        ],
         "confirm_timeout_sec": 20,
         "timeout_sec": 60,
         "clicks": 1,
@@ -1576,7 +1618,7 @@
             "月剩余"
           ]
         },
-        "_comment_purchase_verify": "同 ZZZ_MONTHLY（2026-11-07 实机教训）：买前/买后各扫一次整窗 OCR 的「月剩余×N」数字签名，完全相同判失败、不写月度标记。邦布币页有 4 张卡带 月剩余（券5/礼盒1/冷却液10/控件25），买一张券签名必变。",
+        "_comment_purchase_verify": "同 ZZZ_MONTHLY（2026-11-07 实机教训）：买前/买后各扫一次整窗 OCR 的「月剩余×N」数字签名，完全相同判失败、不写月度标记。⚠️2026-12-03 改版（#630/#638）：月度 5 折券挪到底部「珍藏兑换」条，主货架那张邦布券变成**常驻「不限购」原价券**（两张卡图标相同、模板只认图标），签名因此恒为 (1,1,10,25)（礼盒1/冷却液10/控件25/玛瑟尔1）——签名本身已不能证明买没买。改由代码侧护栏收口：定位到卡片先读角标文字，命中「不限购」= 不是月度券、绝不点击；只有「邦布券」名字旁确认「已售罄」才判本月已完成（含手动买完），否则诚实失败不写标记（避免下月永远不买）。见 zzz_monthly_shop._read_card_badges / _monthly_share_sold_out。",
         "log_label": "邦布币兑换",
         "item_scroll_search": false,
         "shop_entry_template": "assets/templates\\绝区零-商城入口.png",
@@ -2001,7 +2043,8 @@
         "target_text": "开始游戏 / 进入游戏",
         "timeout_sec": 1200,
         "post_delay_sec": 1.0,
-        "_comment": "2026-11-04：目标文字加「进入游戏」——异环更新完游戏自己起来，游戏本体登录页的按钮是「进入游戏」，启动器上的才是「开始游戏」。两个按钮任一出现即视为就绪（模板命中启动器按钮，OCR 兜底命中游戏本体按钮）。"
+        "switch_window_to_process_on_appear": "HTGame.exe",
+        "_comment": "2026-11-04：目标文字加「进入游戏」——异环更新完游戏自己起来，游戏本体登录页的按钮是「进入游戏」，启动器上的才是「开始游戏」。两个按钮任一出现即视为就绪（模板命中启动器按钮，OCR 兜底命中游戏本体按钮）。2026-12-03：补游戏自启切锚——点「开始更新」后补丁秒级应用、游戏本体自启并全屏盖住启动器，锚在启动器窗口上模板永不命中 + OCR 防护按「被遮挡 100%」拒绝识别，20min×3 盲等失败（11-30~12-03 四天同型，12-02 失败取证图即干净的游戏登录页）；等待期间探测到 HTGame.exe 即把窗口锚切到游戏窗口直接匹配。"
       },
       {
         "name": "开始游戏",
@@ -2304,9 +2347,46 @@
       }
     ]
   },
+  "DOUBAOWORK": {
+    "enabled": true,
+    "_comment": "2026-12-02 用户需求：DoubaoWork（F:\\Program Files\\DoubaoWork\\DoubaoWork.exe）并入薅羊毛集合，用户口径「每天打开 5s 关闭即可」——奖励只认当天打开过客户端，零点击。**本流程最危险的一点：DoubaoWork 就是本 Agent 的宿主应用**（本机实测 pwsh 的父进程链即 DoubaoWork.exe），所以 close_process_on_finish/fail 必须是 false（集合收尾 _close_wool_flow 按进程名批量清理，置 true 会把宿主和用户正在用的会话一起杀掉），真正的关闭只由内建动作 wool_open_close_app 按 pid 精确完成。安全闸四条：①执行前已有实例（reuse_existing_window=true 命中）只记「今天已打开」、不打开也不关闭——用户正在聊天时绝不关它；②目标 PID 在本程序祖先链上（宿主）不关闭；③PID 在本轮启动前就存在（launched_after 硬判据，防单实例交接把既有 pid 交回来）不关闭；④存活超过 max_process_age_sec 视为既有实例不关闭。窗口标题取固定后缀「豆包工作」（前缀是当前会话名，会变），进程名 DoubaoWork.exe。",
+    "window_title_keywords": [
+      "豆包工作"
+    ],
+    "window_process_names": [
+      "DoubaoWork.exe"
+    ],
+    "reuse_existing_window": true,
+    "startup_wait_sec": 8,
+    "ocr_match_mode": "smart",
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8
+    ],
+    "match_confidences": [
+      0.88,
+      0.84
+    ],
+    "close_process_on_finish": false,
+    "close_process_on_fail": false,
+    "steps": [
+      {
+        "name": "打开即关闭",
+        "action": "wool_open_close_app",
+        "app_label": "豆包工作",
+        "hold_sec": 5,
+        "close_timeout_sec": 20,
+        "graceful_close": true,
+        "max_process_age_sec": 600,
+        "on_fail": "fail",
+        "_comment": "内建动作 wool_open_close_app：停留 5s（用户口径「打开 5s 关闭即可」）→ 发 WM_CLOSE 走正常退出 → 20s 内没退再按 pid 精确结束进程树。零点击、零 OCR；复用既有实例时直接按「今天已打开」记成功（不关闭）。"
+      }
+    ]
+  },
   "AZUR_MONTHLY": {
     "enabled": true,
-    "exe_from_game": "AzurPromilia",
+    "exe_from_official_launcher": "AzurPromilia",
     "window_title_keywords": [
       "蓝色星原",
       "Azur Promilia",
@@ -2316,6 +2396,7 @@
       "AzurPromilia.exe"
     ],
     "startup_wait_sec": 20,
+    "window_wait_sec": 60,
     "match_scales": [
       1.0,
       1.25,
@@ -2329,8 +2410,40 @@
       0.82
     ],
     "close_process_on_finish": false,
-    "_comment": "蓝色星原每月商店（2026-11-29 用户截图流程）：进入主世界 → ESC 菜单点「商城」→ 把底部横向分类条向左拖一屏 → 星轨兑换 → 星轨回归页签 → 璀璨忆痕/析光忆痕各买满本月限购（纯粹忆痕不买，2026-11-29 拍板）。页签用专属商品内容强校验（星辉重聚页也有同名忆痕，不能只靠页签高亮）；商品只认彩色模板/OCR 商品名，禁止固定坐标盲点。弹窗数量先点 MAX 再「兑换」，以卡片「本月限购」剩余数归零为买满依据。",
+    "close_process_on_fail": false,
     "steps": [
+      {
+        "name": "启动器点击启动游戏",
+        "action": "click_template",
+        "template": "",
+        "target_text": [
+          "启动游戏",
+          "啟動遊戲",
+          "进入游戏"
+        ],
+        "enable_ocr_fallback": true,
+        "confirm_type": "none",
+        "timeout_sec": 180,
+        "clicks": 1,
+        "post_delay_sec": 3.0,
+        "optional_if_missing": true,
+        "on_fail": "retry_step",
+        "max_attempts": 3,
+        "_comment": "2026-12-03 用户口径：蓝原必须经官方启动器启动，不能直拉 AzurPromilia.exe（直拉只跑到 renderer 初始化就 MJUnionSDK: game quitting，从没进登录页）。启动器按钮文案「启动游戏」（繁中「啟動遊戲」）；它自己会做版本校验/更新再拉起游戏，所以超时给到 180s。启动器记住已登录时会直接进游戏，按钮可能一闪而过或不在场，故 optional_if_missing —— 真启动了就走下一步 wait_process。"
+      },
+      {
+        "name": "等待蓝色星原游戏进程",
+        "action": "wait_process",
+        "process_name": "AzurPromilia.exe",
+        "target_text": "AzurPromilia.exe",
+        "confirm_type": "none",
+        "timeout_sec": 300,
+        "switch_window_to_process": true,
+        "post_delay_sec": 10.0,
+        "on_fail": "retry_step",
+        "max_attempts": 2,
+        "_comment": "启动器把游戏拉起来后接管游戏窗口，交给下一步 azur_enter_main 恢复主世界。post_delay 10s 留给 Unity 出窗口+过开场（启动器日志显示起进程到 launcher_launch_game_success 约 3~4s）。"
+      },
       {
         "name": "进入蓝色星原主世界",
         "action": "azur_enter_main",
@@ -2424,6 +2537,9 @@
         "max_attempts": 1,
         "_comment": "2026-11-29 用户口径：璀璨/析光两件忆痕买满；纯粹忆痕不买（同日拍板下架，模板 item_chuncui.png 保留便于复开）。页签必须落在「星轨回归」（专属商品 幻彩的灵粹/永耀之星辰 等做内容校验），错页签不买。商品卡带「本月限购：x/5」角标，买满以剩余数归零为准；MAX 按钮失配时按默认数量逐轮补买，最多 6 轮。"
       }
-    ]
+    ],
+    "_comment": "蓝色星原每月商店（2026-11-29 用户截图流程）：官方启动器 → 启动游戏 → 进主世界 → ESC 菜单点「商城」→ 把底部横向分类条向左拖一屏 → 星轨兑换 → 星轨回归页签 → 璀璨忆痕/析光忆痕各买满本月限购（纯粹忆痕不买，2026-11-29 拍板）。**2026-12-03 用户口径：必须用官方启动器启动，禁止直拉 AzurPromilia.exe**（直拉只跑到 renderer 初始化就 MJUnionSDK: game quitting，AZUR_MONTHLY 当场「游戏进程已退出」失败）。页签用专属商品内容强校验（星辉重聚页也有同名忆痕，不能只靠页签高亮）；商品只认彩色模板/OCR 商品名，禁止固定坐标盲点。弹窗数量先点 MAX 再「兑换」，以卡片「本月限购」剩余数归零为买满依据。",
+    "_comment_window_process_names": "launcher.exe 是通用启动器进程名，**禁止**写进 window_process_names：close_flow_processes 会按名兜底清理，把本机其他游戏的启动器一起杀掉（2026-12-03 探针实锤误杀 5 个）。启动器窗口靠启动 PID 直接定位，游戏窗口靠 AzurPromilia.exe 接管（步骤2 wait_process 会切换）。",
+    "_comment_close_process": "close_process_on_fail/finish 必须为 false：window_process_names 一旦含通用的 launcher.exe，close_flow_processes 的按名兜底会把本机其他游戏的启动器一并杀掉（2026-12-03 探针实锤误杀 5 个 launcher.exe）。蓝原本体与启动器由 AzurPromilia.exe / 启动 PID 精确定位，不靠按名清理。"
   }
 }

@@ -63,6 +63,19 @@ UNSUPPORTED_PATTERN = re.compile(r"[❌✖]\s*暂不支持任务[\"“]?(.+?)[\"
 END_SIGNAL_KEYWORDS = ("一条龙结束", "奇想之旅结束", "任务结束", "全部完成")
 
 # ────────────────────────────────────────────────────────────────────
+# 2026-12-02：3.0 更新后 whimbox 的「完成度 X/500」OCR 漂移——用户实拍
+# 奇想日历确认朝夕心愿/星海拾光卡片已打勾（= 当日 500 灵感领满），但脚本
+# 读成 100/500、0/500 并打「❌ 未完成」。这两个任务只要「领取奖励 + 退出」
+# 两条都出现，就说明脚本把当天心愿流程走完并领了奖，按完成处理；脚本的
+# ❌/伪计数不再一票否决。11-13 那种被更新弹窗打断、没有领取/退出的仍判失败。
+# 只覆盖这两项，美鸭梨挖掘等其它任务保持原口径。
+# ────────────────────────────────────────────────────────────────────
+CLAIM_COMPLETE_SIGNALS: Dict[str, Tuple[str, ...]] = {
+    "朝夕心愿": ("领取朝夕心愿奖励", "退出朝夕心愿"),
+    "星海拾光": ("领取星海拾光奖励", "退出星海拾光"),
+}
+
+# ────────────────────────────────────────────────────────────────────
 # 关键任务类别（白名单）。每个类别只识别"语义关键字"，
 # 顺序决定 DailyView 显示顺序，与 whimbox 当前 run_one_dragon 任务列表一致。
 # 真实任务名（参考 2026-07-13 ~ 2026-07-16 的 whimbox 日志）：
@@ -225,6 +238,7 @@ def parse_whimbox_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
     any_log_line = False
     any_summary_line = False
     summary_seen = False  # 是否进入了"一条龙任务完成"汇总块
+    claimed_signals: Dict[str, set] = {}  # 任务名 → 已看到的完成信号词
 
     for raw in content.splitlines():
         stripped = raw.strip()
@@ -311,6 +325,12 @@ def parse_whimbox_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
 
         # ✅ 任务进度行：✅ XX完成度: X/Y / ✅ XX进度为X/Y / ✅ XX完成情况: X/Y
         if text.startswith("✅"):
+            # 「领取X奖励 / 退出X」完成信号（3.0 后 OCR 计数不可信的替代判据）
+            for claim_name, signals in CLAIM_COMPLETE_SIGNALS.items():
+                for kw in signals:
+                    if kw in text:
+                        claimed_signals.setdefault(claim_name, set()).add(kw)
+
             payload = text[1:].strip()
             group = _match_key_task(payload)
             if group is None:
@@ -372,6 +392,30 @@ def parse_whimbox_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
     if not any_log_line and not any_summary_line:
         LOGGER.debug("[whimbox] 日志无 log_to_gui/汇总 行: %s", file_path)
         return None
+
+    # 3.0 OCR 漂移兜底：领取奖励 + 退出 两条都出现 → 当日 500 已领满，按完成处理
+    group_max = {g["name"]: g["max"] for g in WHIMBOX_KEY_TASK_GROUPS}
+    for claim_name, signals in CLAIM_COMPLETE_SIGNALS.items():
+        got = claimed_signals.get(claim_name) or set()
+        if not all(kw in got for kw in signals):
+            continue
+        prev = state.get(claim_name) or {}
+        if prev.get("status") == "success":
+            continue
+        LOGGER.info(
+            "[whimbox] %s 汇总报未完成（读到 %s/%s）但已领取奖励并退出，"
+            "按完成处理（3.0 后计数 OCR 漂移）",
+            claim_name,
+            prev.get("current", 0),
+            prev.get("total", group_max.get(claim_name, 0)),
+        )
+        state[claim_name] = {
+            "name": claim_name,
+            "status": "success",
+            "message": "已完成（当日奖励已领取）",
+            "current": group_max.get(claim_name, 0),
+            "total": group_max.get(claim_name, 0),
+        }
 
     # 按白名单顺序输出（始终保证 8 项）
     # 注意：current/total 必须同时放进 extra —— bridge 注入与 tracker.record_task

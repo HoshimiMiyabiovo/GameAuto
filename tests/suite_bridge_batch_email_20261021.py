@@ -10,7 +10,8 @@ email/shutdown 开关被后者覆盖，导致 11:06/11:27/11:32 连发 3 封日�
   3. 有后续定时任务/补跑时，邮件和关机都推迟
   4. 全部结束后只发一封邮件（累积各批报告）且只调度一次关机
   5. 关机在发信结束之后才调度
-  6. 当天已发过日报 → 后续批次不再重复发
+  6. 当天已发过日报 → 后续批次有新报告时补发续报（2026-12-02 起
+     防重复改为缓冲驱动，旧行为按日期拦截直接丢弃后续批次报告）
   7. 旧批次的发信线程不会给新批次安排关机
   8. 已过点的定时任务不再阻塞收尾
 
@@ -72,7 +73,8 @@ def test_single_batch_gate():
     while len(b._started) < 1 and time.time() < deadline:
         time.sleep(0.01)
     check("只启动一个批次", len(b._started) == 1, b._started)
-    check("第二次被拒并提示", any("已有任务在运行" in t for t in b._toasts), b._toasts)
+    # 2026-11-26 起第二次启动改为排队（结批后自动开始），不再直接拒绝
+    check("第二次启动已排队", any("已排队" in t for t in b._toasts), b._toasts)
     check("批次代数 +1", b._run_generation == 1, b._run_generation)
     args, _kwargs = b._started[0]
     check("email 作为参数传入", args[2] is True, args)
@@ -107,6 +109,9 @@ def make_backend_bridge():
     b._email_sent_date = ""
     b._email_report = []
     b._email_warnings = []
+    # 2026-12-02 推迟上限引入的新状态
+    b._email_deferred_since = None
+    b._email_send_lock = threading.Lock()
     b._shutdown_pending = False
     b._shutdown_deferred = False
     b._shutdown_scheduled = False
@@ -191,8 +196,10 @@ def test_email_shutdown_consolidation():
     check("记录当日已发日期", bool(b._email_sent_date), b._email_sent_date)
 
     run_backend(b, ["✅ 当天再跑一次"], True, True)
-    time.sleep(0.15)
-    check("当天不重复发日报", len(b.sent) == 1, b.sent)
+    # 2026-12-02 起防重复改为缓冲驱动：这批的新报告收尾后补发续报，
+    # 不再被当日已发标记直接丢弃
+    check("当天第二批补发续报", wait_until(lambda: len(b.sent) == 2), b.sent)
+    check("续报只含新批次内容", bool(b.sent) and b.sent[1][0] == ["✅ 当天再跑一次"], b.sent)
     check("不重复调度关机", len(b.shutdowns) == 1, b.shutdowns)
 
 
