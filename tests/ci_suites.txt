@@ -28,6 +28,7 @@ suite_baijing_tea_invite_20261103.py
 suite_baijing_tea_marker_20261025.py
 suite_baijing_tea_select_drink_20261107.py
 suite_baijing_tea_stall_evidence_20261122.py
+suite_popup_dismiss_recheck_20261204.py
 suite_wuwa_launcher_cleanup_20261115.py
 suite_wuwa_launcher_update_modal_20261118.py
 suite_baijing_update_prompt_20261105.py
@@ -62,6 +63,8 @@ suite_hsr_resin_craft_20261101.py
 suite_hsr_version_shop_20261112.py
 suite_login_agreement_scroll_20261104.py
 suite_mihoyo_cookie_alias_20261122.py
+suite_minimax_announcement_20261204.py
+suite_trae_verify_20261204.py
 suite_minimax_dismiss_cta_20261126.py
 suite_minimax_ocr_exclude_20261031.py
 suite_minimax_sign_20261026.py
@@ -182,4 +185,6 @@ suite_baijing_update_relaunch_20261203.py
 
 
 suite_zzz_bangboo_non_monthly_20261203.py
+suite_nikki_update_done_20261204.py
+suite_azur_titlepage_20261204.py
 AI生成

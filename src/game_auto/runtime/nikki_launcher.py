@@ -40,6 +40,12 @@ INSTANCE_CONFIRM_BUTTON = "确认"
 # 只认实机文案，绝不点「退出」（点了启动器直接退，等于放弃本次任务）。
 UPDATE_PROMPT_MARKERS = ("有新版本", "版本更新说明")
 UPDATE_PROMPT_BUTTONS = ("立即更新",)
+# 2026-12-04 实机（失败记录 #642/#658，09:51 与 12:53 两次同型）：启动器自更新完成后弹
+# 「软件更新 / 版本升级成功，即将重启客户端」模态框，只有一个「确定」按钮；不点它启动器
+# 不会重启，底下的「启动游戏」被模态框挡住点不动——旧逻辑扫到「启动游戏」点完当已启动，
+# 300s 等不到游戏窗口。点「确定」后启动器重建 HWND，沿用现成的重新接管链路。
+UPDATE_DONE_MARKERS = ("版本升级成功", "即将重启客户端")
+UPDATE_DONE_BUTTONS = ("确定",)
 UPDATE_BUSY_MARKERS = ("下载中", "更新中", "校验中", "正在更新", "正在下载", "安装中", "解压中")
 LAUNCHER_TITLE_KEYWORDS = ("无限暖暖", "Infinity Nikki", "InfinityNikki")
 
@@ -192,6 +198,46 @@ def _update_prompt_state(items):
     return marker, button
 
 
+def _update_done_state(items):
+    """返回 (marker, button)：启动器自更新完成弹窗的正文条目与其「确定」按钮。
+
+    没有弹窗时返回 (None, None)。只做识别，不点击。
+    """
+    marker = None
+    marker_conf = 0.0
+    for item in items or []:
+        text = _compact(item.get("text"))
+        if not text or _confidence(item) < 0.35:
+            continue
+        if any(key in text for key in UPDATE_DONE_MARKERS):
+            conf = _confidence(item)
+            if conf > marker_conf:
+                marker, marker_conf = item, conf
+    if marker is None:
+        return None, None
+
+    mx, my = marker.get("center") or (0, 0)
+    button = None
+    best_dist = None
+    for item in items or []:
+        if _compact(item.get("text")) not in UPDATE_DONE_BUTTONS:
+            continue
+        if _confidence(item) < 0.45:
+            continue
+        center = item.get("center")
+        if not center:
+            continue
+        # 「确定」在正文下方、弹窗内侧；相对正文限定范围，避免点到启动器别处的同名文案。
+        dx = center[0] - mx
+        dy = center[1] - my
+        if dy < 0 or abs(dx) > 400 or dy > 600:
+            continue
+        dist = abs(dx) + abs(dy)
+        if button is None or dist < best_dist:
+            button, best_dist = item, dist
+    return marker, button
+
+
 def _items_busy(items) -> bool:
     for item in items or []:
         text = _compact(item.get("text"))
@@ -202,12 +248,50 @@ def _items_busy(items) -> bool:
     return False
 
 
+def _dismiss_update_done(logger, hwnd: int, marker, button, step, stop_check=None):
+    """点掉启动器自更新完成弹窗的「确定」，等它消失（点了启动器才会重启）。
+
+    返回 "clicked"（已点，等启动器重建窗口）/ "present"（弹窗在但没认出「确定」）。
+    """
+    center = button.get("center") if button else None
+    if not center:
+        logger.error(
+            "[暖暖] 启动器弹出「%s」，但 OCR 没找到「确定」按钮；继续重试识别",
+            marker.get("text"),
+        )
+        return "present"
+    _click(center)
+    logger.warning(
+        "[暖暖] 启动器自更新完成（%s），已点「确定」@ %s，等待启动器重启",
+        marker.get("text"),
+        center,
+    )
+
+    wait_sec = float(step.get("update_prompt_wait_sec", 30))
+    end = time.time() + max(1.0, wait_sec)
+    while time.time() < end:
+        if _stop(stop_check):
+            return "clicked"
+        time.sleep(1.5)
+        try:
+            latest = _ocr(logger, hwnd) or []
+        except Exception:  # noqa: BLE001
+            return "clicked"
+        if _update_done_state(latest)[0] is None:
+            logger.info("[暖暖] 自更新完成弹窗已关闭，等待启动器重启")
+            return "clicked"
+    logger.warning(
+        "[暖暖] 点「确定」后 %ss 弹窗仍在，继续等待", int(wait_sec)
+    )
+    return "clicked"
+
+
 def _handle_update_prompt(logger, hwnd: int, step, stop_check=None):
-    """识别并点掉启动器「有新版本」模态框的「立即更新」。
+    """识别并点掉启动器「有新版本」模态框的「立即更新」与自更新完成弹窗的「确定」。
 
     返回：
       "clicked" —— 弹窗已处理（点击过，或点击后弹窗已消失）；
-      "present" —— 弹窗在，但 OCR 没认出「立即更新」，调用方别去点底下的启动游戏；
+      "present" —— 弹窗在，但 OCR 没认出按钮，调用方别去点底下的启动游戏；
       None      —— 当前帧没有更新弹窗。
     """
     try:
@@ -215,6 +299,10 @@ def _handle_update_prompt(logger, hwnd: int, step, stop_check=None):
     except Exception:  # noqa: BLE001 - 识别失败按"没弹窗"处理，不拖死启动
         logger.debug("[暖暖] 检查启动器更新弹窗失败", exc_info=True)
         return None
+    # 自更新完成弹窗优先：它出现在更新流程末尾，不点「确定」启动器不会重启。
+    done_marker, done_button = _update_done_state(items)
+    if done_marker is not None:
+        return _dismiss_update_done(logger, hwnd, done_marker, done_button, step, stop_check)
     marker, button = _update_prompt_state(items)
     if marker is None:
         return None
@@ -456,6 +544,13 @@ def _launch_game_from_launcher(logger, hwnd: int, step, stop_check):
             return _wait_update_done(logger, hwnd, step, stop_check)
         return True, f"已点击{kind}"
     if prompt_seen:
+        # 弹窗在场但按钮一直认不出来时，报清是哪一种弹窗，别让人对着截图猜。
+        try:
+            items = _ocr(logger, hwnd) or []
+        except Exception:  # noqa: BLE001
+            items = []
+        if _update_done_state(items)[0] is not None:
+            return False, "启动器仍停在「软件更新」自更新完成弹窗（未识别到「确定」）"
         return False, "启动器仍停在「有新版本」弹窗（未识别到「立即更新」）"
     return False, "未找到启动器按钮"
 
@@ -695,7 +790,10 @@ def enter_main_interface(
             # 别再只报「游戏窗口未出现」让人猜。
             message = "游戏窗口未出现"
             try:
-                if _update_prompt_state(_ocr(logger, hwnd) or [])[0] is not None:
+                items = _ocr(logger, hwnd) or []
+                if _update_done_state(items)[0] is not None:
+                    message = "游戏窗口未出现：启动器仍显示「软件更新」自更新完成弹窗"
+                elif _update_prompt_state(items)[0] is not None:
                     message = "游戏窗口未出现：启动器仍显示「有新版本」更新弹窗"
             except Exception:  # noqa: BLE001
                 pass

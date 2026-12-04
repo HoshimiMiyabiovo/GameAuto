@@ -54,6 +54,7 @@ from .zzz_monthly_shop import (
     REWARD_POPUP_STUCK,
     STOPPED,
     _buy_once,
+    _dismiss_reward_popup,
     _frac_point,
     _locate,
     _locate_item,
@@ -127,6 +128,14 @@ TAB_PATCH_HEIGHT_FRAC = 0.035
 TAB_SELECTED_BRIGHTNESS = 110.0
 FORBIDDEN_MIN_CONF = 0.5    # 错页签拦截的 OCR 置信度下限
 CONTENT_MIN_CONF = 0.45     # 页签内容强校验（专属商品 OCR）置信度下限
+
+# 2026-12-04 异环实锤（11:51:32 OCR 日志 + 失败取证图）：月商店进场时游戏弹
+# 「获得物品（点击空白区域关闭）」登录奖励浮层，把主菜单入口挡住——浮层挂着
+# 时整窗 OCR 搜不到「商城」，而 ESC 对它只是先关浮层、再按才开主菜单，白白
+# 烧掉一轮重试。门控刻意用窄口径（不含 zzz_monthly_shop.REWARD_POPUP_TEXTS
+# 里的裸「获得」——主世界任务文案可能带「获得」，误判会在大世界右下角点一下），
+# 确认命中才复用实机验证过的 `_dismiss_reward_popup` 点空白关闭。
+LOGIN_POPUP_MARKERS = ("获得物品", "点击空白区域关闭")
 
 
 def _content_markers_present(
@@ -507,6 +516,41 @@ def _select_tab(
     return False, f"未能切换到「{tab_text}」页签（亮度 {brightness:.0f} < {threshold:.0f}）"
 
 
+def _dismiss_login_popup_if_present(
+    logger: logging.Logger,
+    hwnd: int,
+    label: str,
+    stop_check: Optional[Callable[[], bool]],
+) -> None:
+    """进场时的登录奖励浮层（获得物品/点击空白区域关闭）点空白关掉。
+
+    2026-12-04 异环实锤：月商店补跑点完「进入游戏」进主城，登录奖励浮层挂在
+    屏幕中央（OCR 只见「获得物品/90/30000/点击空白区域关闭」几行字），商城
+    入口搜索整轮空转。窄口径确认命中后交给 `_dismiss_reward_popup`（11-05 起
+    在采购链路实机验证：异环浮层点右下角空白即关），关不掉时由它的错误日志
+    收场，不影响后续 ESC 逐层兜底。
+    """
+    try:
+        results = _visible_texts(logger, hwnd)
+    except Exception as exc:  # noqa: BLE001 - OCR 不可用就交给原有 ESC 兜底
+        logger.debug(f"[{label}] 登录浮层检测 OCR 失败，跳过: {exc}")
+        return
+    for item in results:
+        try:
+            conf = float(item.get("confidence") or 0.0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < FORBIDDEN_MIN_CONF:
+            continue
+        text = str(item.get("text") or "").replace(" ", "")
+        for marker in LOGIN_POPUP_MARKERS:
+            if marker in text:
+                logger.info(f"[{label}] 检测到登录奖励浮层（命中「{marker}」），点空白关闭")
+                _dismiss_reward_popup(logger, hwnd, label)
+                _sleep(0.5, stop_check)
+                return
+
+
 def _open_exchange_page(
     logger: logging.Logger,
     hwnd: int,
@@ -533,6 +577,9 @@ def _open_exchange_page(
     for attempt in range(1, MENU_ATTEMPTS + 1):
         if stop_check is not None and stop_check():
             return False, "用户停止"
+        # 进城常挂着「获得物品（点击空白区域关闭）」登录奖励浮层（2026-12-04
+        # 异环实锤），先点空白清屏再搜，不然入口搜索整轮空转。
+        _dismiss_login_popup_if_present(logger, hwnd, label, stop_check)
         entry = _find_shop_entry(
             logger, hwnd, shop_template, shop_text, scales, confidences,
             MENU_WAIT_SEC, stop_check,
@@ -544,6 +591,16 @@ def _open_exchange_page(
         logger.info(f"[{label}] 未见「{shop_text}」入口，按 ESC 打开主菜单（第 {attempt} 次）")
         _press_escape(hwnd)
         _sleep(1.5, stop_check)
+    if entry is None:
+        # 2026-12-04 异环实锤：循环最后一次 ESC 可能刚好把主菜单打开（前面几次
+        # 分别被进城加载吞掉、关掉登录奖励浮层），旧代码 ESC 后不再搜索就直接
+        # 判「未找到入口」——失败 2 秒后的取证截图里「商城」清清楚楚（conf 1.00）。
+        # 这里补搜最后一轮，固定比例坐标兜底一并启用（此时必然按过 ESC，符合
+        # 它「只在按过 ESC 后才允许用」的前提）。
+        entry = _find_shop_entry(
+            logger, hwnd, shop_template, shop_text, scales, confidences,
+            MENU_WAIT_SEC, stop_check, point_frac=entry_point_frac,
+        )
     if entry is None:
         return False, f"未找到主菜单「{shop_text}」入口"
 

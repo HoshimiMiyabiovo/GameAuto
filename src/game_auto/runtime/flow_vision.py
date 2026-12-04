@@ -351,3 +351,82 @@ def _normalize_target_text_candidates(target_text: Any) -> List[str]:
         seen.add(text)
         unique_values.append(text)
     return unique_values
+
+
+def band_contains(rect, band, center) -> bool:
+    """center（屏幕坐标）是否落在窗口比例区域 band 内；band 缺省/非法时一律算命中。"""
+    if not band or not center:
+        return True
+    try:
+        fx0, fy0, fx1, fy1 = (float(v) for v in band)
+    except (TypeError, ValueError):
+        return True
+    if not rect or len(rect) != 4:
+        return True
+    left, top, width, height = rect
+    if width <= 0 or height <= 0:
+        return True
+    try:
+        lx = float(center[0]) - left
+        ly = float(center[1]) - top
+    except (TypeError, ValueError):
+        return True
+    return (fx0 * width) <= lx <= (fx1 * width) and (fy0 * height) <= ly <= (fy1 * height)
+
+
+def find_text_anchor(results, rect, texts, band=None):
+    """在当帧 OCR 结果里找锚点文字，返回 (item, 命中的配置文本)；找不到 (None, "")。
+
+    texts 任一被包含（归一化后）即算命中，取置信度最高的那个；band 给了就只认
+    落在该窗口比例区域内的命中——同一句文案出现在页头/促销位时靠它排除。
+    """
+    from .ocr_click_tester import _normalize_text
+
+    wanted = [str(t).strip() for t in (texts or []) if str(t or "").strip()]
+    if not wanted or not rect:
+        return None, ""
+    best = None
+    best_text = ""
+    for item in results or []:
+        text = _normalize_text(str(item.get("text") or ""))
+        center = item.get("center")
+        if not text or not center:
+            continue
+        hit = next((w for w in wanted if _normalize_text(w) in text), None)
+        if hit is None:
+            continue
+        if not band_contains(rect, band, center):
+            continue
+        if best is None or float(item.get("confidence") or 0) > float(best.get("confidence") or 0):
+            best, best_text = item, hit
+    return best, best_text
+
+
+def refine_glyph_near(logger, hwnd, sx: int, sy: int, glyphs, region_size=(180, 140)):
+    """在预测点附近小区域再 OCR 一次找 ×/X 字形，返回屏幕坐标；找不到 None。
+
+    整窗 OCR 经常漏掉十几像素的图标（2026-12-04 那帧整窗只认到顶部横幅的
+    「升级套餐×」，公告卡自己的 × 一个都没出）；裁一小块再识别命中率高得多。
+    """
+    from .ocr_click_tester import _ocr_scan
+
+    glyph_set = tuple(glyphs or ("×", "x", "X", "✕"))
+    try:
+        rw, rh = int(region_size[0]), int(region_size[1])
+    except (TypeError, IndexError, ValueError):
+        rw, rh = 180, 140
+    try:
+        region = (int(sx) - rw // 2, int(sy) - rh // 2, rw, rh)
+        results, _img, _region = _ocr_scan(logger=logger, hwnd=hwnd, region=region)
+    except Exception as exc:  # noqa: BLE001 - 精修失败让调用方退回预测点
+        logger.debug("锚点附近字形精修 OCR 失败: %s", exc)
+        return None
+    best = None
+    for item in results or []:
+        glyph = str(item.get("text") or "").strip()
+        center = item.get("center")
+        if glyph not in glyph_set or not center:
+            continue
+        if best is None or float(item.get("confidence") or 0) > float(best.get("confidence") or 0):
+            best = item
+    return best["center"] if best else None

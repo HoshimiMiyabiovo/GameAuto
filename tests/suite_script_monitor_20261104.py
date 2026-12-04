@@ -51,7 +51,9 @@ def test_minimax_dismiss_no_unpack():
     )
     check("没有 `dismissed, dismiss_msg = dismiss_minimax_update_popup`",
           "dismissed, dismiss_msg = dismiss_minimax_update_popup" not in src)
-    check("改成单值接收", "dismissed = dismiss_minimax_update_popup(logger, hwnd)" in src)
+    # 2026-12-04 #652 起多传一个 wait_sec（公告卡比第一步晚渲染），仍必须是单值接收
+    check("改成单值接收", "dismissed = dismiss_minimax_update_popup(" in src
+          and "dismissed, " not in src)
 
     from game_auto.runtime.wool_claim_logs import dismiss_minimax_update_popup
 

@@ -13,7 +13,8 @@
   坐标点完照样要等「购买」弹窗，点空会暴露成 NO_POPUP。
 
 本套件锁定：流程结构、模板存在、清单数量、坐标合法性、`_frac_point` 换算、
-内容标记、月度调度接线。真实点击要游戏窗口，不在这里做。
+内容标记、月度调度接线、登录浮层清理与最后一轮补搜（2026-12-04）。真实点击要
+游戏窗口，不在这里做。
 """
 
 import sys
@@ -24,6 +25,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 import game_auto.runtime.foreground_flow_runner as ffr  # noqa: E402
+import game_auto.runtime.monthly_exchange as mex  # noqa: E402
 import game_auto.runtime.task_batch_runner as tbr  # noqa: E402
 import game_auto.runtime.zzz_monthly_shop as shop  # noqa: E402
 
@@ -187,6 +189,95 @@ def main():
             patch.object(ffr, "_find_window_by_pid", return_value=None):
         got = ffr._follow_process_window(ffr._LOGGER, "NTE_MONTHLY", "HTGame.exe", 111222)
     check("进程在但窗口未就绪 → 返回 None（下轮再探）", got is None, got)
+
+    print("[10] 登录奖励浮层清理 + 最后一轮补搜（2026-12-04 实锤）")
+    print("    进城时「获得物品（点击空白区域关闭）」浮层挡住入口搜索；循环最后一次")
+    print("    ESC 可能刚把主菜单打开，旧代码 ESC 后不再搜索就判失败（取证图里商城清晰可见）")
+
+    # 10a 窄口径门控：命中才点空白，裸「获得」/OCR 异常都不触发
+    dismiss_calls = []
+    with patch.object(mex, "_dismiss_reward_popup",
+                      side_effect=lambda *a, **k: dismiss_calls.append(1) or True), \
+            patch.object(mex, "_sleep", return_value=None), \
+            patch.object(mex, "_visible_texts",
+                         return_value=[{"text": "获得物品", "confidence": 1.0},
+                                       {"text": "点击空白区域关闭", "confidence": 1.0},
+                                       {"text": "UID:250000000001", "confidence": 1.0}]):
+        mex._dismiss_login_popup_if_present(ffr._LOGGER, 1, "迷迭兑换", None)
+        check("命中「获得物品」→ 调实机验证过的浮层关闭器", len(dismiss_calls) == 1, len(dismiss_calls))
+
+    dismiss_calls.clear()
+    with patch.object(mex, "_dismiss_reward_popup",
+                      side_effect=lambda *a, **k: dismiss_calls.append(1) or True), \
+            patch.object(mex, "_sleep", return_value=None), \
+            patch.object(mex, "_visible_texts",
+                         return_value=[{"text": "商城", "confidence": 1.0},
+                                       {"text": "任务获得声望", "confidence": 0.9}]):
+        mex._dismiss_login_popup_if_present(ffr._LOGGER, 1, "迷迭兑换", None)
+        check("裸「获得」不触发（主世界任务文案不误点）", dismiss_calls == [], dismiss_calls)
+
+    dismiss_calls.clear()
+    with patch.object(mex, "_dismiss_reward_popup",
+                      side_effect=lambda *a, **k: dismiss_calls.append(1) or True), \
+            patch.object(mex, "_sleep", return_value=None), \
+            patch.object(mex, "_visible_texts", side_effect=RuntimeError("ocr down")):
+        mex._dismiss_login_popup_if_present(ffr._LOGGER, 1, "迷迭兑换", None)
+        check("OCR 异常不崩溃、不误点", dismiss_calls == [], dismiss_calls)
+
+    # 10b 最后一轮补搜：3 轮循环全空后，第 4 次搜索命中刚被 ESC 打开的主菜单
+    step10 = {
+        "shop_entry_template": "assets/templates\\异环-商城入口.png",
+        "shop_entry_text": "商城",
+        "shop_entry_point_frac": [0.75, 0.49],
+        "nav_text": "集市兑换",
+        "nav_region_frac": [0.0, 0.15, 0.18, 0.95],
+        "tab_text": "迷迭兑换",
+        "tab_template": "",
+        "tab_point_frac": [0.441, 0.16],
+    }
+    search_point_fracs = []
+
+    def _fake_find(logger, hwnd, template, text, scales, confidences, timeout_sec, stop_check, point_frac=None):
+        search_point_fracs.append(point_frac)
+        return search_hits.pop(0)
+
+    search_hits = [None, None, None, (1436, 531)]
+    with patch.object(mex, "_find_shop_entry", side_effect=_fake_find), \
+            patch.object(mex, "_dismiss_login_popup_if_present", return_value=None), \
+            patch.object(mex, "_press_escape", return_value=None), \
+            patch.object(mex, "_sleep", return_value=None), \
+            patch.object(ffr, "_click_window_local", return_value=None) as click_mock, \
+            patch.object(mex, "_locate_ocr_region", return_value=(300, 400)), \
+            patch.object(mex, "_select_tab", return_value=(True, "已切换到「迷迭兑换」")):
+        ok, msg = mex._open_exchange_page(ffr._LOGGER, 1, step10, "迷迭兑换", (), (), None)
+    check("3 轮全空 + 补搜命中 → 进入成功", ok is True, msg)
+    check("入口搜索共 4 次（3 轮循环 + 1 次补搜）", len(search_point_fracs) == 4, len(search_point_fracs))
+    check("第 1 轮不用固定坐标（还在主世界）", search_point_fracs[0] is None, search_point_fracs[0])
+    check("第 2 轮起启用固定坐标", search_point_fracs[1] == [0.75, 0.49], search_point_fracs[1])
+    check("补搜也启用固定坐标", search_point_fracs[3] == [0.75, 0.49], search_point_fracs[3])
+    check("命中后点了商城入口", click_mock.call_count >= 1, click_mock.call_count)
+
+    # 10c 全空仍按原口径判失败，且失败前不点任何入口
+    search_point_fracs.clear()
+
+    def _fake_find_none(logger, hwnd, template, text, scales, confidences, timeout_sec, stop_check, point_frac=None):
+        search_point_fracs.append(point_frac)
+        return None
+
+    with patch.object(mex, "_find_shop_entry", side_effect=_fake_find_none), \
+            patch.object(mex, "_dismiss_login_popup_if_present", return_value=None), \
+            patch.object(mex, "_press_escape", return_value=None), \
+            patch.object(mex, "_sleep", return_value=None), \
+            patch.object(ffr, "_click_window_local", return_value=None) as click_mock2:
+        ok2, msg2 = mex._open_exchange_page(ffr._LOGGER, 1, step10, "迷迭兑换", (), (), None)
+    check("4 次搜索全空 → 仍判「未找到入口」",
+          ok2 is False and msg2 == "未找到主菜单「商城」入口", msg2)
+    check("失败前不点任何入口", click_mock2.call_count == 0, click_mock2.call_count)
+
+    # 10d NTE 实配没有 shop_entry_point_frac：补搜纯靠模板/OCR（宁缺毋滥不配盲点）
+    real_step = next((s for s in steps if s.get("action") == "monthly_exchange"), {})
+    check("NTE 步骤7 未配置 shop_entry_point_frac（不盲点）",
+          "shop_entry_point_frac" not in real_step, real_step.get("shop_entry_point_frac"))
 
     print("-" * 60)
     if FAILURES:

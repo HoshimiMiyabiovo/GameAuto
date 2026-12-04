@@ -389,6 +389,20 @@
       0.92,
       0.9
     ],
+    "overlay_guard": {
+      "_comment": "2026-11-02/#513/#652 同一事故三次：公告弹窗在场时点「签到得」的点击被遮罩吞掉（api 日志只有 signin/status、零 claim），用户手动点同一按钮却成功。旧实现是私有函数、只认标题「更新已来」，公告换成「M4 首发上线」后整段跳过——现在改由通用 overlay_guard 驱动：命中任一特征（通栏 CTA「立即体验」最稳）就依次试 ESC → 按 CTA 偏移点右上角 X（偏移两版卡面实测一致）→ 按标题偏移再点一次 → 窗口比例兜底；每次动作后重扫，弹窗真的消失才算关掉。band 把页头「升级套餐×」横幅和角落里同名的签到卡排除在外。",
+      "texts": ["立即体验", "更新已来", "本次更新", "首发上线"],
+      "require": 1,
+      "band": [0.2, 0.15, 0.85, 0.92],
+      "actions": [
+        {"type": "key", "key": "escape"},
+        {"type": "anchor_click", "anchor_texts": ["立即体验"], "offset": [517, -388]},
+        {"type": "anchor_click", "anchor_texts": ["更新已来", "本次更新", "首发上线"], "offset": [634, -62]},
+        {"type": "click_frac", "x": 0.685, "y": 0.305}
+      ],
+      "settle_sec": 1,
+      "max_dismiss": 2
+    },
     "steps": [
       {
         "name": "关闭更新公告弹窗",
@@ -396,7 +410,8 @@
         "source": "MINIMAX",
         "optional_if_missing": true,
         "timeout_sec": 10,
-        "_comment": "2026-11-02：「MiniMax Code 更新已来」公告只在更新后第一次启动弹（17:05 重开后就没再弹，只剩左上角「更新」角标）。那一次它把点「签到得」的合成点击吞了：api 日志有 signin/config+status、零个 signin/claim，而同一按钮手动点成功。流程第一步先关掉，别等末步日志核验失败才救火。"
+        "wait_sec": 8,
+        "_comment": "2026-11-02：「MiniMax Code 更新已来」公告只在更新后第一次启动弹（17:05 重开后就没再弹，只剩左上角「更新」角标）。那一次它把点「签到得」的合成点击吞了：api 日志有 signin/config+status、零个 signin/claim，而同一按钮手动点成功。流程第一步先关掉，别等末步日志核验失败才救火。2026-12-04 #652：公告文案换成「M4 首发上线」，检测只认标题「更新已来」→ 直接放弃；现在检测认通栏「立即体验」+ wait_sec=8 等公告卡渲染完再看。"
       },
       {
         "name": "点击左下角昵称",
@@ -783,6 +798,12 @@
         "action": "wool_verify_log",
         "source": "TRAE",
         "timeout_sec": 30,
+        "ui_texts": [
+          "今日已签到",
+          "已签到",
+          "明日再来"
+        ],
+        "_comment": "2026-12-04 #653：TRAE 自动更新到 build 2.3.110868 后 main.log 不再写 ttnet fetch response 行（当天 377 条 request / 0 条 response，此前每天 1:1），签到其实成功、只是核验看不到。核验改为：请求行 + UI「已签到/明日再来」OCR 作等价证据（见 wool_claim_logs.verify_trae）。",
         "on_fail": "fail"
       }
     ],
@@ -2447,10 +2468,11 @@
       {
         "name": "进入蓝色星原主世界",
         "action": "azur_enter_main",
-        "timeout_sec": 900,
+        "timeout_sec": 240,
         "post_delay_sec": 3.0,
         "on_fail": "retry_step",
-        "max_attempts": 2
+        "max_attempts": 2,
+        "_comment": "2026-12-04 用户口径：900s 太长——#651 在标题页「开始旅程」上空转了整 900s 才报超时，本月星轨兑换因此没买。降到 240s（进主世界正常 20~60s 足够），配合 azur_enter_main 新增的标题页 OCR 点击 + 连续 ESC 画面无变化熔断（stall_esc_limit 8 次）。"
       },
       {
         "name": "星轨兑换每月兑换",

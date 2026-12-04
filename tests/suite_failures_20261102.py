@@ -115,7 +115,13 @@ def test_wool_minimax_diagnose():
     src = Path(wl.__file__).read_text(encoding="utf-8")
     # 这两个是调用点而非本模块定义（助手从别处导入），只锚「确实在调」
     check("点击前先聚焦窗口", "_focus_window(" in src)
-    check("点击用窗口内坐标", "_click_window_local(" in src)
+    # 2026-12-04：关闭点击已收敛到通用 overlay_guard 的 anchor_click 动作，
+    # 屏幕→窗口内坐标的换算也一并搬进 runner，这里改锚新接缝。
+    from game_auto.runtime import foreground_flow_runner as _ffr
+
+    _runner_src = Path(_ffr.__file__).read_text(encoding="utf-8")
+    check("弹窗关闭走通用 overlay_guard", "_dismiss_flow_overlay(" in src)
+    check("点击用窗口内坐标", "_click_window_local(hwnd, lx, ly" in _runner_src)
 
 
 def test_minimax_popup_geometry():

@@ -10,6 +10,13 @@
   但旧 UI「今日已签到」确认误报 ❌ —— **日志比 UI 准**。
 - **TRAE**：`%APPDATA%/Trae CN/logs/<YYYYMMDD...>/main.log` 的
   `ttnet fetch response .../checkin_credits/claim 200 OK`。
+  **2026-12-04 起要看清客户端 build**：build 2.3.110868 之后 main.log **不再写任何
+  `ttnet fetch response` 行**（当天两个会话 377 / 89 条 request、0 条 response，
+  此前每天 request:response ≈ 1:1），只按老格式找 200 OK 必然假失败（#653：
+  签到其实成功，失败截图账号面板里「已签到」+「本账号今日已签到，明日再来」都在）。
+  现行口径：①老格式 200 OK；②有 claim 请求 + UI OCR「已签到/今日已签到/明日再来」；
+  ③无 claim 请求但 UI 已签到（当天早先签过，幂等通过）。UI 只认结果态文案，
+  不要认裸「签到」二字（未签到时按钮就写着「签到」）。
 - **WorkBuddy**：没有可用的本地领取日志（`%LOCALAPPDATA%/WorkBuddy/logs/main.log`
   停在 2026-09-03，`debug.log` 只有 crashpad 错误），继续用 UI「今日已领取」
   非 optional 确认；不要假装日志能覆盖它。

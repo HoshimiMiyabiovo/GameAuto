@@ -11,6 +11,12 @@
 连续 ESC（最多 10 次）；确认到主界面后才开始日常/月度。任何流程都不能假设
 自己从启动器、登录页或某个子页面开始。
 
+**ESC 不是万能的（2026-12-04 #651）**：ESC 只对「游戏内可返回的子页/弹窗」有效，
+标题页、启动器、模态框一律不吃 ESC。恢复链必须先有「点击入口」的分支（标题页
+「开始旅程」、启动器「启动游戏」等），ESC 只能是最后兜底；并且兜底要有熔断——
+连续 N 次 ESC 且画面哈希基本没变 = 停在同一页，立刻失败取证，不许把整个
+`timeout_sec` 空耗掉。反面教材：蓝色星原 #651 在标题页按了 900s ESC。
+
 各游戏现状：
 - 蓝色星原：旅谣：ok-ap 的 `DailyTask` 自带游戏启动与 `ensure_main`，GameAuto 直接跑
   `ok-ap.exe -t DailyTask --headless -e`，不再叠官方启动器前置；日报读
@@ -54,6 +60,16 @@
   `close_process_on_fail` / `close_process_on_finish` 必须为 `false`，只按 PID 关本轮那棵树
   （WuwaLauncher/NikkiLauncher 敢配 `window_process_names: [launcher.exe]` 是因为它们
   本来就要管理启动器生命周期，蓝原不是）。回归：`suite_azur_official_launcher_20261203`。
+  **标题页兜底与空转熔断（2026-12-04，#651）**：换成官方启动器后游戏会停在标题页
+  「开始旅程」，`azur_enter_main` 当时没有这条分支；而 `commission_check.png` 只有
+  12×13，在标题页底部合规文字/动态背景上能刷出 0.83~1.06 的假阳性（用 #651 的取证帧
+  复算真实得分只有 0.57），于是整个 900s 被认成「委托子页」狂按 ESC（标题页不吃 ESC）。
+  现在恢复链是 `主世界(char_button 连续 2 帧) → 已知子页 → 弹窗 → 标题页(OCR 点「开始
+  旅程/開始旅程/点击开始」) → ESC 兜底`，step 可配 `title_check: false` / `title_texts`。
+  子页判定改为**连续两帧同位置（±8px）**才认领、>1 的掩膜退化分数直接丢，且
+  `SUBPAGE_TEMPLATES` 里的 `page_threshold` 直接生效（旧的 `min(step, page)` 会把收紧
+  的 0.90 压回 0.80）；连续 8 次 ESC（`stall_esc_limit`）画面变化像素 <5% 即判失败取证。
+  `AZUR_MONTHLY` 步骤 3 超时同步 900s→240s。回归：`suite_azur_titlepage_20261204`。
 - 星布谷地（Petit Planet，2026-12-02 **预注册**）：`games/petit_planet.py` 目前只有身份
   与启动配置（`normal` 型、`PetitPlanet.exe`、`disk_root_up_levels=0`），**没有任何
   进入主界面/日常/月度流程与模板**。HoYoPlay 系、exe 直挂安装根，与因缘精灵同形态；
@@ -283,6 +299,21 @@ This file mirrors important repository-level development notes inside the projec
     CreateForWindow 拿不到 item——生产 12-02 全天 1821 条窗口会话全失败零成功，而
     ok-nte 脚本对可见的同一启动器窗口 WGC 成功），与并行加入的 `skip_steps_if_process`
     （流程启动时游戏已在跑则跳过启动器步骤）互补：前者管「等待期间自启」，后者管「启动时已在」。
+- **异环月商店「进游戏后找不到商城入口」（2026-12-04 实锤，差一步型）**：12-03 的切锚修复
+  生效后（11:48:59 锚切 HTGame.exe、11:50:38 点「进入游戏」进主城），11:52 步骤7 仍报
+  「未找到主菜单「商城」入口」（#656）——取证图里手机菜单开着、「商城」按钮清晰可见
+  (1436,531) conf 1.00。逐帧还原（11:50:57~11:52:05 的 OCR 日志）：点完「进入游戏」进城要
+  加载 → 第 1 轮搜索在加载画面空转、ESC 被吞；加载完弹「获得物品（点击空白区域关闭）」
+  登录奖励浮层 → 第 2 轮整窗 OCR 只剩浮层几行字、ESC 把浮层关掉（ESC 对这类浮层是逐层
+  语义：先关浮层、再按才开菜单）；第 3 轮搜的还是主城 HUD（菜单没开）→ 第 3 次 ESC 刚把
+  手机菜单打开，MENU_ATTEMPTS 恰好用完，**最后一次 ESC 之后没有搜索**，直接判失败。
+  修法（`monthly_exchange._open_exchange_page`，五家月商店共用）：① 每轮搜索前窄口径检测
+  登录浮层（`LOGIN_POPUP_MARKERS=获得物品/点击空白区域关闭`，刻意不含裸「获得」防主世界
+  任务文案误触），命中即复用 `_dismiss_reward_popup` 点右下角空白（11-05 实机验证的异环
+  浮层关闭路径）；② 循环耗尽后**补搜最后一轮**（必然已按过 ESC，`shop_entry_point_frac`
+  兜底一并启用；NTE 刻意不配该键——OCR 对菜单「商城」conf 1.00 够用，宁缺毋滥）。
+  **通用教训**：「重试 N 次、每次失败后按一个键改变界面」的循环，最后一次按键的效果永远
+  不会被看到——循环结束后要么补一次搜索/确认，要么把按键移到搜索之前。
 
 - **绝区零邦布币商店 ZZZ_BANGBOO_MONTHLY（2026-11-15 用户新增）**：主界面 → `zzz_enter_main`
   场景校正 → ESC → 商城(24HOUR) → 信源清单 → **邦布币** 页签，**只买邦布券×5**
@@ -491,6 +522,14 @@ This file mirrors important repository-level development notes inside the projec
   `_launcher_busy`（下载中/更新中/校验中…）没消失前不点，防假完成。回归
   `tests/suite_nikki_update_prompt_20261121.py`。风险：启动器自更新若弹 UAC，安全桌面
   OCR/点击都够不到，只能人工放行一次。
+- **启动器「软件更新 / 版本升级成功，即将重启客户端」弹窗（2026-12-04 实机截图）**：启动器
+  自更新完成后弹模态框，正文「版本升级成功，即将重启客户端」、只有一个「确定」；不点它
+  启动器不会重启，底下的「启动游戏」被挡住点不动。12-04 09:51 / 12:53 两次都栽在这
+  （失败记录 #642/#658「游戏窗口未出现」）。`_handle_update_prompt` 现在**先**查这个弹窗：
+  `_update_done_state` 认正文标记 → `_dismiss_update_done` 相对正文挑「确定」点击 → 等弹窗
+  消失后返回 clicked，沿用「启动器重建 HWND 重新接管 → 点启动游戏」链路；没认出「确定」
+  返回 present、不点启动游戏，超时文案报清是「软件更新」还是「有新版本」。回归
+  `tests/suite_nikki_update_done_20261204.py`。
 - 模板来源：whimbox 2.5.6 `IconPageMainFeature` 二值化裁剪（GPL-3.0 本地自用）；
   36x30，左下角 (48,989)@1920x1080，合成背景匹配 0.99，阈值 0.8。
 - `close_process_on_finish/fail=false`：游戏要留给 whimbox；whimbox 的
@@ -1669,6 +1708,51 @@ Env 都必须隔离 `mod.pyautogui`**（press 记录式），三个旧测试已�
       - 回归 `tests/suite_minimax_dismiss_cta_20261126.py`（已登记 CI）：CTA 兑底链 /
         字形一次点掉 / 无弹窗零点击 / 一直被挡零输入 / 置顶后两处点击 / 出窗坐标丢弃
         等 7 组。当晚 23:03 用户选择不跑实机，实机验证由次日批次承担。
+     - **2026-12-04 #652：第三次复发，病根是"只认标题"**（截图
+       `20261204_113054_MINIMAX_日志确认签到_ocr.jpg`，链路与上面完全一致：遮罩吞点击、
+       api 日志零 claim、末步日志核验失败；这已是 `flow_failures` 里同一步的第 3 条——
+       11-11 #272、11-26 #513、12-04 #652）：
+       - 公告文案换成了「M4 首发上线：原生适配，定义极致效率。」，旧 `_find_title` 只认
+         「更新已来」→ 函数第一行 `return False`，**压根没进关闭流程**；且第一步
+         11:30:01 扫不到（公告卡比启动 11:29:46 晚 ~19s 才渲染），11:30:12 起就在场；
+       - **别再按标题定 X**：两版卡面的「标题→X」偏移不同（旧版 +634,-62、新版
+         +567,-79），按老偏移点会落到卡片外 ~78px——和 #513 的"比例外推差 90px"同类错误。
+         稳定的是「立即体验」→X：两版实测 (+513,-378) / (+520,-397)，统一取 (+517,-388)；
+       - 检测口径改成 **CTA「立即体验」为锚点 + 必须落在窗口中部**（x 20~85%、y 15~92%；
+         左下角签到卡在 9%/90%，页面宣传位不在中带）。X 用 CTA 偏移外推，外推前先在
+         预测点附近 180x140 小区域再 OCR 一次抠「×」（整窗 OCR 常漏这种 12px 图标，
+         那帧只认到顶部横幅的「升级套餐×」）；标题路径降为兑底；
+       - `verify_minimax` 进场先兜一次弹窗并**立刻补点**（不再干等半程超时 15s）；
+         失败文案纠正「signin/status = 卡片已打开」的误导（该请求启动即拉，不能当证据）；
+       - 关弹窗步加 `wait_sec=8`（`wool_dismiss_update` 会按它轮询等公告卡渲染）；
+       - 离线用 #652 的真实 OCR 帧回放：锚点命中 CTA(807,717) → 外推 X(1324,329)，
+         与截图实测 ×(1327,320) 差 9px（仍在图标内）；
+       - 回归 `tests/suite_minimax_announcement_20261204.py`（已登记 CI，8 组，含
+         「顶部横幅『升级套餐×』不许点」「CTA 不在中带不算弹窗」两条反例）。
+        - **2026-12-04 晚：改由通用 overlay_guard 驱动，私有实现只留薄封装**（同一天
+          第三次复发后的结构性收口，用户拍板"MINIMAX 改用通用函数"）：
+          - 病根不在"X 点不准"，在**私有实现 + 单文案门**：11-02 建函数时同一处就写了三候选
+            元组 _UPDATE_POPUP_TEXTS 却只用其中「更新已来」一个；11-26 加上「立即体验」CTA
+            兜底常量，但前置判定仍是单标题 → 12-04 文案一换直接 return False。改文案 = 复发，
+            已经发生三次（#272 / #513 / #652）。
+          - flow_configs 的 MINIMAX.overlay_guard 接管全部语义：texts（立即体验 + 三个标题
+            候选）、require: 1、band（x 20~85%、y 15~92%，排除页头「升级套餐×」横幅与左下角
+            签到卡）、actions（ESC → anchor_click 按 CTA 偏移 (517,-388) 点 X → anchor_click
+            按标题偏移 (634,-62) 点 X → click_frac 0.685/0.305 兜底）、settle_sec、max_dismiss。
+            dismiss_minimax_update_popup 只做三件事：等卡片渲染（wait_sec 轮询特征）、聚焦、
+            调 _dismiss_flow_overlay（动作后重扫复核由通用层统一提供）。
+          - 通用层配套：_overlay_signature_hits(band=...) 区域闸；新动作 anchor_click（锚点
+            文字 + 像素偏移 + 预测点附近 180x140 小区域字形精修，找不到字形才点外推点）。
+          - **启动后才弹的第三方窗口**：dismiss_blocking_popups 只在批次启动前跑一次，12-04 的
+            公告卡 11:30:12 才渲染（启动 11:29:46），启动前那一眼永远错过。新增
+            _dismiss_external_popups：每步骤开始前按 popup_dismiss.recheck_sec（默认 20s）节流
+            复检；规则命中当前流程自己驱动的应用（window_title_keywords / window_process_names）
+            自动跳过，绝不在 MINIMAX 流程里最小化 MiniMax Code。
+          - 回归：重写 suite_minimax_dismiss_cta_20261126（薄封装接线 + guard 同构 + wait_sec
+            轮询）、suite_minimax_announcement_20261204（band 闸 / anchor_click 精修与偏移 /
+            出窗丢弃），新增 suite_popup_dismiss_recheck_20261204（节流 / 自伤闸 / 配置未开的
+            零开销）。历史断言"点击用窗口内坐标"改锚到 runner 的 _run_anchor_click（换算已随
+            动作搬走）。
 
 **已排除的误判（别再重复踩）**：
 - **白荆启动器模板没坏**。用 2026-11-02 用户提供的启动器截图（`data/artifacts/ref_baijing_launcher_20261102.png`，

@@ -1,4 +1,4 @@
-﻿"""MiniMax / TRAE 薅羊毛领取日志核验（2026-10-24）。
+"""MiniMax / TRAE 薅羊毛领取日志核验（2026-10-24）。
 
 日志证据（本机实测）：
 - MiniMax: ``%APPDATA%/MiniMax/logs/api-MM-DD.log``
@@ -65,138 +65,176 @@ def _minimax_opened_card(text: str) -> bool:
     return "signin/status" in text or "signin/config" in text
 
 
-# 「MiniMax Code 更新已来」公告弹窗（服务端灰度下发，2026-11-02 实测）：
-#   - 标题文本框 (590,398)-(808,424) @1936x1048 全屏抓图，conf 0.85
-#   - 关闭 X 按钮在 (1333,349) → 相对标题中心固定像素偏移 (+634,-62)
-#   - 2026-11-26 #513 复盘：弹窗是固定像素尺寸的模态卡；旧逻辑把偏移按**窗宽比例**
-#     外推，窗口非最大化时 X 估算差 ~90px 点到弹窗空白处（实测：算出 (1234,341)，
-#     OCR 的 × 字形在 ≈(1325,343)，点了个寂寞）。X 必须以标题中心 + 固定像素偏移为主。
-#   - 弹窗底部通栏按钮「立即体验」：OCR 可定位，X 关不掉时的兑底出口。
-#   - 版本全天 3.1.6 没变 → 是**公告**不是本地更新；本地也没有"已读"标记
-#     （%APPDATA%/MiniMax/minimax-agent-cn-config.json 里没有相关键）
-#     → **每次启动都可能再弹**，自动化必须自己关，不能指望用户手动关。
-_UPDATE_POPUP_TEXTS = ("更新已来", "本次更新", "立即体验")
-_UPDATE_POPUP_TITLE = "更新已来"
+# MiniMax 启动公告弹窗（服务端灰度下发，固定像素尺寸的模态卡）：
+#   - 2026-11-02 第一次实锤：弹窗在场时点「签到得」，应用一个 signin/claim 都不发；
+#     同一按钮用户手动点却成功。
+#   - 标题文本框 (590,398)-(808,424) @1936x1048 全屏抓图，conf 0.85；
+#     关闭 X 在 (1333,349) → 相对标题中心固定像素偏移 (+634,-62)。
+#   - 2026-11-26 #513：X 用窗宽比例外推，窗口非最大化时差 ~90px（算出 (1234,341)，
+#     真实 × 在 ≈(1325,343)）；改成「标题中心 + 固定像素偏移」为主 + 「立即体验」兑底。
+#   - 2026-12-04 #652：文案换成「M4 首发上线」，而检测只认标题「更新已来」→
+#     函数第一行就 return False，压根没进关闭流程；遮罩一直在场，步骤5 与自愈重试
+#     两次点击全被吞（api 日志零 claim）。当晚截图实测：弹窗外整页亮度 255→191，
+#     是真遮罩——点击落在遮罩上，按钮收不到。
+#   ⇒ 只认标题 = 每换一版文案复发一次。检测改认这张卡**稳定存在**的元素：
+#     通栏 CTA「立即体验」。标题只用来把 X 定得更准，不再是关弹窗的前提。
+#   - 版本号不变也会弹（是公告不是本地更新），本地无"已读"标记 → 每次启动都可能再弹。
+_UPDATE_POPUP_TITLES = ("更新已来", "本次更新", "首发上线")
+_UPDATE_POPUP_TEXTS = _UPDATE_POPUP_TITLES  # 旧名（历史断言/外部引用）兼容
+_UPDATE_POPUP_TITLE = "更新已来"  # 旧常量保留：只作标题候选之一
 _UPDATE_POPUP_CLOSE_DX = 0.327   # X 按钮相对标题中心的水平偏移（窗宽比例，旧兑底）
 _UPDATE_POPUP_CLOSE_DY = -0.059  # 垂直偏移（窗高比例，旧兑底）
 _UPDATE_POPUP_CLOSE_PX = (634, -62)  # X 相对标题中心的固定像素偏移（2026-11-02 实测，主判据）
 _UPDATE_POPUP_CTA_TEXT = "立即体验"
+# X 相对「立即体验」中心的下偏移（2026-11-26 / 2026-12-04 两张现场图实测：
+#   (1075,278)-(562,656)=(+513,-378)；(1327,320)-(807,717)=(+520,-397)，取中值）
+_UPDATE_POPUP_CTA_CLOSE_PX = (517, -388)
+# CTA 只有落在窗口这个中部区域才算公告卡：左下角签到卡在 x~9%/y~90%，
+# 页面里的「体验 MiniMax H3 Image」等宣传位也不在中带。
+_UPDATE_POPUP_CTA_BAND = (0.20, 0.15, 0.85, 0.92)  # x0, y0, x1, y1（窗口比例）
 # 弹窗右上角 ×/X 的 OCR 字形（置信度低 ~0.55，只能当候选位，不能当唯一判据）
 _UPDATE_POPUP_GLYPHS = ("×", "x", "X", "✕", "ⅹ", "Ⅹ")
+
+
+def _find_popup_anchor(results, rect):
+    """在当帧 OCR 结果里找公告弹窗锚点，返回 (item, kind)，kind ∈ {"cta","title"}。
+
+    CTA 优先：公告卡每版都换版面（2026-11-26「更新已来」卡的 X 在标题中心
+    +(634,-62)，2026-12-04「M4 首发上线」卡变成 +(567,-79)），标题偏移是
+    **卡面特定**的；而通栏「立即体验」到右上角 X 的距离两版都是 +(517,-388)。
+    连 CTA 都没认到时才退回标题，至少还有一次机会。
+    """
+    from .flow_vision import find_text_anchor
+
+    cta, _ = find_text_anchor(
+        results, rect, (_UPDATE_POPUP_CTA_TEXT,), band=_UPDATE_POPUP_CTA_BAND
+    )
+    if cta is not None:
+        return cta, "cta"
+    title, _ = find_text_anchor(results, rect, _UPDATE_POPUP_TITLES)
+    if title is not None:
+        return title, "title"
+    return None, ""
+
+
+def _refine_popup_close_glyph(logger, hwnd, sx: int, sy: int):
+    """预测点附近小区域再 OCR 一次，返回命中的 ×/X 屏幕坐标（找不到 None）。"""
+    from .flow_vision import refine_glyph_near
+
+    return refine_glyph_near(logger, hwnd, sx, sy, _UPDATE_POPUP_GLYPHS, (180, 140))
+
+
+def _popup_present(logger, hwnd) -> bool:
+    """当帧窗口里还摆着公告弹窗吗（只用于失败诊断文案，绝不抛）。"""
+    if not hwnd:
+        return False
+    try:
+        from .foreground_flow_runner import _window_rect
+        from .ocr_click_tester import ocr_window_content
+
+        rect = _window_rect(hwnd)
+        if not rect:
+            return False
+        return _find_popup_anchor(ocr_window_content(logger, hwnd=hwnd) or [], rect)[0] is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# MiniMax 的遮罩兜底配置：与 flow_configs.json 的 MINIMAX.overlay_guard 同构。
+# 流程配置在场时以配置为准（可以在不改代码的前提下加动作/改文案），这里是
+# 裸调函数（单测、老调用点）时的等价副本，保证两条路径语义一致。
+_MINIMAX_OVERLAY_GUARD = {
+    "texts": [_UPDATE_POPUP_CTA_TEXT, *_UPDATE_POPUP_TITLES],
+    "require": 1,
+    "band": list(_UPDATE_POPUP_CTA_BAND),
+    "actions": [
+        {"type": "key", "key": "escape"},
+        {
+            "type": "anchor_click",
+            "anchor_texts": [_UPDATE_POPUP_CTA_TEXT],
+            "offset": list(_UPDATE_POPUP_CTA_CLOSE_PX),
+        },
+        {
+            "type": "anchor_click",
+            "anchor_texts": list(_UPDATE_POPUP_TITLES),
+            "offset": list(_UPDATE_POPUP_CLOSE_PX),
+        },
+        {"type": "click_frac", "x": 0.685, "y": 0.305},
+    ],
+    "settle_sec": 1.0,
+    "max_dismiss": 2,
+}
+
+
+def minimax_overlay_guard(flow_cfg=None):
+    """取 MINIMAX 的 overlay_guard：流程配置优先，缺省用内置同构副本。"""
+    if isinstance(flow_cfg, dict):
+        guard = flow_cfg.get("overlay_guard")
+        if isinstance(guard, dict) and guard.get("texts"):
+            return guard
+    return _MINIMAX_OVERLAY_GUARD
 
 
 def dismiss_minimax_update_popup(
     logger: Optional[logging.Logger],
     hwnd: Optional[int],
+    wait_sec: float = 0.0,
+    guard=None,
+    flow_cfg=None,
 ) -> bool:
-    """检测到「更新已来」公告弹窗就关掉它（ESC → 点 X → 点「立即体验」）。
+    """关掉 MiniMax 启动公告弹窗，返回是否确认关掉——薄封装，机制全在通用 overlay_guard。
 
-    2026-11-02 实锤：那一次自动化点「签到得」坐标完全正确（OCR 框正中），
-    但应用**没有发出任何 signin/claim**；同一时刻屏幕上就摆着这个公告弹窗，
-    而 17:08 用户手动点同一个按钮 → 成功发出 claim。
-    公告是服务端灰度下发的（版本没变），本地无"已读"标记 → 每次启动都可能再弹。
+    2026-12-04 #652 复盘：这个函数此前自带一整套私有检测/候选位/复核逻辑，和
+    通用 overlay_guard 重复，而且比它更容易腐化——旧版只认标题「更新已来」一个
+    文案，公告换成「M4 首发上线」后函数第一行就 return False，遮罩一直压着签到
+    按钮，两次点击全被吞（api 日志零 claim）。现在这里只保留三件私有的事：
 
-    2026-11-26 #513 加固：
-      - 新版弹窗点 X 没反应 → 旧偏移按窗宽比例外推，窗口非最大化时差 ~90px
-        点到弹窗空白处；改为**标题中心+固定像素偏移**为主，OCR 找弹窗右上角
-        ×/X 字形与旧比例外推做备选，逐个候选位点击、每次点击后复核弹窗真的消失；
-      - 新增兑底出口「立即体验」（弹窗底部通栏 CTA，OCR 定位）；
-      - 动手前先把焦点给 MiniMax：wool 批量并行时 qoder 等窗口可能压在上面，
-        ESC 会发进别的程序、点击会落在遮挡窗口上（当晚实测两次都如此）。
+      1) 等公告卡渲染：卡片比流程第一步晚约十秒才出现（12-04：11:29:46 启动、
+         11:30:01 扫不到、11:30:12 已在场），所以 wait_sec 期间反复扫特征；
+      2) 先把焦点给 MiniMax：wool 批量并行时别的窗口可能压在上面，ESC 会发进
+         别的程序、点击会落在遮挡窗口上（2026-11-26 当晚实测两次都如此）；
+      3) 调 foreground_flow_runner._dismiss_flow_overlay：特征命中 → 依次执行
+         动作（ESC → CTA 偏移点 X → 标题偏移点 X → 比例兜底）→ **每次动作后
+         重扫复核**，遮罩真的消失才返回 True。
+
+    检测词、区域、偏移、动作序列都在 flow_configs.json 的 MINIMAX.overlay_guard，
+    改文案不再需要动代码。
     """
     if not hwnd:
         return False
     try:
-        import pyautogui
+        from .foreground_flow_runner import (
+            _dismiss_flow_overlay,
+            _focus_window,
+            _overlay_signature_hits,
+        )
 
-        from .foreground_flow_runner import _click_window_local, _focus_window, _window_rect
-        from .ocr_click_tester import _normalize_text, ocr_window_content
-
-        def _find_title():
-            results = ocr_window_content(logger, hwnd=hwnd) or []
-            for item in results:
-                text = _normalize_text(str(item.get("text") or ""))
-                if _UPDATE_POPUP_TITLE in text and item.get("center"):
-                    return item
-            return None
-
-        title = _find_title()
-        if not title:
+        g = guard or minimax_overlay_guard(flow_cfg)
+        texts = [str(t) for t in (g.get("texts") or []) if str(t or "").strip()]
+        if not texts:
+            return False
+        band = g.get("band")
+        deadline = time.time() + max(0.0, float(wait_sec or 0.0))
+        hits = _overlay_signature_hits(logger, hwnd, texts, band=band)
+        while not hits and time.time() < deadline:
+            time.sleep(1.0)
+            hits = _overlay_signature_hits(logger, hwnd, texts, band=band)
+        if not hits:
             return False  # 没有弹窗 → 不打扰
 
-        logger.warning("[MiniMax] 检测到「%s」公告弹窗，先关掉再签到", _UPDATE_POPUP_TITLE)
-        # 焦点先给 MiniMax：ESC/后续点击都要落进目标窗口
+        logger.warning("[MiniMax] 检测到公告弹窗（命中 %s），先关掉再签到", hits)
         _focus_window(hwnd)
         time.sleep(0.4)
-
-        # ① 先试 ESC（Electron 模态卡多数支持）
-        try:
-            pyautogui.press("escape")
-            time.sleep(1.0)
-        except Exception as exc:
-            logger.debug("[MiniMax] ESC 关弹窗异常: %s", exc)
-        if not _find_title():
-            logger.info("[MiniMax] ESC 已关闭公告弹窗")
-            return True
-
-        # ② 还在 → 逐个候选位点右上角 X，每点一次都复核弹窗是否真的消失
-        rect = _window_rect(hwnd)
-        if not rect:
-            return False
-        left, top, win_w, win_h = rect
-        tx, ty = int(title["center"][0]), int(title["center"][1])
-
-        def _in_window(lx: int, ly: int) -> bool:
-            return 0 <= lx < win_w and 0 <= ly < win_h
-
-        candidates = []  # (来源标签, 屏幕坐标)
-        for item in (ocr_window_content(logger, hwnd=hwnd) or []):
-            glyph = str(item.get("text") or "").strip()
-            center = item.get("center")
-            if not center or glyph not in _UPDATE_POPUP_GLYPHS:
-                continue
-            # 只认弹窗右上角区域：标题右侧 250px 外、竖直 ±90px 内；
-            # 窗口标题栏的关闭 ×（竖直差 ~300px）必须排除
-            dx_glyph, dy_glyph = center[0] - tx, center[1] - ty
-            if dx_glyph >= 250 and abs(dy_glyph) <= 90 and float(item.get("confidence") or 0) >= 0.4:
-                candidates.append(("OCR字形", (int(center[0]), int(center[1]))))
-        candidates.append(("固定像素偏移", (tx + _UPDATE_POPUP_CLOSE_PX[0], ty + _UPDATE_POPUP_CLOSE_PX[1])))
-        candidates.append(("窗宽比例外推", (int(tx + _UPDATE_POPUP_CLOSE_DX * win_w), int(ty + _UPDATE_POPUP_CLOSE_DY * win_h))))
-        for label, (sx, sy) in candidates:
-            lx, ly = sx - left, sy - top
-            if not _in_window(lx, ly):
-                continue
-            if not _click_window_local(hwnd, lx, ly):
-                logger.debug("[MiniMax] 点 X(%s) 被点击防护拦下，试下一候选位", label)
-                continue
-            logger.info("[MiniMax] 已点击公告弹窗关闭 X(%s) @ 窗口内 (%s,%s)", label, lx, ly)
-            time.sleep(1.0)
-            if not _find_title():
-                logger.info("[MiniMax] 公告弹窗已关闭（%s）", label)
-                return True
-            logger.debug("[MiniMax] 点 X(%s) 后弹窗仍在，试下一候选位", label)
-
-        # ③ X 全部无效 → 点「立即体验」（弹窗底部通栏 CTA，OCR 定位最高置信度）
-        cta = None
-        for item in (ocr_window_content(logger, hwnd=hwnd) or []):
-            text = _normalize_text(str(item.get("text") or ""))
-            center = item.get("center")
-            if not center or _UPDATE_POPUP_CTA_TEXT not in text:
-                continue
-            if cta is None or float(item.get("confidence") or 0) > float(cta.get("confidence") or 0):
-                cta = item
-        if cta and cta.get("center"):
-            lx, ly = int(cta["center"][0]) - left, int(cta["center"][1]) - top
-            if _in_window(lx, ly) and _click_window_local(hwnd, lx, ly):
-                logger.info("[MiniMax] 已点击「立即体验」@ 窗口内 (%s,%s)", lx, ly)
-                time.sleep(1.5)
-                if not _find_title():
-                    logger.info("[MiniMax] 公告弹窗已关闭（立即体验）")
-                    return True
-
-        logger.warning("[MiniMax] 公告弹窗仍未关闭（X/立即体验均无效）")
-        return False
-    except Exception as exc:
+        state = {"count": 0}
+        ok = _dismiss_flow_overlay(
+            logger, "MINIMAX", hwnd, g, [1.0, 1.25, 0.8], [0.9], state=state
+        )
+        if ok:
+            logger.info("[MiniMax] 公告弹窗已关闭（overlay_guard，动作用了 %s 次）", state.get("count"))
+        else:
+            logger.warning("[MiniMax] 公告弹窗仍未关闭（overlay_guard 动作序列用尽）")
+        return ok
+    except Exception as exc:  # noqa: BLE001 - 关弹窗失败绝不阻断签到主流程
         logger.debug("[MiniMax] 关公告弹窗失败: %s", exc)
         return False
 
@@ -359,6 +397,17 @@ def verify_minimax(
     end = start + max(1, int(timeout_sec))
     retried = False
     tail_text = ""
+    # 进场先兜一次公告弹窗：它比流程第一步晚渲染（2026-12-04 #652：11:30:01
+    # 扫不到、11:30:12 已在场），等末步核验时遮罩早把点击吞了；这里发现就
+    # 立刻关掉并补点一次，不必干等半程超时。
+    if hwnd and retry_click_text:
+        try:
+            if dismiss_minimax_update_popup(logger, hwnd):
+                if _click_minimax_sign_button(logger, hwnd, retry_click_text):
+                    retried = True
+                    end = max(end, time.time() + max(5, int(timeout_sec)) // 2)
+        except Exception:  # noqa: BLE001 - 兜底失败不影响日志核验主流程
+            logger.debug("[MiniMax] 进场关公告弹窗异常", exc_info=True)
     while time.time() < end:
         path = minimax_log_path()
         try:
@@ -379,7 +428,7 @@ def verify_minimax(
             and (time.time() - start) >= max(5, int(timeout_sec)) / 2
         ):
             retried = True
-            # 先关掉可能挡住签到浮层的「更新已来」公告弹窗（服务端灰度下发，每次启动都可能再弹）
+            # 先关掉公告弹窗（文案每版都换，检测认「立即体验」通栏 CTA，不认标题）
             dismiss_minimax_update_popup(logger, hwnd)
             if _click_minimax_sign_button(logger, hwnd, retry_click_text):
                 # 重新点完再等一轮，别立刻返回失败
@@ -392,10 +441,15 @@ def verify_minimax(
         logger.info("[MiniMax] UI 命中签到文案: %s", hit_text)
         return True, "MiniMax UI 显示今日已签到"
     if tail_text and _minimax_opened_card(tail_text):
+        if _popup_present(logger, hwnd):
+            popup_hint = "；公告弹窗（更新已来/立即体验）仍在场，遮罩把点击吞了"
+        else:
+            popup_hint = "——点击没被应用接收（可能被失焦/遮挡窗口吞掉）"
         return False, (
-            "MiniMax 签到卡片已打开（api 日志有 signin/status），但始终没有 signin/claim"
+            "MiniMax 有 signin/config+status（启动即拉，不能证明卡片真开过），"
+            "但始终没有 signin/claim"
             + ("；已自动重试点击一次仍未生效" if retried else "")
-            + "——点击没被应用接收（可能被更新弹窗/失焦吞掉）"
+            + popup_hint
         )
     return False, "MiniMax 今日日志与 UI 均未确认签到成功"
 
@@ -406,34 +460,121 @@ def trae_log_roots():
 
 
 def _trae_claim(text: str) -> Optional[str]:
+    """老口径：请求与 200 OK 响应在同一行（build ≤ 2.3.103559）。"""
     for line in text.splitlines():
         if "checkin_credits/claim" in line and "200 OK" in line:
             return line[:240]
     return None
 
 
+def _trae_claim_request(text: str) -> Optional[str]:
+    """签到的**请求**行（新旧客户端都有），用于"点击真的发出去了"的证据。"""
+    for line in text.splitlines():
+        if "checkin_credits/claim" in line and "request" in line:
+            return line[:240]
+    return None
+
+
+# 签到成功后的 UI 文案（2026-12-04 #653 失败截图 OCR 实测：账号面板里
+# 「已签到」conf 1.00 与悬浮提示「本账号今日已签到，明日再来」conf 1.00 同时在场）
+_TRAE_SIGNED_TEXTS = ("今日已签到", "已签到", "明日再来")
+
+
+def _trae_ui_signed(
+    logger: Optional[logging.Logger],
+    hwnd: Optional[int],
+    ui_texts=None,
+) -> Optional[str]:
+    """UI 兜底：OCR 窗口找签到成功文案，返回命中的文本（找不到 None）。
+
+    刻意只认"已签到/明日再来"这类**结果态**文案，不认「签到」二字——未签到时
+    按钮本身就写着「签到」，认它会立刻假阳性。
+    """
+    if not hwnd:
+        return None
+    try:
+        from .ocr_click_tester import ocr_window_content
+
+        results = ocr_window_content(logger, hwnd=hwnd) or []
+    except Exception:  # noqa: BLE001 - OCR 失败按"没有证据"处理
+        logger.debug("[TRAE] UI OCR 兜底失败", exc_info=True)
+        return None
+    wants = [
+        str(t or "").replace(" ", "")
+        for t in (ui_texts or _TRAE_SIGNED_TEXTS)
+        if str(t or "").strip()
+    ]
+    for item in results:
+        text = str(item.get("text") or "").replace(" ", "")
+        for want in wants:
+            if want and want in text:
+                return text
+    return None
+
+
 def verify_trae(
     logger: Optional[logging.Logger] = None,
     timeout_sec: int = 30,
+    hwnd: Optional[int] = None,
+    ui_texts=None,
 ) -> Tuple[bool, str]:
+    """TRAE 每日签到核验：老格式日志 → 新格式日志 + UI → UI 幂等。
+
+    2026-12-04 #653 复盘：TRAE 夜里自动更新到 build 2.3.110868，新版 main.log
+    **不再写 ``ttnet fetch response ... 200 OK``**——当天两个会话共 377 / 89 条
+    request、0 条 response（此前每天 request:response ≈ 1:1）→ 旧核验按老格式找
+    response 行必然失败，可签到其实成功了（失败截图账号面板里「已签到」与
+    「本账号今日已签到，明日再来」都在，conf 1.00）。所以证据分三段降级：
+      ① 老格式 request+200 OK（最硬）；
+      ② 有 claim 请求 + UI 命中已签到文案（新格式的等价证据）；
+      ③ 没有 request 但 UI 已签到（当天早先已签，幂等通过）。
+    """
     logger = logger or LOGGER
     today = datetime.now().strftime("%Y%m%d")
     end = time.time() + max(1, int(timeout_sec))
+    saw_request = False
+    saw_response_line = False
+    last_ui_check = 0.0
+    ui_hit: Optional[str] = None
     while time.time() < end:
+        saw_request = False
+        saw_response_line = False
         for root in trae_log_roots():
             if not root.is_dir():
                 continue
             for session in sorted(root.glob(f"{today}*")):
                 log = session / "main.log"
                 try:
-                    if log.is_file():
-                        hit = _trae_claim(_tail(log))
-                        if hit:
-                            logger.info("[TRAE] 签到日志命中: %s", hit)
-                            return True, "TRAE 签到接口成功（日志）"
+                    if not log.is_file():
+                        continue
+                    text = _tail(log)
                 except OSError:
                     continue
+                hit = _trae_claim(text)
+                if hit:
+                    logger.info("[TRAE] 签到日志命中: %s", hit)
+                    return True, "TRAE 签到接口成功（日志）"
+                if _trae_claim_request(text):
+                    saw_request = True
+                if "ttnet fetch response" in text:
+                    saw_response_line = True
+        # UI 兜底：每 3 秒最多扫一次，别把 30s 核验窗口全耗在 OCR 上
+        if hwnd and (saw_request or not saw_response_line):
+            if time.time() - last_ui_check >= 3.0:
+                last_ui_check = time.time()
+                ui_hit = _trae_ui_signed(logger, hwnd, ui_texts)
+            if ui_hit:
+                if saw_request:
+                    logger.info("[TRAE] 日志无 response 行，但 UI 显示: %s", ui_hit)
+                    return True, f"TRAE 签到成功（新版日志不落 response 行，UI 显示「{ui_hit}」）"
+                logger.info("[TRAE] 无 claim 请求，UI 显示今日已签到: %s", ui_hit)
+                return True, f"TRAE 今日稍早已签到（UI 显示「{ui_hit}」）"
         time.sleep(1.0)
+    if saw_request and not saw_response_line:
+        return False, (
+            "TRAE 日志只有 checkin_credits/claim 请求、没有任何 ttnet fetch response 行"
+            "（2026-12-04 build 2.3.110868 起客户端不再落该日志），UI 也没看到已签到文案"
+        )
     return False, "TRAE 今日日志未找到 checkin_credits/claim 200 OK"
 
 
@@ -460,7 +601,12 @@ def verify(
             str(step.get("retry_click_text") or "签到得"),
         )
     if source == "TRAE":
-        return verify_trae(logger, timeout_sec)
+        return verify_trae(
+            logger,
+            timeout_sec,
+            hwnd,
+            step.get("ui_texts"),
+        )
     if source == "WORKBUDDY":
         return False, "WorkBuddy 没有可用的本地领取日志"
     return False, f"不支持的日志核验来源: {source or '空'}"

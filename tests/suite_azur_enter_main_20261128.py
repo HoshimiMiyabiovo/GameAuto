@@ -34,6 +34,9 @@ def _common_patches(stack: ExitStack, *, process_name=azur.GAME_PROCESS):
     stack.enter_context(patch.object(azur, "_sleep", return_value=True))
     stack.enter_context(patch.object(azur, "_press_escape", return_value=True))
     stack.enter_context(patch.object(azur, "_click", return_value=True))
+    # 2026-12-04 标题页/空转熔断：默认关掉，避免测试去跑真实 OCR 与真实截屏。
+    stack.enter_context(patch.object(azur, "_click_title_entry", return_value=False))
+    stack.enter_context(patch.object(azur, "_frame_signature", return_value=None))
 
 
 def test_templates_and_action_registration():

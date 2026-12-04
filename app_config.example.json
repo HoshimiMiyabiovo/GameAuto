@@ -66,5 +66,13 @@
     "token": "",
     "server": "cn",
     "startup_sign": false
+  },
+  "popup_dismiss": {
+    "_comment": "任务启动前 + 流程途中清理挡路的第三方弹窗（2026-11-16 鸣潮被 MiniMax Code 更新公告卡死；2026-12-04 公告在启动后十几秒才渲染，只靠启动前一次会永远错过）。recheck_sec：流程中复检间隔秒（0 = 只在启动前清一次）。命中规则若属于当前流程自己驱动的应用会自动跳过，不会把正在点的窗口最小化。",
+    "enabled": true,
+    "recheck_sec": 20,
+    "rules": [
+      {"title_contains": ["MiniMax"], "action": "minimize"}
+    ]
   }
 }

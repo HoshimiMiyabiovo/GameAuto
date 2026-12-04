@@ -2415,7 +2415,13 @@ def _dispatch_step_action(
         # 所以在签到流程**第一步**就先把它关掉，别等末步日志核验失败才救火。
         from .wool_claim_logs import dismiss_minimax_update_popup
 
-        dismissed = dismiss_minimax_update_popup(logger, hwnd)
+        # wait_sec：公告卡可能比本步晚渲染几秒（2026-12-04 #652：11:29:46 启动，
+        # 11:30:01 扫不到、11:30:12 已在场）——配了就多等几眼再下结论。
+        try:
+            wait_sec = float(step.get("wait_sec") or 0.0)
+        except (TypeError, ValueError):
+            wait_sec = 0.0
+        dismissed = dismiss_minimax_update_popup(logger, hwnd, wait_sec=wait_sec)
         logger.info(
             f"[{flow_key}] 步骤{step_no}公告弹窗: "
             f"{'已关闭' if dismissed else '未检测到/未关闭（继续）'}"
@@ -2961,18 +2967,96 @@ def _match_overlay_signatures(texts, patterns) -> List[str]:
 
 
 def _overlay_signature_hits(
-    logger: logging.Logger, hwnd: int, texts
+    logger: logging.Logger, hwnd: int, texts, band=None
 ) -> List[str]:
-    """当帧窗口 OCR 一次，返回命中的遮罩特征文字列表。"""
+    """当帧窗口 OCR 一次，返回命中的遮罩特征文字列表。
+
+    band：可选的窗口比例区域 (x0,y0,x1,y1)，只统计落在区域内的特征文字。
+    用来排除「同一文案出现在页头/促销位」的误报：2026-12-04 MiniMax 那帧里，
+    顶部「升级套餐×」横幅和公告卡同屏，全窗匹配会把横幅也当成遮罩特征。
+    """
     from .ocr_click_tester import _ocr_scan
 
     patterns = [str(t or "").strip() for t in (texts or []) if str(t or "").strip()]
     if not patterns:
         return []
     results, _img, _region = _ocr_scan(logger=logger, hwnd=hwnd)
+    items = list(results or [])
+    if band:
+        try:
+            from .flow_vision import band_contains
+
+            rect = _window_rect(hwnd)
+            if rect:
+                items = [it for it in items if band_contains(rect, band, it.get("center"))]
+        except Exception as exc:  # noqa: BLE001 - 区域过滤失败退回全窗，不影响主判定
+            logger.debug("遮罩特征区域过滤失败，按全窗统计: %s", exc)
     return _match_overlay_signatures(
-        [str(item.get("text") or "") for item in (results or [])], patterns
+        [str(item.get("text") or "") for item in items], patterns
     )
+
+
+def _run_anchor_click(
+    logger: logging.Logger,
+    flow_key: str,
+    hwnd: int,
+    action: Dict,
+) -> bool:
+    """「锚点 + 偏移」点关闭按钮：先用 OCR 找锚点文字，再按固定像素偏移点。
+
+    为什么需要这种动作（2026-11-26 #513 / 2026-12-04 #652）：公告卡右上角的
+    × 只有十几像素，整窗 OCR 经常认不出来，而且不同卡面的「标题→×」偏移不一样；
+    但「通栏 CTA（立即体验）→×」的偏移在两版卡面上是一致的。于是把它做成
+    通用动作：锚点文字由配置给、偏移由配置给，点之前先在小区域里再 OCR 一次
+    找 ×/X 字形，找到了就点真图标，找不到才点外推点。
+    """
+    if str((action or {}).get("type") or "").strip().lower() != "anchor_click":
+        return False
+    from .ocr_click_tester import ocr_window_content
+
+    from .flow_vision import find_text_anchor, refine_glyph_near
+
+    rect = _window_rect(hwnd)
+    if not rect:
+        return False
+    texts = _normalize_target_text_candidates(
+        action.get("anchor_texts") or action.get("anchor")
+    )
+    if not texts:
+        logger.warning(f"[{flow_key}] 遮罩兜底：anchor_click 未配置 anchor_texts")
+        return False
+    try:
+        results = ocr_window_content(logger, hwnd=hwnd) or []
+    except Exception as exc:  # noqa: BLE001 - 扫描失败就当没找到
+        logger.debug(f"[{flow_key}] 遮罩兜底：anchor_click OCR 失败: {exc}")
+        return False
+    anchor, matched = find_text_anchor(results, rect, texts, band=action.get("band"))
+    if anchor is None:
+        logger.info(f"[{flow_key}] 遮罩兜底：锚点文字 {texts} 不在场，跳过 anchor_click")
+        return False
+    try:
+        off = action.get("offset") or (0, 0)
+        px = int(anchor["center"][0]) + int(off[0])
+        py = int(anchor["center"][1]) + int(off[1])
+    except (TypeError, ValueError, KeyError):
+        return False
+    glyphs = tuple(action.get("glyphs") or ("×", "x", "X", "✕"))
+    refined = refine_glyph_near(
+        logger, hwnd, px, py, glyphs, action.get("refine_region") or (180, 140)
+    )
+    if refined:
+        px, py = int(refined[0]), int(refined[1])
+    left, top, win_w, win_h = rect
+    lx, ly = px - left, py - top
+    if not (0 <= lx < win_w and 0 <= ly < win_h):
+        logger.info(f"[{flow_key}] 遮罩兜底：anchor_click 目标点出窗 ({lx},{ly})，跳过")
+        return False
+    clicked = _click_window_local(hwnd, lx, ly, clicks=1, background=False)
+    logger.info(
+        f"[{flow_key}] 遮罩兜底：anchor_click 锚点「{matched}」-> 点击 "
+        f"{'精修X' if refined else '偏移点'} 窗口内({lx},{ly}) -> {clicked}"
+    )
+    return clicked is not False
 
 
 def _run_overlay_action(
@@ -2998,6 +3082,8 @@ def _run_overlay_action(
                 time.sleep(0.8)
         logger.info(f"[{flow_key}] 遮罩兜底：已按 {key} ×{presses}（扫描码）")
         return True
+    if kind == "anchor_click":
+        return _run_anchor_click(logger, flow_key, hwnd, action)
     if kind == "template":
         path = _resolve_overlay_template(str(action.get("template") or ""))
         if not path:
@@ -3040,6 +3126,94 @@ def _run_overlay_action(
     return False
 
 
+def _flow_owns_window(cfg: Dict, keywords) -> bool:
+    """这条弹窗规则命中的是不是当前流程自己正在驱动的那个应用。
+
+    自动收弹窗绝不能把自己正在点的窗口最小化（MiniMax 流程里把 MiniMax Code
+    最小化 = 直接毁掉本次任务）。流程配置里通常只写 window_process_names
+    （MINIMAX 的 window_title_keywords 是空的），所以进程名也一起比。
+    """
+    own = []
+    for item in cfg.get("window_title_keywords") or []:
+        own.append(str(item or "").strip().lower())
+    for proc in cfg.get("window_process_names") or []:
+        stem = str(proc or "").strip().lower()
+        if stem.endswith(".exe"):
+            stem = stem[:-4]
+        if stem:
+            own.append(stem)
+    own = [o for o in own if o]
+    if not own:
+        return False
+    for kw in keywords or []:
+        k = str(kw or "").strip().lower()
+        if not k:
+            continue
+        for o in own:
+            if k in o or o in k:
+                return True
+    return False
+
+
+_LAST_EXTERNAL_POPUP_CHECK: Dict[str, float] = {}
+
+
+def _dismiss_external_popups(
+    logger: logging.Logger, flow_key: str, cfg: Dict, now: Optional[float] = None
+) -> int:
+    """流程中途复检第三方挡路弹窗（2026-12-04 #652 的通用补漏）。
+
+    dismiss_blocking_popups 只在批次启动前跑一次；可公告卡是启动后十几秒才
+    渲染出来的（12-04：11:29:46 启动、11:30:01 扫不到、11:30:12 已在场），
+    那一下就永远错过。这里在**每个步骤开始前**按配置间隔复检一次：
+      - app_config.popup_dismiss 没开 / 没有规则 → 零开销直接返回；
+      - recheck_sec（默认 20s）节流，避免每个步骤都枚举一遍窗口；
+      - 命中规则若属于当前流程自己驱动的应用（按 window_title_keywords /
+        window_process_names 判定）→ 跳过，绝不自伤。
+    """
+    try:
+        from ..services.popup_dismisser import dismiss_blocking_popups
+        from ..settings.manager import get_popup_dismiss_config
+    except Exception:  # noqa: BLE001 - 依赖缺失时静默跳过
+        return 0
+    try:
+        conf = get_popup_dismiss_config()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"[{flow_key}] 弹窗复检读配置失败: {exc}")
+        return 0
+    if not isinstance(conf, dict) or not conf.get("enabled"):
+        return 0
+    try:
+        interval = float(conf.get("recheck_sec", 20) or 0)
+    except (TypeError, ValueError):
+        interval = 20.0
+    ts = time.time() if now is None else float(now)
+    if interval > 0 and ts - float(_LAST_EXTERNAL_POPUP_CHECK.get(flow_key, 0.0)) < interval:
+        return 0
+    _LAST_EXTERNAL_POPUP_CHECK[flow_key] = ts
+    rules = []
+    for rule in conf.get("rules") or []:
+        if not isinstance(rule, dict):
+            continue
+        kws = rule.get("title_contains") or []
+        if isinstance(kws, str):
+            kws = [kws]
+        if _flow_owns_window(cfg or {}, kws):
+            logger.debug(f"[{flow_key}] 弹窗复检：规则 {kws} 属于本流程自己的窗口，跳过")
+            continue
+        rules.append(rule)
+    if not rules:
+        return 0
+    try:
+        handled = dismiss_blocking_popups({**conf, "rules": rules}, logger)
+    except Exception as exc:  # noqa: BLE001 - 清理弹窗失败绝不阻断流程
+        logger.debug(f"[{flow_key}] 弹窗复检失败: {exc}")
+        return 0
+    if handled:
+        logger.info(f"[{flow_key}] 流程中复检清理挡路弹窗 {handled} 个")
+    return handled
+
+
 def _dismiss_flow_overlay(
     logger: logging.Logger,
     flow_key: str,
@@ -3075,9 +3249,13 @@ def _dismiss_flow_overlay(
     except (TypeError, ValueError):
         settle = 1.5
     actions = guard.get("actions") or [{"type": "key", "key": "escape"}]
+    band = guard.get("band")
 
     try:
-        hits = _overlay_signature_hits(logger, hwnd, texts)
+        if band:
+            hits = _overlay_signature_hits(logger, hwnd, texts, band=band)
+        else:
+            hits = _overlay_signature_hits(logger, hwnd, texts)
     except Exception as exc:  # noqa: BLE001 - 遮罩探测失败按"没有遮罩"处理
         logger.debug(f"[{flow_key}] 遮罩特征扫描失败: {exc}")
         return False
@@ -3099,7 +3277,10 @@ def _dismiss_flow_overlay(
         if not _sleep_interruptible(settle, stop_check):
             return False
         try:
-            remain = _overlay_signature_hits(logger, hwnd, texts)
+            if band:
+                remain = _overlay_signature_hits(logger, hwnd, texts, band=band)
+            else:
+                remain = _overlay_signature_hits(logger, hwnd, texts)
         except Exception:  # noqa: BLE001
             remain = []
         if len(remain) < require:
@@ -3463,6 +3644,8 @@ def run_flow(
             # 全屏遮罩/活动弹窗兜底（2026-11-26 WorkBuddy 成长计划事故）：应用自己弹的
             # 活动页会把左侧菜单/头像整块压住，步骤级 dismiss_texts 覆盖不到只有 ✕ 的
             # 遮罩。流程配了 overlay_guard 才做一次特征扫描，命中就按配置动作关闭。
+            # 启动后才弹出来的第三方挡路窗口：按 recheck_sec 节流，每个步骤前复检一次
+            _dismiss_external_popups(logger, flow_key, cfg)
             overlay_guard = step.get("overlay_guard", cfg.get("overlay_guard"))
             if overlay_guard:
                 _dismiss_flow_overlay(
