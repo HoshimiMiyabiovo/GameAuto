@@ -24,6 +24,7 @@
 
 - Startup sign behavior should be shared through startup_sign_runner.py rather than duplicated separately in QML and CLI flows.
 - Keep project-visible notes like this file concise and focused on repeated engineering pitfalls.
+- **测试桩一律用明显假的账号标识**（2026-12-05 起）：OCR mock / API 罐头响应 / cookie 桩里的 UID、昵称、account_id 必须是编造值（250000000001 / 100000001 这类），不照抄实机截图或事故取证里的真实数据；桩值是惰性填充或桩内自洽比对，真值没有测试价值只会把账号标识带进公开仓库。
 
 ## 配置写入规则（2026-11-09 审计 P1-1 起）
 
