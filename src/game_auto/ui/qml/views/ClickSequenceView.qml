@@ -203,7 +203,7 @@ Item {
                         }
                         // 受保护序列提示：输入的是一条龙内置名时给出覆盖警告
                         HusText {
-                            visible: ["白荆回廊-日常","白荆回廊-验证","白荆回廊-每周商店购买"].indexOf(seqNameInput.text.trim()) !== -1
+                            visible: ["白荆回廊-日常","白荆回廊-验证"].indexOf(seqNameInput.text.trim()) !== -1
                             text: "⚠ 该名称为一条龙内置序列，录制完成将覆盖原文件；删除已被防误删保护"
                             font.pixelSize: Math.round(11 * root.fs)
                             color: "#d97706"

@@ -519,6 +519,64 @@ def _scene_exit_trial_team_page(logger: logging.Logger, hwnd, results, stop_chec
 
 
 
+# ── 角色技能介绍浮层（2026-12-05 #664/#665 补登记；12-04 #646/#647 同因）──
+# 角色试玩点「作战开始」后，加载到 100% 先弹该角色的技能介绍浮层：半透明面板
+# （角色名 + 职业定位 + 主动/自动/异核技能逐条说明），背景是战斗地图，右上角
+# 只有图标 X，**必须点掉才进布阵页**。旧逻辑两处都不认这页：
+# - 试玩链 `classify_trial_page` → unknown，20s 后判「作战开始」失败（#664）；
+# - 日常恢复 → unknown 落"需要补登记"（#665），随后被「活动公告」（OCR 只读到
+#   设置面板的「显示」页签，反向包含命中「本期不再显示」）和「战斗内设置面板」
+#   误命中，点「离开战斗」再点确认框正文，20~30s 空转到「连按 ESC 也退不出」。
+# 判据双证据（铁律）：「异核技能」+（「主动技能」或「自动技能」）。任务列表只有
+# 「同调者的任意非异核技能升级1次」一行带「异核技能」、无后两词；战斗布阵页的
+# 「6/10 施放主动技能后触发」有「主动技能」但无「异核技能」，都不串页。
+SKILL_INTRO_MARKERS = ("异核技能", "主动技能", "自动技能")
+
+# 右上 X 实测：2026-12-05 #665 当帧「白荆回廊-关闭.png」模板 conf 0.882
+# @ (1548,348)@1920x1080。区域限定把宿主面板右上角 X（fx≈0.962/fy≈0.147）排除。
+SKILL_INTRO_CLOSE = (0.806, 0.322)
+SKILL_INTRO_CLOSE_REGION = (0.55, 0.18, 0.92, 0.45)
+
+
+def _skill_intro_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
+    """角色技能介绍浮层 = 「异核技能」+（「主动技能」或「自动技能」）双证据。"""
+    texts = [str(r.get("text") or "") for r in (results or [])]
+    if not any(SKILL_INTRO_MARKERS[0] in t for t in texts):
+        return None
+    aux = [m for m in SKILL_INTRO_MARKERS[1:] if any(m in t for t in texts)]
+    if not aux:
+        return None
+    return {"text": f"角色技能介绍浮层:异核技能+{aux[0]}", "confidence": 1.0, "center": (0, 0)}
+
+
+def _click_skill_intro_close(logger: logging.Logger, hwnd) -> bool:
+    """点角色技能介绍浮层右上 X（模板优先 → 实测比例兜底），供试玩链复用。"""
+    center = _template_center(
+        logger,
+        hwnd,
+        str(TEMPLATES_DIR / "白荆回廊-关闭.png"),
+        frac_region=SKILL_INTRO_CLOSE_REGION,
+        threshold=0.85,
+    )
+    if center:
+        _pyautogui_click_guarded(*center)
+        logger.info(f"[白荆回廊·日常] 关闭角色技能介绍浮层（模板「关闭」）@ {center}")
+        time.sleep(1.2)
+        return True
+    _click_ratio(logger, hwnd, SKILL_INTRO_CLOSE, "角色技能介绍浮层右上 X（比例兜底）")
+    time.sleep(1.2)
+    return True
+
+
+def _scene_exit_skill_intro(logger: logging.Logger, hwnd, results, stop_check=None) -> bool:
+    """角色技能介绍浮层：点右上 X 关闭，落点交下一轮恢复重新识别。"""
+    if not _skill_intro_hit(logger, hwnd, results):
+        return False
+    return _click_skill_intro_close(logger, hwnd)
+
+
+
+
 # 好友页：2026-11-13 10:18 取证（#282，友情勋章任务领完留在好友页，恢复认不出
 # 白等 90s）。OCR 实测「一键领取/赠送」的「一」常被截成「键领取/赠送」，两个
 # 变体都登记；判定走 detector ≥2 独有词（铁律），「好友列表」单词太泛不上表。
@@ -718,9 +776,16 @@ def _scene_exit_battle_settings(logger: logging.Logger, hwnd, results, stop_chec
         logger.info("[白荆回廊·日常] 场景退出·战斗内设置面板：比例兜底点「离开战斗」")
     time.sleep(1.5)
     # 确认框是点了「离开战斗」之后才弹的，重新识别一轮补点（无证据不盲点，
-    # 没弹框就静默交回下一轮恢复重新识别落点）
+    # 没弹框就静默交回下一轮恢复重新落点）。
+    # 2026-12-05 #665 实锤：确认框正文是「确定离开当前战斗吗？」，旧的
+    # ("确认","确定") 正向包含命中正文中心 (951,477)——点正文等于没点按钮，
+    # 框永远不消失，恢复循环 30s+ 空转。这里优先点「离开战斗」按钮本体，
+    # 并把疑问句正文排除掉（exclude 命中即跳过该候选）。
     fresh = _scene_results(logger, hwnd)
-    confirm = _pick_result(logger, hwnd, fresh, ("确认", "确定"), min_conf=0.6)
+    confirm = _pick_result(
+        logger, hwnd, fresh, ("离开战斗", "确认", "确定"),
+        min_conf=0.6, exclude=("吗", "？", "?", "当前"),
+    )
     if confirm:
         _pyautogui_click_guarded(*confirm["center"])
         logger.info(
@@ -807,8 +872,12 @@ SCENE_RULES = (
     # 加载过场排最前：加载中点哪都无效，先等它过去，别让真页面在 unknown 里被放弃
     {"name": "加载过场", "markers": LOADING_SCREEN_MARKERS, "min_conf": 0.5,
      "detector": _loading_screen_hit, "exit": _scene_exit_loading},
-    # 活动公告横幅在遮罩前：加载完它经常第一个弹出来挡路（11-04/11-06 两次实录）
-    {"name": "活动公告", "markers": EVENT_ANNOUNCE_MARKERS, "min_conf": 0.55, "exit": _scene_exit_event_announce},
+    # 活动公告横幅在遮罩前：加载完它经常第一个弹出来挡路（11-04/11-06 两次实录）。
+    # exact_only 必开（2026-12-05 #665 实锤）：_pick_result 允许「OCR 文本 ⊆ 规则词」
+    # 反向包含，设置面板的「显示」页签因此命中「本期不再显示」，每轮先白点一次空白，
+    # 把「战斗内设置面板」永远挡在后面。exact_only 只保留正向包含（规则词 ⊆ OCR 行）。
+    {"name": "活动公告", "markers": EVENT_ANNOUNCE_MARKERS, "min_conf": 0.55,
+     "exact_only": True, "exit": _scene_exit_event_announce},
     {"name": "过场遮罩", "markers": ("点击屏幕继续",), "min_conf": 0.5, "exit": _scene_exit_overlay},
     # 战斗结算在遮罩后：结算页若是带「点击屏幕继续」的变体，先让遮罩点掉再 Escape
     {"name": "战斗结算", "markers": BATTLE_RESULT_MARKERS, "min_conf": 0.55,
@@ -827,6 +896,10 @@ SCENE_RULES = (
     # 关卡页之前，避免「作战开始」被别的规则抢走。
     {"name": "角色试玩编队页", "markers": TRIAL_TEAM_PAGE_MARKERS, "min_conf": 0.55,
      "detector": _trial_team_page_hit, "exit": _scene_exit_trial_team_page},
+    # 角色技能介绍浮层（2026-12-05 #664/#665）：试玩开战加载完先弹的技能说明层，
+    # 只有图标 X、必须点掉才进布阵；不认它就双双落 unknown（见常量区注释）。
+    {"name": "角色技能介绍浮层", "markers": SKILL_INTRO_MARKERS, "min_conf": 0.55,
+     "detector": _skill_intro_hit, "exit": _scene_exit_skill_intro},
     # 快速战斗设置弹窗/关卡页：2026-11-28 补登记（#535，结算 ESC 后游戏自动
     # 重弹设置窗、取消后停在关卡页，都曾落 unknown 假失败）
     {"name": "快速战斗设置", "markers": (QUICK_BATTLE_DIALOG_TITLE,), "min_conf": 0.55,

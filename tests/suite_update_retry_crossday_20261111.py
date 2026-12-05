@@ -12,6 +12,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -69,6 +70,10 @@ def _probe(tmp: Path, entries):
     sched.UPDATE_RETRY_FILE.write_text(
         json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    # 2026-11-26 起 _check_update_retries 有 120s 启动宽限（刚启动不抢跑）：
+    # 测试进程 import 后几秒内调用必被挡。这里把启动点挪到宽限之外，宽限本身
+    # 在 [2] 里单独断言，生产行为不丢覆盖。
+    sched._BOOT_MONOTONIC = time.monotonic() - sched.UPDATE_RETRY_STARTUP_GRACE_SEC - 1
     p = object.__new__(sched.SchedulerView)
     p._update_retry_lock = threading.Lock()
     p._is_running = False
@@ -116,6 +121,17 @@ def test_trigger_and_cleanup():
         p._check_update_retries(now=_at(DAY1, "19:55"))
         check("创建日不会提前触发", p.started == [], p.started)
         check("创建日不清掉跨日条目", len(_read(tmp)) == 1)
+
+        # 启动宽限（2026-11-26）：程序刚起来 120s 内，即使到点也不抢跑，
+        # 也不消耗尝试次数（用户此刻手动点的批次优先）。
+        p_grace = _probe(tmp, [dict(OLD_ENTRY)])
+        sched._BOOT_MONOTONIC = time.monotonic()
+        p_grace._check_update_retries(now=_at(DAY2, "11:06"))
+        check("启动宽限内不抢跑", p_grace.started == [], p_grace.started)
+        check("宽限内不消耗尝试次数", _read(tmp)[0]["attempt"] == 0, _read(tmp))
+        sched._BOOT_MONOTONIC = (
+            time.monotonic() - sched.UPDATE_RETRY_STARTUP_GRACE_SEC - 1
+        )
 
         p2 = _probe(tmp, [dict(OLD_ENTRY)])
         p2._check_update_retries(now=_at(DAY2, "11:06"))

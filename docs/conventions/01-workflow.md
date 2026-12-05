@@ -72,6 +72,17 @@
     （假进度：`wuwa/script_script` 就是这么进日报的）、`WorkflowDB.set_task_meta`
     （月度/周常门控）。起因：白荆套件往生产库写了 138 条 hwnd 假的"没有截图的
     失败"，用户对着 GUI「最近失败记录」问「这是什么情况，也不留证据」。
+  - **配置双份比对口径（2026-12-05 起）**：`flow_configs.json`（本机、gitignore，
+    路径必须写真实绝对路径才起得来游戏）与 `flow_configs.example.json`（入库模板，
+    路径写 `<ProgramFiles>` 占位）**永远不可能整字典相等**——529cee0 把模板路径换成
+    占位后，三处「两份配置完全一致」断言结构性必红（confirm_button_guard /
+    failure_evidence_cookie / nte_reward_popup），不是配置有错。口径统一走
+    `tests/flow_config_contract.py`：比运行时契约先用 `strip_machine_paths()` 剔除
+    `exe_path` / `working_dir` 再比整字典；「模板必须占位、本机必须绝对路径」用
+    `example_placeholder_problems()` / `local_path_problems()` 单独校验（CI 由
+    regression.yml 把 example 复制成 flow_configs.json，本机字段全是占位 → 放行）。
+    **新增「两份配置一致」断言一律走这个 helper，禁写整字典相等**；新增机器相关
+    字段时只需在 helper 的 `MACHINE_PATH_KEYS` 里登记。
   - **沙箱临时目录垫片（2026-11-22 起）**：DSH workspace-write 沙箱下
     `tempfile.mkdtemp/TemporaryDirectory` 的 mode=0700 会建出受保护 DACL，
     受限令牌写不进自己建的目录（WinError 5，约 40 套件假红；默认权限

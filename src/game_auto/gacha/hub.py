@@ -72,10 +72,19 @@ GACHA_GAME_DEFS: Dict[str, Dict[str, Any]] = {
         "pity_cap": 90,
         "icon_group": "nte",
     },
+    "azur_promilia": {
+        # 抽卡记录来自本地 KCP 抓包（azur_promilia_capture/sync），非官方接口。
+        # 保底口径：角色池 90 抽、灵子池 80 抽且不歪，取角色池作统一上限。
+        "label": "蓝色星原",
+        "high_rank": "5",
+        "high_label": "5★",
+        "pity_cap": 90,
+        "icon_group": "azur_promilia",
+    },
 }
 
 GAME_ORDER: Tuple[str, ...] = (
-    "hk4e", "hkrpg", "nap", "wuwa", "endfield", "nikki", "nte",
+    "hk4e", "hkrpg", "nap", "wuwa", "endfield", "nikki", "nte", "azur_promilia",
 )
 
 RECENT_LIMIT = 12

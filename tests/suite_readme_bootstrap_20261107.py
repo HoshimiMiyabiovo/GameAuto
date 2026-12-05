@@ -142,8 +142,11 @@ def test_missing_tesseract_is_soft():
           "[XM Seer 测试] 该独立测试工具需要 tesseract.exe" in ocr)
     check("文字定位不再按 pytesseract 包是否存在做门控",
           "if not HAS_OCR:" not in rr and "    import pytesseract" not in rr)
+    # 2026-11-30 文字定位实现搬到 runtime/flow_vision.py（runner 只转发），
+    # 兜底 try/except 在那边；仍要求「OCR 异常只 debug 不抛」。
+    fv = text("src/game_auto/runtime/flow_vision.py")
     check("门控移除后函数体仍有 try/except 兜底",
-          'logger.debug(f"OCR定位失败' in rr)
+          'logger.debug(f"OCR定位失败' in fv)
 
 
 def test_engine_source_of_truth():
@@ -153,7 +156,14 @@ def test_engine_source_of_truth():
     check("pytesseract 在 requirements 里（必装）",
           re.search(r"^pytesseract", req, re.M) is not None)
     check("onnxocr 主引擎依赖在 requirements 里",
-          "onnxruntime-gpu" in req and "rapidocr-onnxruntime" not in req)
+          "onnxruntime-gpu" in req)
+    # 2026-12-05：活动提醒的公告长图 OCR 引入 rapidocr-onnxruntime（CPU 单例，
+    # 见 services/announcement_ocr.py）。允许它入库，但**实时主引擎链**只能走
+    # onnxocr v6，不许 import RapidOCR。
+    main_chain = (text("src/game_auto/runtime/ocr_click_tester.py")
+                  + text("src/game_auto/runtime/flow_vision.py")).lower()
+    check("RapidOCR 仅作公告/取证 CPU 兜底，不进实时主引擎",
+          "import rapidocr" not in main_chain and "from rapidocr" not in main_chain)
     check("README 明确 exe 可选、仓库不含二进制", "仓库不含二进制" in r)
     ocr = text("src/game_auto/runtime/ocr_click_tester.py")
     check("ocr_find_any_text 直接调 _ocr_scan 并透传 engine（onnxocr v6 主链路）",

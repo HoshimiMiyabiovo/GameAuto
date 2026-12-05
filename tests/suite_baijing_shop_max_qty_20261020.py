@@ -17,7 +17,7 @@ class DummyLogger:
     def debug(self, *a, **k): pass
 
 
-def run_case(dialog_appears: bool):
+def run_case(dialog_appears: bool, verify_result: str = "currency"):
     calls = []
 
     def fake_click(x, y):
@@ -42,17 +42,27 @@ def run_case(dialog_appears: bool):
     def fake_dismiss(logger, hwnd):
         calls.append(("dismiss",))
 
+    def fake_state(logger, hwnd, target=None):
+        calls.append(("state",))
+        return {"currency": [1000], "remaining": 5, "sold": False}
+
+    def fake_verify(logger, hwnd, target, before):
+        calls.append(("verify",))
+        return verify_result
+
     shop._pyautogui_click_guarded = fake_click
     shop._wait_page_markers = fake_wait_markers
     shop._click_ratio = fake_click_ratio
     shop._ocr_best_match = fake_ocr
     shop._wait_purchase_settled = fake_settled
     shop._dismiss_overlay = fake_dismiss
+    shop._read_shop_state = fake_state
+    shop._verify_purchase = fake_verify
     shop.time.sleep = lambda s: None
 
-    target = {"name": "茶憩通用邀请函", "center": (900, 700)}
+    target = {"name": "茶憩通用邀请函", "center": (900, 700), "text": "30"}
     result = shop._buy_one_target(DummyLogger(), 12345, target)
-    return result, calls
+    return result, calls, target
 
 
 def main():
@@ -63,24 +73,35 @@ def main():
         print(("PASS" if cond else "FAIL"), label)
         ok = ok and cond
 
-    # 1) 正常路径：弹窗出现 → 必须先点最大、再点购买
-    result, calls = run_case(dialog_appears=True)
+    # 1) 正常路径：弹窗出现 → 必须先点最大、再点购买，最后做成交校验
+    result, calls, target = run_case(dialog_appears=True)
     order = [c[0] for c in calls]
     check("返回 purchased", result == "purchased")
-    check("点击序列 = click→wait_markers→click_ratio→ocr→click→settled→dismiss",
-          order == ["click", "wait_markers", "click_ratio", "ocr", "click", "settled", "dismiss"])
+    check(
+        "点击序列 = state→click→wait_markers→click_ratio→ocr→click→settled→dismiss→verify",
+        order == ["state", "click", "wait_markers", "click_ratio", "ocr",
+                  "click", "settled", "dismiss", "verify"],
+    )
     ratio_call = [c for c in calls if c[0] == "click_ratio"][0]
     check("最大按比例 (0.713,0.524)", tuple(ratio_call[1]) == (0.713, 0.524))
     check("最大在购买 OCR 之前", order.index("click_ratio") < order.index("ocr"))
     # 购买点击发生在 ocr 之后
     check("购买点击坐标来自 OCR", ("click", (500, 600)) in calls)
+    check("校验结果写回 target", target.get("verified_by") == "currency")
 
     # 2) 弹窗没出现：不应该点最大，直接 dismiss 返回 no_dialog
-    result2, calls2 = run_case(dialog_appears=False)
+    result2, calls2, _t2 = run_case(dialog_appears=False)
     order2 = [c[0] for c in calls2]
     check("无弹窗返回 no_dialog", result2 == "no_dialog")
     check("无弹窗不点最大", "click_ratio" not in order2)
-    check("无弹窗只 dismiss", order2 == ["click", "wait_markers", "dismiss"])
+    check("无弹窗只 dismiss（不校验）",
+          order2 == ["state", "click", "wait_markers", "dismiss"])
+
+    # 3) 弹窗关了但校验没通过：不能算成交
+    result3, calls3, target3 = run_case(dialog_appears=True, verify_result="")
+    check("校验失败返回 unverified", result3 == "unverified")
+    check("校验失败不写 verified_by", "verified_by" not in target3)
+    check("校验失败仍走完点击链", [c[0] for c in calls3][-1] == "verify")
 
     print("\nALL PASS" if ok else "\nHAS FAIL")
     return 0 if ok else 1

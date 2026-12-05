@@ -25,6 +25,7 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 import game_auto.runtime.foreground_flow_runner as ff  # noqa: E402
 import game_auto.runtime.monthly_exchange as me  # noqa: E402
 import game_auto.runtime.zzz_monthly_shop as zs  # noqa: E402
+from flow_config_contract import strip_machine_paths  # noqa: E402
 
 FAILURES = []
 
@@ -126,7 +127,10 @@ def test_close_and_config():
         for name in ("flow_configs.json", "flow_configs.example.json")
     }
     a, b = cfgs["flow_configs.json"], cfgs["flow_configs.example.json"]
-    check("两份 NTE_MONTHLY 一致", a["NTE_MONTHLY"] == b["NTE_MONTHLY"])
+    # 2026-12-05：忽略 exe_path（模板占位 / 本机真实绝对路径），只比运行时契约。
+    # 整字典比对会结构性必红，口径见 tests/flow_config_contract.py。
+    check("两份 NTE_MONTHLY 一致（忽略本机路径字段）",
+          strip_machine_paths(a["NTE_MONTHLY"]) == strip_machine_paths(b["NTE_MONTHLY"]))
     check("close_process_on_finish=true", a["NTE_MONTHLY"]["close_process_on_finish"] is True)
     # 非月度流程（XM/MINIMAX/WORKBUDDY/TRAE/QODER）本来就是 true，不是本次改动；
     # 只检查其它「月度」流程没被一起打开。

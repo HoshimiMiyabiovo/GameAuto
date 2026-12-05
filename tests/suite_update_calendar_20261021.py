@@ -17,6 +17,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -322,6 +323,12 @@ def make_bridge(retry_file: Path):
     b._update_retry_lock = threading.RLock()
     b._is_running = False
     b._pending_scheduled = []
+    # 2026-11-26 起 _check_update_retries 有 UPDATE_RETRY_STARTUP_GRACE_SEC(120s)
+    # 启动宽限：测试进程 import 后几秒内调用必被挡，补跑永远不触发。这里把
+    # 启动点挪到宽限之外，生产逻辑独立用例见 test_retry_create_fire_success。
+    bridge_mod._BOOT_MONOTONIC = (
+        time.monotonic() - bridge_mod.UPDATE_RETRY_STARTUP_GRACE_SEC - 1
+    )
     b._request_toast = lambda *a, **k: None
     b.loadPostRunPrefs = lambda: json.dumps({"email": False, "shutdown": False})
     b.calls = []
@@ -356,6 +363,17 @@ def test_retry_create_fire_success(tmp_dir: Path):
     # 把 due_at 改到过去，触发到点补跑
     items[0]["due_at"] = (datetime.now(cal.CN_TZ) - timedelta(minutes=1)).isoformat(timespec="seconds")
     retry_file.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+    # ① 启动宽限内不抢跑（生产护栏，不能为了测试绕过就丢掉覆盖）
+    bridge_mod._BOOT_MONOTONIC = time.monotonic()
+    b._check_update_retries()
+    check("启动宽限内不抢跑", b.calls == [], b.calls)
+    check("宽限内不消耗尝试次数",
+          json.loads(retry_file.read_text(encoding="utf-8"))[0].get("attempt") == 0,
+          json.loads(retry_file.read_text(encoding="utf-8")))
+    # ② 宽限过后到点触发
+    bridge_mod._BOOT_MONOTONIC = (
+        time.monotonic() - bridge_mod.UPDATE_RETRY_STARTUP_GRACE_SEC - 1
+    )
     b._check_update_retries()
     check("触发了补跑批", len(b.calls) == 1, b.calls)
     if b.calls:

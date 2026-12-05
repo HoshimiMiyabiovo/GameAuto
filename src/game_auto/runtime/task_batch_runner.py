@@ -13,7 +13,9 @@
        终末地/异环合并 API 关键计数兜底；
      - record_script_run 落库（script_ 前缀，"今日已完成跳过"的数据源）；
      - _auto_query_daily_progress 查便笺 API 补数据。
-  4. 统一重试：首轮失败项等 8 秒重试一次（user 停止/FailSafe 除外）。
+  4. 统一重试：首轮失败项等 8 秒重试一次（user 停止/FailSafe 除外）；
+      断线类失败（取证截图 OCR 命中断线弹窗关键词，2026-12-05 #662）先等
+      网络恢复再重试，到上限未恢复则跳过该项（runtime/network_recovery.py）。
 
 **收敛兜底铁律**：邮件、自动关机、每日进度刷新、WebUI 状态复位全部必须放在
 调用方（bridge._run_automation_backend）的 finally 里——任何任务内未捕获异常
@@ -61,6 +63,7 @@ from .background_template_runner import (
 )
 from .bettergi_log_monitor import BetterGIDailyRewardSummary, format_bettergi_daily_reward_summary, start_bettergi_log_monitor
 from .foreground_flow_runner import FailSafeAborted
+from .network_recovery import recover_network_before_retry
 from .ok_ww_log_monitor import OkScriptAttemptResult, run_ok_script_once
 from .process_supervisor import ProcessSupervisor
 from .whimbox_log_monitor import format_whimbox_task_summary, start_infinity_nikki_log_monitor
@@ -137,20 +140,6 @@ def _is_game_script_done_today(app_key: str) -> bool:
     except Exception:
         return False
 
-
-@dataclass
-class _StopFlagAdapter:
-    """把 controller.stop_current_task 布尔检查适配成 threading.Event.is_set 接口。"""
-
-    check: Callable[[], bool]
-
-    def is_set(self) -> bool:
-        """threading.Event 接口兼容：让 Event.wait 轮询 controller 的停止标志。"""
-        return bool(self.check())
-
-
-# 白荆回廊一条龙：主流程结束（停在主界面）后追加执行的每周点击序列
-BAIJING_WEEKLY_SEQUENCE = "白荆回廊-每周商店购买"
 
 # 每月商店流程：月初随对应游戏的日常一起跑，用户不必再单独勾
 # HsrMonthlyFlow / ZzzMonthlyFlow / GenshinMonthlyFlow。
@@ -517,57 +506,6 @@ def _sweep_pending_version_cycle_flows(
             controller.logger.info("[一条龙] 收尾补跑版本商店期间用户已请求停止，中止")
             return
         _run_extra_version_cycle_flows(controller, app_key, report, warnings)
-
-
-def run_weekly_click_sequence(
-    name: str,
-    logger,
-    stop_check: Optional[Callable[[], bool]] = None,
-) -> Optional[str]:
-    """每周执行一次指定点击序列（ISO 周门控，成功后才记录本周已执行）。
-
-    调用方必须保证目标窗口已就位——白荆回廊主流程的结束条件就是
-    识别到主界面，所以挂在主流程成功之后即满足"必须在主界面才能运行"。
-    本周已执行返回 None（跳过）；失败不记录，本周内下次运行会重试。
-    返回报告行文本。
-    """
-    try:
-        from .click_sequence import ClickSequencePlayer, _resolve_window
-        from ..storage.workflow_db import WorkflowDB
-
-        db = WorkflowDB(str(WORKFLOW_DB_PATH))
-        week_key = time.strftime("%G-W%V")
-        meta_key = f"weekly_sequence:{name}"
-        if db.get_task_meta(meta_key) == week_key:
-            logger.info("[每周序列] %s 本周已执行，跳过", name)
-            return None
-
-        player = ClickSequencePlayer(logger)
-        seq = player.load(name)
-        # 回放前把目标窗口还原/调回前台，保证点击落点正确
-        hwnd, _title, _rect = _resolve_window(seq.window_title_keyword)
-        if hwnd:
-            try:
-                import win32con
-                import win32gui
-                if win32gui.IsIconic(hwnd):
-                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                win32gui.SetForegroundWindow(hwnd)
-            except Exception:
-                logger.debug("[每周序列] 目标窗口置前失败（继续尝试回放）", exc_info=True)
-        time.sleep(0.8)
-
-        stop_event = _StopFlagAdapter(stop_check) if stop_check else None
-        ok = player.play(seq, stop_event=stop_event)
-        if ok:
-            db.set_task_meta(meta_key, week_key)
-            logger.info("[每周序列] %s 执行成功，本周不再重复", name)
-            return "  🛒 白荆回廊每周商店购买: ✅ 已完成"
-        logger.warning("[每周序列] %s 执行失败，下次运行将重试", name)
-        return "  🛒 白荆回廊每周商店购买: ❌ 失败（下次运行重试）"
-    except Exception as exc:
-        logger.warning("[每周序列] %s 执行异常: %s", name, exc, exc_info=True)
-        return f"  🛒 白荆回廊每周商店购买: ❌ 异常: {exc}"
 
 
 @dataclass
@@ -967,7 +905,6 @@ def _run_single_task(
     ok_script_attempt = None
     bettergi_monitor = None
     nikki_completion_monitor = None
-    weekly_seq_line = None
 
     if is_standalone_task(app_key):
         started_at = time.time()
@@ -1056,16 +993,6 @@ def _run_single_task(
             if nikki_completion_monitor is not None:
                 nikki_completion_monitor.wait_for_task_results(timeout=3.5)
                 nikki_completion_monitor.stop()
-
-        # 白荆回廊：周常已在 baijing_flow.run_baijing_full_flow 内执行（日常→验证→周常→关闭一条龙）
-        # 此处保留兜底：若 full_flow 未执行周常（如旧版本/单测），则补跑一次；已执行则 meta 命中直接跳过
-        weekly_seq_line = None
-        if app_key == "BaiJing" and success and not controller.stop_current_task:
-            weekly_seq_line = run_weekly_click_sequence(
-                BAIJING_WEEKLY_SEQUENCE,
-                controller.logger,
-                stop_check=lambda: controller.stop_current_task,
-            )
 
     # 看门狗止损在单任务层收口：ok 脚本分支和常规分支都会走到这里。
     # 清掉任务级中止标志、本任务判失败；stop_current_task（用户停止整批）不动。
@@ -1181,9 +1108,6 @@ def _run_single_task(
             )
         except Exception as exc:
             controller.logger.debug("[%s] 记录脚本失败诊断异常: %s", script_name, exc)
-
-    if weekly_seq_line:
-        report_lines.append(weekly_seq_line)
 
     # 记录脚本执行结果到每日进度表（CLI/QML/Flet 通用，避免只在 Flet 里记录）
     try:
@@ -1416,6 +1340,25 @@ def run_task_batch(
             if controller.stop_current_task:
                 controller.logger.info("[一条龙] 重试期间用户请求停止，剩余不再重试")
                 break
+            # 断线恢复策略（2026-12-05 #662 终末地掉线事故拍板）：取证截图 OCR
+            # 命中断线弹窗关键词的失败，先等网络恢复再重试——游戏与脚本在监控
+            # script_error 出口已强制关闭，旧口径盲等 8 秒就重启，网络没恢复
+            # 时必然再挂。到上限仍未恢复则跳过该项；非断线失败返回 None，
+            # 维持 8 秒后直接重试的既有口径。
+            recovery = recover_network_before_retry(
+                controller.logger,
+                r.app_key,
+                r.duration,
+                stop_check=lambda: controller.stop_current_task,
+            )
+            if recovery is False:
+                controller.logger.warning(
+                    "[%s] 断线类失败且网络未恢复，本轮不再重试", r.display_name
+                )
+                report.append(f"{r.display_name:20} ⚠️ 断线类失败且网络未恢复，本轮不再重试")
+                continue
+            if recovery is True:
+                report.append(f"{r.display_name:20} 🔌 断线类失败，网络已恢复，执行重试")
             controller.logger.info("[%s] 统一重试开始", r.display_name)
             if hooks.on_before_app is not None:
                 hooks.on_before_app(r.app_key, r.display_name, r.script_name)

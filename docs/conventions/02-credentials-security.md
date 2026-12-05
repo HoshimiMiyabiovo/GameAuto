@@ -154,3 +154,27 @@ QML 迁移后凭据获取按钮一度是死的（有按钮无 onClicked），只
   探测才是稳态。
 - **凭据红线**：authkey 等价于一段有效期的抽卡记录凭证，永不进日志/落库
   （`sync_hoyo_gacha` 只落记录行，与「账号表不存 gachaUrl」同一口径）。
+
+### 蓝色星原抽卡协议事实（2026-12-05 调研，**含证伪结论**）
+
+> 完整调研记录见 [notes/azur-promilia-gacha-research-20261205.md](../notes/azur-promilia-gacha-research-20261205.md)。
+> 这里只留最容易重复踩的判断口径。
+
+- **没有"记录页链接"这条路**：抽卡记录是**游戏原生 UI**，不是 WebView。
+  浏览器历史（`LocalLow/manjuu/AzurPromilia/Vuplex.WebView/.../History`）里
+  只有问卷与 B 站外链；`Player.log` 的 `NetSupport` 接口全集里也没有记录接口
+  （`gachapooldetail` 是**卡池元数据**，不是历史明细）。别照搬原神那套
+  「复制 authkey URL」的做法。
+- **真实通道**：KCP over UDP **2001**，`manjuu/gate/v3` 自研加密协议。
+  包头 24 字节 `conv/cmd/frg/wnd/ts/sn/una/len`（小端）；`cmd` 是**十进制
+  81~84**（不是 0x51）；`frg` 倒序分片。端口上混有非 KCP 流量，必须按
+  `cmd` 过滤。载荷头部约 34 字节可读，**其后为 AES-GCM 密文**。
+- **解密必须自己握手**：`manjuu/gate-handshake/v3` + X25519 + HKDF + AES-GCM
+  （ring 0.17.14）。没有长期凭证可用，也读不到现成密钥——第三方工具是靠
+  内核驱动接管握手才拿到的，不是读内存（`ReadProcessMemory` 那条是
+  `sysinfo` 库的通用代码，已排除）。
+- **红线**：会话密钥、握手私钥同等凭据，永不进日志/落库/进仓库。
+  自己重写 gate/v3 属长期维护负担，官方改版必须跟；优先走外部采集器
+  本地接口（`--collect --port --nonce`），未安装时明确报错而非静默空数据。
+
+> AI生成

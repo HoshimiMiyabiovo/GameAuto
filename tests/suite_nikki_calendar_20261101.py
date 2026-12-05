@@ -193,8 +193,12 @@ class Harness:
         rows = [
             _row("商城", 148, 51, 0.58),
             _row("购物车", 323, 50, 0.70),
-            _row("澎湃浪花兑换", 601, 128, 0.85),
-            _row("静谧水滴兑换", 959, 127, 0.80),
+            # 2026-12-01 版本改版：页签从顶部水平并排改到**左上纵向**（生产定标
+            # 澎湃 (0.152,0.212)=292,229、静谧 (0.152,0.325)=292,351，区域
+            # RESONANCE_TAB_REGION=(0.08,0.10,0.30,0.40)）。旧桩还写在水平位
+            # (601,128)/(959,127)，被区域过滤掉 → 每跑必判「未找到静谧页签」。
+            _row("澎湃浪花兑换", 292, 229, 0.85),
+            _row("静谧水滴兑换", 292, 351, 0.80),
             _row("启示水晶", 560, 413),
             _row("共鸣水晶", 837, 414),
         ]
@@ -336,7 +340,8 @@ class Harness:
             # (202,849) 即可命中（本桩 OCR 行的 center），上移到图标圆区反而
             # 点不进去；晶石兑换才保留图标偏移。
             self.state = "resonance_surge"
-        elif s in ("resonance_surge", "resonance_serene") and _points_near((x, y), (959, 127)):
+        elif s in ("resonance_surge", "resonance_serene") and _points_near((x, y), (292, 351)):
+            # 12-01 改版后的「静谧水滴兑换」纵向页签（旧水平位 959,127 已不存在）
             if not self.fail_serene:
                 self.state = "resonance_serene"
         elif s == "resonance_serene":

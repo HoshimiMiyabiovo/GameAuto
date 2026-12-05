@@ -1475,10 +1475,12 @@ def _play_sequence_with_verify_capture(
 
 
 def _maybe_run_weekly(logger: logging.Logger, hwnd: Optional[int], stop_check=None) -> Optional[str]:
-    """每周执行一次周常：俱乐部商店「全量购买」（2026-10-18 起视觉版）。
+    """每周执行一次周常：俱乐部商店「全量购买」（视觉版）。
 
-    视觉版跑不通（未处于主界面 / 商店页没扫到商品且状态异常）时回退旧的固定坐标
-    序列 assets/click_sequences/白荆回廊-每周商店购买.json，保证每周至少还能买一次。
+    2026-12-05 起不再回退固定坐标序列：旧序列录制于 1.0.2（34 步盲点），界面早已
+    改版，且回放只校验点击派发、不校验是否真买到，会把失败写成「本周已完成」并
+    让整周跳过。现在只有视觉版**确认买到**（purchased>0）才写本周门控；其余情况
+    记失败，下次运行重试。
     """
     try:
         from ..storage.workflow_db import WorkflowDB
@@ -1499,7 +1501,8 @@ def _maybe_run_weekly(logger: logging.Logger, hwnd: Optional[int], stop_check=No
         except Exception as e:
             logger.warning(f"[白荆回廊] 俱乐部商店视觉购买异常: {e}", exc_info=True)
             vision = None
-        if vision and (vision.get("purchased") or vision.get("status") == "already"):
+        purchased = int((vision or {}).get("purchased") or 0)
+        if purchased > 0:
             try:
                 db.set_task_meta(meta_key, week_key)
             except Exception as e:
@@ -1509,28 +1512,35 @@ def _maybe_run_weekly(logger: logging.Logger, hwnd: Optional[int], stop_check=No
                 logger,
                 "weekly",
                 "每周商店购买",
-                "success" if vision.get("purchased") else "already",
+                "success",
                 detail,
                 extra={"week": week_key, "engine": "vision", **vision},
             )
-            icon = "✅" if vision.get("purchased") else "☑️"
-            return f"  🛒 白荆回廊每周商店购买: {icon} {detail}"
-        logger.warning(
-            f"[白荆回廊] 视觉版俱乐部商店购买未完成（{(vision or {}).get('detail') or '无结果'}），"
-            "回退旧坐标序列"
+            return f"  🛒 白荆回廊每周商店购买: ✅ {detail}"
+        detail = (vision or {}).get("detail") or "无结果"
+        status = (vision or {}).get("status") or "failed"
+        if status == "already":
+            # 商店页「没有可买」也可能是页面没加载出来：只记当日结果，不写本周门控，
+            # 下次运行再验一次，避免又一次把整周锁死。
+            _record_baijing_task(
+                logger,
+                "weekly",
+                "每周商店购买",
+                "already",
+                detail,
+                extra={"week": week_key, "engine": "vision", **vision},
+            )
+            logger.info(f"[白荆回廊] 周常视觉版未扫到可买商品（{detail}），不写本周门控，下次再验")
+            return f"  🛒 白荆回廊每周商店购买: ☑️ {detail}"
+        _record_baijing_task(
+            logger,
+            "weekly",
+            "每周商店购买",
+            "failed",
+            f"视觉版未完成：{detail}",
+            extra={"week": week_key, "engine": "vision", **vision},
         )
-        # 2) 回退：旧固定坐标序列
-        ok, _ = _play_sequence_with_verify_capture(logger, BAIJING_WEEKLY_SEQ, hwnd, stop_check=stop_check)
-        if ok:
-            try:
-                db.set_task_meta(meta_key, week_key)
-            except Exception as e:
-                logger.warning(f"[白荆回廊] 写入周常 meta 失败: {e}")
-            _record_baijing_task(logger, "weekly", "每周商店购买", "success", "已完成", extra={"week": week_key})
-            logger.info(f"[白荆回廊] 周常 {BAIJING_WEEKLY_SEQ} 执行成功，本周不再重复")
-            return "  🛒 白荆回廊每周商店购买: ✅ 已完成"
-        _record_baijing_task(logger, "weekly", "每周商店购买", "failed", "执行失败，下次重试", extra={"week": week_key})
-        logger.warning(f"[白荆回廊] 周常 {BAIJING_WEEKLY_SEQ} 执行失败，下次重试")
+        logger.warning(f"[白荆回廊] 视觉版俱乐部商店购买未完成（{detail}），记失败，下次运行重试")
         return "  🛒 白荆回廊每周商店购买: ❌ 失败（下次运行重试）"
     except Exception as e:
         logger.warning(f"[白荆回廊] 周常执行异常: {e}", exc_info=True)

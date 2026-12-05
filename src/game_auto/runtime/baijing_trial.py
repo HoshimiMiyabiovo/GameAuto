@@ -118,7 +118,36 @@ def _is_hub_page(items) -> bool:
     return sum(1 for m in HUB_MARKERS if _has(texts, m)) >= 3
 
 
+# ── 角色技能介绍浮层（2026-12-05 #664 补登记）────────────────────────
+# 点「作战开始」后加载 100% 时，游戏先弹该试玩角色的技能介绍浮层（半透明面板 +
+# 右上图标 X，背景是战斗地图）。旧流程只认 deploy/battle，20s 后判「未进布阵/
+# 战斗（unknown）」直接失败（#664；12-04 #646 同因）。判据与场景登记表同源
+# （SKILL_INTRO_MARKERS 定义在 baijing_scene，这里是延迟导入避免成环）。
+def _skill_intro_markers():
+    from .baijing_scene import SKILL_INTRO_MARKERS
+
+    return SKILL_INTRO_MARKERS
+
+
+def _is_skill_intro_page(items) -> bool:
+    """角色技能介绍浮层 =「异核技能」AND（「主动技能」或「自动技能」）双证据。"""
+    texts = _texts(items)
+    main, *aux = _skill_intro_markers()
+    return _has(texts, main) and any(_has(texts, m) for m in aux)
+
+
+def _close_skill_intro(logger: logging.Logger, hwnd) -> None:
+    """点掉角色技能介绍浮层（复用场景登记表的 X 定位，避免两套坐标）。"""
+    try:
+        from .baijing_scene import _click_skill_intro_close
+
+        _click_skill_intro_close(logger, hwnd)
+    except Exception as exc:  # noqa: BLE001 - 关浮层失败不能拖垮试玩链
+        logger.debug(f"{LOG_TAG} 关闭技能介绍浮层异常（已忽略）: {exc}")
+
+
 TRIAL_PAGE_CHECKS = (
+    ("skill_intro", _is_skill_intro_page),
     ("item_popup", _is_item_popup_page),
     ("reward", _is_reward_page),
     ("result", _is_result_page),
@@ -364,6 +393,7 @@ def _run_single_slot(
     # 作战开始后可能出现布阵页或直接进战斗（与拟合/回声同款兼容处理）
     deadline = time.time() + 20.0
     page, items = "unknown", []
+    closed_intro = 0
     while time.time() < deadline:
         if _stopped(stop_check):
             out.update(ok=False, detail="用户停止", step="作战开始")
@@ -371,9 +401,20 @@ def _run_single_slot(
         page, items = _trial_page_now(logger, hwnd)
         if page in ("deploy", "battle"):
             break
+        if page == "skill_intro":
+            # 2026-12-05 #664：加载完先弹技能介绍浮层（右上 X），不点掉永远等不到
+            # 布阵页；点掉后重新判页，而不是把 when-unknown 混进来。
+            closed_intro += 1
+            logger.info(f"{LOG_TAG} 开战前技能介绍浮层，点右上 X 关闭（第 {closed_intro} 次）")
+            _close_skill_intro(logger, hwnd)
+            continue
         time.sleep(1.0)
     if page not in ("deploy", "battle"):
-        _fail(logger, hwnd, "作战开始", f"点「作战开始」后未进布阵/战斗（{page}）", items, out)
+        _fail(
+            logger, hwnd, "作战开始",
+            f"点「作战开始」后未进布阵/战斗（{page}，已关技能介绍浮层 {closed_intro} 次）",
+            items, out,
+        )
         return "failed"
     if page == "deploy":
         ok, page, items, attempts = _start_battle_flexible(logger, hwnd, stop_check)
@@ -456,8 +497,19 @@ def run_trial_activity(
             slot_name = _read_char_name(logger, hwnd, items) or name or f"槽位{idx}"
             state = _run_single_slot(logger, hwnd, stop_check, out)
             if state == "failed":
+                # 2026-12-05 P2：一次失败只落一条记录时看不出卡在哪个槽，
+                # 这里补槽位级日志（修完一页很可能马上撞下一槽的新页）。
+                logger.info(
+                    f"{LOG_TAG} 槽位 {idx}/{len(SLOT_POINTS)}「{slot_name}」failed，"
+                    f"后续槽位未执行（已完成 {len(fought)} 场）"
+                )
                 return out
             slot_states.append({"slot": idx, "name": slot_name, "state": state})
+            done_now = len(fought) + (1 if state == "done" else 0)
+            logger.info(
+                f"{LOG_TAG} 槽位 {idx}/{len(SLOT_POINTS)}「{slot_name}」→ {state}"
+                f"（已完成 {done_now} 场，跳过 {len(slot_states) - done_now} 槽）"
+            )
             if state == "skipped":
                 logger.info(f"{LOG_TAG} {slot_name} 跳过（未开战/不可打）")
                 continue

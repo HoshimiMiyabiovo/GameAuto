@@ -29,6 +29,7 @@ import game_auto.clients.mihoyo_sign as ms  # noqa: E402
 import game_auto.runtime.automation_controller as ac  # noqa: E402
 import game_auto.runtime.foreground_flow_runner as ff  # noqa: E402
 import game_auto.runtime.ocr_click_tester as oc  # noqa: E402
+from flow_config_contract import strip_machine_paths  # noqa: E402
 
 FAILURES = []
 
@@ -119,7 +120,10 @@ def test_window_dead_stop():
     for fname in ("flow_configs.json", "flow_configs.example.json"):
         cfgs[fname] = json.loads((PROJECT_ROOT / fname).read_text(encoding="utf-8"))
     a, b = cfgs["flow_configs.json"], cfgs["flow_configs.example.json"]
-    check("两份 NTE_MONTHLY 配置一致", a["NTE_MONTHLY"] == b["NTE_MONTHLY"])
+    # 2026-12-05：忽略 exe_path（模板占位 / 本机真实绝对路径），只比运行时契约。
+    # 整字典比对会结构性必红，口径见 tests/flow_config_contract.py。
+    check("两份 NTE_MONTHLY 配置一致（忽略本机路径字段）",
+          strip_machine_paths(a["NTE_MONTHLY"]) == strip_machine_paths(b["NTE_MONTHLY"]))
     nte = a["NTE_MONTHLY"]
     check("止损阈值 45s", nte.get("window_dead_timeout_sec") == 45, nte.get("window_dead_timeout_sec"))
     check("真更新等待未被一刀切缩短（step2 仍 1200s）",

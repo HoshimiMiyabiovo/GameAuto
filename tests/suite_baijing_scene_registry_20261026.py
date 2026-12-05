@@ -37,6 +37,10 @@
 16. 2026-12-03 #603/#604、#636/#637：角色试玩编队页（「作战开始」+
     「编队队长」双证据，点左上「返回」）——该版式没有拟合编队页的
     队伍/载入队列标记，试玩等 15s 判 unknown、日常恢复也只能靠连按 ESC
+17. 2026-12-05 #664/#665（12-04 #646/#647 同因）：角色技能介绍浮层
+    （「异核技能」+ 主动/自动技能双证据，点右上 X）——试玩点「作战开始」
+    加载完先弹这层，不认它就判 unknown 失败；同时锁两个次生 bug：活动公告
+    规则不许被 OCR「显示」反向包含命中，设置面板确认框不许点正文「确定…吗？」
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_baijing_scene_registry_20261026.py
 """
@@ -75,6 +79,7 @@ MAIL_CLOSE_XY = (1800, 205)    # 邮件面板右上 X（比例 0.938,0.19 换算
 CANCEL_XY = (751, 860)         # 快速战斗设置弹窗「取消」（#535 当帧 OCR 位置）
 DEPLOY_ESC_XY = (90, 125)      # 战斗布阵页左上屏显「Esc」（#561 当帧 OCR 位置）
 LEAVE_XY = (1050, 886)         # 战斗内设置面板「离开战斗」（#582/#583 当帧 OCR 位置）
+SKILL_CLOSE_XY = (1548, 348)   # 技能介绍浮层右上 X（#665 当帧关闭模板命中点）
 
 
 # 2026-11-21 19:41:36 #456 生产当帧（19 个文本区域，原样抄录；坐标按 1919x1079）：
@@ -261,8 +266,20 @@ class Screen:
                     "声音": (223, 517), "战斗": (183, 628), "隐私": (184, 739),
                     "后台静音": (523, 743), "离开战斗": LEAVE_XY, "确认设置": (1474, 886)}
         elif self.state == "settings_confirm":
-            # 点「离开战斗」后可能弹的确认框（无实机证据，仿休息室确认框建模）
-            data = {"确认": CONFIRM_XY, "取消": (700, 684)}
+            # 点「离开战斗」后弹的确认框：正文「确定离开当前战斗吗？」+ 取消/离开战斗。
+            # 2026-12-05 #665 实锤：按钮文字就是「离开战斗」，正文里的「确定」只是
+            # 疑问句的一部分——旧代码把正文中心当按钮点，框永远关不掉。
+            data = {"确定离开当前战斗吗？": (951, 477), "取消": (700, 684),
+                    "离开战斗": CONFIRM_XY}
+        elif self.state == "skill_intro":
+            # 2026-12-05 #664/#665 生产当帧（8 个文本区域，原样抄录）：
+            # 角色试玩点「作战开始」、加载 100% 后弹出的技能介绍浮层。
+            data = {"言雀": (815, 371),
+                    "战术家(输出・控场)": (908, 448),
+                    "主动技能「呜呜风暴」带有牵引效果": (989, 542),
+                    "自动技能可造成雷元素范围伤害，并在目标周围生成「不规则星芒": (1163, 639),
+                    "异核技能可拦截范围内的投射物，并摧毁范围内的所有敌方屏障": (1146, 687),
+                    "303-51-20046": (1792, 1068)}
         elif self.state == "panel":
             # 任务列表里也有「午后茶憩」任务行文字，绝不能被当成休息室特征
             data = {"累计活跃度": ACTIVITY_XY, "午后茶憩": TEA_ROW_XY}
@@ -343,6 +360,9 @@ class Screen:
             self.state = "settings_confirm" if self.leave_confirm else "main"
         elif self.state == "settings_confirm" and _near((x, y), CONFIRM_XY):
             self.state = "main"
+        elif self.state == "skill_intro" and _near((x, y), SKILL_CLOSE_XY):
+            # 关掉技能介绍浮层 → 进布阵页；本套件桩里直接用 main 表示"已经不在浮层"
+            self.state = "main"
         elif self.state == "friend" and _near((x, y), BACK_XY):
             # 好友入口在主界面左上图标行，返回即到家
             self.state = "main"
@@ -397,6 +417,14 @@ class Screen:
                    lambda logger, hwnd, budget_sec=2.0: (self.state == "main", "fake"))
         self._mset("_record_step_failure", self.record_failure)
         self._mset("_focus_game_window", lambda logger, hwnd: None)
+        # 模板匹配打桩：浮层退出走「关闭」模板，命中点固定 SKILL_CLOSE_XY；
+        # 其余状态回 None（避免测试真的抓桌面截图，也避免误点宿主面板 X）。
+        self._mset(
+            "_template_center",
+            lambda logger, hwnd, path, frac_region=None, threshold=0.85: (
+                SKILL_CLOSE_XY if self.state == "skill_intro" else None
+            ),
+        )
         self._mset("pyautogui", FakePyAuto())
         self._mset("time", FakeTime())
         for name, fn in (extra or {}).items():
@@ -1020,6 +1048,62 @@ def test_trial_team_page_20261203():
     check("返回后的试玩页如实报 unknown（不假装成功）", state == "unknown", state)
 
 
+# ── 4.14 2026-12-05 #664/#665：角色技能介绍浮层 + 两个次生误命中 ──────
+def test_skill_intro_20261205():
+    print("[4.14] 12-05 #664/#665：技能介绍浮层（异核技能+主动/自动技能，点右上 X）")
+    # 生产当帧（#665 的 8 个文本区域，原样抄录）
+    real = [
+        {"text": "言雀", "confidence": 1.0, "center": (815, 371)},
+        {"text": "战术家(输出・控场)", "confidence": 0.93, "center": (908, 448)},
+        {"text": "主动技能「呜呜风暴」带有牵引效果", "confidence": 0.98, "center": (989, 542)},
+        {"text": "自动技能可造成雷元素范围伤害，并在目标周围生成「不规则星芒",
+         "confidence": 1.0, "center": (1163, 639)},
+        {"text": "异核技能可拦截范围内的投射物，并摧毁范围内的所有敌方屏障",
+         "confidence": 0.99, "center": (1146, 687)},
+        {"text": "303-51-20046", "confidence": 1.0, "center": (1792, 1068)},
+    ]
+    rule, _hit = bd._match_scene_rule(LOG, 1, real)
+    check("真帧命中「角色技能介绍浮层」",
+          rule is not None and rule["name"] == "角色技能介绍浮层",
+          rule["name"] if rule else None)
+
+    # 铁律双证据：任务列表「异核技能」行 / 布阵页「主动技能」提示都不许认领
+    task_row = [{"text": "同调者的任意非异核技能升级1次", "confidence": 1.0,
+                 "center": (1200, 400)}]
+    check("任务列表「异核技能」单行不判浮层", bd._skill_intro_hit(LOG, 1, task_row) is None,
+          bd._skill_intro_hit(LOG, 1, task_row))
+    deploy = [{"text": "6/10 施放主动技能后触发", "confidence": 0.99, "center": (200, 430)},
+              {"text": "开始战斗", "confidence": 1.0, "center": (1746, 980)},
+              {"text": "体质", "confidence": 1.0, "center": (1100, 45)},
+              {"text": "防御", "confidence": 1.0, "center": (1290, 45)}]
+    check("布阵页「主动技能」提示不判浮层", bd._skill_intro_hit(LOG, 1, deploy) is None,
+          bd._skill_intro_hit(LOG, 1, deploy))
+
+    # 退出：模板命中右上 X，零 ESC，关掉后不再挡路
+    scr = Screen(state="skill_intro")
+    state, acted = scr.run(lambda: bd.recover_scene(LOG, 1, context="t-skill-intro"))
+    check("浮层点右上 X 关闭", scr.clicks == [SKILL_CLOSE_XY], scr.clicks)
+    check("浮层零 ESC", scr.esc == 0, scr.esc)
+    check("浮层做过动作", acted is True, acted)
+    check("关闭浮层后回到主界面", state == "main", state)
+
+    # 次生 bug①（#665 实锤）：设置面板「显示」页签不许被反向包含判成活动公告
+    settings = [{"text": "显示", "confidence": 0.95, "center": (183, 517)},
+                {"text": "图像", "confidence": 1.0, "center": (183, 407)}]
+    rule_a, _ = bd._match_scene_rule(LOG, 1, settings)
+    check("设置面板「显示」不判活动公告",
+          rule_a is None or rule_a["name"] != "活动公告",
+          rule_a["name"] if rule_a else None)
+
+    # 次生 bug②（#665 实锤）：确认框正文「确定离开当前战斗吗？」不许当按钮
+    scr2 = Screen(state="battle_settings", leave_confirm=True)
+    state2, acted2 = scr2.run(lambda: bd.recover_scene(LOG, 2, context="t-skill-intro-confirm"))
+    check("正文带「确定」的确认框仍收敛到 main", state2 == "main", state2)
+    check("点的是「离开战斗」按钮而不是正文",
+          scr2.clicks == [LEAVE_XY, CONFIRM_XY], scr2.clicks)
+    check("确认框变体零 ESC", scr2.esc == 0, scr2.esc)
+
+
 # ── 8. 登记表顺序 ─────────────────────────────────────────────────
 def test_rule_order():
     print("[8] 登记表顺序：面板特征优先，绝不在任务面板上点「返回」")
@@ -1027,6 +1111,7 @@ def test_rule_order():
                                                               "战斗内设置面板",
                                                               "战斗布阵页",
                                                               "角色试玩编队页",
+                                                              "角色技能介绍浮层",
                                                               "快速战斗设置", "关卡页",
                                                               "计划等级提升", "定巡之礼", "茶憩摘要", "关注特写",
                                                               "休息室", "烙痕详情", "烙痕列表", "茶憩房间",
@@ -1115,6 +1200,7 @@ def main():
     test_echo_battle_deploy_20261130()
     test_battle_settings_20261201()
     test_trial_team_page_20261203()
+    test_skill_intro_20261205()
     test_event_announce_20261107()
     test_single_ocr_per_round()
     test_unknown_scene_evidence()

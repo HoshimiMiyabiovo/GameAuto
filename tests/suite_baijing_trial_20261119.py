@@ -12,6 +12,9 @@
       收尾「返回」先判页——主界面上那个坐标是邮件图标（盲点会开邮件面板）
   [7] 2026-11-25 #505 / 11-28 #536：试玩四个 OCR 区域统一 (x0,y0,x1,y1) 口径；
       曾按 (x,y,宽,高) 写导致零面积区域，1.00 置信度「活动中心」被滤掉
+  [8] 2026-12-05 #664（12-04 #646 同因）：点「作战开始」加载完先弹角色技能介绍
+      浮层（异核技能+主动/自动技能双证据），流程要自动点右上 X 再等布阵页，
+      不许 20s 后判 unknown 失败；顺带锁槽位级日志（P2）
 
 跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_baijing_trial_20261119.py -q
 """
@@ -67,11 +70,20 @@ MAIN_FRAME = ["活动总览", "外勤", "同调者", "记忆烙痕", "战术刻�
               "有猫零售", "活动中心", "功能菜单"]
 HUB_FRAME = ["返回", "荣耀巡航", "叶脉联结", "分进合击战", "成长投资", "新手教学",
              "烙痕限时满级", "联合训练场", "MENU"]
+# 2026-12-05 #664 生产当帧（8 个文本区域，原样抄录）：点「作战开始」、加载 100%
+# 后弹出的角色技能介绍浮层（右上图标 X，不点掉进不了布阵页）
+SKILL_INTRO_FRAME = ["言雀", "战术家(输出・控场)", "主动技能「呜呜风暴」带有牵引效果",
+                     "主动技能「星霜螺旋」附带高额雷元素伤害",
+                     "自动技能可造成雷元素范围伤害，并在目标周围生成「不规则星芒",
+                     "异核技能可拦截范围内的投射物，并摧毁范围内的所有敌方屏障",
+                     "「不规则星芒」将会自动攻击场上敌方单位，对目标造成雷元素伤害",
+                     "303-51-20046"]
 
 
 def test_text_matrix():
     print("[1] 文本快照矩阵（试玩链各页互斥）")
     cases = {
+        "skill_intro": SKILL_INTRO_FRAME,
         "trial": TRIAL_FRAME,
         "hub": HUB_FRAME,
         "team": TEAM_FRAME,
@@ -95,6 +107,16 @@ def test_text_matrix():
     check("单独「联合训练场」不判 hub（外勤页同词，故意不收）",
           bt.classify_trial_page(_items("联合训练场")) == "unknown")
     check("单独「活动中心」不判主界面", bt.classify_trial_page(_items("活动中心")) == "unknown")
+
+    # 2026-12-05 #664：技能介绍浮层双证据，不与布阵页/任务列表串页
+    check("只有「异核技能」不判技能介绍浮层",
+          bt.classify_trial_page(_items("异核技能可拦截范围内的投射物")) == "unknown")
+    deploy_with_skill_hint = DEPLOY_FRAME + ["6/10 施放主动技能后触发"]
+    check("布阵页「主动技能」提示不判技能介绍浮层（仍判 deploy）",
+          bt.classify_trial_page(_items(*deploy_with_skill_hint)) == "deploy",
+          bt.classify_trial_page(_items(*deploy_with_skill_hint)))
+    check("任务列表「异核技能」行不判技能介绍浮层",
+          bt.classify_trial_page(_items("同调者的任意非异核技能升级1次")) == "unknown")
 
 
 # ── [2] 实机截图矩阵 ───────────────────────────────────────────────────
@@ -206,6 +228,8 @@ def test_wiring():
           and all(0.2 < y < 0.45 for _, y in bt.SLOT_POINTS))
     ratios = [bt.P_TRIAL_TAB, bt.P_BACK, bt.P_START_TRIAL, *bt.SLOT_POINTS]
     check("全部比例坐标在窗口内", all(0 < x < 1 and 0 < y < 1 for x, y in ratios))
+    # 2026-12-05 P2：一次失败只落一条记录看不出卡在第几槽，必须有槽位级日志
+    check("槽位级日志（idx/总数）已加", "槽位 {idx}/{len(SLOT_POINTS)}" in trial_src)
 
 
 def test_forbidden_click():
@@ -239,10 +263,16 @@ class Script:
         self.clicks.append(f"abs({x},{y})")
 
 
-def _run_script(pages, slot_points=(bt.SLOT_POINTS[0],), wait_team=None):
+def _run_script(pages, slot_points=(bt.SLOT_POINTS[0],), wait_team=None, closers=None):
     script = Script(pages)
     wait_team = wait_team or (True, "team", _items("作战开始"))
+
+    def _close(logger, hwnd):
+        if closers is not None:
+            closers.append(1)
+
     with patch.object(bt, "_trial_page_now", side_effect=script.page_now), \
+         patch.object(bt, "_close_skill_intro", side_effect=_close), \
          patch.object(bt, "_ocr_best_match", return_value={"text": "ok", "center": (5, 5)}), \
          patch.object(bt, "_pyautogui_click_guarded", side_effect=script.guarded), \
          patch.object(bt, "_click", side_effect=script.click), \
@@ -283,6 +313,44 @@ def test_flow_skip_slot():
     check("完成 0 场、槽位记 skipped",
           (out.get("fought") or []) == []
           and (out.get("slots") or [{}])[0].get("state") == "skipped", out.get("slots"))
+
+
+# ── [5c] 2026-12-05 #664：开战前技能介绍浮层自动点 X ──────────────────
+class _ListHandler(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
+def test_flow_skill_intro():
+    print("[5c] 12-05 #664：点「作战开始」后先弹技能介绍浮层 → 自动点 X 再进布阵")
+    closers = []
+    handler = _ListHandler()
+    old_level = LOG.level
+    LOG.setLevel(logging.INFO)   # 默认继承 root 的 WARNING，info 级槽位日志会被丢掉
+    LOG.addHandler(handler)
+    try:
+        out, script = _run_script(
+            ["hub", "trial", "trial", "skill_intro", "deploy",
+             "battle", "result", "trial", "trial"],
+            closers=closers,
+        )
+    finally:
+        LOG.removeHandler(handler)
+        LOG.setLevel(old_level)
+    check("浮层不再导致失败，整链成功", out.get("ok") is True, out.get("detail"))
+    check("浮层只关一次", closers == [1], closers)
+    check("完成 1 场", len(out.get("fought") or []) == 1, out.get("fought"))
+    check("日志记录了「点右上 X 关闭」",
+          any("技能介绍浮层" in m and "右上 X" in m for m in handler.messages),
+          handler.messages)
+    check("槽位级日志（P2）带 idx/总数",
+          any("槽位 1/1" in m for m in handler.messages), handler.messages)
+    check("失败取证未触发", out.get("step") == "done", out.get("step"))
+    check("收尾仍点「试玩页返回」", "试玩页返回" in script.clicks, script.clicks)
 
 
 
@@ -375,6 +443,7 @@ def main():
     test_forbidden_click()
     test_flow_done()
     test_flow_skip_slot()
+    test_flow_skill_intro()
     test_ocr_miss_no_crash()
     test_region_conventions()
     test_failure_frame_regression()

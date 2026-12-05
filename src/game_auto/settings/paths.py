@@ -114,11 +114,10 @@ FLOW_CONFIG_LOCK = _threading.Lock()
 WORKFLOW_DB_PATH = DATA_DIR / "workflow.sqlite3"
 # 固定点击序列（录制/回放）存储目录
 CLICK_SEQUENCES_DIR = ASSETS_DIR / "click_sequences"
-# 已集成进一条龙的序列，禁止在 GUI 误删（白荆回廊日常/验证/周常）
+# 已集成进一条龙的序列，禁止在 GUI 误删（白荆回廊日常/验证）
 PROTECTED_CLICK_SEQUENCES = frozenset({
     "白荆回廊-日常",
     "白荆回廊-验证",
-    "白荆回廊-每周商店购买",
 })
 # 受保护序列的备份目录（用于误删后恢复）
 PROTECTED_BACKUP_DIR = CLICK_SEQUENCES_DIR / ".protected_backup"
@@ -131,6 +130,9 @@ CONFIG_BACKUP_DIR = CACHE_DIR / "config_backups"
 ENDFIELD_SKLAND_CACHE = CACHE_DIR / "endfield_skland.json"
 # 鸣潮库街区每日数据的本地缓存（进页面即时展示，过期后后台刷新）
 WUWA_DAILY_CACHE = CACHE_DIR / "wuwa_daily.json"
+# 各游戏官方公告活动时间的本地缓存（services/game_activities.py 读写，
+# 活动提醒页进页面即时展示，超过新鲜窗口后后台重抓）
+GAME_ACTIVITIES_CACHE = CACHE_DIR / "game_activities.json"
 # 异环塔吉多官方抽卡快照（按 {uid}.json 存聚合+稀有明细原始响应，供 hub 合并官方口径）
 NTE_TAJIDUO_GACHA_DIR = CACHE_DIR / "nte_tajiduo_gacha"
 # 白荆回廊验证截图目录（WGC 截取，仅保留最近 7 天）

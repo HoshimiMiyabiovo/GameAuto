@@ -32,6 +32,11 @@ import game_auto.runtime.foreground_flow_runner as ffr  # noqa: E402
 import game_auto.runtime.monthly_exchange as mx  # noqa: E402
 import game_auto.runtime.ocr_click_tester as ocr_mod  # noqa: E402
 import game_auto.runtime.zzz_monthly_shop as shop  # noqa: E402
+from flow_config_contract import (  # noqa: E402
+    example_placeholder_problems,
+    local_path_problems,
+    strip_machine_paths,
+)
 
 FAILURES = []
 LOG = logging.getLogger("confirm_button_guard_test")
@@ -256,9 +261,22 @@ def test_wiring():
         for name, data in cfgs.items():
             verify = data[key]["steps"][-1].get("purchase_verify")
             check(f"{name} {key} 配了 purchase_verify", bool(verify) and label in verify["labels"], verify)
-    check("两份配置三条流程完全一致",
-          all(cfgs["flow_configs.json"][k] == cfgs["flow_configs.example.json"][k]
-              for k in ("ZZZ_MONTHLY", "ZZZ_LOGISTICS_MONTHLY", "NTE_MONTHLY")))
+    local_cfg, example_cfg = cfgs["flow_configs.json"], cfgs["flow_configs.example.json"]
+    contract_keys = ("ZZZ_MONTHLY", "ZZZ_LOGISTICS_MONTHLY", "NTE_MONTHLY")
+    # 2026-12-05：整字典比对必须剔除机器相关字段（exe_path / working_dir）——
+    # example 是入库模板（529cee0 起路径写 <ProgramFiles> 占位），本机配置必须写
+    # 真实绝对路径才能起游戏，两者永远不可能整字典相等。口径见
+    # tests/flow_config_contract.py（含为什么原来是错的）。
+    check("两份配置三条流程契约一致（忽略本机路径字段）",
+          all(strip_machine_paths(local_cfg[k]) == strip_machine_paths(example_cfg[k])
+              for k in contract_keys))
+    # 职责另一半：模板必须占位（防真实路径入库泄漏），本机必须绝对路径（CI 用
+    # example 复制出的占位放行，不误红）。
+    check("模板路径字段一律占位（防真实路径入库）",
+          not example_placeholder_problems(example_cfg),
+          example_placeholder_problems(example_cfg))
+    check("本机路径字段是绝对路径（CI 复制的占位放行）",
+          not local_path_problems(local_cfg), local_path_problems(local_cfg))
 
     shop_src = (PROJECT_ROOT / "src/game_auto/runtime/zzz_monthly_shop.py").read_text(encoding="utf-8")
     mx_src = (PROJECT_ROOT / "src/game_auto/runtime/monthly_exchange.py").read_text(encoding="utf-8")

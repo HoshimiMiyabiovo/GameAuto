@@ -1,8 +1,8 @@
 """白荆回廊有猫零售 · 每周「俱乐部商店」全量购买（2026-10-18 视觉版）。
 
-替代旧的固定坐标序列回放（assets/click_sequences/白荆回廊-每周商店购买.json：34 步，
-录于 1.0.2.1082，坐标写死只买固定几件，UI 一改版就整段失效；商店每周刷新，
-漏买要等下一周）。
+替代已删除的固定坐标序列（白荆回廊-每周商店购买.json：34 步盲点，录于 1.0.2.1082，
+坐标写死只买固定几件，UI 一改版就整段失效；而且回放不校验是否真买到，曾把失败写成
+「本周已完成」锁死整周，2026-12-05 移除）。商店每周刷新，漏买要等下一周。
 
 流程（起点：主界面，与每日免费礼包共用同一套零售页导航）：
   1. 主界面底栏「有猫零售」（_open_retail_shop）
@@ -30,7 +30,7 @@
 import logging
 import re
 import time
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import pyautogui
 
@@ -79,6 +79,11 @@ CLUB_MAX_TARGETS = 24
 CLUB_MAX_ATTEMPTS = 2
 # 商店页快照前缀（落 artifacts/baijing_verify/ 便于核对导航与商品数）
 CLUB_SNAPSHOT_PREFIX = "club_store"
+# 顶栏资源数值带（截图：95,210 / 64 两个数字，客服按钮在更右侧）。俱乐部商店扣的是
+# 左边那个资源，但图标无文字，取带内全部数字做购买前后差值，任一格减少即算扣款成功。
+CLUB_CURRENCY_REGION = (0.68, 0.0, 0.98, 0.07)
+# 商品卡上的库存标签「剩余N件」
+CLUB_REMAINING_RE = re.compile(r"剩余\s*(\d+)\s*件")
 
 
 def _is_sold_out(tnorm: str) -> bool:
@@ -87,6 +92,127 @@ def _is_sold_out(tnorm: str) -> bool:
 
 def _is_price_like(tnorm: str) -> bool:
     return tnorm in CLUB_FREE_TEXTS or bool(CLUB_PRICE_RE.match(tnorm))
+
+
+def _parse_shop_int(text: str) -> Optional[int]:
+    """'95,210' / '¥648' → 整数；含字母或为空返回 None（OCR 把 O 读成 0 这类不猜）。"""
+    t = _normalize_text(text).replace(",", "").lstrip("¥￥")
+    if not t or not t.isdigit():
+        return None
+    return int(t)
+
+
+def _target_price(target: Dict) -> Optional[int]:
+    """价格按钮文案 → 单价；「免费 / 兑换」返回 None（不按金额校验）。"""
+    m = re.search(r"(\d{1,6})", str(target.get("text") or ""))
+    return int(m.group(1)) if m else None
+
+
+def _read_shop_state(
+    logger: logging.Logger, hwnd, target: Optional[Dict] = None
+) -> Dict:
+    """OCR 一帧，取顶栏货币数值与目标卡「剩余N件」/已购标记，供成交前后比对。"""
+    state: Dict = {"currency": [], "remaining": None, "sold": False}
+    try:
+        results = ocr_window_content(logger, hwnd=hwnd) or []
+    except Exception as exc:  # noqa: BLE001 - 取证失败不能打断购买主流程
+        logger.debug(f"[白荆回廊·俱乐部商店] 成交取证 OCR 失败: {exc}")
+        return state
+    cur_abs = _abs_region(hwnd, CLUB_CURRENCY_REGION)
+    if cur_abs:
+        ax0, ay0, aw, ah = cur_abs
+        values: List[Tuple[int, int]] = []
+        for r in results:
+            try:
+                conf = float(r.get("confidence") or 0.0)
+                center = r.get("center")
+            except Exception:
+                continue
+            if conf < 0.5 or not center:
+                continue
+            cx, cy = int(center[0]), int(center[1])
+            if not (ax0 <= cx <= ax0 + aw and ay0 <= cy <= ay0 + ah):
+                continue
+            val = _parse_shop_int(str(r.get("text") or ""))
+            if val is None or val <= 0:
+                continue
+            values.append((cx, val))
+        values.sort()
+        state["currency"] = [v for _, v in values]
+    if target and target.get("center"):
+        cx, cy = target["center"]
+        _left, _top, ww, wh = _window_region(hwnd) or (0, 0, 1, 1)
+        best = None
+        for r in results:
+            try:
+                conf = float(r.get("confidence") or 0.0)
+                center = r.get("center")
+            except Exception:
+                continue
+            if conf < 0.5 or not center:
+                continue
+            x, y = int(center[0]), int(center[1])
+            if abs(x - cx) > 0.09 * ww or not (-0.26 * wh <= y - cy <= 0.06 * wh):
+                continue
+            m = CLUB_REMAINING_RE.search(_normalize_text(str(r.get("text") or "")))
+            if not m:
+                continue
+            dist = abs(x - cx) + abs(y - cy)
+            if best is None or dist < best[0]:
+                best = (dist, int(m.group(1)))
+        if best is not None:
+            state["remaining"] = best[1]
+        for r in results:
+            try:
+                conf = float(r.get("confidence") or 0.0)
+                center = r.get("center")
+            except Exception:
+                continue
+            if conf < 0.5 or not center:
+                continue
+            x, y = int(center[0]), int(center[1])
+            if abs(x - cx) > 0.10 * ww or not (-0.26 * wh <= y - cy <= 0.10 * wh):
+                continue
+            if _is_sold_out(_normalize_text(str(r.get("text") or ""))):
+                state["sold"] = True
+                break
+    return state
+
+
+def _verify_purchase(
+    logger: logging.Logger, hwnd, target: Dict, before: Dict
+) -> str:
+    """购买后置校验：货币扣减 / 剩余件数减少 / 卡片变已购，任一成立才算成交。
+
+    返回 "currency" / "remaining" / "sold_out" / ""（未验证到成交）。
+    """
+    after = _read_shop_state(logger, hwnd, target)
+    price = _target_price(target)
+    need = max(1, int((price or 0) * 0.9))
+    # 货币：按顶栏从左到右的槽位逐格比对（95,210 / 64 两格），长度不一致说明 OCR
+    # 少读了一格，槽位会错位——宁可放弃这条证据，交给剩余件数/已购标记兜底，
+    # 也不能拿「大额货币 vs 小额晶体」交叉相减造出假成交。
+    bc = before.get("currency") or []
+    ac = after.get("currency") or []
+    if len(bc) == len(ac) and bc:
+        for b, a in zip(bc, ac):
+            if b - a >= need:
+                logger.info(
+                    f"[白荆回廊·俱乐部商店] 成交校验通过（货币 {b} → {a}，单价 {price}）"
+                )
+                return "currency"
+    rb, ra = before.get("remaining"), after.get("remaining")
+    if rb is not None and ra is not None and ra < rb:
+        logger.info(f"[白荆回廊·俱乐部商店] 成交校验通过（剩余 {rb} 件 → {ra} 件）")
+        return "remaining"
+    if after.get("sold") and not before.get("sold"):
+        logger.info("[白荆回廊·俱乐部商店] 成交校验通过（卡片已变已购买/售罄）")
+        return "sold_out"
+    logger.warning(
+        f"[白荆回廊·俱乐部商店] 成交校验未通过：货币 {before.get('currency')}→{after.get('currency')}，"
+        f"剩余 {rb}→{ra}，已购标记 {before.get('sold')}→{after.get('sold')}"
+    )
+    return ""
 
 
 def _nearest_item_name(results: List[Dict], center: Tuple[int, int], win_region) -> str:
@@ -160,11 +286,13 @@ def _collect_buy_targets(logger: logging.Logger, hwnd) -> List[Dict]:
 
 
 def _buy_one_target(logger: logging.Logger, hwnd, target: Dict, stop_check=None) -> str:
-    """点开一个商品 → 弹窗点「最大」拉满数量 → 点「购买」→ 确认到账。
+    """点开一个商品 → 弹窗点「最大」拉满数量 → 点「购买」→ 成交后置校验。
 
-    返回 "purchased"（确认买到）/ "no_dialog"（点到的不是可交互卡片，多半是卡面
-    装饰数字）/ "unconfirmed"（弹窗出来了但没确认到账）。
+    返回 "purchased"（校验到真买到）/ "no_dialog"（点到的不是可交互卡片，多半是
+    卡面装饰数字）/ "unconfirmed"（弹窗没关，没结算）/ "unverified"（弹窗关了但
+    货币没扣、剩余没减、卡片没变已购——不能算成交）。
     """
+    before = _read_shop_state(logger, hwnd, target)
     _pyautogui_click_guarded(*target["center"])
     logger.info(
         f"[白荆回廊·俱乐部商店] 点击 {target['name'] or '(无名)'} 价格按钮 @ {target['center']}"
@@ -208,7 +336,15 @@ def _buy_one_target(logger: logging.Logger, hwnd, target: Dict, stop_check=None)
         _click_ratio(logger, hwnd, SHOP_BUY_FALLBACK, "「购买」（比例兜底）")
     state = _wait_purchase_settled(logger, hwnd, timeout=12.0, stop_check=stop_check)
     _dismiss_overlay(logger, hwnd)
-    return "purchased" if state == "purchased" else "unconfirmed"
+    if state != "purchased":
+        return "unconfirmed"
+    # 弹窗关闭只是「操作完成」，不等于「买到」：再用货币差值 / 剩余件数 / 已购标记
+    # 做一次独立校验（2026-12-05 加），校验不过就不计入成交。
+    method = _verify_purchase(logger, hwnd, target, before)
+    if not method:
+        return "unverified"
+    target["verified_by"] = method
+    return "purchased"
 
 
 def _open_club_store(logger: logging.Logger, hwnd, stop_check=None) -> bool:
@@ -244,6 +380,7 @@ def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
         "visible_targets": 0,
         "detail": "",
         "attempts": 0,
+        "verified_by": [],
     }
     if _stopped(stop_check):
         result["detail"] = "用户停止"
@@ -301,11 +438,18 @@ def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
             if state == "purchased":
                 result["purchased"] += 1
                 result["items"].append(name)
+                result.setdefault("verified_by", []).append(
+                    f"{name}:{target.get('verified_by') or '?'}"
+                )
                 logger.info(
                     f"[白荆回廊·俱乐部商店] 已购买 {name}（{result['purchased']} 件）"
                 )
             elif state == "no_dialog":
                 logger.info(f"[白荆回廊·俱乐部商店] {name} 非可交互卡片，跳过")
+            elif state == "unverified":
+                logger.warning(
+                    f"[白荆回廊·俱乐部商店] {name} 点了购买但未验证到成交（货币/剩余/已购均无变化），不计入"
+                )
             else:
                 logger.warning(f"[白荆回廊·俱乐部商店] {name} 未能确认购买，跳过")
             saw_dialog = saw_dialog or state != "no_dialog"
@@ -329,7 +473,7 @@ def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
     elif not saw_dialog:
         result.update(status="already", detail="未扫到可购买商品（本周应已买完或页面未加载）")
     else:
-        result.update(status="failed", detail="扫到商品但均未确认购买")
+        result.update(status="failed", detail="扫到商品但均未验证到成交（货币/剩余/已购无变化）")
     logger.info(f"[白荆回廊·俱乐部商店] 结果 {result['status']}：{result['detail']}")
     return result
 

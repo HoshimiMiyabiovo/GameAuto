@@ -258,6 +258,23 @@ ECHO_MAP_REWARD_CLAIM_ALL_FALLBACK = (0.801, 0.812)   # 实测 (1538,877)
 ECHO_MAP_REWARD_CLOSE_FALLBACK = (0.832, 0.171)       # 奖励页右上 X（实测 (1597,185)）
 
 
+# ── 布阵页「形态切换」：开打前把角色从攻击形态切成防御形态（2026-12-05 用户口径） ──
+# 用户截图实测（1919x1079 布阵页）：03 号角色头像正上方有一枚**蓝紫发光六边形图标**，
+# 图标下方文字「攻击」（橙红）↔「防御」（蓝），点图标即切换；同帧顶栏 y≈51 也有
+# 「攻击/防御」两个属性标签（3258/1129），所以判定区必须限定在头像行，不能全窗匹配。
+# E 节点四连秒败的根因之一是只部署 1 人、站不住（11-14 取证），防御形态是实测解法。
+# OCR 实测这两个词置信度 1.0（离线用 12-05 两张用户帧验证），故按文字判定 + 点击
+# 图标，不做颜色阈值判定（颜色随队伍主题变，文字更稳）。
+ECHO_FORM_ATTACK = ("攻击",)
+ECHO_FORM_DEFENSE = ("防御",)
+# 头像行判定区：左起第 1~3 号头像区，含图标（y≈0.771）与文字（y≈0.810）；
+# 上界 0.72 排除顶栏属性行，右界 0.40 排除 4~7 号头像（站位可能变，宁窄不乱切）。
+ECHO_FORM_REGION = (0.18, 0.72, 0.40, 0.90)
+# 「攻击/防御」文字 → 图标中心的实测偏移（1920 口径 px）：文字在图标正下方，
+# 图标中心 ≈ 文字中心上方 42px（(503,874) → (500,832)）。随窗宽缩放。
+ECHO_FORM_ICON_OFFSET_Y = 42
+ECHO_FORM_SWITCH_TIMEOUT = 6.0    # 点完图标等文字翻转的窗口
+ECHO_FORM_SWITCH_MAX_ATTEMPTS = 2  # 图标点击被吞/切换未生效时补一次
 
 
 def _enter_club_page(logger: logging.Logger, hwnd, stop_check=None) -> bool:
@@ -706,7 +723,9 @@ def _echo_wait_battle_settled(
                         f"判定转阶段（重开 {phase_restarts}/{ECHO_PHASE_MAX_RESTARTS}），"
                         f"重新布阵点「开始战斗」"
                     )
-                    ok2, why2, page2, items2 = _echo_deploy_and_start(logger, hwnd, stop_check)
+                    ok2, why2, page2, items2 = _echo_deploy_and_start(
+                        logger, hwnd, stop_check, switch_form=False
+                    )
                     last_page, last_items = page2, items2
                     if ok2:
                         time.sleep(1.0)
@@ -1192,8 +1211,116 @@ def _echo_boss_and_map_rewards(logger: logging.Logger, hwnd, stop_check=None) ->
 
 
 
+def _echo_read_form(items: List[Dict], region=None, min_conf: float = 0.55) -> str:
+    """从布阵页当帧 OCR 读出站位角色的形态：attack / defense / unknown。
+
+    `region` 是屏幕绝对区域 (left, top, w, h)；给了就只认中心点落在区域内的条目。
+    区域过滤不能省：顶栏 y≈51 也有「攻击/防御」两个属性标签（3258/1129），
+    全窗匹配会稳定误读成 attack，进而对着顶栏坐标瞎点。
+    两种形态同帧都在（切换动画/多角色不同形态）时取最左那条，宁可不切换也不切错。
+    """
+    ax = ay = 0
+    aw = ah = None
+    if region:
+        ax, ay, aw, ah = region
+    found: List[Tuple[str, float]] = []
+    for it in items or []:
+        t = _normalize_text(str(it.get("text") or ""))
+        if t not in ("攻击", "防御"):
+            continue
+        if float(it.get("confidence") or 0) < min_conf:
+            continue
+        cx, cy = it.get("center") or (0, 0)
+        if aw is not None and ah is not None:
+            if not (ax <= cx <= ax + aw and ay <= cy <= ay + ah):
+                continue
+        found.append((t, float(cx)))
+    if not found:
+        return "unknown"
+    kinds = {t for t, _ in found}
+    if kinds == {"攻击"}:
+        return "attack"
+    if kinds == {"防御"}:
+        return "defense"
+    return "attack" if min(found, key=lambda h: h[1])[0] == "攻击" else "defense"
+
+
+def _echo_form_center(items: List[Dict], text: str, region=None, min_conf: float = 0.55) -> Optional[Tuple[int, int]]:
+    """区域内指定形态文字（攻击/防御）的中心坐标；未命中返回 None（调用方禁盲点）。"""
+    ax = ay = 0
+    aw = ah = None
+    if region:
+        ax, ay, aw, ah = region
+    best: Optional[Dict] = None
+    for it in items or []:
+        if str(it.get("text") or "").strip() != text:
+            continue
+        if float(it.get("confidence") or 0) < min_conf:
+            continue
+        cx, cy = it.get("center") or (0, 0)
+        if aw is not None and ah is not None:
+            if not (ax <= cx <= ax + aw and ay <= cy <= ay + ah):
+                continue
+        if best is None or float(it.get("confidence") or 0) > float(best.get("confidence") or 0):
+            best = it
+    if best is None:
+        return None
+    cx, cy = best.get("center") or (0, 0)
+    return int(cx), int(cy)
+
+
+def _echo_switch_defense_form(logger: logging.Logger, hwnd, stop_check=None) -> str:
+    """布阵页把角色从攻击形态切成防御形态；返回 switched / already / failed。
+
+    用户口径（2026-12-05）：「这样一个角色是攻击形态，下次开打前点一下那个图标，
+    就变成防御形态了」。只切**当前停在攻击形态**的角色——已是防御就不动（幂等），
+    读不到形态（OCR 未命中/区域被遮挡）一律不点，返回 failed 交证据：在没证据的
+    坐标上盲点会切错形态，比不切更坏。
+
+    切换后重读文字确认翻转（等 ECHO_FORM_SWITCH_TIMEOUT），未翻转补点一次
+    （点击被吞的历史坑：布阵页按钮首次点击常被加载动画吃掉）。
+    """
+    region = _abs_region(hwnd, ECHO_FORM_REGION)
+    if not region:
+        return "failed"
+    form = _echo_read_form(_scene_results(logger, hwnd), region)
+    if form == "defense":
+        logger.info("[白荆回廊·俱乐部] 回声猎区：布阵页已是防御形态，无需切换")
+        return "already"
+    if form != "attack":
+        logger.warning(
+            "[白荆回廊·俱乐部] 回声猎区：布阵页未读到形态文字（攻击/防御均未命中），不盲点切换"
+        )
+        return "failed"
+    # 判定区绝对宽度 ÷ 该区占窗口的比例 = 窗口像素宽；偏移量按 1920 参考等比缩放
+    win_w = region[2] / max(1e-6, ECHO_FORM_REGION[2] - ECHO_FORM_REGION[0])
+    icon_dy = int(ECHO_FORM_ICON_OFFSET_Y * (win_w / float(TEMPLATE_REFERENCE_WIDTH)))
+    for attempt in range(1, ECHO_FORM_SWITCH_MAX_ATTEMPTS + 1):
+        if _stopped(stop_check):
+            return "failed"
+        center = _echo_form_center(_scene_results(logger, hwnd), ECHO_FORM_ATTACK[0], region)
+        if center is None:
+            break
+        cx, cy = center
+        _pyautogui_click_guarded(cx, cy - icon_dy)
+        logger.info(
+            f"[白荆回廊·俱乐部] 回声猎区：点击形态图标切换防御"
+            f"（{attempt}/{ECHO_FORM_SWITCH_MAX_ATTEMPTS}）@ ({cx},{cy - icon_dy})"
+        )
+        deadline = time.time() + ECHO_FORM_SWITCH_TIMEOUT
+        while time.time() < deadline:
+            if _stopped(stop_check):
+                return "failed"
+            time.sleep(1.0)
+            if _echo_read_form(_scene_results(logger, hwnd), region) == "defense":
+                logger.info("[白荆回廊·俱乐部] 回声猎区：形态已切换为防御")
+                return "switched"
+        logger.warning("[白荆回廊·俱乐部] 回声猎区：点形态图标后仍是攻击形态")
+    return "failed"
+
+
 def _echo_deploy_and_start(
-    logger: logging.Logger, hwnd, stop_check
+    logger: logging.Logger, hwnd, stop_check, switch_form: bool = True
 ) -> Tuple[bool, str, str, List[Dict]]:
     """布阵页稳定等待 + 补点「开始战斗」直到离开布阵/编队页（echo 口径）。
 
@@ -1201,6 +1328,10 @@ def _echo_deploy_and_start(
     4 个文本），判定口径是「页面不再 team/deploy 即算已开打」；稳定等待沿用
     拟合的 _wait_deploy_settled（11-09 布阵按钮未稳点击被吞的教训）。
     首次开打与转阶段重开共用本函数，别两处各点各的。
+
+    `switch_form`：只在**首次开打**切防御形态（2026-12-05 用户口径——
+    转阶段重开是同一场战斗的第 2 阶段，阵型/形态第 1 阶段已定，不需要再切）。
+    转阶段调用方传 False。
     返回 (是否已开打, 失败原因, 末次页面, 末帧 OCR)。
     """
     from .baijing_fitting import (
@@ -1214,6 +1345,15 @@ def _echo_deploy_and_start(
 
     if not _wait_deploy_settled(logger, hwnd, stop_check):
         return False, "用户停止", "deploy", []
+    # 开打前切防御形态（2026-12-05 用户口径）：放在稳定等待之后——布阵页加载完
+    # 才认得出形态文字；切换失败不拦开打（形态只是战力加成，宁可按原形态打一场
+    # 也不能因为切不成而整链中止），只留告警便于回看。
+    if switch_form:
+        form = _echo_switch_defense_form(logger, hwnd, stop_check)
+        if form == "failed":
+            logger.warning(
+                "[白荆回廊·俱乐部] 回声猎区：形态切换未完成（未读到形态文字或点击未生效），按当前形态开打"
+            )
     last_page, last_items = "deploy", []
     for attempt in range(1, BATTLE_START_MAX_ATTEMPTS + 1):
         if _stopped(stop_check):

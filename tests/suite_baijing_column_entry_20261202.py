@@ -352,6 +352,21 @@ def test_a_class_blind_clicks_removed():
         reads["n"] += 1
         return 100
 
+    # 2026-12-05：_buy_one_target 加了成交后置校验（货币扣减 / 剩余件数 / 已购标记
+    # 三路任一成立）。这个套件锁的是「照常买到」主链，所以给两帧取证：买前 100、
+    # 买后 70（差值 ≥ 单价×0.9 → verified_by=currency）。旧桩没打 _read_shop_state，
+    # 真去 OCR 桌面拿不到货币 → 校验必失败返回 unverified，是桩没跟上，不是购买坏了。
+    shop_states = [
+        {"currency": [100], "remaining": None, "sold": False},
+        {"currency": [70], "remaining": None, "sold": False},
+    ]
+    state_reads = {"n": 0}
+
+    def fake_shop_state(logger, hwnd, target=None):
+        idx = min(state_reads["n"], len(shop_states) - 1)
+        state_reads["n"] += 1
+        return dict(shop_states[idx])
+
     ratios, clicks = [], []
     saved = _patch(bshop, {
         "_wait_page_markers": lambda *a, **k: True,
@@ -361,14 +376,50 @@ def test_a_class_blind_clicks_removed():
         "_pyautogui_click_guarded": lambda x, y: clicks.append((x, y)),
         "_wait_purchase_settled": lambda logger, hwnd, timeout=12.0, stop_check=None: "purchased",
         "_dismiss_overlay": lambda logger, hwnd: True,
+        "_read_shop_state": fake_shop_state,
         "read_dialog_total": fake_total,
+        "time": types.SimpleNamespace(sleep=lambda s: None),
+    })
+    target = {"center": (560, 560), "name": "某材料"}
+    try:
+        state = bshop._buy_one_target(_logger(), 1, target)
+        check("俱乐部商店照常买到", state == "purchased", state)
+        check("「最大」仍被点击", any("最大" in r for r in ratios), ratios)
+        check("点前后各读一次合计做验证", reads["n"] >= 2, reads["n"])
+        check("成交校验走货币差值（买前 100 → 买后 70）",
+              target.get("verified_by") == "currency", target.get("verified_by"))
+        check("成交取证只读两帧（买前 + 买后）", state_reads["n"] == 2, state_reads["n"])
+    finally:
+        _restore(bshop, saved)
+
+    # 反向：弹窗关了但货币没动 → 不许算成交。没有这条，_buy_one_target 退回
+    # 「弹窗关了就当买到」，月度商品没到账会被写成成功（12-05 前的假成功）。
+    flat_states = [
+        {"currency": [100], "remaining": None, "sold": False},
+        {"currency": [100], "remaining": None, "sold": False},
+    ]
+    flat_reads = {"n": 0}
+
+    def flat_shop_state(logger, hwnd, target=None):
+        idx = min(flat_reads["n"], len(flat_states) - 1)
+        flat_reads["n"] += 1
+        return dict(flat_states[idx])
+
+    saved = _patch(bshop, {
+        "_wait_page_markers": lambda *a, **k: True,
+        "_ocr_best_match": lambda logger, texts, hwnd, frac_region=None, min_conf=0.5, exclude=():
+            {"text": "购买", "confidence": 1.0, "center": [1164, 763]},
+        "_click_ratio": lambda logger, hwnd, ratio, label="": None,
+        "_pyautogui_click_guarded": lambda x, y: None,
+        "_wait_purchase_settled": lambda logger, hwnd, timeout=12.0, stop_check=None: "purchased",
+        "_dismiss_overlay": lambda logger, hwnd: True,
+        "_read_shop_state": flat_shop_state,
+        "read_dialog_total": lambda logger, hwnd, results=None: 100,
         "time": types.SimpleNamespace(sleep=lambda s: None),
     })
     try:
         state = bshop._buy_one_target(_logger(), 1, {"center": (560, 560), "name": "某材料"})
-        check("俱乐部商店照常买到", state == "purchased", state)
-        check("「最大」仍被点击", any("最大" in r for r in ratios), ratios)
-        check("点前后各读一次合计做验证", reads["n"] >= 2, reads["n"])
+        check("弹窗关了但货币没动 → unverified", state == "unverified", state)
     finally:
         _restore(bshop, saved)
 

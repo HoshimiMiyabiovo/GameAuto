@@ -17,6 +17,7 @@ from typing import Dict, List, Optional
 
 from PySide6.QtCore import QObject, Signal, Property, Slot, QTimer
 
+from .bridge_views.activities import ActivitiesViewMixin
 from .bridge_views.automation import AutomationView
 from .bridge_views.click_sequence import ClickSequenceView
 from .bridge_views.common import (
@@ -45,6 +46,7 @@ def get_active_bridge() -> "UiBridge | None":
 
 class UiBridge(
     QObject,
+    ActivitiesViewMixin,
     ClickSequenceView,
     SetupWizardView,
     ToolManagerView,
@@ -117,6 +119,7 @@ class UiBridge(
     clickSeqDetailChanged = Signal(str)
     clickSeqPlayingChanged = Signal(bool)
     windowListChanged = Signal(str)
+    gameActivitiesChanged = Signal(str)
 
     def __init__(self, parent: Optional[QObject] = None):
         super().__init__(parent)
@@ -195,6 +198,9 @@ class UiBridge(
         # data/cache/script_versions.json 的 notified，见 script_version_check）
         QTimer.singleShot(5_000, self._auto_check_script_versions)
 
+        # ── 活动提醒：启动 20s 后静默刷新（缓存新鲜则只回显 + 补提醒）──
+        QTimer.singleShot(20_000, self._auto_refresh_activities)
+
         # ── Queue state (app_key → "待执行" | "运行中" | "已完成" | "失败" | "已停止") ──
         self._queue_state: Dict[str, str] = {}
         self._queue_order: List[str] = []
@@ -228,6 +234,11 @@ class UiBridge(
         # ── 磁盘管理页：扫描任务状态（全局同时一个）──
         self._disk_scan_running = False
         self._disk_scan_cancel = None
+
+        # ── 活动提醒页：抓取中标志 + 顶部时间（fetch 全程 2~4 分钟，防重入）──
+        self._activities_refreshing = False
+        self._activities_last_request_ts = ""
+        self._game_activities_json = "{}"
 
         # ── 固定点击序列（录制 / 回放）──
         self._click_seq_recording = False
@@ -566,6 +577,19 @@ class UiBridge(
     def tajiduoDailyJson(self) -> str:
         return self._tajiduo_daily_json
 
+    @Property(str, notify=gameActivitiesChanged)
+    def gameActivitiesJson(self) -> str:
+        return self._game_activities_json
+
+    @Property(bool, notify=gameActivitiesChanged)
+    def activitiesRefreshing(self) -> bool:
+        # 活动抓取全程 2~4 分钟，QML 刷新按钮用 enabled 绑它防重入
+        return self._activities_refreshing
+
+    @Property(str, notify=gameActivitiesChanged)
+    def activitiesLastRequest(self) -> str:
+        return self._activities_last_request_ts
+
     @Property(str, notify=webUIStatusChanged)
     def webUIStatusJson(self) -> str:
         return self._webui_status_json
@@ -624,7 +648,7 @@ class UiBridge(
         valid = {
             "automation", "stamina_config", "wool", "daily", "gacha",
             "setup_wizard", "click_sequence", "webui", "tool_manager",
-            "disk_manager",
+            "disk_manager", "activities",
         } | set(view_keys())
         if view_key not in valid:
             logger.warning("[UI] 未知视图: %s", view_key)

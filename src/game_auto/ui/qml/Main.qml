@@ -27,6 +27,7 @@ HusWindow {
     property bool nikkiEverLoaded: false
     property bool wuwaEverLoaded: false
     property bool tajiduoEverLoaded: false
+    property bool activitiesEverLoaded: false
     property bool endfieldCenterEverLoaded: false
     property bool setupWizardEverLoaded: false
     property bool clickSequenceEverLoaded: false
@@ -208,6 +209,7 @@ HusWindow {
                         { key: "nikki",            label: "无限暖暖共鸣",   iconSource: HusIcon.StarOutlined },
                         { key: "wuwa",             label: "鸣潮专项",       iconSource: HusIcon.ThunderboltOutlined },
                         { key: "tajiduo",          label: "塔吉多签到",     iconSource: HusIcon.CheckCircleOutlined },
+                        { key: "activities",       label: "活动提醒",       iconSource: HusIcon.BellOutlined },
                         { key: "endfield_center",  label: "终末地数据中心", iconSource: HusIcon.CloudServerOutlined },
                         { key: "click_sequence",   label: "点击录制",       iconSource: HusIcon.VideoCameraOutlined },
                         { key: "webui",            label: "WebUI 远程",     iconSource: HusIcon.LinkOutlined },
@@ -318,6 +320,15 @@ HusWindow {
                 visible: bridge.currentView === "tajiduo"
                 source: "views/TajiduoView.qml"
                 onLoaded: mainWindow.tajiduoEverLoaded = true
+            }
+            Loader {
+                id: activitiesLoader
+                anchors.fill: parent
+                asynchronous: true
+                active: bridge.currentView === "activities" || mainWindow.activitiesEverLoaded
+                visible: bridge.currentView === "activities"
+                source: "views/ActivitiesView.qml"
+                onLoaded: mainWindow.activitiesEverLoaded = true
             }
             Loader {
                 id: endfieldCenterLoader

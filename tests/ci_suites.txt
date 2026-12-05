@@ -145,6 +145,7 @@ suite_zzz_monthly_split_20261106.py
 suite_zzz_notorious_hunt_20261101.py
 suite_zzz_reward_popup_confirm_20261110.py
 suite_zzz_scene_gate_20261108.py
+suite_game_activities_20261205.py
 suite_zzz_shop_entry_20261105.py
 
 !suite_monthly_exchange_20261025.py  # 硬依赖本机 app_config.json 的 exe_from_game 解析（2026-11-14 仿真 CI 探针：隐藏本地配置即失败）
@@ -187,4 +188,8 @@ suite_baijing_update_relaunch_20261203.py
 suite_zzz_bangboo_non_monthly_20261203.py
 suite_nikki_update_done_20261204.py
 suite_azur_titlepage_20261204.py
+suite_baijing_echo_form_20261205.py
+suite_baijing_shop_verify_20261205.py
+suite_azur_gacha_kcp_20261205.py
 AI生成
+suite_network_recovery_20261205.py
