@@ -56,7 +56,7 @@ def check(label, ok, detail=None):
 def test_file_log_handler():
     print("[1] ensure_file_log_handler")
     # 项目约定：套件临时目录钉 data/cache，不走系统 TEMP。本机实测 pytest 默认
-    # basetemp（C:\Users\admin\AppData\Local\Temp\pytest-of-admin）会 PermissionError。
+    # basetemp（%LOCALAPPDATA%\Temp\pytest-of-<user>）会 PermissionError。
     cache = PROJECT_ROOT / "data" / "cache"
     cache.mkdir(parents=True, exist_ok=True)
     tmp_path = Path(tempfile.mkdtemp(prefix="ocr_warmup_log_", dir=str(cache)))

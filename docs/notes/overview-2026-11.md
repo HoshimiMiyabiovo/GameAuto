@@ -45,7 +45,7 @@
 「每日进度」里异环游戏内进度要么显示占位「待 ok-nte 执行」、要么数据不对。根因**不是路径**，而是解析器对日志格式猜错。
 
 ## 根因（已核实）
-- 数据路径正确：来自 `app_config.json` 的 `apps.NevernessToEverness._discovery.monitors.ok_nte_daily_log_monitor.log_dir` = `E:\GithubProject\autoGame\ok-nte\data\apps\ok-nte\working\logs`（确认存在今天的 `ok-script.log`）。
+- 数据路径正确：来自 `app_config.json` 的 `apps.NevernessToEverness._discovery.monitors.ok_nte_daily_log_monitor.log_dir` = `<ProjectsRoot>\autoGame\ok-nte\data\apps\ok-nte\working\logs`（确认存在今天的 `ok-script.log`）。
 - 旧解析器 `LOG_LINE_PATTERN` 写死 `DailyTask:`，但真实日志标签是 **`DailyRoutineTask:`**（带 Routine）→ 正则完全匹配不上 → `parse_ok_nte_log` 返回 `None` → bridge 一直塞占位。
 - 旧 `KEY_TASKS = ("领取活跃度奖励",)` 是虚构任务名；ok-nte 实际任务名（异象界域/一咖舍/日常领取/影院约会/喷泉签到/羁遇赠礼/异象家具/异象追猎）完全不同，收尾汇总行的权威状态在 `success:/failed:/skipped: [...]`（`failed:`/`skipped:` 有时是续行、无时间戳前缀）。即使匹配上 `is_all_success` 也永远 `False`。
 

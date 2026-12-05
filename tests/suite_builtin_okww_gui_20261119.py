@@ -104,7 +104,7 @@ def test_process_filter():
 
 def test_pythonpath_strip():
     print("[3] PYTHONPATH 剥离")
-    src = r"E:\GithubProject\game_auto\src"
+    src = str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src")
     check("单独项目 src 清空", _strip_project_src(src, src) == "")
     check("保留无关路径", _strip_project_src(src + os.pathsep + r"D:\libs", src) == r"D:\libs")
     check("正斜杠也认",

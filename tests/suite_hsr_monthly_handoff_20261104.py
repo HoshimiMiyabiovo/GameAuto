@@ -29,7 +29,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 import game_auto.runtime.task_batch_runner as tbr  # noqa: E402
 
 FAILURES = []
-M7A_CONFIG = Path(r"D:\down\March7thAssistant_v2.2.0.3_full\config.yaml")
+M7A_CONFIG = Path(r"D:\Games\March7thAssistant_v2.2.0.3_full\config.yaml")
 
 
 def check(name, cond, detail=""):

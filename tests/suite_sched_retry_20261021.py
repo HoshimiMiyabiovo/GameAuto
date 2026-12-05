@@ -12,7 +12,7 @@
 import json
 import sys
 
-sys.path.insert(0, r"E:\GithubProject\game_auto\src")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 from game_auto.ui.bridge import UiBridge  # noqa: E402
 

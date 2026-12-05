@@ -115,7 +115,8 @@ def main():
     check("执行入口存在", "NTE_MONTHLY" in tbr._MONTHLY_RUNNERS, sorted(tbr._MONTHLY_RUNNERS))
 
     print("[7] confirm 模板分离度（弹窗 vs 商品页）")
-    ref_dialog = Path(r"C:\Users\admin\.workbuddy\clipboard-images\clipboard-2026-11-01T07-38-05-578Z-8ca4364f.jpg")
+    _shots = Path.home() / ".workbuddy" / "clipboard-images"
+    ref_dialog = _shots / "clipboard-2026-11-01T07-38-05-578Z-8ca4364f.jpg"
     try:
         import cv2
         import numpy as np
@@ -137,7 +138,7 @@ def main():
         print("  SKIP 无 cv2")
 
     print("[8] 彩色匹配：商品撤架后不会误命中")
-    ref_list = Path(r"C:\Users\admin\.workbuddy\clipboard-images\clipboard-2026-11-01T07-38-05-576Z-089c1775.jpg")
+    ref_list = _shots / "clipboard-2026-11-01T07-38-05-576Z-089c1775.jpg"
     if ref_list.is_file():
         from PIL import Image as _Image
 

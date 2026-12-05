@@ -19,7 +19,7 @@ import json
 import threading
 from datetime import datetime, timedelta
 
-sys.path.insert(0, r"E:\GithubProject\game_auto\src")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 from game_auto.ui.bridge_views import automation as av  # noqa: E402
 from game_auto.ui.bridge_views import scheduler as sv  # noqa: E402

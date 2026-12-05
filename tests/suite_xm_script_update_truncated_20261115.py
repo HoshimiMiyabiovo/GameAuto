@@ -135,7 +135,7 @@ def test_find_newer_skips_incomplete():
 
 def test_real_truncated_file():
     print("[3] 实测残留：XM 2.6.61 截断文件必须判为不完整")
-    real = Path(r"D:\Program Files\新建文件夹\XM Seer脱机日常 ver 2.6.61.exe")
+    real = Path(r"D:\Games\XM\XM Seer脱机日常 ver 2.6.61.exe")
     if not real.exists():
         print("  SKIP 本机已无该残留文件")
         return

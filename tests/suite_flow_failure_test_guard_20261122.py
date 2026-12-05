@@ -77,7 +77,7 @@ def test_detect():
             mock.patch.object(sys, "argv", [str(Path(__file__).resolve())]):
         check("直接跑 tests/suite_*.py → 测试进程", fd.is_test_process() is True)
     with mock.patch.dict(os.environ, dict(_NO_TEST_ENV, GAMEAUTO_TEST_MODE="1")), \
-            mock.patch.object(sys, "argv", [r"E:\GithubProject\game_auto\main.py"]):
+            mock.patch.object(sys, "argv", [str(__import__("pathlib").Path(__file__).resolve().parents[1] / "main.py")]):
         check("GAMEAUTO_TEST_MODE=1 → 测试进程", fd.is_test_process() is True)
     with mock.patch.dict(os.environ, dict(_NO_TEST_ENV, PYTEST_CURRENT_TEST="pytest::x")), \
             mock.patch.object(sys, "argv", ["pytest"]):

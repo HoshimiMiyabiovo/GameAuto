@@ -20,7 +20,7 @@ import threading
 import subprocess
 from types import SimpleNamespace
 
-sys.path.insert(0, r"E:\GithubProject\game_auto\src")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 from game_auto.runtime import automation_controller as ac  # noqa: E402
 

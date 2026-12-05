@@ -51,7 +51,7 @@
   开哪份不影响一条龙实际跑的那份；要换副本就改 `app_config` 的 launcher。
 ## 因缘精灵 ok-hna 模块模式（2026-11-28）
 
-- **ok-hna 才是因缘精灵的脚本**（`E:\GithubProject\autoGame\ok-hna`，独立
+- **ok-hna 才是因缘精灵的脚本**（`<ProjectsRoot>\autoGame\ok-hna`，独立
   ok-script 3.0.13 工程），不要再说“无脚本”。GameAuto 的 `games/nexus_anima.py`
   已填 `script_name=ok-hna` 与 `module_mode` 默认值；本机
   `app_config.apps.NexusAnima.module_mode` 启用并填机器路径（不入库）：
@@ -242,7 +242,7 @@
   **没有任何静默重开路径**：应用源码不调 `update_app_config`，壳每次启动从盘读
   app.json，pyappify 里两处 AUTO 只是读盘前的内存初值。会回到 AUTO 的只有三种
   **显式动作**：手改 app.json、壳 UI 里切换、删 app.json 重装（缺省即 AUTO）——
-  换机部署用 `D:\backup\ok-ww\ok-ww_v3.7.13_full_20261104.zip`（内层 app.json 同样
+  换机部署用 `<BackupRoot>\ok-ww\ok-ww_v3.7.13_full_20261104.zip`（内层 app.json 同样
   已是 MANUAL_UPDATE）。
 - **工坊域名现状**：`cfokwwchar.ok-script.com` 被上游删 DNS（NXDOMAIN），数据本体
   在 `okwwcharcode.ok-script.com`（= 公网仓库 `ok-oldking/ok-ww-char-code` 的
@@ -308,7 +308,7 @@
   script_exe_path / 两个 monitors 日志目录），CRLF+缩进保留，双备份
   （`app_config.json.bak_20261115_pre_okww383` 与
   `data/backups/app_config_before_okww383_20261115.json`）。
-  **回滚** = 把四字段改回 `D:\Program Files\mc\ok-ww-v1.4.81\ok-ww\...`
+  **回滚** = 把四字段改回 `<ProgramFiles>\mc\ok-ww-v1.4.81\ok-ww\...`
   （D 盘安装全程未动，随时可切回）。
 - **验证**：壳冒烟通过——pythonw 引擎窗口标题 `OK-WW v3.8.3 China`
   （2026-11-19 本地补丁后原生标题为 `python`，见下条），

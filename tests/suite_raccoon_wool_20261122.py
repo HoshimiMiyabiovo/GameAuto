@@ -217,7 +217,14 @@ def test_wiring():
           "flow_exe.RACCOON" in (PROJECT_ROOT / "src/game_auto/ui/bridge_views/setup.py").read_text(encoding="utf-8"))
 
     # .lnk 解析：Popen 不认快捷方式，必须落到真实 exe
-    lnk = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\商汤小浣熊.lnk"
+    lnk = os.path.join(
+        os.environ.get("ProgramData", r"C:\ProgramData"),
+        "Microsoft",
+        "Windows",
+        "Start Menu",
+        "Programs",
+        "商汤小浣熊.lnk",
+    )
     if os.path.exists(lnk):
         target = ffr._resolve_shortcut_target(lnk)
         check("本机 .lnk 能解析成 exe", target.lower().endswith(".exe") and os.path.exists(target), target)

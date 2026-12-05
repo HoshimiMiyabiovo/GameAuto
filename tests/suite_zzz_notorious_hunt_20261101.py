@@ -32,7 +32,7 @@ import game_auto.runtime.zzz_notorious_hunt as nh  # noqa: E402
 FAILURES = []
 LOG = logging.getLogger("suite")
 
-SHOT_DIR = Path(r"C:\Users\admin\.workbuddy\clipboard-images")
+SHOT_DIR = Path.home() / ".workbuddy" / "clipboard-images"
 SHOT_7 = SHOT_DIR / "clipboard-2026-11-01T13-28-22-118Z-28d13b89.jpg"   # 00:02 大招亮
 SHOT_8 = SHOT_DIR / "clipboard-2026-11-01T13-28-22-120Z-e74701ce.jpg"   # 00:24 大招灰
 

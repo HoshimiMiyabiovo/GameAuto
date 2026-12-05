@@ -75,7 +75,7 @@
   进入主界面/日常/月度流程与模板**。HoYoPlay 系、exe 直挂安装根，与因缘精灵同形态；
   因为还没取到主界面样本，不预设 `post_launch_ingame_flow` / `prelaunch_flow`——接流程
   前先按本篇「目标态优先」定主界面模板，再补 flow 配置，别先塞一个猜出来的点击链。
-  另：安装根的父目录 `H:\Program Files\Game` 是公共父目录（因缘精灵也在这），
+  另：安装根的父目录 `<ProgramFiles>\Game` 是公共父目录（因缘精灵也在这），
   **磁盘统计不能上溯**，否则会把别的游戏算进来。
 - 白荆：任意态 ESC 恢复到主界面（模板连续 5 帧）后才继续。
 - 原神 / 崩铁：`enter_main_interface` 第一步先查主界面模板（派蒙 / 主界面图标），
@@ -124,7 +124,7 @@ This file mirrors important repository-level development notes inside the projec
 
 **两条链路互不相干，别混**：
 - **链路 A（每月一次）**：`ZzzMonthlyFlow` **已删除独立任务**（2026-11-01），现在由每日一条龙在绝区零日常跑完后自动触发 `_run_pending_monthly_flow` → `run_zzz_monthly_background` → `run_flow("ZZZ_MONTHLY")`（flow_configs.json）。exe 走 `exe_from_app: "ZenlessZoneZero"` 从 app_config 取游戏本体。
-- **链路 B（每日一条龙）**：`execute_task("ZenlessZoneZero")` 直接拉 `OneDragon ScriptChainer Runner.exe --chain 1`，**不经过 ZZZ_MONTHLY**，进主界面由 OneDragon 自己的「进入游戏序章」节点完成；本项目只监控 `D:\down\ZZZ\ZenlessZoneZero-OneDragon\.log\log.txt` 并用 `services/zzz_daily_parser.py` 出卡片。
+- **链路 B（每日一条龙）**：`execute_task("ZenlessZoneZero")` 直接拉 `OneDragon ScriptChainer Runner.exe --chain 1`，**不经过 ZZZ_MONTHLY**，进主界面由 OneDragon 自己的「进入游戏序章」节点完成；本项目只监控 `<DownRoot>\ZZZ\ZenlessZoneZero-OneDragon\.log\log.txt` 并用 `services/zzz_daily_parser.py` 出卡片。
 
 **「点击进入游戏」≠ 进入主界面**：ZZZ_MONTHLY 第一步（OCR 点"点击进入游戏"）只过客户端登录界面，之后还要 loading（OneDragon 的状态文本：加载配置数据中/版本校对中/登录游戏服务器中/登录成功，最长各有时限）。2026-10-21 已在第一步后加第二步「等待进入主界面」：`wait_template` 等大世界特征——模板 `assets/templates\绝区零-主界面-电台.png`（52x52 右侧电台图标，**复制自 OneDragon `assets/template/normal_world/map/raw.png`，GPL-3.0 本地自用**）+ OCR 兜底「星期」（OneDragon 同画面文字特征，pc_rect 201,38-270,86）；**2026-11-03 改为快速失败**：单轮 timeout 100s、`on_fail: retry_prev`、最多回退 1 次（进入阶段整体约 4~5 分钟，不再 600s×3 傻等 40 分钟）。
 
@@ -943,7 +943,7 @@ This file mirrors important repository-level development notes inside the projec
      永远为"仍在"，每次都判失败重试；改用弹窗独有的「内容:」「合计」+ 区域限定。
   零售页特征词也**不要用「客服」**：主界面左下角有「Q客服」会假命中。
 - **俱乐部商店每周全量购买**（`runtime/baijing_shop.py::buy_club_store_all`，2026-10-18
-  视觉版，替代旧固定坐标序列 `白荆回廊-每周商店购买.json`）：商店每周刷新，漏买等一周。
+  视觉版，替代已删除的旧固定坐标序列 `白荆回廊-每周商店购买.json`）：商店每周刷新，漏买等一周。
   入口仍是「有猫零售」→ 左侧功能列底部「俱乐部商店」(0.106,0.834，搜索区 fy 0.72~0.98
   以避开「家具兑换」) → **反复全屏扫描**价格按钮（`^[¥￥]?\d{1,6}$` 或 免费/兑换）
   → 逐个点开 → 弹窗**先点「最大」把购买数量拉满**（+ 号右侧蓝色双箭头，
@@ -952,21 +952,39 @@ This file mirrors important repository-level development notes inside the projec
   「合计」（`baijing_common.read_dialog_total`，锚在弹窗里的「合计」文字上），金额没涨就
   WARNING「未生效（本件按 1 件买）」——这是白荆模块里唯一保留的无文字比例点击，
   理由是它在已用页面特征确认过的弹窗内，且效果当场核对）→ 点「购买」→ 等弹窗关闭 → **重新扫描**
-  （买过的卡片不再有价格按钮，扫不到新目标即收敛）。挂在 `baijing_flow._maybe_run_weekly`（周一次，meta 键不变），
-  **视觉版失败时回退旧坐标序列**，别把每周购买能力直接删掉。每日免费礼包（`_buy_in_dialog`）
+  （买过的卡片不再有价格按钮，扫不到新目标即收敛）。挂在 `baijing_flow._maybe_run_weekly`（周一次，meta 键不变）。
+  **2026-12-05 起不再回退固定坐标序列**（`白荆回廊-每周商店购买.json` 已删除，主文件与
+  `.protected_backup` 备份同步移除，`PROTECTED_CLICK_SEQUENCES`/GUI 内置名单已摘）：旧序列
+  录于 1.0.2.1082、34 步盲点，界面改版后既买不到东西，回放又只校验"点击派发完成"不校验成交，
+  2026-11-30 正是靠它把「未处于主界面」的失败写成「本周已完成」，W49 整周被门控跳过（截图
+  95,210 货币未扣、商品剩余件数全满）。现在的门控规则：**只有视觉版 `purchased>0` 才写
+  `weekly_sequence:` 键**；`already`（扫不到可买，也可能是页面没加载）与 `skipped/failed`
+  只记当日进度、不写门控，下次运行重新进店核验。每日免费礼包（`_buy_in_dialog`）
   无数量选择，**不要**套用最大点击。
   关键设计：
   - 不写死坐标，卡片位置随数量/改版变；商品名靠「按钮正上方同列最近非价格文本」猜，
     只用于日志与去重签名；
   - 卡片图里的装饰数字（10/40/1000）也会被当成价格按钮，点开无弹窗即跳过，
-    不会误购也不会死循环（`tried` 集合去重）；判定 success/already 用
-    **"有没有真的弹出过购买对话框"** 而不是"有没有扫到目标"，否则全买完后
-    残留装饰数字会把结果误判成 failed；
+    不会误购也不会死循环（`tried` 集合去重）；**success 只认成交后置校验**（见下条），
+    `already` 仍用"有没有真的弹出过购买对话框"区分「全买完」与「扫到但没成交」，
+    否则全买完后残留装饰数字会把结果误判成 failed；
+  - **成交后置校验**（`_verify_purchase`，2026-12-05 加；弹窗关掉 ≠ 买到）：点「购买」前
+    抓一帧 `_read_shop_state`（顶栏货币数值 + 目标卡「剩余N件」+ 已购标记），结算并关掉
+    奖励弹窗后再抓一帧，三路证据任一成立才返回 `purchased`：
+    ① 顶栏货币槽位差值 ≥ 单价×0.9（「免费/兑换」按任意正扣减算）；② 目标卡「剩余N件」
+    减少；③ 目标卡出现「已购买/已售罄」。货币按**槽位一一比对**（95,210 / 64 两格），
+    OCR 少读一格导致长度不一致时宁可放弃这条证据，绝不跨槽位相减（否则 95,210−64 会
+    造出假成交）；三路都不成立返回 `unverified`，不计入 `purchased`，日志打印前后货币/
+    剩余/已购标记，`extra.verified_by` 记录每件靠哪路证据成交。`read_shop_state` 的
+    「剩余N件」只认目标卡 ±0.09 窗宽内、卡面上方 0.26 窗高范围，避免串到邻卡。
   - 顶栏货币（60,880/64）与左侧功能列靠 `CLUB_GRID_REGION`(fx≥0.18, fy 0.18~0.95) 排除；
   - **只覆盖当前可见区域**，若商店要翻页/滚动购买，日志里的"首屏可见 N 个目标"
     与快照 `artifacts/baijing_verify/club_store_<日期>.jpg` 可判断，需要再补翻页逻辑。
   回归：`artifacts/test_baijing_club_20261018.py`（4 组：全买完/装饰数字跳过/已买完
-  already/不在主界面 skipped + 周常钩子不回放序列）。
+  already/不在主界面 skipped + 周常钩子不回放序列）；`tests/suite_baijing_shop_verify_20261205.py`
+  （14 项：货币差值/剩余减少/已购标记三路证据、免费商品、槽位错位不造假、before 已购不重复计数）；
+  `tests/suite_baijing_shop_max_qty_20261020.py`（顺序断言已含 state→click→…→verify + 校验
+  不过返回 unverified）。
 - **俱乐部每日任务奖励**（`claim_club_daily_reward`，2026-10-18 用户截图实测，每日刷新）：
   挂在 `run_baijing_daily_vision_flow` 的 close_task_list 之后、免费礼包之前
   （用户原话「活跃度100领奖后」——即叶脉联结领完之后；底栏/左上角入口都只在主界面）。
@@ -1125,6 +1143,25 @@ This file mirrors important repository-level development notes inside the projec
   （A~D 绿勾、E 无勾）——结构化记录明确「节点 E 战败（任务失败），未收录」；
   战败页双词判定按 11-14 口径正常工作，未写已清标记（下次自动重打）。E 仍需
   人工看编队/刻印（自动化只负责开打与如实回报）。
+  **2026-12-05 形态切换（用户截图+口径）**：布阵页站位角色头像正上方有一枚蓝紫
+  六边形图标，图标下方文字「攻击」（橙红）/「防御」（蓝），**点图标即切换**；用户
+  要求开打前点一下切到防御形态（E 连败根因之一是只部署 1 人站不住，防御是实测
+  解法）。实现 `_echo_read_form` / `_echo_form_center` / `_echo_switch_defense_form`，
+  接线在 `_echo_deploy_and_start` 的 `_wait_deploy_settled` 之后、点「开始战斗」
+  之前。**只在首次开打切一次**：该函数虽被首次开打与转阶段重开共用，但带有
+  `switch_form` 开关，转阶段调用方传 False（用户 2026-12-05 口径：转阶段是同一场
+  战斗的第 2 阶段，阵型/形态第 1 阶段已定，不需要再切）。
+  **判定区必须限定头像行 (0.18,0.72,0.40,0.90)**：同帧顶栏 y≈51 也有「攻击 3258 /
+  防御 1129」两个属性标签，全窗匹配会稳定误读成 attack 并对顶栏坐标盲点。
+  OCR 实测两词置信度均 1.00（离线用用户两张 1919x1079 截图验证），故按**文字判定 +
+  点文字中心上方 42px（1920 口径，随窗宽缩放）的图标**，不做颜色阈值（配色随队伍
+  主题变，文字更稳）。安全侧三条：①已是防御 → 幂等不点；②读不到形态 → 一律不点
+  返回 failed（盲点切错形态比不切更坏）；③点完复读确认翻转，未翻转补点 1 次为上限。
+  **切换失败不拦开打**：形态只是战力加成，只告警并按原形态开打，绝不因切不成中止
+  节点链。回归 `tests/suite_baijing_echo_form_20261205.py`（10 组，含「转阶段重开
+  零切换」端到端断言）ALL PASS，已登记 CI；`suite_baijing_echo_phase_20261201` /
+  `suite_baijing_echo_deploy_return_20261130` 同步回归通过。**仍待实机验证**：真实
+  布阵页点图标后是否稳定翻转。
 - **角色试玩（试玩关卡）周期活动（2026-11-19 用户截图接入，`runtime/baijing_trial.py`）**：
   入口：主界面「活动中心」（OCR，底栏区域 (0.55,0.86,0.45,0.14)）→ 活动页左列
   「试玩关卡」→ 试玩页双证据 `_is_trial_page`（「开始试玩」AND「体验角色完成关卡
@@ -1602,7 +1639,7 @@ Env 都必须隔离 `mod.pyautogui`**（press 记录式），三个旧测试已�
   `notorious_hunt: enabled: false`，改用本项目的 `ZZZ_NOTORIOUS_HUNT`。
   **注意 OneDragon 的 `run_times` 坑没动**：将来若重新启用，必须同时打开「循环执行」。
 - **决定反转（2026-11-11，用户「恶名狩猎交给 zzz 一条龙，你别研究了」）**：
-  上一条作废。核查 `D:\down\ZZZ\ZenlessZoneZero-OneDragon` 现状——
+  上一条作废。核查 `<DownRoot>\ZZZ\ZenlessZoneZero-OneDragon` 现状——
   `config/01/one_dragon/_group.yml` 的 `notorious_hunt: enabled: true`、
   `notorious_hunt.yml` 的 `loop: true`（`run_times` 坑已避开）、
   `config/01/app_run_record/notorious_hunt.yml` 记录 `left_times: 0 / dt: 20261109 / 11-09 22:00`，

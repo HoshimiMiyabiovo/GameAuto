@@ -38,7 +38,7 @@ def _strip(env_pythonpath):
 
 
 def test_project_src_stripped_various_forms():
-    src = r"E:\GithubProject\game_auto\src"
+    src = str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src")
     assert _strip(src) == ""
     assert _strip(src + os.pathsep + r"D:\libs") == r"D:\libs"
     assert _strip(r"D:\libs" + os.pathsep + src + os.pathsep + r"C:\x") == r"D:\libs" + os.pathsep + r"C:\x"

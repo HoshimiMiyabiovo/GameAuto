@@ -115,7 +115,7 @@ def test_watch_once_reads_appended_line():
 
 def test_verify_judges_failure():
     print("[6] 复核层：异常结束不会被当成成功")
-    log_path = Path(r"E:\GithubProject\autoGame\whimbox\whimbox_app\logs\whimbox-2026-11-28.log")
+    log_path = Path(r"D:\Games\whimbox\logs\whimbox-2026-11-28.log")
     if not log_path.is_file():
         print("  SKIP 本机今日 whimbox 日志不存在")
         return

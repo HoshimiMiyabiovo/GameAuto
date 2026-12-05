@@ -32,7 +32,7 @@ PROFILE = GameProfile(
     display_name="星布谷地",
     # 排在现有 9 个游戏之后（AzurPromilia=9）
     order=10,
-    # exe 直接在安装根，上溯 0 层；别上溯到 H:\Program Files\Game（公共父目录）
+    # exe 直接在安装根，上溯 0 层；别上溯到 <ProgramFiles>\Game（公共父目录）
     disk_root_up_levels=0,
     # 海外服叫 Petit Planet，中文圈也常写「星布谷地」；命令行/配置里会出现
     # 无空格的 petitplanet 写法

@@ -56,7 +56,7 @@
 - 改 `flow_configs.json` / Python 后必须重启 GUI 才生效。
 ### Qoder 每日积分领取流程（2026-10-20 接入薅羊毛集合）
 
-- **任务事实**：Qoder（AI IDE，`C:\Users\admin\AppData\Local\Qoder\Qoder Launcher\Qoder Launcher.exe` 启动，真实进程 `Qoder.exe`）每天 10:00（UTC+8）刷新 100 Credits，领取后 30 天有效。活动弹窗由 app 内嵌 webview（Surface）承载，标题「专属活动权益 立即查收」。
+- **任务事实**：Qoder（AI IDE，`%USERPROFILE%\AppData\Local\Qoder\Qoder Launcher\Qoder Launcher.exe` 启动，真实进程 `Qoder.exe`）每天 10:00（UTC+8）刷新 100 Credits，领取后 30 天有效。活动弹窗由 app 内嵌 webview（Surface）承载，标题「专属活动权益 立即查收」。
 - **弹窗行为模型（日志实证，`%APPDATA%/com.qoder.app.stable/logs/<session>/main.log` 的 `[Campaign]` 行）**：
   - `claimable=true`（今日未领）**不保证启动自动弹**：2026-10-24 全天的会话日志都是
     `hasClaimableCampaign:true` + `shouldShowCampaignPopup:false`，新启动也没有
@@ -94,7 +94,7 @@
 
 ### TeleAgent 每日签到（2026-11-14 接入薅羊毛集合）
 
-- **任务事实**：TeleAgent（电信星辰超级智能体 v3.0.1，Electron，`F:\Program Files\teleagent\TeleAgent.exe`，
+- **任务事实**：TeleAgent（电信星辰超级智能体 v3.0.1，Electron，`<ProgramFiles>\teleagent\TeleAgent.exe`，
   进程 `TeleAgent.exe`，窗口标题含 "TeleAgent"——同进程还有桌面宠物悬浮窗，必须按标题过滤）每日可领
   100 积分。用户拍板：**并入薅羊毛集合**（`WOOL_FLOW_KEYS` 追加 TELEAGENT，GUI/WebUI/WoolFlow/
   定时任务自动获得）、**跑完关进程**、**入口 = 点击左下角头像/用户名**（用户实锤「稳定进入签到」）。
@@ -126,7 +126,7 @@
 
 ### 码道Agent Space 每日领取（2026-11-16 接入薅羊毛集合）
 
-- **任务事实**：CodeArts Agent（华为码道，Electron，`F:\Program Files\CodeArts Agent\codearts-agent.exe`
+- **任务事实**：CodeArts Agent（华为码道，Electron，`<ProgramFiles>\CodeArts Agent\codearts-agent.exe`
   启动，窗口标题 `<工作区> - CodeArts Agent`，keyword 只认 "CodeArts Agent"）每日可领积分
   （每日签到领100积分）。WOOL_FLOW_KEYS 追加 CODEARTS（排末位），GUI/WebUI/WoolFlow 自动获得。
 - **入口与轨迹铁律（用户实锤，三张截图像素级实测）**：右上角标题栏「关闭/最大化/最小化」之后
@@ -159,7 +159,7 @@
 
 ### AStudio 每日福利领取（2026-11-17 接入薅羊毛集合）
 
-- **任务事实**：AStudio（AI 工作台，Electron，`F:\Program Files\AStudio\AStudio.exe`，
+- **任务事实**：AStudio（AI 工作台，Electron，`<ProgramFiles>\AStudio\AStudio.exe`，
   进程 `AStudio.exe`，窗口标题 "AStudio"）左下角悬浮「限时每日福利」卡片
   （今日可领100积分 + 黑底 [领取] 按钮）。WOOL_FLOW_KEYS 追加 ASTUDIO（排末位），
   GUI/WebUI/WoolFlow 自动获得。
@@ -188,7 +188,7 @@
 
 ### DuMate 每日签到（2026-11-17 接入，2026-11-26 改为真实签到）
 
-- **任务事实**：DuMate（`F:\Program Files\dumate\DuMate.exe`，进程 `DuMate.exe`，
+- **任务事实**：DuMate（`<ProgramFiles>\dumate\DuMate.exe`，进程 `DuMate.exe`，
   窗口标题「百度搭子」）。11-17 曾按「启动五秒即得」接入，但用户 11-26 明确要求
   点击签到；旧口径已废止。
 - **两代 UI**：旧版首页直接显示「双端签到积分+500 / 立即签到」卡片；1.0.97 新版
@@ -205,7 +205,7 @@
 ### 商汤小浣熊 每日打开（2026-11-22 接入薅羊毛集合）
 
 - **任务事实**：商汤小浣熊桌面端（Electron）。用户给的入口是开始菜单快捷方式
-  `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\商汤小浣熊.lnk`，
+  `<ProgramData>\Microsoft\Windows\Start Menu\Programs\商汤小浣熊.lnk`，
   用户口径「**每天打开一次再关闭就行了**」——奖励只认当天打开过客户端，零点击。
   WOOL_FLOW_KEYS 追加 RACCOON（排末位）；exe 走 `flow_exe_paths.RACCOON`。
 - **`.lnk` 支持（run_flow 启动段新增）**：`_resolve_shortcut_target` 用
@@ -237,7 +237,7 @@
 
 ### DoubaoWork 每日打开 5 秒（2026-12-02 接入薅羊毛集合）
 
-- **任务事实**：豆包工作（`F:\Program Files\DoubaoWork\DoubaoWork.exe`，进程 `DoubaoWork.exe`，
+- **任务事实**：豆包工作（`<ProgramFiles>\DoubaoWork\DoubaoWork.exe`，进程 `DoubaoWork.exe`，
   窗口标题 `<会话名> - 豆包工作`）。用户口径「**每天打开 5s 关闭即可**」——打开动作本身
   即完成当天任务，零点击、零 OCR。WOOL_FLOW_KEYS 追加 DOUBAOWORK（排末位），
   GUI/WebUI/WoolFlow 自动获得；exe 走 `flow_exe_paths.DOUBAOWORK`。
@@ -586,7 +586,7 @@
 
 - 源码：`github.com/moesnow/March7thAssistant` → `tasks/daily/synthesis.py`
   `Synthesis.self_molding_resin()`（47-84 行）。安装目录
-  `D:\down\March7thAssistant_v2.2.0.3_full` 是打包版（无 `.py`），但有
+  `<DownRoot>\March7thAssistant_v2.2.0.3_full` 是打包版（无 `.py`），但有
   `assets/images/**` 全套模板、`config.yaml`、逐日与逐次运行日志。GPL-3.0 本地自用，
   与之前复制 OneDragon 模板同一口径。
 - 本机配置（`config.yaml` 204-211）：`asset_self_molding_resin_enable: true`，
@@ -638,7 +638,7 @@
 
 - **决定**：自塑尘脂 + 余烬兑换（专票/通票/命运的足迹）整体交给三月七，
   本项目 `HSR_MONTHLY` 停用，不再重复实现、不再抢游戏窗口。
-- **三月七侧**：`D:\down\March7thAssistant_v2.2.0.3_full\config.yaml` 把
+- **三月七侧**：`<DownRoot>\March7thAssistant_v2.2.0.3_full\config.yaml` 把
   `asset_ember_tracks_of_destiny_enable` 从 `false` 改 `true`；
   `asset_ember_tracks_of_destiny_timestamp` 保持 `0`，这样
   `Date.is_next_month_x_am(0, refresh_hour)` 判为已跨月，下次 `main` 运行

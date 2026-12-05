@@ -64,7 +64,7 @@ def test_official_launcher_beats_game_exe():
     launcher = str(PROJECT_ROOT)
     apps = _fake_apps(launcher)
     apps["AzurPromilia"]["_discovery"] = {
-        "game_exe_path": r"D:\Program Files\Game\AzurPromilia\AzurPromilia_Game\AzurPromilia.exe"
+        "game_exe_path": str(PROJECT_ROOT / "Game" / "AzurPromilia" / "AzurPromilia.exe")
     }
     with patch.dict("game_auto.settings.APPS", apps, clear=False):
         got = ffr._resolve_exe_path(

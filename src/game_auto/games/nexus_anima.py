@@ -32,7 +32,7 @@ PROFILE = GameProfile(
     display_name="因缘精灵",
     order=8,
     # exe 在 <安装根>/games/NexusAnima Game/ 下，上溯 2 层到安装根
-    # （H:\Program Files\Game\Nexus Anima，官方 launcher.exe 也在这层）
+    # （<ProgramFiles>\Game\Nexus Anima，官方 launcher.exe 也在这层）
     disk_root_up_levels=2,
     aliases=("崩坏：因缘精灵", "Nexus Anima"),
     hint="因缘精灵使用 ok-hna（启动→日常活跃→福利一条龙），需管理员权限。",

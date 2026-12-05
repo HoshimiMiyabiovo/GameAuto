@@ -18,7 +18,7 @@ PROFILE = GameProfile(
     supports_stamina=True,
     script_tools=(
         # 2026-11-17：版本行改绑 OneDragonDirect——本机实际在用的是这个选项
-        # （launcher 已填 D:\down\ZZZ\ZenlessZoneZero-OneDragon），旧的 OneDragonBat
+        # （launcher 已填 <DownRoot>\ZZZ\ZenlessZoneZero-OneDragon），旧的 OneDragonBat
         # 选项 launcher 一直为空，脚本管理页只能报"未安装"、永远不报更新。
         # 安装器装完也写 OneDragonDirect.launcher，与启动路径一致；
         # 安装在托管目录外时按 2026-11-03 口径拒绝自动换血，提示用工具自带更新。
@@ -63,7 +63,7 @@ PROFILE = GameProfile(
             # 一条龙（-o 运行、-c 跑完关游戏；见 OneDragon exe_launcher.py）。
             # launcher 留空与 ScriptChainer 同构——路径由 script_tool_installer
             # 安装后双写，或 GUI 路径配置页手填；本机实例已在 app_config.json
-            # 填 D:\down\ZZZ\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe。
+            # 填 <DownRoot>\ZZZ\ZenlessZoneZero-OneDragon\OneDragon-Launcher.exe。
             {
                 "name": "OneDragonDirect",
                 "display_name": "OneDragon 一条龙（直连）",

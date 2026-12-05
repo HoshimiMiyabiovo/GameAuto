@@ -11,7 +11,7 @@
 
 import sys
 
-sys.path.insert(0, r"E:\GithubProject\game_auto\src")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 # 2026-11-14 拆分：baijing_daily 变 5 模块后，桩要打到符号实际所属模块。
 # bd 别名改为透传 facade：读属性按 daily→common→scene→tasklist→handlers 顺序

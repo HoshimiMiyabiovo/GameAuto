@@ -86,7 +86,7 @@ def test_effective_config_keeps_pattern():
           merged2["apps"]["ZenlessZoneZero"].get("cleanup_cmd_patterns"))
 
 
-ONEDRAGON_PY = r"D:\down\ZZZ\ZenlessZoneZero-OneDragon\.venv\scripts\pythonw.exe"
+ONEDRAGON_PY = r"D:\Games\ZenlessZoneZero-OneDragon\.venv\scripts\pythonw.exe"
 
 
 class FakeProc:
@@ -119,7 +119,7 @@ def make_config():
     顶层无 script_process_name（快照名盖掉一切按名路径）——即"引导器空枪"现状。"""
     return {
         "type": "script",
-        "launcher": r"E:\Program Files\Game\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+        "launcher": r"D:\Games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
         "game": {"process_name": "ZenlessZoneZero.exe"},
         "cleanup_cmd_patterns": [
             {"name": "pythonw.exe", "cmdline": "ZenlessZoneZero-OneDragon"},

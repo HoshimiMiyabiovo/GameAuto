@@ -267,7 +267,7 @@
   },
   "NTE": {
     "enabled": true,
-    "exe_path": "E:\\Program Files\\Game\\Neverness To Everness\\NTELauncher.exe",
+    "exe_path": "<ProgramFiles>\\Game\\Neverness To Everness\\NTELauncher.exe",
     "window_title_keywords": [
       "neverness",
       "nte",
@@ -1781,7 +1781,7 @@
   "WuwaLauncher": {
     "_comment": "鸣潮官方启动器前置流程：启动 launcher.exe → 检测并处理游戏更新 → 点击「进入游戏」→ 等游戏进程出现。由 apps.WutheringWaves.prelaunch_flow 引用；本流程跑完后 automation_controller 才启动 ok-ww，从而保证 ok-ww 启动时游戏已在运行。更新检测步骤 optional_if_missing，无更新最多多等 8 秒。",
     "enabled": true,
-    "exe_path": "E://Program Files//Game//Wuthering Waves//launcher.exe",
+    "exe_path": "<ProgramFiles>//Game//Wuthering Waves//launcher.exe",
     "window_title_keywords": [
       "wuthering",
       "waves",
@@ -1867,7 +1867,7 @@
   "NikkiLauncher": {
     "_comment": "无限暖暖前置流程：启动叠纸启动器 → 处理更新/点击启动游戏 → 等游戏窗口 → OCR 登录页 → 加载弹窗 → 左下角聊天气泡（主界面特征）→ 奇想日历（奇迹之冠搭配赛领奖 + 晶石兑换每月一次）。2026-11-01 起 apps.InfinityNikki 默认接线 prelaunch_flow=NikkiLauncher：先进主界面做完日历/兑换，再交给 whimbox 跑一条龙（whimbox 检测到已在游戏会跳过启动）。",
     "enabled": true,
-    "exe_path": "E://Program Files//Game//InfinityNikki Launcher//launcher.exe",
+    "exe_path": "<ProgramFiles>//Game//InfinityNikki Launcher//launcher.exe",
     "window_title_keywords": [
       "无限暖暖",
       "Infinity Nikki",
@@ -1923,7 +1923,7 @@
   "StarRailLauncher": {
     "_comment": "崩铁进入主界面前置流程，方法复刻自 March7th Assistant v2.2.0.3（2026-10-24）：直接启动 StarRail.exe（不走官方启动器）→ 「点击进入」assets/templates/OCR 点击 → 主界面特征 main.png 连续 2 次命中；途中点掉 开始游戏/月卡/欢迎/消息 弹窗，OCR 见「前往启动器」字样快速失败（客户端未更新）。默认不接线：apps.HonkaiStarRail.prelaunch_flow 未配置，一条龙仍由 March7th 自己启动游戏；要启用时在 app_config.json 的 apps.HonkaiStarRail 加 \"prelaunch_flow\": \"StarRailLauncher\"。",
     "enabled": true,
-    "exe_path": "E://Program Files//Game//Star Rail//Game//StarRail.exe",
+    "exe_path": "<ProgramFiles>//Game//Star Rail//Game//StarRail.exe",
     "window_title_keywords": [
       "崩坏：星穹铁道",
       "崩坏:星穹铁道",
@@ -1964,7 +1964,7 @@
   "GenshinLauncher": {
     "_comment": "原神进入主界面前置流程，方法复刻自 BetterGI 0.66 GameLoading 任务（2026-10-24）：直接启动 YuanShen.exe（不走米哈游启动器）→ 「点击进入/进入游戏」模板+OCR 点击 → 空月祝福弹窗点「领取」→ 主界面特征（左上角派蒙图标 paimon_menu）连续 2 次命中。默认不接线：apps.GenshinImpact.prelaunch_flow 未配置，一条龙仍由 BetterGI 自己启动游戏；要启用时在 app_config.json 的 apps.GenshinImpact 加 \"prelaunch_flow\": \"GenshinLauncher\"。",
     "enabled": true,
-    "exe_path": "D://Program Files//Game//Genshin Impact Game//YuanShen.exe",
+    "exe_path": "<ProgramFiles>//Game//Genshin Impact Game//YuanShen.exe",
     "window_title_keywords": [
       "原神",
       "YuanShen",
@@ -2016,7 +2016,7 @@
       ]
     },
     "_comment": "异环每月商店：官方启动器进主界面 → ESC 二级菜单 → 商城 → 集市兑换 → 迷迭兑换。2026-11-01 用户确认清单：质感骰子×5、三重钥匙×20（50%off，买满本月库存；捏造骰子不换，16:06 明确）。**页签用固定比例坐标**（RapidOCR 把「迷迭兑换」认成「迷送兑换」），点完用「资深猎人攻略」等四种养成材料做页签内容校验；**商品禁止固定坐标盲点（2026-11-08 起）**，只认彩色模板/OCR 商品名，找不到就失败落证据——11-07 布局变化时旧坐标把捏造骰子买光过。",
-    "exe_path": "E:\\Program Files\\Game\\Neverness To Everness\\NTELauncher.exe",
+    "exe_path": "<ProgramFiles>\\Game\\Neverness To Everness\\NTELauncher.exe",
     "window_title_keywords": [
       "neverness",
       "nte",
@@ -2279,7 +2279,7 @@
   },
   "DUMATE": {
     "enabled": true,
-    "_comment": "2026-11-26 用户需求：DuMate（F:\\Program Files\\dumate\\DuMate.exe）每日签到真正接入薅羊毛集合，取代 11-17「只启动五秒」的临时口径。兼容旧版首页「双端签到积分+500 / 立即签到」卡片与 1.0.97 新版左下角礼盒→账户菜单「可用积分」→积分页签到卡片。成败只认页面出现「今日已签到 / 已签到 / 签到成功 / 明日再来」；找不到入口或点后无已签到证据一律失败并走 flow_failures 取证。复用已开窗口，默认不关闭用户正在使用的搭子。",
+    "_comment": "2026-11-26 用户需求：DuMate（<ProgramFiles>\\dumate\\DuMate.exe）每日签到真正接入薅羊毛集合，取代 11-17「只启动五秒」的临时口径。兼容旧版首页「双端签到积分+500 / 立即签到」卡片与 1.0.97 新版左下角礼盒→账户菜单「可用积分」→积分页签到卡片。成败只认页面出现「今日已签到 / 已签到 / 签到成功 / 明日再来」；找不到入口或点后无已签到证据一律失败并走 flow_failures 取证。复用已开窗口，默认不关闭用户正在使用的搭子。",
     "window_title_keywords": [
       "百度搭子",
       "DuMate"
@@ -2333,7 +2333,7 @@
   },
   "RACCOON": {
     "enabled": true,
-    "_comment": "2026-11-22 用户需求：商汤小浣熊桌面端并入薅羊毛集合。用户给的入口是开始菜单快捷方式（C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\商汤小浣熊.lnk），run_flow 启动段会先把它解析成真实 exe（F:\\Program Files\\商汤\\@raccoonoffice-desktop\\商汤小浣熊.exe）——Popen 不认 .lnk，且进程名字段要对得上真实进程名。用户口径「每天打开一次再关闭就行了」：奖励只认当天打开过客户端，无需点击，唯一步骤是内建动作 wool_open_close_app（停留 hold_sec → WM_CLOSE → 超时强制结束本轮进程树）。**三条安全闸**（runtime/wool_app_session.py）：①执行前已有实例（reuse_existing_window=true 命中）时只记账、不打开也不关闭——今天已经打开过，关掉等于打断用户；②目标 PID 在本程序祖先链上（=宿主应用，本自动化就跑在它里面）时不关闭；③PID 存活超过 max_process_age_sec 视为既有实例，不关闭。**close_process_on_finish/fail 必须保持 false**：用户日常在用这个客户端，而 background_template_runner._close_wool_flow 是**按进程名批量**清理的，置 true 会连宿主/用户会话一起杀掉；真正的关闭由本步骤按 pid 精确完成。",
+    "_comment": "2026-11-22 用户需求：商汤小浣熊桌面端并入薅羊毛集合。用户给的入口是开始菜单快捷方式（<ProgramData>\\Microsoft\\Windows\\Start Menu\\Programs\\商汤小浣熊.lnk），run_flow 启动段会先把它解析成真实 exe（<ProgramFiles>\\商汤\\@raccoonoffice-desktop\\商汤小浣熊.exe）——Popen 不认 .lnk，且进程名字段要对得上真实进程名。用户口径「每天打开一次再关闭就行了」：奖励只认当天打开过客户端，无需点击，唯一步骤是内建动作 wool_open_close_app（停留 hold_sec → WM_CLOSE → 超时强制结束本轮进程树）。**三条安全闸**（runtime/wool_app_session.py）：①执行前已有实例（reuse_existing_window=true 命中）时只记账、不打开也不关闭——今天已经打开过，关掉等于打断用户；②目标 PID 在本程序祖先链上（=宿主应用，本自动化就跑在它里面）时不关闭；③PID 存活超过 max_process_age_sec 视为既有实例，不关闭。**close_process_on_finish/fail 必须保持 false**：用户日常在用这个客户端，而 background_template_runner._close_wool_flow 是**按进程名批量**清理的，置 true 会连宿主/用户会话一起杀掉；真正的关闭由本步骤按 pid 精确完成。",
     "window_title_keywords": [
       "商汤小浣熊"
     ],
@@ -2370,7 +2370,7 @@
   },
   "DOUBAOWORK": {
     "enabled": true,
-    "_comment": "2026-12-02 用户需求：DoubaoWork（F:\\Program Files\\DoubaoWork\\DoubaoWork.exe）并入薅羊毛集合，用户口径「每天打开 5s 关闭即可」——奖励只认当天打开过客户端，零点击。**本流程最危险的一点：DoubaoWork 就是本 Agent 的宿主应用**（本机实测 pwsh 的父进程链即 DoubaoWork.exe），所以 close_process_on_finish/fail 必须是 false（集合收尾 _close_wool_flow 按进程名批量清理，置 true 会把宿主和用户正在用的会话一起杀掉），真正的关闭只由内建动作 wool_open_close_app 按 pid 精确完成。安全闸四条：①执行前已有实例（reuse_existing_window=true 命中）只记「今天已打开」、不打开也不关闭——用户正在聊天时绝不关它；②目标 PID 在本程序祖先链上（宿主）不关闭；③PID 在本轮启动前就存在（launched_after 硬判据，防单实例交接把既有 pid 交回来）不关闭；④存活超过 max_process_age_sec 视为既有实例不关闭。窗口标题取固定后缀「豆包工作」（前缀是当前会话名，会变），进程名 DoubaoWork.exe。",
+    "_comment": "2026-12-02 用户需求：DoubaoWork（<ProgramFiles>\\DoubaoWork\\DoubaoWork.exe）并入薅羊毛集合，用户口径「每天打开 5s 关闭即可」——奖励只认当天打开过客户端，零点击。**本流程最危险的一点：DoubaoWork 就是本 Agent 的宿主应用**（本机实测 pwsh 的父进程链即 DoubaoWork.exe），所以 close_process_on_finish/fail 必须是 false（集合收尾 _close_wool_flow 按进程名批量清理，置 true 会把宿主和用户正在用的会话一起杀掉），真正的关闭只由内建动作 wool_open_close_app 按 pid 精确完成。安全闸四条：①执行前已有实例（reuse_existing_window=true 命中）只记「今天已打开」、不打开也不关闭——用户正在聊天时绝不关它；②目标 PID 在本程序祖先链上（宿主）不关闭；③PID 在本轮启动前就存在（launched_after 硬判据，防单实例交接把既有 pid 交回来）不关闭；④存活超过 max_process_age_sec 视为既有实例不关闭。窗口标题取固定后缀「豆包工作」（前缀是当前会话名，会变），进程名 DoubaoWork.exe。",
     "window_title_keywords": [
       "豆包工作"
     ],

@@ -219,8 +219,8 @@ def test_7_no_downgrade():
 
 
 def test_8_real_install_unchanged():
-    print("[8] 本机真实安装目录（同级无更高版本）路径保持不变")
-    real = r"D:\Program Files\Game\Seed_OB_Prod\1.1.1.7\Seed_OB_Prod.exe"
+    print("[8] 合成安装目录（同级无更高版本）路径保持不变；本机有真实安装时才有意义")
+    real = r"D:\Games\Seed_OB_Prod\1.1.1.7\Seed_OB_Prod.exe"
     got = discovery._resolve_version_dir_launcher(real)
     if Path(real).is_file():
         check("真实路径保持", got == real, got)

@@ -13,7 +13,7 @@
 
 ## GameAuto vendored 改动（2026-11-07）
 
-来源：本机 OneDragon 安装 `D:\down\ZZZ\ZenlessZoneZero-OneDragon\src\onnxocr`
+来源：本机 OneDragon 安装 `<DownRoot>\ZZZ\ZenlessZoneZero-OneDragon\src\onnxocr`
 （上游自 OnnxOCR，OneDragon 维护 fork：PP-OCRv5 + v6 字典/尺寸归一化）。
 
 为脱离 OneDragon 运行时，只改 3 处 self-contained 接缝：

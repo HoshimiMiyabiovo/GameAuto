@@ -18,7 +18,7 @@ import sys
 import threading
 from datetime import datetime
 
-sys.path.insert(0, r"E:\GithubProject\game_auto\src")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 import game_auto.ui.bridge_views.scheduler as bridge_mod  # noqa: E402
 from game_auto.runtime import task_batch_runner  # noqa: E402

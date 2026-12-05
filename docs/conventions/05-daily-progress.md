@@ -175,7 +175,7 @@
     取 `[ERR]` 行的下一行正文；下一行还是日志头就不采），日报 `format_bettergi_daily_reward_summary`
     也会多一行报错。回归 `test_genshin_verdict_20261024.py` 用例 [6][7]（[7] 直接回放
     今天的真实日志，锁住"报错被抓到 + 委托没被误判成完成"）。
-  - 排查入口：BetterGI 日志目录 `D:\Program Files\genshin ai\BetterGI\BetterGI\log\better-genshin-impact<日期>.log`，
+  - 排查入口：BetterGI 日志目录 `<ProgramFiles>\genshin ai\BetterGI\BetterGI\log\better-genshin-impact<日期>.log`，
     报错截图 `avatar_side_classify_error.png`、`User\OneDragon\*.json` 看一条龙任务清单。
 - **崩铁（March7th）活跃度数值已接入判定**（用户拍板 2026-10-24）：
   解析器取日志 INFO 行「当前累计分数：X/500」（一天只涨不跌，取最后一次；

@@ -41,7 +41,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, r"E:\GithubProject\game_auto\src")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 from game_auto.runtime import ok_ww_log_monitor as owm  # noqa: E402
 
@@ -80,7 +80,7 @@ def _make_monitor(log_dir, *, file_pattern="app.*", markers=("任务失败标记
 
 def _tmp_dir():
     # 项目约定：临时目录显式钉到 data/cache，绝不落仓库根
-    base = Path(r"E:\GithubProject\game_auto\data\cache")
+    base = Path(str(__import__("pathlib").Path(__file__).resolve().parents[1] / "data" / "cache"))
     base.mkdir(parents=True, exist_ok=True)
     path = base / f"_tmp_okmon_{time.time_ns()}"
     path.mkdir()

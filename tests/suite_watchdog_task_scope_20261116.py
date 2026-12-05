@@ -15,7 +15,7 @@ task_batch_runner 就把被止损的游戏算成 stopped（用户终止）并静
 
 import sys
 
-sys.path.insert(0, r"E:\GithubProject\game_auto\src")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 from game_auto.runtime import flow_diagnostics  # noqa: E402
 from game_auto.runtime import task_batch_runner as tbr  # noqa: E402

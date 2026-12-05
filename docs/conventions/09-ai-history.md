@@ -37,13 +37,13 @@ GUI 开关：**「每日进度」页底部「AI 对话史」卡片**（`services
 | `AI_ORGANIZE_OUTDIR` | 汇总目录（data.json / AI对话全览.html / 报告；默认 `F:\data\AI对话汇总`） | build.py OUTDIR、rag SOURCE_JSON、inject DEFAULT_HTML、refresh OUT_DIR_F |
 | `AI_ORGANIZE_SOURCE` | 本轮暂存的 data.json（串链内部用，避免读上一轮旧库） | recover/length 的 SOURCE_JSON |
 | `AI_ORGANIZE_TOOLS` | build.py 工具链目录（默认 `F:\data\_ai_organize_tools`） | build TEMPLATE、inject DEFAULT_TEMPLATE、refresh BUILD_PY |
-| `AI_REPO_ROOT` | game_auto 仓库根（默认 `E:\GithubProject\game_auto`） | build.py 内 ai_history_* 工具与各抓取聚合 JSON 路径 |
-| `CODE2API_WORKSPACES` | 网关执行器 workspace 清单（分号分隔；默认 `E:\GithubProject\Code2Api\workspace;E:\GithubProject\Code2Api\workspace-kilo`） | build.py `do_opencode` 与 RAG `build` 的网关副本过滤 |
+| `AI_REPO_ROOT` | game_auto 仓库根（默认 `<ProjectsRoot>\game_auto`） | build.py 内 ai_history_* 工具与各抓取聚合 JSON 路径 |
+| `CODE2API_WORKSPACES` | 网关执行器 workspace 清单（分号分隔；默认 `<ProjectsRoot>\Code2Api\workspace;<ProjectsRoot>\Code2Api\workspace-kilo`） | build.py `do_opencode` 与 RAG `build` 的网关副本过滤 |
 
 换盘/换机只改环境变量不动代码。同目录此前在 build/rag/inject/refresh 四处
 独立硬编码（2026-11-18 审计收敛）。各来源的**应用本体路径**（zcode/catpaw/
 kilo/teleagent/codearts 等）以 `~` 相对或客观安装位置为准，属机器事实不算
-可配置项；build.py 里残留的 `C:\Users\admin` 用户名硬编码已改 `expanduser`。
+可配置项；build.py 里残留的 `%USERPROFILE%` 用户名硬编码已改 `expanduser`。
 
 ## 来源清单（22 个 do_*，9 个本地抓取器：链内 7 + 手动 Grok/Trae 2）
 

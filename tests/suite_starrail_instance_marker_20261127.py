@@ -24,7 +24,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, r"E:\GithubProject\game_auto\src")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 # 沙箱兼容：tempfile 目录创建改默认权限（0700 受保护 DACL 在沙箱里写不进）
 from sandbox_temp import install as _install_sandbox_temp  # noqa: E402
@@ -175,7 +175,7 @@ def test_order_override():
 
 def test_real_logs_on_disk():
     print("[6] 本机真实日志回放（无此盘则跳过）")
-    log_dir = Path(r"D:\down\March7thAssistant_v2.2.0.3_full\logs")
+    log_dir = Path(r"D:\Games\March7thAssistant_v2.2.0.3_full\logs")
     if not log_dir.is_dir():
         print("  SKIP 本机无 March7th 日志目录（CI 环境）")
         return

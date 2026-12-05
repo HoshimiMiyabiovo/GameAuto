@@ -262,7 +262,7 @@ def test_script_engine_missing_fails_fast_instead_of_waiting_full_budget():
     class FakeSnapshot:
         pid = 4242
         name = "AzurPromilia.exe"
-        exe_path = r"D:\Program Files\Game\AzurPromilia\AzurPromilia_Game\AzurPromilia.exe"
+        exe_path = str(PROJECT_ROOT / "fake" / "AzurPromilia" / "AzurPromilia.exe")
 
     with patch("game_auto.runtime.automation_controller.ProcessSupervisor") as supervisor:
         supervisor.find_process_snapshot.return_value = FakeSnapshot()
