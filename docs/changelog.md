@@ -7,6 +7,7 @@
 > [notes/overview-2026-11.md](notes/overview-2026-11.md)。
 
 ## 2026-12-05
+- fix(薅羊毛/路径配置页): 「薅羊毛集合」分组从 6 条补齐到 10 条——TELEAGENT/CODEARTS/ASTUDIO/DUMATE 四个流程接入时漏了向导页条目（`setup.py` 硬编码遗漏），`WOOL_FLOW_KEYS` 10 个流程在「路径配置」页只能配 6 个的 exe 路径，改路径只能手改 app_config.json；运行不受影响（本机 `flow_exe_paths` 早已全配），纯配置入口缺失。补齐四条目（顺序与 `WOOL_FLOW_KEYS` 对齐），`wool_config_contract` 新增 `setup_wizard_flow_exe_checks`（断言向导页覆盖全部羊毛流程，随 `WOOL_FLOW_KEYS` 增长自动收紧），四个流程套件的接线锁各补该合约；4 套件复跑 ALL PASS，ruff 过。GUI 需重启后向导页生效。另：市面新羊毛口子调研结论（供后续接入参考）——讯飞 Loomy 每日登录 5000 积分、ToDesk AI 每日 1000、CodeBuddy 客户端每日礼包（与 WorkBuddy 同积分体系）、库库AI 每日 50 + 连签攒百度网盘 SVIP、LobsterAI 每日 100、智谱 AutoClaw 每月登录领；扣子（纯网页端）/千问办公（活动已结束）/ZCode（付费套餐内）形态不符暂不接。
 - chore(测试数据卫生): 测试桩与文档/源码示例里的真实账号标识全部换成明显假值——OCR mock、API 罐头响应、cookie 桩、docstring 示例中的异环/鸣潮/暖暖新旧 UID、8 位 UID、米哈游 account_id、终末地账号 UID/角色 ID 与角色昵称共 9 类（8 个测试套件 + changelog/06-robustness/endfield_gacha.py），桩值全是惰性填充或桩内自洽比对，替换后 8 套件逐个复跑 ALL PASS。假值族统一为 250000000001（异环 12 位）/100000001~100000003（鸣潮/暖暖 9 位）/21000091/300000001/400000001/1719000001/测试角色；惯例固化进 01-workflow：今后测试桩一律用明显假的账号标识，不照抄实机截图里的真实数据。
 
 ## 2026-12-04

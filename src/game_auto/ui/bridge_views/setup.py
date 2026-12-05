@@ -136,6 +136,42 @@ class SetupWizardView:
             "current_value": flow_overrides.get("QODER", ""),
             "required": False,
         })
+        # 2026-12-05 补齐：TELEAGENT/CODEARTS/ASTUDIO/DUMATE 四个羊毛流程接入时
+        # 漏了向导页条目（WOOL_FLOW_KEYS 10 个，这里只有 6 个），想改路径只能手改
+        # app_config.json。顺序与 WOOL_FLOW_KEYS 对齐，测试见
+        # wool_config_contract.setup_wizard_flow_exe_checks。
+        items.append({
+            "app_key": "",
+            "display_name": "",
+            "field": "flow_exe.TELEAGENT",
+            "label": "TeleAgent 程序（薅羊毛集合）",
+            "current_value": flow_overrides.get("TELEAGENT", ""),
+            "required": False,
+        })
+        items.append({
+            "app_key": "",
+            "display_name": "",
+            "field": "flow_exe.CODEARTS",
+            "label": "码道Agent Space 程序（薅羊毛集合）",
+            "current_value": flow_overrides.get("CODEARTS", ""),
+            "required": False,
+        })
+        items.append({
+            "app_key": "",
+            "display_name": "",
+            "field": "flow_exe.ASTUDIO",
+            "label": "AStudio 程序（薅羊毛集合）",
+            "current_value": flow_overrides.get("ASTUDIO", ""),
+            "required": False,
+        })
+        items.append({
+            "app_key": "",
+            "display_name": "",
+            "field": "flow_exe.DUMATE",
+            "label": "DuMate（百度搭子）程序（薅羊毛集合，可填 .lnk）",
+            "current_value": flow_overrides.get("DUMATE", ""),
+            "required": False,
+        })
         items.append({
             "app_key": "",
             "display_name": "",

@@ -70,3 +70,27 @@ def report_personal_switches(label: str, flow: dict, *, close_consequence: str =
         if close_consequence:
             detail += f"；{close_consequence}"
         print(f"  WARN {label}: 「完成后关闭」开着 → {detail}")
+
+
+def setup_wizard_flow_exe_checks(project_root, keys) -> list[tuple[str, bool]]:
+    """GUI 路径配置页「薅羊毛集合」分组覆盖全部羊毛流程（仓库契约，2026-12-05）。
+
+    背景：TELEAGENT/CODEARTS/ASTUDIO/DUMATE 四个流程接入时漏了向导页条目，
+    集合 10 个流程在「路径配置」页只能配 6 个，想改路径只能手改 app_config.json。
+    断言随 `WOOL_FLOW_KEYS` 增长自动收紧——以后新接羊毛流程，向导页不同步就挂红。
+
+    参数
+    ----
+    project_root: 仓库根（Path），用于定位 src/game_auto/ui/bridge_views/setup.py
+    keys: `WOOL_FLOW_KEYS` 全量列表
+
+    返回 [(文案, 是否成立)]，交给套件自己的 `check()` 打印。
+    """
+    setup_src = (project_root / "src" / "game_auto" / "ui" / "bridge_views" / "setup.py").read_text(
+        encoding="utf-8"
+    )
+    missing = [key for key in keys if f'"flow_exe.{key}"' not in setup_src]
+    label = "、".join(missing) if missing else "无"
+    return [
+        (f"GUI 路径配置页覆盖全部羊毛流程（{len(keys)} 个；缺: {label}）", not missing),
+    ]

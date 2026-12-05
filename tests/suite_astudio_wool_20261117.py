@@ -38,6 +38,7 @@ import game_auto.runtime.astudio_claim as aclaim  # noqa: E402
 import game_auto.runtime.background_template_runner as btr  # noqa: E402
 import game_auto.services.launch_task_catalog as catalog  # noqa: E402
 from game_auto.runtime.foreground_flow_runner import _BUILTIN_ACTIONS  # noqa: E402
+from wool_config_contract import setup_wizard_flow_exe_checks  # noqa: E402
 
 FAILURES = []
 
@@ -121,6 +122,9 @@ def test_wiring():
         if exe:
             check("AStudio.exe 路径实际存在", os.path.exists(exe), exe)
         break
+    # 2026-12-05 补锁：GUI 路径配置页必须覆盖全部羊毛流程（ASTUDIO 接入时漏了向导条目）
+    for text, ok in setup_wizard_flow_exe_checks(PROJECT_ROOT, btr.WOOL_FLOW_KEYS):
+        check(text, ok)
 
 
 def test_pure_functions():
