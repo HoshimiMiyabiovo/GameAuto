@@ -426,6 +426,32 @@ WUWA_POOL_NAMES = {
     5: "新手唤取", 6: "新手自选", 7: "感恩定向唤取", 8: "角色新旅",
     9: "武器新旅", 10: "角色联动唤取", 11: "武器联动唤取",
 }
+# 入库用的大类池名，与 wuwa_analysis.SHEET_POOL_MAP 的值保持一致
+WUWA_POOL_DISPLAY = {
+    1: "限定角色池", 2: "限定武器池", 3: "常驻角色池", 4: "常驻武器池",
+    5: "新手池", 6: "新手自选池", 7: "感恩定向唤取", 8: "角色新旅池",
+    9: "武器新旅池", 10: "角色联动池", 11: "武器联动池",
+}
+# 与 wuwa_analysis.SHEET_POOL_MAP 的键一致，导出 xlsx 时用
+WUWA_POOL_SHEETS = {
+    1: "角色活动唤取", 2: "武器活动唤取", 3: "角色常驻唤取", 4: "武器常驻唤取",
+    5: "新手唤取", 6: "新手自选唤取", 7: "新手自选唤取（感恩定向唤取）",
+    8: "角色新旅唤取", 9: "武器新旅唤取", 10: "角色联动唤取", 11: "武器联动唤取",
+}
+_WUWA_TIME_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})")
+
+
+def wuwa_time_compact(time_text: str) -> str:
+    """把接口时间压成与 pool.json 导入一致的业务键片段。
+
+    2026-07-30 20:17:42 和 2026-07-30T20:17:42+08:00 都得到
+    20260730T2017420800，保证两条导入路径生成的 record_id 能对上。
+    """
+    match = _WUWA_TIME_RE.search(str(time_text or ""))
+    if not match:
+        return "".join(ch for ch in str(time_text or "") if ch.isdigit())
+    year, month, day, hour, minute, second = match.groups()
+    return f"{year}{month}{day}T{hour}{minute}{second}0800"
 
 
 def wuwa_logs_dir(install_root: Path) -> Path:
@@ -551,7 +577,7 @@ def sync_wuwa_gacha(
     base = WUWA_QUERY_API_OVERSEA if params.get("oversea") else WUWA_QUERY_API
     rows: List[Dict[str, Any]] = []
     per_pool: List[Dict[str, Any]] = []
-    seq_by_key: Dict[Tuple[str, int, str], int] = {}
+    seq_by_key: Dict[Tuple[str, str], int] = {}
     requests = 0
     for pool_type in range(1, 12):
         items = query_wuwa_pool(base, params, pool_type)
@@ -559,14 +585,25 @@ def sync_wuwa_gacha(
         for item in items:
             time_text = str(item.get("time") or "")
             resource_id = str(item.get("resourceId") or "")
-            key = (time_text, pool_type, resource_id)
+            compact = wuwa_time_compact(time_text)
+            # 业务键与 pool.json 路径一致；同一时刻抽到同名同品质物品时
+            # 用 _2/_3 后缀区分，避免 ON CONFLICT 把第二件覆盖掉。
+            key = (compact, resource_id)
             seq = seq_by_key.get(key, 0) + 1
             seq_by_key[key] = seq
-            compact = "".join(ch for ch in time_text if ch.isdigit())
+            record_id = f"wuwa_{params['player_id']}_{compact}_{resource_id}"
+            if seq > 1:
+                record_id += f"_{seq}"
+            pool_display = WUWA_POOL_DISPLAY.get(pool_type, f"卡池{pool_type}")
+            pool_name = str(item.get("cardPoolType") or WUWA_POOL_NAMES.get(pool_type, ""))
+            raw = dict(item)
+            raw["pool_name"] = pool_name
+            raw["pool_display"] = pool_display
+            raw["sheet_name"] = WUWA_POOL_SHEETS.get(pool_type, "")
             rows.append({
-                "record_id": f"wuwa_{params['player_id']}_{compact}_{pool_type}_{resource_id}_{seq}",
+                "record_id": record_id,
                 "uid": str(params["player_id"]),
-                "gacha_type": WUWA_POOL_NAMES.get(pool_type, f"卡池{pool_type}"),
+                "gacha_type": pool_name or WUWA_POOL_NAMES.get(pool_type, f"卡池{pool_type}"),
                 "uigf_gacha_type": str(pool_type),
                 "item_id": resource_id,
                 "name": str(item.get("name") or ""),
@@ -576,7 +613,7 @@ def sync_wuwa_gacha(
                 "time": time_text,
                 "lang": "zh-cn",
                 "timezone": "UTC+8",
-                "raw_json": json.dumps(item, ensure_ascii=False),
+                "raw_json": json.dumps(raw, ensure_ascii=False),
             })
         per_pool.append({"type": pool_type, "name": WUWA_POOL_NAMES.get(pool_type, ""), "count": len(items)})
         time.sleep(REQUEST_GAP)
