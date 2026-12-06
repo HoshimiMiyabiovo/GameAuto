@@ -140,6 +140,23 @@ def resolve_item(item_type: str, item_id: str) -> Tuple[str, str, str]:
     )
 
 
+def resolve_record_uid(records: Iterable[GachaRecord], fallback: str = "") -> str:
+    """从一批记录里定出 uid（落库账号）。
+
+    优先级：记录自带的 ``player_id`` > ``fallback``。
+    抓包链路不读账号配置，``player_id`` 是唯一「从协议里直采」的身份来源；
+    它缺失时退回到调用方给的值（用户手工填写的 uid），两者都空就返回空串，
+    **不造值**——编一个 uid 落库会污染抽卡页账号列表。
+
+    注意：一条记录都没带 player_id 时不要"取最像 ID 的那个字段"硬凑，
+    宁可让上层提示用户补 uid。
+    """
+    for record in records:
+        if record.player_id:
+            return str(record.player_id)
+    return str(fallback or "")
+
+
 def format_gacha_time(raw: Any) -> str:
     """把 ``gacha_time_raw`` 转成 ``YYYY-MM-DD HH:MM:SS``（UTC+8）。
 
@@ -168,11 +185,12 @@ def to_db_record(record: GachaRecord, uid: str) -> Dict[str, Any]:
     """
     pool_name, category_name = resolve_pool(record.pool_id)
     name, stars, type_name = resolve_item(record.item_type, record.item_id)
+    uid = str(uid or record.player_id or "")
 
     record_id = record.record_id or _synthetic_record_id(record, uid)
     return {
         "record_id": record_id,
-        "uid": str(uid),
+        "uid": uid,
         "gacha_type": pool_name,
         "uigf_gacha_type": str(record.pool_id or ""),
         "item_id": str(record.item_id or ""),
@@ -191,7 +209,10 @@ def to_db_record(record: GachaRecord, uid: str) -> Dict[str, Any]:
                 "item_id": record.item_id,
                 "gacha_time_raw": record.gacha_time_raw,
                 "record_id": record.record_id,
-                "source": "kcp_capture",
+                "player_id": record.player_id,
+                # 来源按记录实际通道写：OCR 与抓包是两条并行数据源，
+                # 混标会让「这条记录可靠吗」无法追溯（OCR 需要人工兜底）。
+                "source": str((record.raw or {}).get("source") or "kcp_capture"),
             },
             ensure_ascii=False,
         ),
@@ -223,11 +244,14 @@ def build_rows(
 
     **不按 (time, item) 去重**：十连里同一件物品连出两次是合法数据，
     按内容去重会吃掉真实记录。跨采集的去重交给数据库的 UNIQUE 约束。
+
+    ``uid`` 为空时逐条退回到记录自带的 ``player_id``（抓包链路的正常路径：
+    调用方不需要事先知道账号）。仍为空的行照常产出，由入库层拒写并提示。
     """
     rows: List[Dict[str, Any]] = []
     seen: set = set()
     for record in records:
-        row = to_db_record(record, uid)
+        row = to_db_record(record, uid or record.player_id or "")
         if row["record_id"] in seen:
             continue
         seen.add(row["record_id"])

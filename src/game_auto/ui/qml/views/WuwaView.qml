@@ -107,8 +107,8 @@ Item {
         // UP 歪率 / 大保底 / 保底预测（gacha.luck_analysis headline）
         var luck = (root.gachaData && root.gachaData.luck) || {}
         var head = luck.headline || {}
-        if (head.win_rate_text && head.win_rate_text !== "-") {
-            luckCard.value = head.win_rate_text
+        if (head.off_rate_text && head.off_rate_text !== "-") {
+            luckCard.value = head.off_rate_text
             var noteParts = [head.state_text || ""]
             if (head.expected_pulls != null) {
                 noteParts.push("距下个金期望 " + head.expected_pulls + " 抽 / 最坏 " + head.worst_case + " 抽")

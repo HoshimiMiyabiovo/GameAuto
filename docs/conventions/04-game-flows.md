@@ -77,6 +77,23 @@
   前先按本篇「目标态优先」定主界面模板，再补 flow 配置，别先塞一个猜出来的点击链。
   另：安装根的父目录 `<ProgramFiles>\Game` 是公共父目录（因缘精灵也在这），
   **磁盘统计不能上溯**，否则会把别的游戏算进来。
+- 逆水寒手游（NetEase，2026-12-05 **预注册**；2026-12-06 提权实机走通启动链）：
+  `games/nshm.py` 只有身份与启动配置（`normal` 型、`nshm.exe`、
+  `disk_root_up_levels=1`），**没有任何日常流程、模板与第三方脚本**。
+  链路：安装根 `Launcher.exe`（asInvoker，只做 CreateProcess，随即退出）→
+  `NGP/LootHoarder.exe`（Electron 3.0.3764，**requireAdministrator**，带
+  `--url=http://loot-hoarder/ui/zrhtml/main.html --zr-home-dir=../../..`）→
+  点「进入游戏」后壳直接起 `game/nshm.exe -ngp`（继承管理员）→ 本体起
+  `NSHNeacClient.exe <pid>` 并装载 `NSHNeac` 过滤驱动（`game/NeacSafe64.sys`
+  复制为 `System32/drivers/NSHNeacSafe.sys`，SHA256 一致；服务/过滤注册是**临时**的，
+  退出即销毁，只剩那个 sys 文件）。两处会卡自动化：
+  ①壳要提权（默认 UAC 策略在安全桌面弹框，需预提权 GameAuto 再拉启动器）；
+  ②壳启动先跑 `nshm_patcher` 版本检查、还可能弹「启动器可更新」，`timeouts.launch`
+  600s 就是给这些留的。提权进程对非提权查询不可见（CommandLine 全空、psutil 带
+  attrs 会整条跳过），只按**进程名 + PID** 管树；要往壳里发合成点击，GameAuto
+  必须管理员运行（UIPI）。⚠️ 启动器文件名是通用 `Launcher.exe`：接流程时禁入
+  `close_flow_processes` / `window_process_names` 按名清理名单（见上蓝原
+  2026-12-03 误杀教训），只按 PID 管理本轮进程树。
 - 白荆：任意态 ESC 恢复到主界面（模板连续 5 帧）后才继续。
 - 原神 / 崩铁：`enter_main_interface` 第一步先查主界面模板（派蒙 / 主界面图标），
   已在主界面连续 2 帧命中即快速通过，否则才点登录页。
@@ -2255,5 +2272,145 @@ Env 都必须隔离 `mod.pyautogui`**（press 记录式），三个旧测试已�
   别再靠日志里的只言片语反推。
 - 回归：`tests/suite_nikki_shop_scancode_20261105.py`（vk/扫描码/抬起、
   L/H/ESC 两处接线、日历失败文案不再冒充成功、月度键与取证）。
+
+> AI生成
+
+## 蓝色星原抽卡记录采集（2026-12-05 落地，链路与坑）
+
+抽卡记录是**游戏原生 UI**，没有 authkey 链接、没有 HTTP 接口，协议是 KCP over
+UDP 2001 上的 `manjuu/gate/v3` 加密通道（详见
+[02-credentials-security.md](02-credentials-security.md) 与
+[notes/azur-promilia-gacha-research-20261205.md](../notes/azur-promilia-gacha-research-20261205.md)）。
+因此整条链路是「本地旁路抓包 → 映射 → 入库 → 抽卡页」，分五层：
+
+| 层 | 文件 | 职责 |
+|---|---|---|
+| 协议 | `gacha/azur_promilia_kcp.py` | KCP 分片重组（按 `una` 推窗口）、protobuf wire 解码 |
+| 采集 | `gacha/azur_promilia_capture.py` | WinDivert 旁路，**强制 recv→send 回注** |
+| 提权 | `tools/azur_capture_elevated.py` | 管理员子进程，状态机写文件；全量行写 `*.rows.jsonl` |
+| 编排 | `gacha/azur_promilia_job.py` | 起子进程、轮询状态、读回行、入库（uid 解析） |
+| 展示 | `gacha/hub.py` / `GachaView.qml` | 蓝原装配分支 + 采集面板 |
+
+**必须记住的四条口径**：
+
+1. **uid 只从记录里取**：`GachaRecord.player_id`（回包字段 1）是唯一「从协议
+   直采」的身份来源。抓包侧不读账号配置；一条都没有时**拒写**而不是造一个
+   uid——编出来的 uid 会污染抽卡页账号列表，比"没采到"更难收拾。
+2. **状态文件与全量行分开**：`capture_out.json` 每 0.5 秒整份重写，只放进度 +
+   200 行预览；全量行收尾时一次性写 `*.rows.jsonl`。两处命名必须同步改
+   （`job.ROWS_SUFFIX` ↔ `rows_path_for`）。
+3. **池分类按映射表大类判，不按产物反推**：角色池一样会出灵子（专武位），
+   按"池里出过灵子"判会把限定角色池整池标成武器池（已实测踩到）。分类走
+   `_azur_pool_category`：category 1→角色、2/10→武器位、8/9→常驻。
+4. **垫数按池号（`uigf_gacha_type`）累计，不按显示名**：限定池换期会改名，
+   按名聚合会把同一池拆成两个、垫数从 0 重算。显示名取最近一次导入的那行。
+
+保底：角色池 90、灵子池 80（灵子池不歪）。灵子池判定先用映射表大类，
+未登记的池才退回「池名含灵子」。
+
+实机注意：采集需要管理员权限（WinDivert 驱动），主进程非管理员时由
+`ShellExecuteW(runas)` 只把采集这一件事提权，采完即退出、权限不外溢。
+玩家需要在游戏里打开抽卡记录页并翻到底，服务端只按 category 分页下发。
+
+回归：`tests/suite_azur_gacha_kcp_20261205.py`（协议/映射，26 组）+
+`tests/suite_azur_gacha_job_20261205.py`（编排/装配，19 组）。
+
+### OCR 读屏采集（2026-12-05 落地，第二条数据源）
+
+抓包这条路**解不了密**（34 字节头之后是 AES-GCM 密文），而抽卡记录是原生 UI、
+本来就以明文渲染在屏幕上。因此并行做了一条 **OCR 读屏**链路，两条互补：
+抓包快且能自动取 uid，OCR 慢但确定、普通权限、不受协议改版影响。
+
+| 层 | 文件 | 职责 |
+|---|---|---|
+| 版面 | `gacha/azur_promilia_ocr.py` | 帧 → 记录行（纯逻辑，不截图/不点击） |
+| 采集 | `runtime/azur_promilia_ocr_collect.py` | 场景识别、池标签、翻页、UI 入口 |
+| 展示 | `gacha/hub.py` / `GachaView.qml` | 「OCR 读屏采集」按钮（`azurOcrCollectButton`） |
+
+**五条口径**：
+
+1. **必须双证据才认记录页**：标题类文案（观测历史/抽卡记录/观测记录…）**且**
+   至少 2 条已知产物名。只有产物名 → 可能在主世界；只有标题 → 可能还在加载。
+   两道都过不了就 `is_history=False`，**绝不往库里写主世界 HUD 的角色名**。
+2. **星级不从画面认**：一律走映射表按名字反查（`stars = rarity_raw + 1` 已在
+   映射表里归一化）。认颜色/星星图标在版本改版和分辨率变化下必碎。
+3. **名字近似只在 ≥3 字且编辑距离 ≤1 且唯一命中时接受**：2 字名（佩佩/芃芃）
+   模糊匹配会把 A 认成 B，落错 `item_id` 后统计直接错位，宁可漏一条。
+4. **池号靠标签行判，判不出就不采该池**：记录页顶部同屏列出所有卡池标签
+   （选中高亮、其余灰暗）。判定要「多个池名在同一水平带」+「置信度最高者
+   比次高者高 ≥0.08」；分不出选中态返回空串并跳过该屏的池归属——
+   用错池号会让垫数跨池串味，比少采更糟。
+5. **uid 必须由调用方给**：OCR 读不到 `player_id`。缺 uid 直接失败，
+   **不编 uid**（与抓包链路口径一致）。UI 从账号列表取第一个，没有就提示
+   先跑一次抓包。
+
+翻页：逐格发滚轮（`pyautogui.scroll(-1)` 之间留 80ms，Unity 逐帧吃事件，
+一次性发 delta 会整段被吞）、**方向为负（向下 = 更早）**、用「文本集合签名」
+判内容是否真的换了（带坐标会被卡片光效抖动骗），连续 2 屏无变化判定到底。
+重叠行按「池+名字+时间+星级」去重（不带坐标——翻页后同一行会换高度）。
+
+做不到的事（明确写死）：滚动到中途若出现「加载更多」按钮需人工先点一次；
+长列表滚动期间若游戏掉帧，OCR 可能读到半渲染行，表现为该行缺时间（不会
+错配，因为时间按 ±3% 帧高的行带绑定）。
+
+回归：`tests/suite_azur_gacha_ocr_20261205.py`（12 组 50 项，含端到端写临时库
+与幂等、HUD 拒采、池标签歧义拒猜、跨年时间推断）。
+
+### 悠悠 data.json 导入（2026-12-06 落地，第三条数据源）
+
+外部悠悠采集器（`yoyo-gate`，闭源、带 WinDivert、需管理员）在用户本机采完后
+会导出 `yoyo-data` v2 JSON。本仓**只读文件**：不下载、不缓存、不打包、不代跑，
+也不把它的二进制放进仓库（无 LICENSE）。入口是抽卡页「导入悠悠 data.json」
+（`azurYoyoImportButton`）→ `bridge.importAzurYoyo` → `gacha/azur_promilia_yoyo.py`。
+
+**三条口径**（都来自实机 61 抽校验）：
+
+1. **十连必须合成键**：`GachaHistoryItem` 一条 = 一次十连，`record_id` 共用，
+   靠 `reward_index`（1 起、10→1 倒序）区分。本仓 `gacha_records` 只按
+   `record_id` 去重，所以导入时写 `<record_id>_<reward_index>`；不合成会把
+   十连压成一条。
+2. **池名只到分类级**：文件里只有 `category`（1/2/8/9/10），没有 `pool_id`
+   和单期池名。`gacha_type` 取映射表 `categories` 的名称（弦定观测/羁点观测/
+   新手观测/角色常驻/灵子常驻），`uigf_gacha_type` 写 `category:<n>`。
+   因此抽卡页的「限定/常驻」分组正确，但看不到「桃笺为契」这类单期名。
+3. **名字/星级靠映射表回填**：文件不带名字与星级，按 `item_type:item_id`
+   查 `azur_promilia_mapping.json`；查不到时名字写 `未知 #<id>`、星级留空，
+   **不按画面或概率猜**。新角色上线后要同步刷新映射表，否则会显示未知。
+
+重复导入同一文件靠 `(game_code, uid, record_id)` 唯一键更新，不翻倍。
+实机校验：61 抽 / 5 批次 / 3 个池 / 2 个五星，30 个物品 ID 全部命中映射表
+（resource_version 2302423）。回归：`tests/suite_azur_yoyo_import_20261206.py`
+（校验/合成键/分类池名/回填/未知回退/时间口径/重复导入只更新）。
+
+## 抽卡页「歪/中」判定口径（2026-12-06 补终末地）
+
+出金明细里的 歪/中、以及池汇总行的歪率，按游戏分两套口径：
+
+| 游戏 | 判定方式 | 常驻/不判范围 |
+|---|---|---|
+| 原神 / 星铁 / 绝区零 / 鸣潮 | 名字落在常驻名单 = 歪 | 武器/光锥/音擎池、集录祈愿、常驻池、邦布池 |
+| 终末地 | **按卡池档期判**：`raw_json.pool_name` 查 `gacha/endfield_banners.json`，≠当期 UP 就是歪 | 复刻角色池（自选/累计多红）、辉光庆典（joint 多 UP）、常驻池、武器 |
+
+**终末地为什么不能照抄米哈游那套**：特许寻访里可能出现的 6★ = 当期 UP +
+常驻五人（别礼/骏卫/余烬/艾尔黛拉/黎风）+ 前 3 期 UP（官方规则：UP 干员
+3 次特许寻访后移出、且不进基础寻访）。所以「歪」不一定是常驻——08-11
+「晨星于此闪耀」池（UP 梨诺）里出的两条诀就是歪，只拿常驻名单判会把它
+标成中。档期表只收官方「特许寻访说明」明确写了「概率提升的6星干员为
+【X】」的池子，查不到就不判（表里没有的池 `up_state` 留空，不猜）。
+
+**保底口径**：终末地 6★ 基础 0.8%、65 抽起加概率、**80 抽小保底**必出
+（`hub.GACHA_GAME_DEFS["endfield"]["pity_cap"]`，旧值 99 是早期猜的）；另有
+「本期累计 **120 抽**必出当期 UP」的大保底，**不跨池继承**，也不存在「歪了
+下一金必中」。所以池汇总对终末地不给「大保底必中/小保底」文案，改由后端拼
+`pool_stats[*].summary_text`：「歪 N · 中 M · 歪率 X%（50/50 共 N 金）·
+大保底 120 抽·不跨池」；`GachaView.qml` 优先用这段，取不到才回退旧拼法。
+
+数据落地链：`endfield_analysis.db_to_endfield_records` 保留 `pool_name`
+（真实卡池名）→ `hub._draw_row(banner_name=…)` → `luck_analysis.mark_record_tags`
+→ `judge_up_state(..., banner_name=…)`。加新一期卡池只需在档期表里补一条
+（池名 + 池号 + UP + 公告链接），不用改代码。
+
+回归：`tests/suite_endfield_up_banner_20261206.py`（档期表完整性、正反样本、
+本机真实 11 金序列 → 6 歪 5 中 / 54.5%、上限 80、池汇总文案、QML 绑定）。
 
 > AI生成

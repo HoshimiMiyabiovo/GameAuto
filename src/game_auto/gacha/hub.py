@@ -1,7 +1,7 @@
 """统一抽卡页数据装配。
 
-目标：把七款游戏（原神/星铁/绝区零/鸣潮/终末地/无限暖暖/异环）的抽卡记录
-整理成同一份 payload，供 GachaView.qml 用一套界面渲染：
+目标：把八款游戏（原神/星铁/绝区零/鸣潮/终末地/无限暖暖/异环/蓝色星原）
+的抽卡记录整理成同一份 payload，供 GachaView.qml 用一套界面渲染：
 
     overview  KPI
     pools     卡池统计 + 当前垫数
@@ -9,7 +9,8 @@
     top_items 高频出金
 
 各游戏原始解析仍留在自己的分析器里；本模块只做「取数 → 统一字段」的适配，
-不复制一套逐游戏的统计逻辑。异环是本次新增的导入格式（NTE_Gacha_Exporter）。
+不复制一套逐游戏的统计逻辑。异环走 NTE_Gacha_Exporter/塔吉多导入，
+蓝色星原走本地 KCP 旁路采集（见 gacha/azur_promilia_*.py）。
 """
 
 from __future__ import annotations
@@ -55,7 +56,10 @@ GACHA_GAME_DEFS: Dict[str, Dict[str, Any]] = {
         "label": "终末地",
         "high_rank": "6",
         "high_label": "6★",
-        "pity_cap": 99,
+        # 6★ 基础 0.8%、65 抽起加概率、80 抽小保底必出（官方规则）；
+        # 另有「本期累计 120 抽必出当期 UP」的大保底，且不跨池继承。
+        # 旧值 99 是早期猜的，会把 79/80 抽的金错标成「偏非」而不是吃满。
+        "pity_cap": 80,
         "icon_group": "endfield",
     },
     "nikki": {
@@ -129,6 +133,10 @@ def _category_from_text(pool_name: str, item_type: str, game_code: str) -> str:
     pool = str(pool_name or "")
     if "邦布" in item or "邦布" in pool or "bangboo" in item:
         return "bangboo"
+    # 蓝色星原的「灵子」是专武位产物，语义等同武器——不映射的话会被
+    # 归成角色，最近获得里灵子会显示成「角色」徽标。
+    if game_code == "azur_promilia" and ("灵子" in str(item_type or "") or "灵子" in pool):
+        return "weapon"
     if (
         "武器" in item or "光锥" in item or "音擎" in item or "weapon" in item
         or "武器" in pool or "光锥" in pool or "音擎" in pool or "弧盘" in pool
@@ -166,7 +174,37 @@ def _pity_cap(game_code: str, pool_name: str) -> int:
         return 80
     if game_code == "nap" and "邦布" in pool_name:
         return 100
+    # 蓝色星原：灵子池（专武位）80 抽保底且不歪，角色池 90 抽。这里的
+    # 「灵子」不能用上面那串武器关键词命中——它的池显示名是「绯影入怀」
+    # 「恒序观测」这类不含武器字样的名字，只能按物品类型/池大类判。
+    if game_code == "azur_promilia" and _is_azur_spirit_pool(pool_name):
+        return 80
     return base
+
+
+def _is_azur_spirit_pool(pool_name: str) -> bool:
+    """蓝色星原池名是否属于「灵子」（专武位）池。
+
+    映射表里灵子池只有两条：``绯影入怀``（限定，category 2）与
+    ``恒序观测``（常驻，category 10）。池名随版本换（限定池每期改名），
+    所以这里按「常驻灵子池固定名 + 映射表池号→大类」两级判定，避免把
+    新限定灵子池错当成角色池而把保底上限算成 90。
+    """
+    name = str(pool_name or "")
+    if not name:
+        return False
+    if name.startswith("灵子") or "灵子" in name:
+        return True
+    try:
+        from .azur_promilia_sync import load_mapping
+
+        pools = load_mapping().get("pools") or {}
+        for pool in pools.values():
+            if isinstance(pool, dict) and str(pool.get("name") or "") == name:
+                return str(pool.get("category") or "") == "2" or str(pool.get("category") or "") == "10"
+    except Exception:  # noqa: BLE001 - 映射表问题不该让抽卡页报错
+        return False
+    return False
 
 
 def _top_items(items: Iterable[Dict[str, Any]], limit: int = TOP_ITEM_LIMIT) -> List[Dict[str, Any]]:
@@ -734,6 +772,153 @@ def _build_nte(db, uid: str) -> Dict[str, Any]:
     return payload
 
 
+# ── 蓝色星原 ────────────────────────────────────────────────────
+
+def _build_azur_promilia(db, uid: str) -> Dict[str, Any]:
+    """蓝色星原：旅谣 抽卡页装配（数据源为本地 KCP 抓包入库的行）。
+
+    与其它游戏的口径差异：
+    - 记录里 ``gacha_type`` 存的是**池显示名**、``uigf_gacha_type`` 存池号，
+      两者都不是稳定主键。**池聚合按池号**（``uigf_gacha_type``）：映射表
+      更新后旧行的显示名会变（限定池换期改名），按名聚合会把同一池拆成
+      两段、垫数从 0 重算。显示名取「最近一次导入」那行的值。
+    - 垫数同样按池号累计；灵子（专武位）池与角色池各自独立（两套保底互不
+      影响）。
+    - 池分类由映射表的大类决定，不按产物反推——角色池也会出灵子。
+    """
+    rows = db.get_gacha_records("azur_promilia", uid)
+    latest = db.get_latest_gacha_import("azur_promilia", uid)
+    high_rank = str(GACHA_GAME_DEFS["azur_promilia"]["high_rank"])
+    high_label = GACHA_GAME_DEFS["azur_promilia"]["high_label"]
+
+    records: List[Dict[str, Any]] = []
+    display_name: Dict[str, str] = {}
+    display_rank: Dict[str, tuple] = {}
+    for row in rows:
+        item_type = str(row.get("item_type") or "")
+        pool_id = str(row.get("uigf_gacha_type") or "")
+        pool_name = str(row.get("gacha_type") or "") or _azur_pool_name(pool_id)
+        pool_key = pool_id or pool_name
+        records.append({
+            "time": _sort_time(row.get("time")),
+            "name": str(row.get("name") or ""),
+            "item_id": str(row.get("item_id") or ""),
+            "item_type": item_type,
+            "rarity": _num(row.get("rank_type")),
+            "count": max(1, _num(row.get("count", 1) or 1)),
+            "record_id": str(row.get("record_id") or ""),
+            "pool_name": pool_name,
+            "pool_key": pool_key,
+        })
+        # 同一池号可能因为映射表更新而留下多个显示名（限定池换期改名）。
+        # 取「最近一次导入/写入」那行的名字：row id 单调递增且 upsert 会
+        # 原地更新 import_id，比按时间挑名字更贴近当前映射结果。
+        rank = (_num(row.get("import_id")), _num(row.get("id")))
+        if pool_name and rank >= display_rank.get(pool_key, (0, 0)):
+            display_name[pool_key] = pool_name
+            display_rank[pool_key] = rank
+    records.sort(key=lambda item: (item["time"], item["record_id"]))
+
+    current: Dict[str, int] = defaultdict(int)
+    pool_items: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    history_by_pool: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for record in records:
+        key = record["pool_key"]
+        pool_items[key].append(record)
+        # 计数走数量字段：十连在部分回包里是一条 count=10 的记录
+        current[key] += record["count"]
+        if record["rarity"] == int(high_rank):
+            history_by_pool[key].append(_history_item(
+                record["name"], record["time"], current[key],
+                display_name.get(key) or record["pool_name"], record["item_type"],
+                "azur_promilia", item_id=record["item_id"],
+            ))
+            current[key] = 0
+
+    pools: List[Dict[str, Any]] = []
+    for key, items in pool_items.items():
+        name = display_name.get(key) or key
+        history = list(reversed(history_by_pool.get(key, [])))
+        pools.append(_pool_from_items(
+            "azur_promilia", name, sum(item["count"] for item in items), high_label,
+            history, int(current.get(key, 0)),
+            items[0]["time"] if items else "", items[-1]["time"] if items else "",
+            _azur_pool_category(key, name),
+        ))
+    pools.sort(key=lambda p: p["total_pulls"], reverse=True)
+    recent = [item for pool in pools for item in pool["high_rarity_history"]]
+    recent.sort(key=lambda item: item.get("time", ""), reverse=True)
+    overview_raw = {
+        "total_records": sum(item["count"] for item in records),
+        "high_rarity_count": sum(len(value) for value in history_by_pool.values()),
+        "earliest_time": records[0]["time"] if records else "",
+        "latest_time": records[-1]["time"] if records else "",
+    }
+    payload = _assemble(
+        "azur_promilia", uid, overview_raw, pools, recent, latest, {},
+    )
+    payload["mode"] = "raw" if records else "empty"
+    # 抓包来源没有「官方聚合快照」，页面用 overview 就够；这里只补一个来源
+    # 说明，供 UI 解释「数据是本地采集、不是官方导出」。
+    payload["source_note"] = (
+        "记录来自本地 KCP 抓包（需管理员权限）；未采集到的历史不会自动补全。"
+    )
+    return payload
+
+
+def _azur_pool_name(pool_id: Any) -> str:
+    """池号 → 映射表里的池显示名（映射缺失时退化成「卡池 #id」）。
+
+    刻意**不走** ``azur_promilia_sync.resolve_pool``：那个函数在映射缺失时
+    每条都打 WARNING（它是入库层的告警，合理），而这里是展示层，一屏几十条
+    记录会把日志刷满。所以直接读映射表，缺失静默降级。
+    """
+    key = str(pool_id or "")
+    if not key:
+        return ""
+    try:
+        from .azur_promilia_sync import UNKNOWN_POOL_LABEL, load_mapping
+
+        pool = (load_mapping().get("pools") or {}).get(key)
+        if isinstance(pool, dict) and pool.get("name"):
+            return str(pool["name"])
+        return UNKNOWN_POOL_LABEL.format(pool_id=key)
+    except Exception:  # noqa: BLE001 - 映射表缺失时池名留空由调用方兜底
+        return ""
+
+
+# 映射表的 category → 页面分类。**池类型必须由池自己的大类决定**，
+# 不能按"池里出过灵子"反推：角色池同样会出灵子（专武位），
+# 一旦按产物判，限定角色池会因为一件灵子被整体标成武器池（实测过）。
+_AZUR_CATEGORY_KIND = {
+    "1": "character",   # 弦定观测：限定角色
+    "2": "weapon",      # 羁点观测：限定灵子
+    "8": "standard",    # 新手观测
+    "9": "standard",    # 角色常驻
+    "10": "weapon",     # 灵子常驻
+}
+
+
+def _azur_pool_category(pool_id: str, pool_name: str = "") -> str:
+    """蓝色星原卡池分类：先查映射表大类，查不到才按池名兜底。"""
+    key = str(pool_id or "")
+    if key:
+        try:
+            from .azur_promilia_sync import load_mapping
+
+            pool = (load_mapping().get("pools") or {}).get(key)
+            if isinstance(pool, dict):
+                kind = _AZUR_CATEGORY_KIND.get(str(pool.get("category") or ""))
+                if kind:
+                    return kind
+        except Exception:  # noqa: BLE001 - 映射表问题不该让抽卡页报错
+            pass
+    # 兜底：灵子池的显示名里带「灵子」（新池未及更新映射时的最后一道判断）
+    if "灵子" in str(pool_name or ""):
+        return "weapon"
+    return "character"
+
+
 # ── 无限暖暖 ────────────────────────────────────────────────────
 
 def _build_nikki(db, uid: str) -> Dict[str, Any]:
@@ -939,6 +1124,7 @@ def _draw_row(
     draw_index: int = 0,
     is_new: bool = False,
     time_label: str = "",
+    banner_name: str = "",
 ) -> Dict[str, Any]:
     rank_str = str(rank or "")
     return {
@@ -946,6 +1132,9 @@ def _draw_row(
         "time": _sort_time(time),
         "time_label": time_label,
         "pool_name": str(pool_name or ""),
+        # 真实卡池名（终末地 raw_json 的 pool_name，如「晨星于此闪耀」）；
+        # 终末地歪/中要靠它查档期表，其他游戏留空
+        "banner_name": str(banner_name or ""),
         "category": _category_from_text(pool_name, item_type, game_code),
         "item_type": str(item_type or ""),
         "item_id": str(item_id or ""),
@@ -1046,6 +1235,7 @@ def _records_endfield(db, uid: str):
             pool, category, "endfield", rank=rank,
             pity=pity[pool], draw_index=draw_index[pool],
             is_new=bool(record.get("is_new")),
+            banner_name=str(record.get("pool_name") or ""),
         ))
         if rank == high_rank:
             pity[pool] = 0
@@ -1171,6 +1361,39 @@ def _nikki_raw_pool_id(row: Dict[str, Any]) -> str:
     return str(raw.get("pool_id") or "")
 
 
+def _records_azur_promilia(db, uid: str):
+    """蓝色星原出金明细：按池号归并、垫数按池号累计（口径见 _build_azur_promilia）。"""
+    high_rank = str(GACHA_GAME_DEFS["azur_promilia"]["high_rank"])
+    records = sorted(
+        db.get_gacha_records("azur_promilia", uid),
+        key=lambda r: (str(r.get("time") or ""), str(r.get("record_id") or "")),
+    )
+    pity: Dict[str, int] = defaultdict(int)
+    draw_index: Dict[str, int] = defaultdict(int)
+    rows: List[Dict[str, Any]] = []
+    pools: List[str] = []
+    for record in records:
+        pool_id = str(record.get("uigf_gacha_type") or "")
+        pool = str(record.get("gacha_type") or "") or _azur_pool_name(pool_id)
+        pool_key = pool_id or pool
+        item_type = str(record.get("item_type") or "")
+        count = max(1, _num(record.get("count", 1) or 1))
+        pity[pool_key] += count
+        draw_index[pool_key] += count
+        rank = str(record.get("rank_type") or "")
+        rows.append(_draw_row(
+            record.get("name", ""), record.get("time", ""), pool, item_type,
+            "azur_promilia", rank=rank,
+            item_id=str(record.get("item_id") or ""),
+            pity=pity[pool_key], draw_index=draw_index[pool_key],
+        ))
+        if rank == high_rank:
+            pity[pool_key] = 0
+        if pool not in pools:
+            pools.append(pool)
+    return rows, pools, False
+
+
 def build_high_rarity_records(
     db,
     game_code: str,
@@ -1193,6 +1416,7 @@ def build_high_rarity_records(
         "pool_name": str(pool_name or ""),
         "pool_names": [],
         "records": [],
+        "pool_stats": {},
         "total": 0,
         "truncated": False,
         "partial": False,
@@ -1210,6 +1434,8 @@ def build_high_rarity_records(
             rows, pools, partial = _records_endfield(db, uid)
         elif game_code == "nikki":
             rows, pools, partial = _records_nikki(db, uid)
+        elif game_code == "azur_promilia":
+            rows, pools, partial = _records_azur_promilia(db, uid)
         else:
             rows, pools, partial = _records_nte(db, uid)
     except Exception as exc:  # noqa: BLE001 - 弹窗空态优于报错
@@ -1219,12 +1445,13 @@ def build_high_rarity_records(
 
     payload["pool_names"] = pools
     rows = [row for row in rows if row["is_high"]]
-    # 逐条标签（歪/中 · 欧非档位 · 双黄）：在池过滤前按各池完整时间线判定，
-    # 升序传入（rows 此时尚未 reverse）；标签失败不阻塞明细展示。
+    # 逐条标签（歪/中 · 欧非档位 · 双黄）与池级歪/中汇总：在池过滤前按各池
+    # 完整时间线判定，升序传入（rows 此时尚未 reverse）；失败不阻塞明细展示。
     try:
-        from .luck_analysis import mark_record_tags
+        from .luck_analysis import mark_record_tags, pool_up_stats
 
         mark_record_tags(rows, game_code, lambda pool_name: _pity_cap(game_code, pool_name))
+        payload["pool_stats"] = pool_up_stats(rows, game_code)
     except Exception as exc:  # noqa: BLE001 - 标签是锦上添花
         LOGGER.debug("[GachaHub] 出金记录标签装配失败: game=%s uid=%s %s", game_code, uid, exc)
     if pool_name:
@@ -1301,6 +1528,8 @@ def build_hub_payload(
             payload.update(_build_nikki(db, uid))
         elif game_code == "nte":
             payload.update(_build_nte(db, uid))
+        elif game_code == "azur_promilia":
+            payload.update(_build_azur_promilia(db, uid))
         # 修复 _assemble 里拿不到的导入次数/账号数
         payload["overview"]["account_count"] = len(accounts)
         payload["overview"]["import_count"] = sum(

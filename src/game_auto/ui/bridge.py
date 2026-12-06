@@ -120,6 +120,8 @@ class UiBridge(
     clickSeqPlayingChanged = Signal(bool)
     windowListChanged = Signal(str)
     gameActivitiesChanged = Signal(str)
+    # 蓝色星原抽卡采集（提权子进程）进度/结果快照
+    azurGachaCaptureChanged = Signal(str)
 
     def __init__(self, parent: Optional[QObject] = None):
         super().__init__(parent)
@@ -216,6 +218,11 @@ class UiBridge(
         self._gacha_analysis_json = "{}"
         self._gacha_hub_json = "{}"
         self._gacha_records_json = "{}"
+        self._azur_capture_json = '{"running": false}'
+        self._azur_job = None
+        self._azur_capture_timer = None
+        # 采集结果的后台入库是否还在跑（防两轮同时写库）
+        self._azur_importing = False
         self._nikki_gacha_json = "{}"
         self._wuwa_gacha_json = "{}"
         self._wuwa_daily_json = "{}"
@@ -576,6 +583,11 @@ class UiBridge(
     @Property(str, notify=tajiduoDailyChanged)
     def tajiduoDailyJson(self) -> str:
         return self._tajiduo_daily_json
+
+    @Property(str, notify=azurGachaCaptureChanged)
+    def azurCaptureJson(self) -> str:
+        """蓝色星原抽卡采集的进度/结果快照（QML 用来显示采集态与按钮禁用）。"""
+        return self._azur_capture_json
 
     @Property(str, notify=gameActivitiesChanged)
     def gameActivitiesJson(self) -> str:
@@ -954,6 +966,12 @@ class UiBridge(
                 default=str,
             )
             self.gachaRecordsChanged.emit(self._gacha_records_json)
+            return
+        if kind == "azur_gacha_capture":
+            self._azur_capture_json = json.dumps(
+                payload.get("payload", {}), ensure_ascii=False, default=str,
+            )
+            self.azurGachaCaptureChanged.emit(self._azur_capture_json)
             return
         if kind == "nikki_gacha":
             self._nikki_gacha_json = json.dumps(

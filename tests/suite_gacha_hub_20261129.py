@@ -234,7 +234,13 @@ def test_record_tags():
     check("绝区零独家频段", judge_up_state("nap", "独家频段", "代理人", "莱卡恩") == "lost")
     check("绝区零括号名", judge_up_state("nap", "独家频段", "代理人", "「11号」") == "lost")
     check("绝区零常驻频段不判", judge_up_state("nap", "常驻频段", "代理人", "莱卡恩") == "")
-    check("终末地不判", judge_up_state("endfield", "限定角色池", "character", "某角色") == "")
+    check("终末地无卡池名不判", judge_up_state("endfield", "限定角色池", "character", "某角色") == "")
+    # 终末地歪/中按真实卡池名查档期表（2026-12-06）：没有常驻名单那套口径，
+    # 表里没有的池不判；命中档期表时 ≠当期UP 就是歪。
+    check("终末地按档期判歪",
+          judge_up_state("endfield", "限定角色池", "character", "余烬", "轻飘飘的信使") == "lost")
+    check("终末地未知卡池不判",
+          judge_up_state("endfield", "限定角色池", "character", "余烬", "没登记的池") == "")
     check("异环不判", judge_up_state("nte", "限定棋盘", "character", "某角色") == "")
 
     # 暖暖数据口径特殊（Pearpal 摘要/套装部件机制），逐条标签整体不启用
@@ -299,10 +305,21 @@ def test_record_tags():
         check("琴非档", by_name["琴"]["luck_tag"] == "非")
         check("UP欧皇档", by_name["测试UP角色"]["luck_tag"] == "欧皇")
         check("莫娜很欧档", by_name["莫娜"]["luck_tag"] == "很欧")
+        # 池级歪率：歪→必中→歪，真正打 50/50 的只有 2 金且全歪
+        char_stats = (payload.get("pool_stats") or {}).get("角色活动祈愿") or {}
+        check("池级歪率分母剔除必中",
+              char_stats.get("total") == 3 and char_stats.get("lost") == 2
+              and char_stats.get("guaranteed") == 1 and char_stats.get("fifty_fifty_total") == 2
+              and char_stats.get("off_rate") == 100.0
+              and char_stats.get("state_text") == "大保底·下金必中",
+              payload.get("pool_stats"))
         filtered = build_high_rarity_records(db, "hk4e", "7001", "角色活动祈愿")
         check("池过滤标签保留", filtered.get("total") == 3
               and all(r.get("up_state") for r in filtered.get("records") or []),
               [(r["name"], r.get("up_state")) for r in filtered.get("records") or []])
+        check("池过滤后仍带歪率汇总",
+              (filtered.get("pool_stats") or {}).get("角色活动祈愿", {}).get("off_rate") == 100.0,
+              filtered.get("pool_stats"))
 
 
 def test_hoyo_cache():
@@ -678,6 +695,11 @@ def test_qml_load():
         })
         root.setProperty("recordPayload", {
             "total": 2, "note": "", "truncated": False, "partial": False,
+            "pool_stats": {
+                "测试卡池": {"total": 2, "up": 1, "lost": 1, "guaranteed": 1,
+                             "fifty_fifty_total": 1, "off_rate": 100.0,
+                             "off_rate_text": "100.0%", "state_text": "小保底"},
+            },
             "records": [
                 {"name": "测试五星", "time": "2026-11-01 10:10:00", "time_label": "",
                  "rank": "5", "rank_label": "5★", "is_high": True, "pity": 10,
@@ -724,6 +746,32 @@ def test_qml_load():
         check("展开高度含出金列表", bool(blocks) and blocks[0].height() > 42,
               blocks[0].height() if blocks else None)
         check("出金行已实例化", len(gold_rows) == 2, len(gold_rows))
+
+        # 蓝色星原：面板与采集状态绑定必须在真引擎里实例化一次——
+        # 该面板用到了 azurCapture/azurCapturing 两个派生属性，
+        # 语法或绑定写错只有真加载才暴露（离屏加载会静默降级）。
+        root.setProperty("selectedGame", "azur_promilia")
+        root.setProperty("hub", {
+            "game_code": "azur_promilia", "label": "蓝色星原", "high_label": "5★",
+            "pools": [], "recent": [], "top_items": [], "accounts": [], "games": [],
+            "overview": {}, "source_note": "记录来自本地 KCP 抓包（需管理员权限）。",
+        })
+        app.processEvents()
+        errors_azur = [
+            m for m in messages
+            if "GachaView.qml" in m or "ReferenceError" in m or "TypeError" in m
+        ]
+        check("蓝原面板无绑定错误", not errors_azur, errors_azur[:3])
+        check("蓝原采集状态默认未运行", root.property("azurCapturing") is False,
+              str(root.property("azurCapturing")))
+        # OCR 读屏采集入口（2026-12-05）：与提权抓包互补的第二条数据源。
+        # 按钮被误删/objectName 改动会让入口静默消失，这里锁住它的存在。
+        ocr_buttons = find_visual("azurOcrCollectButton", scene)
+        check("蓝原 OCR 采集入口存在", len(ocr_buttons) == 1, len(ocr_buttons))
+        # 悠悠 data.json 导入入口（2026-12-06）：外部工具产物只读导入，
+        # 按钮靠 objectName 锚定，防止改版时被顺手删掉。
+        yoyo_buttons = find_visual("azurYoyoImportButton", scene)
+        check("蓝原悠悠导入入口存在", len(yoyo_buttons) == 1, len(yoyo_buttons))
     finally:
         catalog_mod.get_catalog = old_get
 

@@ -12,6 +12,12 @@
 提权后的窗口是新控制台，父进程读不到它的打印。写文件更可靠，也方便
 父进程轮询进度。
 
+全量行**不进状态文件**：状态文件每 0.5 秒整份重写一次，几万行会把磁盘和
+序列化都拖垮（而且父进程只是要看进度）。所以拆两处：
+
+    <out>              状态机 + 进度 + 前 200 行预览（高频小文件）
+    <out>.rows.json    全量可入库行（收尾时写一次，父进程据此入库）
+
 状态机
 ------
     starting → waiting_game → capturing → decoding → done / error
@@ -39,6 +45,9 @@ from game_auto.gacha import azur_promilia_capture as cap
 from game_auto.gacha import azur_promilia_kcp as kcp
 from game_auto.gacha import azur_promilia_sync as sync
 
+# 状态文件里保留多少行预览（父进程刷新 UI 够用，又不让高频小文件变大）
+PREVIEW_LIMIT = 200
+
 
 def write_state(path: Path, **fields) -> None:
     """原子写状态文件：先写临时文件再替换，避免父进程读到半截 JSON。
@@ -57,6 +66,34 @@ def write_state(path: Path, **fields) -> None:
         pass
 
 
+def write_rows(path: Path, rows: list[dict]) -> int:
+    """把全量可入库行写成一行一条的 JSONL（父进程按行读，不必整体解析）。
+
+    返回写出的行数；写失败返回 -1（状态文件里的 ``rows`` 仍是真实计数，
+    父进程会据此判断"结果不全"而不是静默当成空）。
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8", newline="\n") as handle:
+            for row in rows:
+                handle.write(json.dumps(row, ensure_ascii=False))
+                handle.write("\n")
+        os.replace(tmp, path)
+        return len(rows)
+    except OSError:
+        return -1
+
+
+def rows_path_for(state_path: Path) -> Path:
+    """全量行文件路径：与状态文件同名，后缀换成 ``.rows.jsonl``。
+
+    两边（本脚本与 ``gacha/azur_promilia_job.py``）必须用同一套命名，
+    改这里要同步改那边。
+    """
+    return state_path.with_suffix(".rows.jsonl")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="蓝色星原抽卡 KCP 抓包（需管理员）")
     parser.add_argument("--out", required=True, help="结果 JSON 输出路径")
@@ -67,6 +104,7 @@ def main() -> int:
     args = parser.parse_args()
 
     out_path = Path(args.out)
+    rows_path = rows_path_for(out_path)
     stop_path = Path(args.stop_file) if args.stop_file else None
 
     state = {
@@ -76,6 +114,7 @@ def main() -> int:
         "messages": 0,
         "records": 0,
         "rows": 0,
+        "uid": "",
         "error": "",
         "started_at": time.time(),
     }
@@ -137,9 +176,10 @@ def main() -> int:
     state.update(phase="decoding", records=len(result.records))
     write_state(out_path, **state)
 
-    # 解码 + 映射。uid 先留空，由父进程用真实账号补齐（本脚本不碰账号配置）
+    # 解码 + 映射。uid 取自记录自带的 player_id（客户端回包字段），
+    # 抓包侧不读账号配置；一条都没有就留空，由父进程决定是否拒写。
     try:
-        rows = sync.build_rows(result.records, uid="")
+        rows = sync.build_rows(result.records, uid=sync.resolve_record_uid(result.records))
         summary = sync.summarize(rows)
     except Exception as exc:  # 映射表坏了要如实报，不静默吞
         state.update(phase="error", error=f"映射失败：{exc}",
@@ -147,14 +187,19 @@ def main() -> int:
         write_state(out_path, **state)
         return 4
 
+    written = write_rows(rows_path, rows)
     state.update(
         phase="done",
         records=len(result.records),
         rows=len(rows),
+        # uid 从行里反查（build_rows 已经把 uid 写进每行）
+        uid=str(rows[0].get("uid") or "") if rows else "",
+        rows_file=str(rows_path),
+        rows_file_ok=written >= 0,
         summary=summary,
         stats=result.stats,
         timed_out=result.timed_out,
-        rows_preview=rows[:200],
+        rows_preview=rows[:PREVIEW_LIMIT],
         error="",
     )
     write_state(out_path, **state)

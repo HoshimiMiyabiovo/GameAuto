@@ -403,6 +403,11 @@ class GachaRecord:
 
     ``item_type`` / ``item_id`` 组成映射表里的 ``"type:id"`` 键；
     ``rarity_raw`` 是服务端的 0 基稀有度，``stars = rarity_raw + 1``（见映射表口径）。
+
+    ``player_id``
+        抽卡回包自带的玩家 ID（字段 1）。它是**落库 uid 的唯一直采来源**：
+        抓包链路不读账号配置，没有它就只能由操作者手工补 uid。同一个会话里
+        每条记录都带同一个值，取第一个非空即可。
     """
 
     pool_id: str
@@ -412,6 +417,7 @@ class GachaRecord:
     record_id: str = ""
     item_num: int = 1
     category: str = ""
+    player_id: str = ""
     raw: Dict[str, object] = field(default_factory=dict)
 
 
@@ -426,6 +432,7 @@ KNOWN_RECORD_FIELDS = (
 
 # 单条记录的字段号（按上述顺序 1..N）。**若游戏改协议，这里必须同步**，
 # 且要配合 tests/suite_azur_gacha_kcp_*.py 的夹具一起改。
+RECORD_FIELD_PLAYER_ID = 1
 RECORD_FIELD_POOL_ID = 11
 RECORD_FIELD_ITEM_TYPE = 5
 RECORD_FIELD_ITEM_ID = 6
@@ -459,6 +466,7 @@ def decode_gacha_record(payload: bytes) -> Optional[GachaRecord]:
         record_id=str(_first_int(fields, RECORD_FIELD_RECORD_ID) or ""),
         item_num=_first_int(fields, RECORD_FIELD_ITEM_NUM) or 1,
         category=str(_first_int(fields, RECORD_FIELD_CATEGORY) or ""),
+        player_id=str(_first_int(fields, RECORD_FIELD_PLAYER_ID) or ""),
         raw={str(k): v for k, v in fields.items()},
     )
 

@@ -18,6 +18,8 @@ mark_record_tags / judge_up_state / luck_tag_for_pity。
     - hk4e 原神：歪率限"角色活动祈愿"(301/400)，常驻五星名单复用
       genshin_analysis.STANDARD_FIVE_STAR_CHARACTERS
     - hkrpg 星铁：歪率限"角色活动跃迁"(11)
+    - nap 绝区零：歪率限"独家频段"(2)，产物类型是「代理人」；保底预测缺
+      可靠常量，只出歪率与大保底状态
     - wuwa 鸣潮：歪率限"限定角色池/角色联动池"
     - 保底预测覆盖所有 pity_group 有常量的池（含武器/光锥/常驻）
     - 终末地 / 暖暖：无常驻高稀有度名单与可靠保底常量，不做
@@ -30,8 +32,10 @@ hazard 近似——基础概率到 soft_start-1，之后每抽线性递增，硬
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 # ── 常驻高稀有度名单（歪/中判定基准）─────────────────────────────────
@@ -48,14 +52,64 @@ WUWA_STANDARD_CHARS = {
     "维里奈", "卡卡罗", "安可", "鉴心", "凌阳",
 }
 
+# ── 终末地：按卡池档期判歪/中 ─────────────────────────────────────
+# 终末地不能像米哈游那样用「常驻名单=歪」：特许寻访里可能出现的 6★ = 当期
+# UP + 常驻五人（别礼/骏卫/余烬/艾尔黛拉/黎风）+ 前 3 期 UP（官方规则：UP
+# 干员 3 次特许寻访后移出、且不进基础寻访）。所以歪出来的可能是前几期的
+# UP，只看常驻名单会把这类歪全漏标。卡池身份在导入记录的 raw_json 里
+# （pool_id + pool_name），档期表见 endfield_banners.json——整表逐条对过
+# 官方「特许寻访说明」公告，公告没写明 UP 的池子不进表，宁缺毋滥。
+ENDFIELD_BANNER_FILE = Path(__file__).with_name("endfield_banners.json")
+ENDFIELD_UP_POOLS = {"限定角色池"}
+ENDFIELD_UP_ITEM_TYPE = "character"
+_ENDFIELD_BANNER_CACHE: Optional[Dict[str, str]] = None
+
+
+def endfield_banner_up() -> Dict[str, str]:
+    """卡池名/池号 → 当期 UP 6★；表里没有的池返回空（不判）。"""
+    global _ENDFIELD_BANNER_CACHE
+    if _ENDFIELD_BANNER_CACHE is None:
+        mapping: Dict[str, str] = {}
+        try:
+            data = json.loads(ENDFIELD_BANNER_FILE.read_text(encoding="utf-8"))
+            for item in data.get("banners") or []:
+                up = str(item.get("up") or "").strip()
+                if not up:
+                    continue
+                for key in (item.get("pool_name"), item.get("pool_id")):
+                    if key:
+                        mapping[str(key)] = up
+        except Exception:  # noqa: BLE001 - 档期表坏了只影响终末地标签
+            mapping = {}
+        _ENDFIELD_BANNER_CACHE = mapping
+    return _ENDFIELD_BANNER_CACHE
+
+
+def _judge_endfield_up(
+    pool_name: str, item_type: str, name: str, banner_name: str
+) -> str:
+    """终末地单条歪/中：只认限定角色池 + 档期表里的当期 UP。"""
+    if str(pool_name or "") not in ENDFIELD_UP_POOLS:
+        return ""
+    if str(item_type or "") not in ENDFIELD_UP_ITEM_TYPE:
+        return ""
+    up = endfield_banner_up().get(str(banner_name or ""))
+    if not up:
+        return ""
+    return "up" if str(name or "").strip() == up else "lost"
+
+
 # ── 歪率统计的池范围（仅限定角色池，50/50 机制明确）──────────────────
 # hk4e：301=角色活动祈愿，400=角色活动祈愿-2（同一祈愿类型的两期，歪/中
 # 状态跨期继承，所以合并成一条时间线，与 pity_groups 里 400→301 同理）
+# nap：2=独家频段（限定代理人）；1 常驻 / 3 音擎 / 5 邦布 / 102·103 新手不碰
 HOYO_CHAR_EVENT_TYPES = {
     "hk4e": {"301", "400"},
     "hkrpg": {"11"},
+    "nap": {"2"},
 }
-HOYO_CHAR_ITEM_TYPE = "角色"
+# 限定角色池的产物类型：绝区零叫「代理人」，其余是「角色」
+HOYO_CHAR_ITEM_TYPES = {"hk4e": "角色", "hkrpg": "角色", "nap": "代理人"}
 
 # wuwa：限定角色池 + 角色联动池（同为 UP 池）；新旅/忆旅/新手池机制特殊不碰
 WUWA_CHAR_EVENT_POOLS = {"限定角色池", "角色联动池"}
@@ -71,6 +125,14 @@ WUWA_CHAR_ITEM_TYPE = "角色"
 NAP_STANDARD_CHARS = {
     "莱卡恩", "猫又", "丽娜", "格莉丝", "科莲达", "11号",
 }
+
+# 各游戏常驻高稀有度名单与歪率统计的池标签（与 UP_JUDGE_SPECS 同一套名单）
+HOYO_STANDARD_CHARS = {
+    "hk4e": GENSHIN_STANDARD_CHARS,
+    "hkrpg": HSR_STANDARD_CHARS,
+    "nap": NAP_STANDARD_CHARS,
+}
+HOYO_CHAR_POOL_LABELS = {"hk4e": "限定角色池", "hkrpg": "限定角色池", "nap": "独家频段"}
 
 # game_code → 判定范围内的卡池名 / 物品类型 / 常驻名单
 UP_JUDGE_SPECS: Dict[str, Dict[str, Any]] = {
@@ -141,18 +203,30 @@ def luck_tag_for_pity(pity: int, cap: int) -> str:
     return "非"
 
 
-def judge_up_state(game_code: str, pool_name: str, item_type: str, name: str) -> str:
-    """单条出金的歪/中判定：'up'=命中UP，'lost'=歪到常驻，''=不适用。"""
-    spec = UP_JUDGE_SPECS.get(str(game_code or ""))
+def _normalize_name(name: str) -> str:
+    """比对常驻名单前剥掉装饰括号（绝区零 API 返回「11号」这类带括号的名字）。"""
+    return str(name or "").strip("「」『』\"'")
+
+
+def judge_up_state(
+    game_code: str, pool_name: str, item_type: str, name: str, banner_name: str = ""
+) -> str:
+    """单条出金的歪/中判定：'up'=命中UP，'lost'=歪，''=不适用。
+
+    banner_name 是「同一显示池名、不同期数」游戏的真实卡池名（终末地取
+    raw_json 的 pool_name）；不传则终末地一律不判（宁缺毋滥）。
+    """
+    code = str(game_code or "")
+    if code == "endfield":
+        return _judge_endfield_up(pool_name, item_type, name, banner_name)
+    spec = UP_JUDGE_SPECS.get(code)
     if not spec:
         return ""
     if str(pool_name or "") not in spec["pools"]:
         return ""
     if str(item_type or "") not in spec["item_types"]:
         return ""
-    # 部分游戏 API 返回的名字带装饰括号（如绝区零「11号」），剥掉再比对
-    normalized = str(name or "").strip("「」『』\"'")
-    return "lost" if normalized in spec["standard"] else "up"
+    return "lost" if _normalize_name(name) in spec["standard"] else "up"
 
 
 _TIME_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S")
@@ -175,6 +249,7 @@ def mark_record_tags(rows: List[Dict[str, Any]], game_code: str, cap_for) -> Non
     两金：同池相邻两金同秒批量（≤2s 容跨秒边界）且距上一金 ≤9 抽，窗口内
     链式相邻几条全标（三黄等同理）。不在 LUCK_TAG_GAMES 内的游戏（暖暖）
     统一留空；双黄另受 TWIN_TAG_GAMES 限制（异环时间不可信，只留欧非档位）。
+    歪/中：终末地按行的 banner_name（真实卡池名）查档期表，其余游戏按常驻名单。
     """
     if str(game_code or "") not in LUCK_TAG_GAMES:
         for row in rows:
@@ -189,6 +264,7 @@ def mark_record_tags(rows: List[Dict[str, Any]], game_code: str, cap_for) -> Non
         pool = str(row.get("pool_name") or "")
         row["up_state"] = judge_up_state(
             game_code, pool, str(row.get("item_type") or ""), str(row.get("name") or ""),
+            str(row.get("banner_name") or ""),
         )
         row["luck_tag"] = luck_tag_for_pity(int(row.get("pity") or 0), int(cap_for(pool) or 0))
         row["twin"] = False
@@ -306,6 +382,96 @@ def _predict_rows(
     return rows
 
 
+def _up_chain_counts(is_up_flags: List[bool]) -> Dict[str, int]:
+    """按时间顺序数歪/中，并扣掉大保底必中。
+
+    歪后下一金必中 UP（机制保证，不参与 50/50），所以真正打 50/50 的金数
+    = 总金数 - 大保底必中数，歪率的分母用它。
+    """
+    up = lost = guaranteed_won = 0
+    prev_lost = False
+    for is_up in is_up_flags:
+        if is_up:
+            up += 1
+            if prev_lost:
+                guaranteed_won += 1
+        else:
+            lost += 1
+        prev_lost = not is_up
+    total = len(is_up_flags)
+    return {
+        "total": total,
+        "up": up,
+        "lost": lost,
+        "guaranteed_won": guaranteed_won,
+        "fifty_fifty_total": total - guaranteed_won,
+    }
+
+
+def _off_rate(counts: Dict[str, int]) -> Tuple[Optional[float], str]:
+    """歪率 = 歪 / 真正打 50/50 的金数（社区通行口径，必中不进分母）。"""
+    attempts = int(counts.get("fifty_fifty_total", 0))
+    if attempts <= 0:
+        return None, "-"
+    rate = round(int(counts["lost"]) * 100.0 / attempts, 1)
+    return rate, f"{rate:.1f}%"
+
+
+def _pool_stats_text(stats: Dict[str, Any], endfield: bool = False) -> str:
+    """池汇总行的一句话：终末地没有「必中链」，少一段口径免得误导。"""
+    base = (
+        f"歪 {stats['lost']} · 中 {stats['up']} · 歪率 {stats['off_rate_text']}"
+        f"（50/50 共 {stats['fifty_fifty_total']} 金）"
+    )
+    if endfield:
+        return f"{base} · {stats['state_text']}"
+    return (
+        f"歪 {stats['lost']} · 中 {stats['up']}（大保底必中 {stats['guaranteed']}）"
+        f"· 歪率 {stats['off_rate_text']}（50/50 共 {stats['fifty_fifty_total']} 金）"
+        f" · {stats['state_text']}"
+    )
+
+
+def pool_up_stats(rows: List[Dict[str, Any]], game_code: str = "") -> Dict[str, Dict[str, Any]]:
+    """按卡池汇总歪/中/大保底必中与歪率（rows 需时间升序、带 up_state）。
+
+    供出金明细页直接展示，避免前端再实现一遍保底链条。game_code 目前只用来
+    区分终末地：它的 120 抽大保底不跨池、也不存在「歪了下一金必中」，
+    所以必中数为 0、50/50 分母取总金数。
+    """
+    endfield = str(game_code or "") == "endfield"
+    flags_by_pool: Dict[str, List[bool]] = defaultdict(list)
+    for row in rows:
+        state = str(row.get("up_state") or "")
+        if state not in ("up", "lost"):
+            continue
+        flags_by_pool[str(row.get("pool_name") or "")].append(state == "up")
+
+    stats: Dict[str, Dict[str, Any]] = {}
+    for pool_name, flags in flags_by_pool.items():
+        counts = _up_chain_counts(flags)
+        if endfield:
+            counts["guaranteed_won"] = 0
+            counts["fifty_fifty_total"] = counts["total"]
+        off_rate, off_rate_text = _off_rate(counts)
+        state_text = (
+            "大保底 120 抽·不跨池" if endfield else ("小保底" if flags[-1] else "大保底·下金必中")
+        )
+        item = {
+            "total": counts["total"],
+            "up": counts["up"],
+            "lost": counts["lost"],
+            "guaranteed": counts["guaranteed_won"],
+            "fifty_fifty_total": counts["fifty_fifty_total"],
+            "off_rate": off_rate,
+            "off_rate_text": off_rate_text,
+            "state_text": state_text,
+        }
+        item["summary_text"] = _pool_stats_text(item, endfield=endfield)
+        stats[pool_name] = item
+    return stats
+
+
 def _luck_from_five_stars(
     five_star_events: List[Dict[str, Any]],
     standard_names: Set[str],
@@ -314,46 +480,29 @@ def _luck_from_five_stars(
     """从按时间排序的限定角色池五星事件列表计算歪率 / 大保底链条。
 
     每个 event: {"name", "time", "pity"}。歪 = 命中常驻名单；
-    大保底链条 = 上一个歪后必中的那个 UP（机制保证，仅计数供展示）。
+    大保底链条 = 上一个歪后必中的那个 UP（机制保证，不计入 50/50 分母）。
     """
-    total = len(five_star_events)
-    up_events: List[Dict[str, Any]] = []
-    lost_events: List[Dict[str, Any]] = []
-    guaranteed_won = 0
-    prev_lost = False
-    for event in five_star_events:
-        is_up = str(event.get("name", "")) not in standard_names
-        event = dict(event)
-        event["is_up"] = is_up
-        if is_up:
-            up_events.append(event)
-            if prev_lost:
-                guaranteed_won += 1
-        else:
-            lost_events.append(event)
-        prev_lost = not is_up
-
+    flags = [_normalize_name(event.get("name", "")) not in standard_names for event in five_star_events]
+    counts = _up_chain_counts(flags)
+    off_rate, off_rate_text = _off_rate(counts)
+    total = counts["total"]
     if total > 0:
-        last = five_star_events[-1]
-        current_guaranteed = str(last.get("name", "")) in standard_names
-        state_text = "大保底·下次必中" if current_guaranteed else "小保底"
-        win_rate = round(len(up_events) * 100.0 / total, 1)
-        win_rate_text = f"{win_rate:.1f}%"
+        last_lost = not flags[-1]
+        state_text = "大保底·下次必中" if last_lost else "小保底"
     else:
-        current_guaranteed = None
+        last_lost = None
         state_text = "—"
-        win_rate = None
-        win_rate_text = "-"
 
     return {
         "pool_label": pool_label,
         "total_5star": total,
-        "up_count": len(up_events),
-        "lost_count": len(lost_events),
-        "win_rate": win_rate,
-        "win_rate_text": win_rate_text,
-        "guaranteed_won": guaranteed_won,
-        "current_guaranteed": current_guaranteed,
+        "up_count": counts["up"],
+        "lost_count": counts["lost"],
+        "guaranteed_won": counts["guaranteed_won"],
+        "fifty_fifty_total": counts["fifty_fifty_total"],
+        "off_rate": off_rate,
+        "off_rate_text": off_rate_text,
+        "current_guaranteed": last_lost,
         "state_text": state_text,
         "last_5star_name": str(five_star_events[-1].get("name", "")) if five_star_events else "",
         "last_5star_time": str(five_star_events[-1].get("time", "")) if five_star_events else "",
@@ -385,7 +534,8 @@ def build_hoyo_luck(records: List[Dict[str, Any]], game_code: str) -> Dict[str, 
         group_labels[group_code] = get_banner_name(game_code, group_code)
     char_events: List[Dict[str, Any]] = []
     char_types = HOYO_CHAR_EVENT_TYPES.get(str(game_code), set())
-    standard = GENSHIN_STANDARD_CHARS if str(game_code) == "hk4e" else HSR_STANDARD_CHARS
+    char_item_type = HOYO_CHAR_ITEM_TYPES.get(str(game_code), "")
+    standard = HOYO_STANDARD_CHARS.get(str(game_code), set())
 
     for record in ordered:
         gacha_type = str(record.get("gacha_type", "") or "")
@@ -395,7 +545,7 @@ def build_hoyo_luck(records: List[Dict[str, Any]], game_code: str) -> Dict[str, 
             pity_counters[group_code] += int(record.get("count", 1) or 1)
         if (
             gacha_type in char_types
-            and str(record.get("item_type", "") or "") == HOYO_CHAR_ITEM_TYPE
+            and str(record.get("item_type", "") or "") == char_item_type
             and str(record.get("rank_type", "") or "") == high_rank
         ):
             # 保底计数器重置前先取值，记录该金实际垫的抽数
@@ -411,7 +561,8 @@ def build_hoyo_luck(records: List[Dict[str, Any]], game_code: str) -> Dict[str, 
                 pity_counters[group_code] = 0
 
     prediction_rows = _predict_rows(pity_counters, group_labels, models)
-    up_luck = _luck_from_five_stars(char_events, standard, "限定角色池") if char_types else None
+    pool_label = HOYO_CHAR_POOL_LABELS.get(str(game_code), "限定角色池")
+    up_luck = _luck_from_five_stars(char_events, standard, pool_label) if char_types else None
     return {
         "up_luck": up_luck,
         "prediction": prediction_rows,
@@ -424,18 +575,26 @@ def _headline(
     prediction_rows: List[Dict[str, Any]],
     group_code: Optional[str],
 ) -> Optional[Dict[str, Any]]:
-    """把歪率 + 限定角色池预测拼成 QML 一张卡直用的扁平对象。"""
-    if not group_code:
-        return None
-    row = next((item for item in prediction_rows if item.get("group") == group_code), None)
+    """把歪率 + 限定角色池预测拼成 QML 一张卡直用的扁平对象。
+
+    没有保底预测常量的游戏（绝区零）照样出歪率卡：只给歪率与大保底状态，
+    不编造保底预测字段。
+    """
+    row = next((item for item in prediction_rows if item.get("group") == group_code), None) if group_code else None
     if row is None:
-        return None
+        if not up_luck:
+            return None
+        return {
+            "group_label": up_luck.get("pool_label", ""),
+            "off_rate_text": up_luck.get("off_rate_text", "-"),
+            "state_text": up_luck.get("state_text", "—"),
+        }
     headline = {
         "group_label": row["group_label"],
         "current_pity": row["current_pity"],
         "expected_pulls": row["expected_pulls"],
         "worst_case": row["worst_case"],
-        "win_rate_text": (up_luck or {}).get("win_rate_text", "-"),
+        "off_rate_text": (up_luck or {}).get("off_rate_text", "-"),
         "state_text": (up_luck or {}).get("state_text", "—"),
     }
     return headline

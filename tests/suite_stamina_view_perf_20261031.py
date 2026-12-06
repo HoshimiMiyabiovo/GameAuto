@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """脚本刷本配置页性能回归（2026-10-31）。
 
-现象：页面打开时 7 张卡 + 几十个下拉一次性构建，离屏首帧约 2.3 秒，
+现象：页面打开时所有卡 + 几十个下拉一次性构建，离屏首帧约 2.3 秒，
 用户看到长时间白屏/闪烁。
 
 修复：卡片容器改为 ListView，只实例化视口附近卡片；delegate 不复用，
@@ -103,7 +103,7 @@ Window {
         selector = obj.findChild(QObject, "staminaGameSelector")
         check("根节点存在", root is not None)
         check("卡片 ListView 存在", card_list is not None)
-        check("7 个游戏按钮存在", selector is not None and selector.property("count") == 7,
+        check("9 个游戏按钮存在", selector is not None and selector.property("count") == 9,
               selector.property("count") if selector is not None else None)
         if card_list is not None:
             check("只渲染当前 1 张卡", card_list.property("count") == 1,

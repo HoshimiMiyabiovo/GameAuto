@@ -11,6 +11,9 @@ Item {
     objectName: "gachaView"
     readonly property real fs: Application.window ? Application.window.fontScale : 1
 
+    // 字号下限：窗口变窄时 fs 会把 11px 小字压到 9px，中文 9px 笔画糊成一团
+    function fsPx(base) { return Math.max(12, Math.round(base * root.fs)) }
+
     property var hub: ({})
     property string selectedGame: "hk4e"
     property string selectedUid: ""
@@ -33,7 +36,8 @@ Item {
         { code: "wuwa", label: "鸣潮", high_label: "5★", record_count: 0 },
         { code: "endfield", label: "终末地", high_label: "6★", record_count: 0 },
         { code: "nikki", label: "无限暖暖", high_label: "5★", record_count: 0 },
-        { code: "nte", label: "异环", high_label: "5★", record_count: 0 }
+        { code: "nte", label: "异环", high_label: "5★", record_count: 0 },
+        { code: "azur_promilia", label: "蓝色星原", high_label: "5★", record_count: 0 }
     ]
 
     readonly property var gameDefs: (hub.games && hub.games.length > 0) ? hub.games : fallbackGames
@@ -41,6 +45,11 @@ Item {
     readonly property var pools: hub.pools || []
     readonly property var recent: hub.recent || []
     readonly property var topItems: hub.top_items || []
+    // 蓝色星原抽卡采集（提权子进程）状态：bridge.azurCaptureJson 推送
+    readonly property var azurCapture: {
+        try { return JSON.parse(bridge.azurCaptureJson || "{}") } catch (e) { return ({}) }
+    }
+    readonly property bool azurCapturing: !!root.azurCapture.running
     readonly property var luckHead: (hub.luck && hub.luck.headline) ? hub.luck.headline : ({})
     readonly property string highLabel: hub.high_label || "5★"
     readonly property bool pageActive: bridge.currentView === "gacha"
@@ -117,16 +126,13 @@ Item {
         return ["#f4f4f5", "#71717a"]  // 正常 / 未知
     }
 
-    // 某卡池出金列表的歪/中统计与大保底状态（rows 最新在前）
-    function upStatsFor(rows) {
-        var stats = { lost: 0, up: 0, total: 0, state: "" }
-        for (var i = 0; i < rows.length; i++) {
-            var state = String(rows[i].up_state || "")
-            if (state === "lost") { stats.lost++; stats.total++ }
-            else if (state === "up") { stats.up++; stats.total++ }
-        }
-        if (stats.total > 0) {
-            stats.state = String(rows[0].up_state || "") === "lost" ? "大保底·下金必中" : "小保底"
+    // 某卡池的歪/中汇总与大保底状态：后端 luck_analysis.pool_up_stats 按整条时间线算好，
+    // 歪率分母只算真正打 50/50 的金（大保底必中不进分母），前端不再自己推保底链条。
+    function upStatsFor(poolName) {
+        var all = (root.recordPayload && root.recordPayload.pool_stats) ? root.recordPayload.pool_stats : ({})
+        var stats = all[String(poolName || "")]
+        if (!stats) {
+            return { total: 0, up: 0, lost: 0, guaranteed: 0, fifty_fifty_total: 0, off_rate_text: "", state_text: "" }
         }
         return stats
     }
@@ -263,8 +269,8 @@ Item {
         avgCard.note = "按出金记录计算"
         pityCard.note = "当前最大垫数"
 
-        if (luckHead.win_rate_text && luckHead.win_rate_text !== "-") {
-            luckCard.value = luckHead.win_rate_text
+        if (luckHead.off_rate_text && luckHead.off_rate_text !== "-") {
+            luckCard.value = luckHead.off_rate_text
             luckCard.note = luckHead.state_text || ""
         } else {
             luckCard.value = "-"
@@ -331,7 +337,7 @@ Item {
                     mihoyoDeviceStatus.color = "#16a34a"
                 } else {
                     mihoyoDeviceStatus.text = "未绑定"
-                    mihoyoDeviceStatus.color = "#71717a"
+                    mihoyoDeviceStatus.color = "#52525b"
                 }
 
                 var eg = creds.endfield_gacha || {}
@@ -395,11 +401,20 @@ Item {
     }
     FileDialog {
         id: nteFileDialog
-        title: "选择异环 NTE_Gacha_Exporter 导出的 JSON"
+        title: "选择绝区零 NTE_Gacha_Exporter 导出的 JSON"
         nameFilters: ["JSON 文件 (*.json)", "所有文件 (*)"]
         onAccepted: {
             var path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\/\//, ""))
             bridge.importNteGacha(path)
+        }
+    }
+    FileDialog {
+        id: azurYoyoFileDialog
+        title: "选择悠悠采集器导出的 data.json"
+        nameFilters: ["JSON 文件 (*.json)", "所有文件 (*)"]
+        onAccepted: {
+            var path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\/\//, ""))
+            bridge.importAzurYoyo(path)
         }
     }
 
@@ -425,7 +440,7 @@ Item {
 
                     HusText {
                         text: "抽卡记录"
-                        font.pixelSize: Math.round(18 * root.fs)
+                        font.pixelSize: root.fsPx(18)
                         font.bold: true
                     }
 
@@ -446,7 +461,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
-                        HusText { text: "账号:"; font.pixelSize: Math.round(14 * root.fs) }
+                        HusText { text: "账号:"; font.pixelSize: root.fsPx(14) }
                         HusSelect {
                             id: uidSelect
                             Layout.preferredWidth: 260
@@ -470,8 +485,8 @@ Item {
                             text: (root.hub.accounts || []).length > 0
                                   ? ("UID " + (root.selectedUid || "-") + " · " + (root.hub.overview && root.hub.overview.total_pulls || 0) + " 抽")
                                   : "暂无记录"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
+                            font.pixelSize: root.fsPx(12)
+                            color: "#52525b"
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                         }
@@ -481,7 +496,7 @@ Item {
                         visible: !!root.hub.error
                         text: root.hub.error || ""
                         color: "#b04b44"
-                        font.pixelSize: Math.round(12 * root.fs)
+                        font.pixelSize: root.fsPx(12)
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true
                     }
@@ -516,7 +531,7 @@ Item {
                     spacing: 10
                     HusText {
                         text: "卡池垫数"
-                        font.pixelSize: Math.round(18 * root.fs)
+                        font.pixelSize: root.fsPx(18)
                         font.bold: true
                     }
                     Flow {
@@ -550,7 +565,7 @@ Item {
                                         spacing: 6
                                         HusText {
                                             text: modelData.pool_name || "?"
-                                            font.pixelSize: Math.round(13 * root.fs)
+                                            font.pixelSize: root.fsPx(13)
                                             font.bold: true
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
@@ -562,14 +577,14 @@ Item {
                                                 anchors.centerIn: parent
                                                 text: root.categoryLabel(modelData.category)
                                                 color: "#ffffff"
-                                                font.pixelSize: Math.round(10 * root.fs)
+                                                font.pixelSize: root.fsPx(10)
                                             }
                                         }
                                     }
                                     HusText {
                                         text: "当前 " + (modelData.current_pity_estimated && (modelData.current_pity || 0) > 0 ? "≈" : "")
                                               + (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90) + " 抽"
-                                        font.pixelSize: Math.round(13 * root.fs)
+                                        font.pixelSize: root.fsPx(13)
                                         color: root.categoryColor(modelData.category)
                                         font.bold: true
                                     }
@@ -587,8 +602,8 @@ Item {
                                     }
                                     HusText {
                                         text: (modelData.total_pulls || 0) + " 抽 · 出金 " + (modelData.high_rarity_count || 0)
-                                        font.pixelSize: Math.round(11 * root.fs)
-                                        color: "#71717a"
+                                        font.pixelSize: root.fsPx(11)
+                                        color: "#52525b"
                                     }
                                 }
                             }
@@ -610,25 +625,25 @@ Item {
                         Layout.bottomMargin: 6
                         HusText {
                             text: "卡池统计"
-                            font.pixelSize: Math.round(18 * root.fs)
+                            font.pixelSize: root.fsPx(18)
                             font.bold: true
                         }
                         Item { Layout.fillWidth: true }
                         HusText {
                             text: "点击卡池展开 / 收起出金记录"
-                            font.pixelSize: Math.round(11 * root.fs)
-                            color: "#a1a1aa"
+                            font.pixelSize: root.fsPx(11)
+                            color: "#71717a"
                         }
                     }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
-                        HusText { text: "卡池"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.fillWidth: true }
-                        HusText { text: "抽数"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                        HusText { text: "出金"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
-                        HusText { text: "出货率"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                        HusText { text: "均价"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                        HusText { text: "当前垫"; font.pixelSize: Math.round(12 * root.fs); color: "#71717a"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
+                        HusText { text: "卡池"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.fillWidth: true }
+                        HusText { text: "抽数"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                        HusText { text: "出金"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
+                        HusText { text: "出货率"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                        HusText { text: "均价"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                        HusText { text: "当前垫"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
                     }
                     Column {
                         id: poolRowsColumn
@@ -682,21 +697,21 @@ Item {
                                                     anchors.centerIn: parent
                                                     text: root.categoryLabel(modelData.category)
                                                     color: "#ffffff"
-                                                    font.pixelSize: Math.round(10 * root.fs)
+                                                    font.pixelSize: root.fsPx(10)
                                                 }
                                             }
                                             HusText {
                                                 text: (poolBlock.expanded ? "▾ " : "▸ ") + (modelData.pool_name || "?")
-                                                font.pixelSize: Math.round(13 * root.fs)
+                                                font.pixelSize: root.fsPx(13)
                                                 Layout.fillWidth: true
                                                 elide: Text.ElideRight
                                             }
                                         }
-                                        HusText { text: modelData.total_pulls || 0; font.pixelSize: Math.round(13 * root.fs); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                                        HusText { text: modelData.high_rarity_count || 0; font.pixelSize: Math.round(13 * root.fs); color: "#d4a017"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
-                                        HusText { text: root.fmtRate(modelData.high_rarity_rate); font.pixelSize: Math.round(13 * root.fs); color: "#16a34a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                                        HusText { text: root.fmtNum1(modelData.average_pity); font.pixelSize: Math.round(13 * root.fs); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                                        HusText { text: (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90); font.pixelSize: Math.round(13 * root.fs); color: "#d97706"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
+                                        HusText { text: modelData.total_pulls || 0; font.pixelSize: root.fsPx(13); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                                        HusText { text: modelData.high_rarity_count || 0; font.pixelSize: root.fsPx(13); color: "#d4a017"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
+                                        HusText { text: root.fmtRate(modelData.high_rarity_rate); font.pixelSize: root.fsPx(13); color: "#16a34a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                                        HusText { text: root.fmtNum1(modelData.average_pity); font.pixelSize: root.fsPx(13); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
+                                        HusText { text: (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90); font.pixelSize: root.fsPx(13); color: "#d97706"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
                                     }
                                 }
 
@@ -713,8 +728,8 @@ Item {
                                         Layout.fillWidth: true
                                         visible: root.recordsLoading
                                         text: "正在读取出金记录…"
-                                        font.pixelSize: Math.round(12 * root.fs)
-                                        color: "#71717a"
+                                        font.pixelSize: root.fsPx(12)
+                                        color: "#52525b"
                                     }
 
                                     HusText {
@@ -722,7 +737,7 @@ Item {
                                         visible: !root.recordsLoading && poolBlock.goldRows.length === 0
                                                  && (root.recordPayload.note || "") !== ""
                                         text: root.recordPayload.note || ""
-                                        font.pixelSize: Math.round(11 * root.fs)
+                                        font.pixelSize: root.fsPx(11)
                                         color: "#b66f1f"
                                         wrapMode: Text.Wrap
                                     }
@@ -732,21 +747,24 @@ Item {
                                         visible: !root.recordsLoading && poolBlock.goldRows.length === 0
                                                  && (root.recordPayload.note || "") === ""
                                         text: "该卡池暂无出金记录"
-                                        font.pixelSize: Math.round(12 * root.fs)
-                                        color: "#71717a"
+                                        font.pixelSize: root.fsPx(12)
+                                        color: "#52525b"
                                     }
 
                                     // 歪/中汇总 + 大保底状态（仅 50/50 机制明确的限定角色池会出标签）
                                     HusText {
                                         Layout.fillWidth: true
-                                        visible: !root.recordsLoading && root.upStatsFor(poolBlock.goldRows).total > 0
+                                        visible: !root.recordsLoading && root.upStatsFor(poolBlock.poolName).total > 0
                                         text: {
-                                            var stats = root.upStatsFor(poolBlock.goldRows)
-                                            if (stats.total === 0) return ""
-                                            var rate = (Math.round(stats.lost * 1000 / stats.total) / 10).toFixed(1)
-                                            return "歪 " + stats.lost + " · 中 " + stats.up + " · 歪率 " + rate + "% · " + stats.state
+                                            var stats = root.upStatsFor(poolBlock.poolName)
+                                            if (!stats.total) return ""
+                                            // 后端按游戏口径拼好文案（终末地是 120 抽大保底·不跨池）
+                                            if (stats.summary_text) return stats.summary_text
+                                            return "歪 " + stats.lost + " · 中 " + stats.up
+                                                    + "（大保底必中 " + stats.guaranteed + "）· 歪率 " + stats.off_rate_text
+                                                    + "（50/50 共 " + stats.fifty_fifty_total + " 金）· " + stats.state_text
                                         }
-                                        font.pixelSize: Math.round(11 * root.fs)
+                                        font.pixelSize: root.fsPx(11)
                                         color: "#52525b"
                                     }
 
@@ -779,7 +797,7 @@ Item {
                                                             anchors.centerIn: parent
                                                             text: modelData.rank_label || root.highLabel
                                                             color: "#ffffff"
-                                                            font.pixelSize: Math.round(10 * root.fs)
+                                                            font.pixelSize: root.fsPx(10)
                                                         }
                                                     }
                                                     Rectangle {
@@ -789,7 +807,7 @@ Item {
                                                         HusText {
                                                             anchors.centerIn: parent
                                                             text: (modelData.name || "?").charAt(0)
-                                                            font.pixelSize: Math.round(12 * root.fs)
+                                                            font.pixelSize: root.fsPx(12)
                                                             font.bold: true
                                                             color: "#d4a017"
                                                         }
@@ -805,7 +823,7 @@ Item {
                                                     HusText {
                                                         Layout.fillWidth: true
                                                         text: modelData.name || "?"
-                                                        font.pixelSize: Math.round(13 * root.fs)
+                                                        font.pixelSize: root.fsPx(13)
                                                         font.bold: true
                                                         color: "#b45309"
                                                         elide: Text.ElideRight
@@ -821,7 +839,7 @@ Item {
                                                             id: rowUpText
                                                             anchors.centerIn: parent
                                                             text: String(modelData.up_state) === "lost" ? "歪" : "中"
-                                                            font.pixelSize: Math.round(10 * root.fs)
+                                                            font.pixelSize: root.fsPx(10)
                                                             font.bold: true
                                                             color: String(modelData.up_state) === "lost" ? "#dc2626" : "#16a34a"
                                                         }
@@ -837,7 +855,7 @@ Item {
                                                             id: rowTwinText
                                                             anchors.centerIn: parent
                                                             text: "双黄"
-                                                            font.pixelSize: Math.round(10 * root.fs)
+                                                            font.pixelSize: root.fsPx(10)
                                                             font.bold: true
                                                             color: "#db2777"
                                                         }
@@ -853,7 +871,7 @@ Item {
                                                             id: rowLuckText
                                                             anchors.centerIn: parent
                                                             text: String(modelData.luck_tag || "")
-                                                            font.pixelSize: Math.round(10 * root.fs)
+                                                            font.pixelSize: root.fsPx(10)
                                                             font.bold: true
                                                             color: root.luckBadgeColors(String(modelData.luck_tag || ""))[1]
                                                         }
@@ -868,7 +886,7 @@ Item {
                                                             id: rowPityText
                                                             anchors.centerIn: parent
                                                             text: (modelData.pity || 0) + " 抽"
-                                                            font.pixelSize: Math.round(10 * root.fs)
+                                                            font.pixelSize: root.fsPx(10)
                                                             font.bold: true
                                                             color: "#b45309"
                                                         }
@@ -877,8 +895,8 @@ Item {
                                                         Layout.preferredWidth: 132
                                                         horizontalAlignment: Text.AlignRight
                                                         text: modelData.time_label || root.fmtTime(modelData.time) || "—"
-                                                        font.pixelSize: Math.round(11 * root.fs)
-                                                        color: "#71717a"
+                                                        font.pixelSize: root.fsPx(11)
+                                                        color: "#52525b"
                                                         elide: Text.ElideRight
                                                     }
                                                 }
@@ -904,15 +922,15 @@ Item {
                         Layout.fillWidth: true
                         HusText {
                             text: "最近获得"
-                            font.pixelSize: Math.round(18 * root.fs)
+                            font.pixelSize: root.fsPx(18)
                             font.bold: true
                         }
                         HusText {
                             text: root.recent.length > 0
                                   ? ("最近 " + root.recent.length + " 条 · 共出金 " + (root.overview.high_rarity_count || 0) + " · 点击卡片展开该卡池")
                                   : ""
-                            font.pixelSize: Math.round(11 * root.fs)
-                            color: "#a1a1aa"
+                            font.pixelSize: root.fsPx(11)
+                            color: "#71717a"
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                         }
@@ -920,8 +938,8 @@ Item {
                     HusText {
                         visible: root.recent.length === 0
                         text: "暂无出金记录"
-                        font.pixelSize: Math.round(13 * root.fs)
-                        color: "#71717a"
+                        font.pixelSize: root.fsPx(13)
+                        color: "#52525b"
                     }
                     Flow {
                         Layout.fillWidth: true
@@ -957,7 +975,7 @@ Item {
                                             anchors.centerIn: parent
                                             text: (modelData.name || "?").charAt(0)
                                             color: "#ffffff"
-                                            font.pixelSize: Math.round(20 * root.fs)
+                                            font.pixelSize: root.fsPx(20)
                                             font.bold: true
                                         }
                                         Image {
@@ -974,7 +992,7 @@ Item {
                                         spacing: 3
                                         HusText {
                                             text: modelData.name || "?"
-                                            font.pixelSize: Math.round(14 * root.fs)
+                                            font.pixelSize: root.fsPx(14)
                                             font.bold: true
                                             color: "#d4a017"
                                             Layout.fillWidth: true
@@ -991,23 +1009,23 @@ Item {
                                                     id: badgeText
                                                     anchors.centerIn: parent
                                                     text: (modelData.pity || 0) + " 抽"
-                                                    font.pixelSize: Math.round(11 * root.fs)
+                                                    font.pixelSize: root.fsPx(11)
                                                     font.bold: true
                                                     color: "#b45309"
                                                 }
                                             }
                                             HusText {
                                                 text: modelData.pool_name || ""
-                                                font.pixelSize: Math.round(11 * root.fs)
-                                                color: "#71717a"
+                                                font.pixelSize: root.fsPx(11)
+                                                color: "#52525b"
                                                 Layout.fillWidth: true
                                                 elide: Text.ElideRight
                                             }
                                         }
                                         HusText {
                                             text: modelData.time_label || root.fmtTime(modelData.time) || "—"
-                                            font.pixelSize: Math.round(11 * root.fs)
-                                            color: "#a1a1aa"
+                                            font.pixelSize: root.fsPx(11)
+                                            color: "#71717a"
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
                                         }
@@ -1029,7 +1047,7 @@ Item {
 
                     HusText {
                         text: "数据源与导入"
-                        font.pixelSize: Math.round(18 * root.fs)
+                        font.pixelSize: root.fsPx(18)
                         font.bold: true
                     }
 
@@ -1040,8 +1058,8 @@ Item {
                         visible: root.selectedGame === "hk4e" || root.selectedGame === "hkrpg" || root.selectedGame === "nap"
                         HusText {
                             text: "米哈游三款：优先从游戏 webCaches 自动同步（先在游戏里打开一次抽卡记录页刷新链接）；也可以导入 UIGF JSON 或直接读 HoYo.Gacha 本地库。"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
+                            font.pixelSize: root.fsPx(12)
+                            color: "#52525b"
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
@@ -1064,8 +1082,8 @@ Item {
                         visible: root.selectedGame === "wuwa"
                         HusText {
                             text: "鸣潮：在游戏里打开「抽卡记录 → 分享 → 复制链接」后，日志里会自动出现链接；也可以直接粘贴链接或导入 WutheringWavesTool 的 pool.json。"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
+                            font.pixelSize: root.fsPx(12)
+                            color: "#52525b"
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
@@ -1096,8 +1114,8 @@ Item {
                         visible: root.selectedGame === "endfield"
                         HusText {
                             text: "终末地：优先从 HGWebview.log 自动读取 Token；读不到时填长期 token + UID 走官方接口。两种方式都会补齐角色池与武器池。"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
+                            font.pixelSize: root.fsPx(12)
+                            color: "#52525b"
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
@@ -1158,8 +1176,8 @@ Item {
                         visible: root.selectedGame === "nikki"
                         HusText {
                             text: "无限暖暖：这里读取数据库里已抓到的共鸣记录；新的在线抓取请到「无限暖暖共鸣」页执行，完成后这里会自动刷新。"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
+                            font.pixelSize: root.fsPx(12)
+                            color: "#52525b"
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
@@ -1177,8 +1195,8 @@ Item {
                         visible: root.selectedGame === "nte"
                         HusText {
                             text: "异环：塔吉多官方接口可拉聚合统计与稀有出货明细（凭据复用「塔吉多」页登录）；完整逐抽流水仍需 NTE_Gacha_Exporter 导出 JSON 导入。名称与头像按图鉴自动补齐。"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
+                            font.pixelSize: root.fsPx(12)
+                            color: "#52525b"
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
@@ -1210,8 +1228,73 @@ Item {
                                 lines.push("注：官方仅提供聚合与稀有明细（约 180 天滚动期），非逐抽流水；垫数带 ≈ 为按官方聚合估算。")
                                 return lines.join("\n")
                             }
-                            font.pixelSize: Math.round(11 * root.fs)
-                            color: "#a1a1aa"
+                            font.pixelSize: root.fsPx(11)
+                            color: "#71717a"
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    // 蓝色星原：本地 KCP 旁路采集（需管理员权限，UAC 提权一次）
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: root.selectedGame === "azur_promilia"
+                        HusText {
+                            text: "蓝色星原：抽卡记录是游戏原生页面、没有可复制的记录链接，需在「管理员权限」下旁路抓包。"
+                                  + "点「开始采集」并确认 UAC 后，在游戏里打开抽卡记录页并翻到底，再点「完成入库」。"
+                                  + "\n外部悠悠采集器导出的 data.json 也可直接只读导入（本程序不下载、不代跑）。"
+                            font.pixelSize: root.fsPx(12)
+                            color: "#52525b"
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                        RowLayout {
+                            spacing: 8
+                            HusButton {
+                                text: "开始采集"
+                                type: HusButton.Type_Primary
+                                enabled: !root.azurCapturing
+                                onClicked: bridge.startAzurGachaCapture()
+                            }
+                            HusButton {
+                                text: root.azurCapturing ? "完成入库" : "刷新"
+                                enabled: root.azurCapturing
+                                onClicked: bridge.stopAzurGachaCapture()
+                            }
+                            // OCR 读屏采集：普通权限，需先在游戏里打开抽卡记录页。
+                            // 与抓包互补——抓包解不了密时这条路能出数据。
+                            HusButton {
+                                objectName: "azurOcrCollectButton"
+                                text: "OCR 读屏采集"
+                                enabled: !root.azurCapturing
+                                onClicked: bridge.startAzurGachaOcr()
+                            }
+                            HusButton {
+                                objectName: "azurYoyoImportButton"
+                                text: "导入悠悠 data.json"
+                                enabled: !root.azurCapturing
+                                onClicked: azurYoyoFileDialog.open()
+                            }
+                            HusText {
+                                text: root.azurCapturing ? (root.azurCapture.detail || "采集中…")
+                                                         : (root.azurCapture.error
+                                                            ? ("失败：" + root.azurCapture.error)
+                                                            : (root.azurCapture.total
+                                                               ? ("已入库 " + root.azurCapture.total + " 条（新增 "
+                                                                  + (root.azurCapture.inserted || 0) + "）")
+                                                               : "未开始采集"))
+                                font.pixelSize: root.fsPx(12)
+                                color: (root.azurCapture.error && !root.azurCapturing) ? "#b04b44" : "#52525b"
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                        }
+                        HusText {
+                            text: root.hub.source_note || ""
+                            visible: !!root.hub.source_note
+                            font.pixelSize: root.fsPx(11)
+                            color: "#71717a"
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
@@ -1224,8 +1307,8 @@ Item {
                             var errors = catalog.errors || []
                             return "图鉴已缓存（24h）；" + (errors.length > 0 ? ("更新失败 " + errors.length + " 项，已用旧缓存。") : "头像/名称自动更新。")
                         }
-                        font.pixelSize: Math.round(11 * root.fs)
-                        color: "#a1a1aa"
+                        font.pixelSize: root.fsPx(11)
+                        color: "#71717a"
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true
                     }
@@ -1243,7 +1326,7 @@ Item {
 
                     HusText {
                         text: "米游社签到"
-                        font.pixelSize: Math.round(18 * root.fs)
+                        font.pixelSize: root.fsPx(18)
                         font.bold: true
                     }
 
@@ -1324,25 +1407,25 @@ Item {
 
                     HusText {
                         text: "设备指纹绑定（可选，降低米游社便笺查询 1034 风控）"
-                        font.pixelSize: Math.round(14 * root.fs)
+                        font.pixelSize: root.fsPx(14)
                         font.bold: true
                     }
                     HusText {
                         text: "粘贴 copy-device-info APK 复制的字段集合，程序自动识别并保存；留空不影响签到。"
-                        font.pixelSize: Math.round(12 * root.fs)
-                        color: "#71717a"
+                        font.pixelSize: root.fsPx(12)
+                        color: "#52525b"
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true
                     }
                     ScrollView {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.round(76 * root.fs)
+                        Layout.preferredHeight: root.fsPx(76)
                         clip: true
                         TextArea {
                             id: mihoyoDeviceInput
                             wrapMode: TextArea.Wrap
                             font.family: "Consolas"
-                            font.pixelSize: Math.round(12 * root.fs)
+                            font.pixelSize: root.fsPx(12)
                             color: "#18181b"
                             placeholderText: "{\"deviceModel\":\"…\",\"androidVersion\":\"…\",\"deviceFingerprint\":\"…\",\"oaid\":\"…\"}"
                             background: Rectangle { color: "#ffffff"; border.color: "#e4e4e7"; radius: 6 }
@@ -1366,8 +1449,8 @@ Item {
                         HusText {
                             id: mihoyoDeviceStatus
                             text: "未绑定"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
+                            font.pixelSize: root.fsPx(12)
+                            color: "#52525b"
                             Layout.fillWidth: true
                         }
                     }

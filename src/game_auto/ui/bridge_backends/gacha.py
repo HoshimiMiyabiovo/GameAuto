@@ -982,6 +982,28 @@ def _save_synced_gacha_rows(
     return db.upsert_gacha_records(game_code, uid, import_id, rows)
 
 
+def _import_azur_yoyo_backend(bridge, file_path: str):
+    """导入外部采集器导出的 ``yoyo-data`` JSON（只读文件，不启动它）。"""
+    try:
+        from ...gacha.azur_promilia_yoyo import import_yoyo_file
+
+        db = bridge._get_preference_db()
+        uid, stats, total = import_yoyo_file(db, file_path)
+    except Exception as exc:  # noqa: BLE001 - 结构错误要原样告诉用户
+        logger.warning("[Bridge] 蓝色星原悠悠数据导入失败: %s", exc)
+        bridge.emit_event("toast", message=f"蓝色星原导入失败：{exc}", color="#b04b44")
+        return
+    bridge.emit_event(
+        "toast",
+        message=(
+            f"蓝色星原导入完成：{uid} 共 {total} 条，"
+            f"新增 {stats['inserted_count']}，更新 {stats['updated_count']}"
+        ),
+        color="#2f7d4a",
+    )
+    bridge.loadGachaHub("azur_promilia")
+
+
 def _sync_hoyo_gacha_backend(bridge, game_code: str):
     """从游戏 webCaches 同步米哈游抽卡记录。"""
     try:

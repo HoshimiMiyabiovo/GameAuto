@@ -21,6 +21,7 @@ from game_auto.gacha.luck_analysis import (  # noqa: E402
     build_hoyo_luck,
     build_wuwa_luck,
     expected_pulls_to_next,
+    pool_up_stats,
     PITY_MODELS,
 )
 from game_auto.gacha.hoyo_analysis import build_pity_summary  # noqa: E402
@@ -65,8 +66,9 @@ recs = [
 luck = build_hoyo_luck(recs, "hk4e")
 u = luck["up_luck"]
 check("四金统计", u["total_5star"] == 4 and u["up_count"] == 2 and u["lost_count"] == 2, str(u))
-check("歪率 50%", u["win_rate"] == 50.0 and u["win_rate_text"] == "50.0%", str(u))
 check("吃保底 2 次", u["guaranteed_won"] == 2, str(u))
+check("50/50 只剩 2 金（必中不进分母）", u["fifty_fifty_total"] == 2, str(u))
+check("歪率 100%（两发 50/50 全歪）", u["off_rate"] == 100.0 and u["off_rate_text"] == "100.0%", str(u))
 check("末金 UP → 小保底", u["current_guaranteed"] is False and u["state_text"] == "小保底", str(u))
 check("事件记录实际垫抽数", u and luck["prediction"] and True)
 five_stars = [5, 5, 5, 5]
@@ -108,14 +110,43 @@ recs.append(hoyo_rec("2026-01-25 10:00:00", "莫娜", 5, count=40, rid="mona"))
 luck2 = build_hoyo_luck(recs, "hk4e")
 u2 = luck2["up_luck"]
 check("大保底状态", u2["current_guaranteed"] is True and u2["state_text"] == "大保底·下次必中", str(u2))
-check("歪率更新 2/5=40%", u2["win_rate"] == 40.0, str(u2))
+check("歪率更新 3/3=100%", u2["off_rate"] == 100.0 and u2["fifty_fifty_total"] == 3, str(u2))
 check("headline 同步", luck2["headline"]["state_text"] == "大保底·下次必中"
       and luck2["headline"]["group_label"] == "角色活动祈愿", str(luck2["headline"]))
+
+# ── 4.5 歪率分母必须剔除大保底必中（社区口径）───────────────────────────
+print("[4.5] 歪率分母剔除必中")
+recs_mix = [
+    hoyo_rec("2026-02-01 10:00:00", "玛薇卡", 5),      # 小保底赢
+    hoyo_rec("2026-02-05 10:00:00", "茜特菈莉", 5),    # 小保底赢
+    hoyo_rec("2026-02-10 10:00:00", "迪卢克", 5),      # 歪
+    hoyo_rec("2026-02-15 10:00:00", "芙宁娜", 5),      # 歪后必中
+]
+um = build_hoyo_luck(recs_mix, "hk4e")["up_luck"]
+check("必中不进分母", um["fifty_fifty_total"] == 3 and um["guaranteed_won"] == 1, str(um))
+check("歪率 1/3=33.3%（按总金数会错算成 25%）", um["off_rate"] == 33.3, str(um))
+
+print("[4.6] 池级汇总 pool_up_stats")
+tagged = [
+    {"pool_name": "角色活动祈愿", "up_state": "up"},
+    {"pool_name": "角色活动祈愿", "up_state": "lost"},
+    {"pool_name": "角色活动祈愿", "up_state": "up"},     # 歪后必中
+    {"pool_name": "武器活动祈愿", "up_state": ""},
+]
+stats = pool_up_stats(tagged)
+s = stats["角色活动祈愿"]
+check("池级计数", s["total"] == 3 and s["lost"] == 1 and s["up"] == 2
+      and s["guaranteed"] == 1 and s["fifty_fifty_total"] == 2, str(stats))
+check("池级歪率 50%", s["off_rate"] == 50.0 and s["off_rate_text"] == "50.0%", str(s))
+check("末金中 → 小保底", s["state_text"] == "小保底", str(s))
+check("无标签池不进汇总", "武器活动祈愿" not in stats, str(stats))
+s2 = pool_up_stats([{"pool_name": "限定角色池", "up_state": "lost"}])["限定角色池"]
+check("末金歪 → 大保底", s2["state_text"] == "大保底·下金必中" and s2["off_rate"] == 100.0, str(s2))
 
 # ── 5. 空数据 / 跨游戏隔离 ───────────────────────────────────────────────
 print("[5] 边界")
 luck3 = build_hoyo_luck([], "hk4e")
-check("空数据: 0 金 / 无歪率", luck3["up_luck"]["total_5star"] == 0 and luck3["up_luck"]["win_rate"] is None)
+check("空数据: 0 金 / 无歪率", luck3["up_luck"]["total_5star"] == 0 and luck3["up_luck"]["off_rate"] is None)
 check("空数据: 4 个池全 0 垫", len(luck3["prediction"]) == 4 and all(p["current_pity"] == 0 for p in luck3["prediction"]))
 luck4 = build_hoyo_luck(recs, "hkrpg")
 check("hk4e 记录不污染 hkrpg", luck4["up_luck"]["total_5star"] == 0 and len(luck4["prediction"]) == 3)
@@ -136,9 +167,29 @@ wpred = {p["group"]: p for p in wl["prediction"]}
 check("quantity 走格 25/15", wpred["限定角色池"]["current_pity"] == 25 and wpred["常驻角色池"]["current_pity"] == 15, str(wpred))
 check("鸣潮硬保底 80", wpred["限定角色池"]["hard_pity"] == 80 and wpred["限定角色池"]["worst_case"] == 55, str(wpred))
 check("6 池全展示(无记录 0 垫)", len(wpred) == 6 and wpred["限定武器池"]["current_pity"] == 0, str(list(wpred)))
-check("鸣潮 headline", wl["headline"]["group_label"] == "限定角色池" and wl["headline"]["win_rate_text"] == "50.0%", str(wl["headline"]))
+check("鸣潮 headline", wl["headline"]["group_label"] == "限定角色池" and wl["headline"]["off_rate_text"] == "100.0%", str(wl["headline"]))
 wl2 = build_wuwa_luck([WuwaRec("安可", 5, "限定角色池", q=80)])
 check("鸣潮末尾歪判大保底", wl2["up_luck"]["current_guaranteed"] is True and wl2["up_luck"]["state_text"] == "大保底·下次必中")
+
+# ── 7. 绝区零（nap）────────────────────────────────────────────────────
+print("[7] 绝区零")
+nap_recs = [
+    hoyo_rec("2026-01-01 10:00:00", "雅", 4, gtype="2", itype="代理人"),        # 小保底赢
+    hoyo_rec("2026-01-05 10:00:00", "「11号」", 4, gtype="2", itype="代理人"),   # 歪（名字带装饰括号）
+    hoyo_rec("2026-01-10 10:00:00", "仪玄", 4, gtype="2", itype="代理人"),      # 歪后必中
+    hoyo_rec("2026-01-15 10:00:00", "莱卡恩", 4, gtype="2", itype="代理人"),     # 歪
+    hoyo_rec("2026-01-20 10:00:00", "橘福福", 4, gtype="2", itype="代理人"),     # 歪后必中
+    hoyo_rec("2026-01-25 10:00:00", "格莉丝", 4, gtype="1", itype="代理人"),     # 常驻频段，不参与
+    hoyo_rec("2026-01-26 10:00:00", "音擎", 4, gtype="3", itype="音擎"),
+]
+nl = build_hoyo_luck(nap_recs, "nap")
+nu = nl["up_luck"]
+check("绝区零限定池统计", nu["total_5star"] == 5 and nu["up_count"] == 3 and nu["lost_count"] == 2, str(nu))
+check("带括号常驻名判歪（与逐条标签同口径）", nu["guaranteed_won"] == 2 and nu["fifty_fifty_total"] == 3, str(nu))
+check("绝区零歪率 2/3=66.7%", nu["off_rate"] == 66.7, str(nu))
+check("无常量也出歪率卡", nl["prediction"] == [] and nl["headline"] is not None, str(nl["headline"]))
+check("绝区零 headline 只给歪率", nl["headline"]["group_label"] == "独家频段"
+      and nl["headline"]["off_rate_text"] == "66.7%" and "current_pity" not in nl["headline"], str(nl["headline"]))
 
 # ── 汇总 ────────────────────────────────────────────────────────────────
 print(f"\n{'='*50}\n结果: {PASS} PASS, {len(FAIL)} FAIL")

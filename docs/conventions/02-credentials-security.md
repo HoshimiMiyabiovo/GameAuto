@@ -169,12 +169,35 @@ QML 迁移后凭据获取按钮一度是死的（有按钮无 onClicked），只
   包头 24 字节 `conv/cmd/frg/wnd/ts/sn/una/len`（小端）；`cmd` 是**十进制
   81~84**（不是 0x51）；`frg` 倒序分片。端口上混有非 KCP 流量，必须按
   `cmd` 过滤。载荷头部约 34 字节可读，**其后为 AES-GCM 密文**。
-- **解密必须自己握手**：`manjuu/gate-handshake/v3` + X25519 + HKDF + AES-GCM
-  （ring 0.17.14）。没有长期凭证可用，也读不到现成密钥——第三方工具是靠
-  内核驱动接管握手才拿到的，不是读内存（`ReadProcessMemory` 那条是
-  `sysinfo` 库的通用代码，已排除）。
+- **解密要握手，但握手不是瓶颈**：`manjuu/gate-handshake/v3` + X25519 + HKDF +
+  AES-GCM。三条口径（2026-12-05 第三轮复核，见
+  [notes/azur-promilia-handshake-feasibility-20261205.md](../notes/azur-promilia-handshake-feasibility-20261205.md)）：
+  ① 加密在**托管层**，用 BouncyCastle（`X25519PublicKeyParameters` /
+  `GcmBlockCipher` / 自定义 Cipher 类有 `_parameters`/`_iv`/`_sBoxLength`），
+  **不在** `GameAssembly.dll` 的原生汇编里——别再去搜 AES-NI 指令簇；
+  ② `global-metadata.dat` magic 异常但**字符串区可读**（部分字节擦除），
+  `manjuu/gate-handshake/v3` 存为 `msnj.u/·a7e-hand··ake/v3`（24 字节里 18 字节吻合），
+  `命名空间|类型` 表和 `Protocol.cs|CSxxx/SCxxx` 清单都能捞出来；
+  ③ 登录阶段**就走 KCP**（`login line timeout ... linePort=2001, conv=1`），
+  握手是 KCP 上的第一批应用层消息，不是独立通道。
+- **"能解密" ≠ "能取数"**：抽卡历史是服务端响应，要带 MJSDK 票据 + 设备指纹
+  （`BuildCsEnterGame(MJSDKUserInfo, MJSDKDeviceInfo, ...)`）+ 走完进游戏会话链，
+  且游戏侧有 ACE 内核驱动。**纯自实现 = 伪造客户端接入**，不做。
 - **红线**：会话密钥、握手私钥同等凭据，永不进日志/落库/进仓库。
-  自己重写 gate/v3 属长期维护负担，官方改版必须跟；优先走外部采集器
-  本地接口（`--collect --port --nonce`），未安装时明确报错而非静默空数据。
+  自己重写 gate/v3 属长期维护负担，官方改版必须跟。
+- **落地形态（2026-12-05）**：走「本地旁路抓包」，不实现握手、不解密：
+  WinDivert 只读 UDP 2001 并把包原样回注（`gacha/azur_promilia_capture.py`
+  把 recv+send 绑成原子步骤，任何异常路径都不允许吞包）。**载荷在抓到时就
+  解不了**（34 字节头之后是 AES-GCM 密文），所以现有链路只能拿到「明文
+  protobuf 出现时」的记录；客户端若改回全程加密，采集会退回 0 条并如实报
+  「没抓到抽卡记录」，绝不伪造数据。提权只用于加载驱动，采完即退出。
+- **身份**：落库 uid 只取回包里的 `player_id`，抓包侧不读账号配置、不落
+  任何 token；没有 `player_id` 时拒写而不是编 uid。
+- **抽卡历史不落地**：本地没有历史记录缓存（`LocalLow\manjuu\AzurPromilia`、
+  `Manjuu\GameData`、安装根 `AppData\data` 都查过），只在服务端 + 内存。
+  所以「读本地存档」这条捷径不存在；能走的路只有抓包（解不了密）、
+  托管层只读 hook、OCR 读原生 UI、导入第三方导出文件四类。
+  **推荐 OCR**：UI 本来就明文渲染，项目已有成熟的 OCR/点击/场景识别链路，
+  零协议风险，不受协议改版影响。
 
 > AI生成

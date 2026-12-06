@@ -2,6 +2,7 @@
 
 第一期（JSON）：原神 BetterGI / 鸣潮 ok-ww / 终末地 ok-ef / 异环 ok-nte / 暖暖 whimbox。
 第二期（YAML，ruamel round-trip 保注释）：崩铁 March7th / 绝区零 OneDragon。
+第三期：蓝色星原 ok-ap（委托每日）/ 因缘精灵 ok-hna（日常活跃精力作战）。
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ from ...settings.paths import APP_CONFIG_PATH
 from .base import ConfigError
 from .bettergi import BetterGIConfigAdapter
 from .march7th import March7thConfigAdapter
+from .ok_ap import OkApConfigAdapter
 from .ok_ef import OkEfConfigAdapter
+from .ok_hna import OkHnaConfigAdapter
 from .ok_nte import OkNteConfigAdapter
 from .ok_ww import OkWwConfigAdapter
 from .whimbox import WhimboxConfigAdapter
@@ -30,6 +33,8 @@ ADAPTER_CLASSES = (
     WhimboxConfigAdapter,
     March7thConfigAdapter,
     ZzzOneDragonConfigAdapter,
+    OkApConfigAdapter,
+    OkHnaConfigAdapter,
 )
 
 

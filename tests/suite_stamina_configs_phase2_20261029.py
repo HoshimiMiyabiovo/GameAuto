@@ -344,7 +344,7 @@ def test_roundtrip_and_registry(tmp: Path):
     check("OneDragon 文档手写不支持多账户", "不支持多账户" in zzz_source)
 
     keys = {cls.game_key for cls in ADAPTER_CLASSES}
-    check("注册表含 7 个适配器", len(ADAPTER_CLASSES) == 7, str(keys))
+    check("注册表含 9 个适配器", len(ADAPTER_CLASSES) == 9, str(keys))
     check("注册 honkai_sr", "honkai_sr" in keys)
     check("注册 zzz", "zzz" in keys)
 

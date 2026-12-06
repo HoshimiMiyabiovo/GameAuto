@@ -111,8 +111,8 @@
 ## 刷本配置第二期（YAML：崩铁 March7th / 绝区零 OneDragon，2026-10-29）
 
 - **适配器**：`services/stamina_configs/march7th.py`（`game_key=honkai_sr`）与
-  `zzz_one_dragon.py`（`game_key=zzz`），注册后刷本配置页自动出 7 张卡
-  （第一期 5 个 JSON + 本期 2 个 YAML）。
+  `zzz_one_dragon.py`（`game_key=zzz`），注册后刷本配置页自动出卡（当时共 7 张卡：
+  第一期 5 个 JSON + 本期 2 个 YAML）。
 - **YAML 读写**：`yaml_adapter.py` 基于 **ruamel.yaml round-trip**，固定
   `mapping=2 / sequence=2 / offset=0`（这两个脚本是"顶层列表不缩进"风格）。
   **禁止用 PyYAML dump**——注释会丢、整份文件会重排。实测：charge_plan.yml
@@ -152,7 +152,7 @@
 ### 刷本配置页性能与编辑草稿（2026-10-31）
 
 - `ui/qml/views/StaminaConfigView.qml` 的卡片容器必须是 **ListView**，且 model
-  只绑定 `root.visibleConfigs`（当前游戏一张卡）；上方 7 个游戏按钮切换。
+  只绑定 `root.visibleConfigs`（当前游戏一张卡）；上方游戏按钮（现 9 个）切换。
   不能退回 `Flickable + ColumnLayout + Repeater` 一次铺 7 张卡：离屏实测首帧
   约 2.3 秒（创建 1.38s），改单卡 ListView 后约 0.22 秒（创建 0.2s）。
 - ListView delegate 必须 `reuseItems: false`：每张卡有自己的 `fieldModel`/dirty
@@ -164,6 +164,30 @@
   游戏，避免旧草稿灌进新数据。
 - 回归：`tests/suite_stamina_view_perf_20261031.py`（QML 离屏加载、7 个游戏按钮、
   只渲染当前 1 张卡、ListView 参数、草稿写入/读取/清理）；QML 结构改动后必须跑。
+
+## 刷本配置第三期（ok-ap / ok-hna，2026-12-05）
+
+- **适配器**：`services/stamina_configs/ok_ap.py`（`game_key=azur_promilia`）与
+  `ok_hna.py`（`game_key=nexus_anima`），注册表从 7 个适配器扩到 9 个。
+- **ok-ap 路径**：`<ok-ap 根>/data/apps/ok-ap/working/configs/`（pyappify 布局）。
+  `DailyTask.json` 的「委托每日」是唯一消耗体力的日常子任务；
+  `CommissionDailyTask.json` 的「选择委托」决定刷哪个本、「使用游戏内自动战斗」
+  决定由脚本打还是游戏托管。委托每日会自己刷到体力不足一次（单次 30/40 体力），
+  所以不暴露次数。委托下拉的 20 个关卡硬编码自
+  `working/src/tasks/onetime/commission_daily_task.py` 的 `COMMISSION_NAME_KEYS`，
+  脚本改关卡名时要同步。
+- **ok-hna 路径**：`<module_mode.runtime_root>/configs/DailyActivityTask.json`。
+  **不能**走 `script_root()`：apps.NexusAnima 的 launcher 是游戏本体不是脚本；
+  runtime_root 缺失时适配器直接报错并在页面显示错误卡，不猜路径。暴露 7 个字段
+  （消耗精力作战 / 体力耗尽模式 / 体力材料 / 耗尽模式最大轮数 / 最多战斗次数 /
+  作战轮数 / 作战等待秒数），`日常后领取福利` 不属于刷本，故意不暴露。
+- **进程守卫**：ok-ap 额外挡 `AzurPromilia.exe`，ok-hna 挡 `NexusAnima.exe`；
+  ok-hna 实际跑在 python 里，无法按进程名识别脚本本体，运行中写入主要靠游戏进程。
+- **回归**：`tests/suite_stamina_configs_okap_okhna_20261205.py`（合成配置：
+  两种路径解析 / 字段回显 / 下拉常量一致 / 白名单写入 / 备份 / 未知字段 /
+  非法枚举 / 越界 int / 运行中拒绝 / 缺 runtime_root 报错 / 注册表 9 个）；
+  同时更新 `suite_stamina_configs_phase2_20261029` 与
+  `suite_stamina_view_perf_20261031` 里写死的 7 适配器/7 按钮断言。
 
 ## 第三方脚本版本检测与更新提示（2026-11-03）
 

@@ -197,11 +197,11 @@ class DailyView:
             logger.error("[Bridge] 打开失败证据目录失败: %s", exc)
             self._request_toast(f"打开失败: {exc}", "#b04b44")
 
-    # ── 第三方脚本体力刷本配置（第一期 JSON：原神/鸣潮/终末地/异环/暖暖） ──
+    # ── 第三方脚本体力刷本配置（JSON/YAML 适配器，见 services/stamina_configs） ──
 
     @Slot(result=str)
     def getStaminaConfigs(self) -> str:
-        """读取 5 个脚本的体力刷本配置，返回 JSON 数组。"""
+        """读取已注册的第三方脚本刷本配置，返回 JSON 数组。"""
         try:
             from ...services.stamina_configs import list_configs
 

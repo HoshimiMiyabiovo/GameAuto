@@ -84,9 +84,16 @@ def pb_field(field_no: int, wire_type: int, value) -> bytes:
     return bytes(out)
 
 
-def build_record(pool_id: int, item_type: int, item_id: int, ts: int, rid: int) -> bytes:
-    """按 KCP 模块登记的字段号拼一条抽卡记录。"""
+def build_record(pool_id: int, item_type: int, item_id: int, ts: int, rid: int,
+                 player_id: int = 0) -> bytes:
+    """按 KCP 模块登记的字段号拼一条抽卡记录。
+
+    ``player_id`` 是回包自带的玩家 ID（字段 1），落库 uid 的唯一直采来源；
+    夹具默认 0 = 不带该字段，用于验证「缺失时不猜」的分支。
+    """
     msg = b""
+    if player_id:
+        msg += pb_field(kcp.RECORD_FIELD_PLAYER_ID, 0, player_id)
     msg += pb_field(kcp.RECORD_FIELD_POOL_ID, 0, pool_id)
     msg += pb_field(kcp.RECORD_FIELD_ITEM_TYPE, 0, item_type)
     msg += pb_field(kcp.RECORD_FIELD_ITEM_ID, 0, item_id)
@@ -209,6 +216,19 @@ def test_pb_decode_record() -> None:
     check("item_id", record.item_id == "101010", record.item_id)
     check("time_raw", record.gacha_time_raw == 1763000000, str(record.gacha_time_raw))
     check("record_id", record.record_id == "88001", record.record_id)
+    check("未带 player_id 时为空", record.player_id == "", record.player_id)
+
+    # 带 player_id：这是落库 uid 的唯一直采来源（抓包侧不读账号配置）
+    with_pid = kcp.decode_gacha_record(
+        build_record(pool_id=1001, item_type=1, item_id=101010, ts=1763000000,
+                     rid=88001, player_id=250000000001)
+    )
+    check("解出 player_id", with_pid is not None and with_pid.player_id == "250000000001",
+          with_pid.player_id if with_pid else "None")
+    check("uid 优先级：player_id 压过 fallback",
+          sync.resolve_record_uid([with_pid] if with_pid else [], "999") == "250000000001")
+    check("uid 缺失时退回 fallback",
+          sync.resolve_record_uid([record], "999") == "999")
 
 
 def test_pb_decode_non_record() -> None:

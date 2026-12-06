@@ -119,6 +119,18 @@ class GachaView:
         ).start()
 
     @Slot(str)
+    def importAzurYoyo(self, file_path: str):
+        """导入外部悠悠采集器导出的 data.json（只读文件，不上传/不代跑）。"""
+        if not file_path:
+            self._request_toast("请选择悠悠采集器导出的 data.json", "#b04b44")
+            return
+        threading.Thread(
+            target=self._import_azur_yoyo_backend,
+            args=(file_path,),
+            daemon=True,
+        ).start()
+
+    @Slot(str)
     def syncHoyoGacha(self, game_code: str):
         """从游戏 webCaches 同步米哈游抽卡记录。"""
         threading.Thread(
@@ -141,6 +153,253 @@ class GachaView:
     def syncNteGachaOnline(self):
         """塔吉多官方接口在线同步异环抽卡（聚合 + 稀有明细，凭据复用签到段）。"""
         threading.Thread(target=self._sync_nte_gacha_online_backend, daemon=True).start()
+
+    @Slot()
+    def startAzurGachaCapture(self):
+        """蓝色星原：拉起提权 KCP 采集（需用户在 UAC 弹窗里确认一次）。
+
+        采集期间本槽位立即返回，进度由 QTimer 轮询状态文件推送
+        ``azurGachaCapture`` 事件；用户在游戏里翻一遍抽卡记录页即可。
+        """
+        if getattr(self, "_azur_job", None) is not None:
+            self._request_toast("采集已在进行中", "#b66f1f")
+            return
+        if getattr(self, "_azur_importing", False):
+            # 上一轮结果还在入库（后台线程）：此时再起一轮会两边同时写库，
+            # 也让"刚入库的记录"被下一轮覆盖，直接挡住更安全。
+            self._request_toast("上一轮结果仍在入库，请稍候", "#b66f1f")
+            return
+        try:
+            from ...gacha.azur_promilia_job import AzurCaptureJob
+
+            job = AzurCaptureJob()
+            job.start()
+        except Exception as exc:  # noqa: BLE001 - 启动失败要给可读原因
+            logger.warning("[Bridge] 蓝色星原抽卡采集启动失败: %s", exc)
+            self._request_toast(f"采集启动失败: {exc}", "#b04b44")
+            return
+        self._azur_job = job
+        timer = QTimer(self)
+        timer.setInterval(700)
+        timer.timeout.connect(self._poll_azur_gacha_capture)
+        timer.start()
+        self._azur_capture_timer = timer
+        self._request_toast("采集中：请在游戏里打开抽卡记录页并翻完", "#295d86")
+
+    @Slot()
+    def startAzurGachaOcr(self):
+        """蓝色星原：OCR 读屏采集抽卡历史（普通权限，无需 UAC）。
+
+        与提权抓包互补：抓包快但解不了密（AES-GCM），OCR 慢但确定。
+        槽位立即返回，后台线程跑「认页面 → 逐屏解析 → 翻到底 → 入库」，
+        进度走 ``azurGachaOcr`` 事件。
+
+        前提：游戏已打开抽卡记录页（本槽位不负责导航）。
+        """
+        if getattr(self, "_azur_ocr_running", False):
+            self._request_toast("OCR 采集已在进行中", "#b66f1f")
+            return
+        try:
+            from ...gacha.hub import _account_rows
+
+            accounts = _account_rows(self._get_preference_db(), "azur_promilia")
+        except Exception as exc:  # noqa: BLE001 - 账号列表取不到就按"未配置"提示
+            logger.warning("[Bridge] 蓝色星原 OCR 采集读取账号失败: %s", exc)
+            accounts = []
+        uid = str((accounts[0].get("uid") if accounts else "") or "")
+        if not uid:
+            # OCR 读不到 player_id，没有 uid 就无法确定入库账号。
+            self._request_toast("请先用抓包采集一次（自动取 uid），或手工配置账号", "#b66f1f")
+            return
+        self._azur_ocr_running = True
+        threading.Thread(
+            target=self._run_azur_ocr_collect,
+            args=(uid,),
+            name="AzurGachaOcr",
+            daemon=True,
+        ).start()
+        self.emit_event("azur_gacha_ocr", payload={"running": True, "uid": uid})
+        self._request_toast("OCR 采集中：正在识别抽卡记录页并翻页", "#295d86")
+
+    @Slot()
+    def cancelAzurGachaOcr(self):
+        """请求停止 OCR 采集（翻页循环的每个等待点都会检查）。"""
+        self._azur_ocr_cancel = True
+        self._request_toast("正在停止 OCR 采集…", "#295d86")
+
+    def _run_azur_ocr_collect(self, uid: str):
+        """后台跑 OCR 采集；结果用事件回主线程。"""
+        try:
+            from ...runtime.azur_promilia_launcher import _iter_game_windows
+            from ...runtime.azur_promilia_ocr_collect import collect_and_import
+
+            windows = _iter_game_windows() or []
+            if not windows:
+                self.emit_event(
+                    "azur_gacha_ocr",
+                    payload={"running": False, "error": "没找到蓝色星原窗口，请先启动游戏"},
+                )
+                self._request_toast("没找到蓝色星原窗口", "#b04b44")
+                self._azur_ocr_running = False
+                return
+            # _iter_game_windows 返回 (hwnd, pid, w, h)，按面积降序
+            hwnd = int(windows[0][0])
+            outcome = collect_and_import(
+                hwnd,
+                uid=uid,
+                db=self._get_preference_db(),
+                stop_check=lambda: bool(getattr(self, "_azur_ocr_cancel", False)),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[Bridge] 蓝色星原 OCR 采集失败")
+            self.emit_event(
+                "azur_gacha_ocr",
+                payload={"running": False, "error": f"OCR 采集失败: {exc}"},
+            )
+            self._request_toast(f"OCR 采集失败: {exc}", "#b04b44")
+            self._azur_ocr_running = False
+            return
+        self._azur_ocr_running = False
+        self._azur_ocr_cancel = False
+        ok = bool(outcome.get("ok"))
+        self.emit_event(
+            "azur_gacha_ocr",
+            payload={
+                "running": False,
+                "ok": ok,
+                "error": "" if ok else str(outcome.get("error") or ""),
+                "total": int(outcome.get("total") or 0),
+                "inserted": int(outcome.get("inserted") or 0),
+                "updated": int(outcome.get("updated") or 0),
+                "pages": int(outcome.get("pages") or 0),
+            },
+        )
+        message = str(outcome.get("message") or outcome.get("error") or "")
+        self._request_toast(message or "OCR 采集结束", "#2f7d4a" if ok else "#b04b44")
+        if ok:
+            self.loadGachaHub("azur_promilia")
+
+    @Slot()
+    def stopAzurGachaCapture(self):
+        """请求结束采合并立刻入库（用户点「完成」）。"""
+        job = getattr(self, "_azur_job", None)
+        if job is None:
+            return
+        job.request_stop()
+        self._request_toast("正在收尾采集…", "#295d86")
+
+    @Slot()
+    def _poll_azur_gacha_capture(self):
+        """QTimer 驱动：读进度、结束则入库并刷新抽卡页。
+
+        失败/结束都要**停掉 timer 并清空 job**，否则下一轮启动会被
+        「采集已在进行中」挡住，且 timer 会一直空转。
+        """
+        job = getattr(self, "_azur_job", None)
+        if job is None:
+            self._stop_azur_timer()
+            return
+        try:
+            progress = job.poll()
+        except Exception as exc:  # noqa: BLE001 - 轮询异常不该打穿 UI
+            logger.warning("[Bridge] 蓝色星原抽卡采集轮询失败: %s", exc)
+            progress = None
+        if progress is not None and progress.running:
+            self.emit_event(
+                "azur_gacha_capture",
+                payload={
+                    "running": True,
+                    "phase": progress.phase,
+                    "detail": progress.detail,
+                    "segments": progress.segments,
+                    "messages": progress.messages,
+                    "records": progress.records,
+                },
+            )
+            return
+        self._stop_azur_timer()
+        self._azur_job = None
+        if progress is None:
+            self.emit_event(
+                "azur_gacha_capture",
+                payload={"running": False, "error": "采集轮询失败，请重试"},
+            )
+            return
+        result = progress.result or {}
+        if progress.error or str(result.get("phase") or "") == "error":
+            message = progress.error or str(result.get("error") or "采集失败")
+            self.emit_event(
+                "azur_gacha_capture",
+                payload={"running": False, "error": message, "phase": progress.phase},
+            )
+            self._request_toast(f"蓝色星原抽卡采集失败: {message}", "#b04b44")
+            return
+        self._import_azur_capture_result(result)
+
+    def _stop_azur_timer(self):
+        timer = getattr(self, "_azur_capture_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+                timer.deleteLater()
+            except Exception:  # noqa: BLE001 - Qt 对象生命周期竞态，忽略即可
+                pass
+        self._azur_capture_timer = None
+
+    def _import_azur_capture_result(self, result: dict):
+        """把采集结果入库并刷新抽卡页（后台线程，避免 DB 写卡住 UI）。
+
+        ``poll`` 在 QTimer 主线程里跑，入库可能是几千行 + 磁盘写；重活必须
+        挪到线程，事件用 ``emit_event`` 回主线程（bridge 保证跨线程排队）。
+        """
+        self._azur_importing = True
+        threading.Thread(
+            target=self._run_azur_import,
+            args=(result,),
+            name="AzurGachaImport",
+            daemon=True,
+        ).start()
+
+    def _run_azur_import(self, result: dict):
+        try:
+            from ...gacha.azur_promilia_job import import_capture_result
+
+            db = self._get_preference_db()
+            outcome = import_capture_result(db, result, str(result.get("uid") or ""))
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[Bridge] 蓝色星原抽卡入库失败")
+            self.emit_event(
+                "azur_gacha_capture",
+                payload={"running": False, "error": f"入库失败: {exc}"},
+            )
+            self._request_toast(f"蓝色星原抽卡入库失败: {exc}", "#b04b44")
+            self._azur_importing = False
+            return
+        self._azur_importing = False
+        if not outcome.imported:
+            self.emit_event(
+                "azur_gacha_capture",
+                payload={
+                    "running": False,
+                    "error": outcome.message,
+                    "records": int(result.get("records") or 0),
+                },
+            )
+            self._request_toast(outcome.message or "未采集到记录", "#b66f1f")
+            return
+        self.emit_event(
+            "azur_gacha_capture",
+            payload={
+                "running": False,
+                "uid": outcome.uid,
+                "total": outcome.total,
+                "inserted": outcome.inserted,
+                "updated": outcome.updated,
+                "summary": outcome.summary,
+            },
+        )
+        self._request_toast(outcome.message, "#2f7d4a")
+        self.loadGachaHub("azur_promilia")
 
     @Slot()
     def loadWuwaGacha(self):
@@ -616,6 +875,10 @@ class GachaView:
 
     def _import_nte_gacha_backend(self, *args, **kwargs):
         from ..bridge_backends.gacha import _import_nte_gacha_backend as _impl
+        return _impl(self, *args, **kwargs)
+
+    def _import_azur_yoyo_backend(self, *args, **kwargs):
+        from ..bridge_backends.gacha import _import_azur_yoyo_backend as _impl
         return _impl(self, *args, **kwargs)
 
     def _load_gacha_records_backend(self, *args, **kwargs):

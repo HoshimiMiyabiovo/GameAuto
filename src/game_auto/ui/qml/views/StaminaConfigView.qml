@@ -13,7 +13,7 @@ Item {
     property bool saving: false
     property string statusText: ""
     property int selectedIndex: 0
-    // 页面只渲染当前游戏的一张卡：7 张卡同时构建是首帧卡顿的主因。
+    // 页面只渲染当前游戏的一张卡：所有卡同时构建是首帧卡顿的主因。
     property var visibleConfigs: {
         if (!configs || configs.length === 0) return []
         var idx = Math.max(0, Math.min(selectedIndex, configs.length - 1))
@@ -155,7 +155,7 @@ Item {
                     color: "#18181b"
                 }
                 HusText {
-                    text: "支持原神 / 崩铁 / 绝区零 / 鸣潮 / 终末地 / 异环 / 暖暖。保存前自动备份，脚本或游戏运行中禁止写入；绝区零 OneDragon 仅支持单账户（固定 config/01）。脚本内改过配置请点「刷新」同步。"
+                    text: "支持原神 / 崩铁 / 绝区零 / 鸣潮 / 终末地 / 异环 / 暖暖 / 蓝色星原 / 因缘精灵。保存前自动备份，脚本或游戏运行中禁止写入；绝区零 OneDragon 仅支持单账户（固定 config/01）。脚本内改过配置请点「刷新」同步。"
                     font.pixelSize: Math.max(14, Math.round(13 * root.fs))
                     color: "#52525b"
                     wrapMode: Text.Wrap
