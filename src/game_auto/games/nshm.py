@@ -5,6 +5,9 @@
 或第三方脚本适配，故不设 daily_parser / daily_tool / monthly_flow /
 script_tools（宁缺毋滥，有可靠数据源再补）。
 
+2026-12-07 补上**启动+登录接管**（`runtime/nshm_launcher.py`，仅 OCR 点击，
+无模板/无日常）：管理员下可自动走完「启动器 → 壳 → 登录页 → 主世界入口」。
+
 启动链路（2026-12-06 提权实机走通；12-05 只到安装根启动器）：
 
 1. `Launcher.exe`（安装根，版本信息「逆水寒手游桌面版启动器 / 网易」，
@@ -39,9 +42,27 @@ script_tools（宁缺毋滥，有可靠数据源再补）。
    `System32\\drivers\\NSHNeacSafe.sys` 这个文件（12-06 实测）；要判断
    反作弊是否在跑，别查服务是否常驻，查 `game/logs/NeacLoader<pid>.log`
    （只有两行，`port <game_pid>`）和进程 `NSHNeacClient.exe`。
-6. 到登录界面后等人工（本机记住账号，UniSDK/Mpay 登录表单）；明文打点在
-   `game\\nshm_Data\\Plugins\\x86_64\\NtUniSdk.log`（`LoginUI` + DRPF
-   `https://drpf-l36.proxima.nie.netease.com/`），`game/log/client.log`
+6. **登录已自动化（2026-12-07 提权实机走通到主世界；12-08 界面改版后复核）**：
+   本体停在 UniSDK 登录页（本机账号已记住，中央卡片只有掩码手机号
+   `156****8168` + 「进入游戏」+「使用其他账号登录」，右侧竖排是账号/公告/
+   协议/修复/网络/设备/找回/退出）。**登录页还有一颗「闯荡江湖」装饰位，
+   点它页面不动**（12-08 连点 14 次实锤），真正入口只有「进入游戏」。
+   点「进入游戏」→ 加载页（`进入游戏中 xx%` + 资源版本，约 1 分钟）→
+   **选角页**（`登录展示`/`资讯` + 右下角「进入游戏」）→ 点它进主世界
+   （HUD：`跳跃空格`/`冲刺左Shift`/`上马`/`承影`）。进世界后还会叠
+   「新活动速递」（「立即参与」，点它跳活动页）与「邮箱邮件积压」提示。
+   **NGP 壳主界面按钮 12-08 已改叫「闯荡江湖」**（旧版是「进入游戏」），
+   壳里这一步必须认新文案，否则永远起不来本体。
+   自动化只点三处（壳「闯荡江湖」、登录页「进入游戏」、选角页「进入游戏」），
+   **不代点**活动弹窗（没有文字型关闭按钮，ESC 关不掉就不该乱按）。
+   实现在 `runtime/nshm_launcher.py`，app 配置
+   `post_launch_ensure_main="nshm"` 时由 automation_controller 在启动器拉起后
+   接管：查管理员 → 关更新弹窗（点「取消」按当前版本继续）→ 壳里点
+   「闯荡江湖」→ 等 `nshm.exe` 窗口 → 按 OCR 页面阶段（登录页/加载页/
+   选角页/主世界）推进，主世界要 HUD 锚点连续 2 帧命中才算成功。
+   非管理员直接诚实失败：壳和本体都是提权进程，UIPI 会把点击静默吞掉。
+   明文打点在 `game\\nshm_Data\\Plugins\\x86_64\\NtUniSdk.log`（`LoginUI` +
+   DRPF `https://drpf-l36.proxima.nie.netease.com/`），`game/log/client.log`
    是混淆格式，别当解析源。直拉本体（不带 `-ngp`）仍未验证：`-ngp` 是
    启动器会话标记，登录态由 NGP 壳 + UniSDK 下发，不押注。
 
@@ -57,7 +78,7 @@ WMI 的 CommandLine/ExecutablePath/Owner 全空，psutil 带 attrs 查询甚至�
 disk_root_up_levels=1：exe 在 `<安装根>/game/` 下，上溯 1 层到安装根，把
 `Launcher.exe` / `NGP/` / `patch/` 一并计入磁盘占用（与蓝色星原同理）。
 
-⚠️ 本启动器文件名是通用的 `Launcher.exe`：将来接流程时**不能**把它放进
+⚠️ 本启动器文件名是通用的 `Launcher.exe`：接流程/收尾时**不能**把它放进
 close_flow_processes / window_process_names 之类的按名清理名单——蓝原
 2026-12-03 探针实锤按名兜底会误杀本机其他游戏的启动器；只按 PID 管理本轮
 启动的进程树。
@@ -81,7 +102,7 @@ PROFILE = GameProfile(
     # 每日进度里不会出现这张卡片（有日志源后再补，别先塞占位假数据）。
     # 提示里点明「管理员」：壳是 requireAdministrator，非提权启动时会卡在 UAC
     # 安全桌面，用户需要知道这不是脚本 bug（2026-12-06 实机）
-    hint="逆水寒手游已注册（仅启动与监控）：NGP 启动器需管理员权限，暂无日常脚本。",
+    hint="逆水寒手游已注册（启动+登录接管）：需用管理员运行 GameAuto；暂无日常脚本。",
     default_app={
         "display_name": "逆水寒手游",
         "type": "normal",
@@ -93,6 +114,13 @@ PROFILE = GameProfile(
         "launcher_params": [],
         # 进程名取自安装目录实际 exe（nshm_Data 同名实锤）
         "game": {"process_name": "nshm.exe"},
+        # 启动后由 runtime/nshm_launcher.py 接管：关更新弹窗 → 壳里点
+        # 「闯荡江湖」→ 登录页/选角页各点一次「进入游戏」→ 主世界 HUD 双帧确认。
+        # 非管理员会在这一步诚实失败。
+        "post_launch_ensure_main": "nshm",
+        # 12-08 实测：启动器 → 主世界约 324s（登录点击到主世界就占 3 分 12 秒），
+        # 300s 会卡线；480s 仍在模块上限 540s / 任务心跳 600s 之内。
+        "post_launch_ensure_main_timeout": 480,
         # launch 600s：壳启动会先跑 nshm_patcher 版本检查，还可能弹「启动器可
         # 更新」，等人工点掉；监控上限 1800s 与其他 normal 型游戏一致
         "timeouts": {"launch": 600, "monitor": 1800},

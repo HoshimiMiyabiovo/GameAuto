@@ -163,9 +163,16 @@ def _is_deploy_page(items) -> bool:
 
 
 def _is_battle_page(items) -> bool:
-    """战斗中：「当前波次」 AND 战术终端/后备队/暂停 ≥1。"""
+    """战斗中：「当前波次」（波次制）或「击败所有敌人」（目标制）AND 终端/后备队/暂停 ≥1。
+
+    「击败所有敌人」为 2026-12-06 #675 补登记：角色试玩教学关是目标制 HUD
+    （进度 1/1，无「当前波次」字样），旧判据整场判 unknown、试玩挂机空等超时
+    （14 天连败根因之一）。目标词单独出现（任务列表/活动文案）没有 HUD 标记
+    不会误判，双证据铁律不变。
+    """
     texts = _texts(items)
-    return _has(texts, "当前波次") and _count(texts, BATTLE_MARKERS) >= 1
+    return ((_has(texts, "当前波次") or _has(texts, "击败所有敌人"))
+            and _count(texts, BATTLE_MARKERS) >= 1)
 
 
 def _is_result_page(items) -> bool:

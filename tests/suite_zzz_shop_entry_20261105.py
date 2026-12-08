@@ -135,6 +135,7 @@ def test_esc_gate_and_config():
         "ZZZ_MONTHLY": [0.7021, 0.8796],          # 24HOUR 信源清单（11-06 实机）
         "ZZZ_BANGBOO_MONTHLY": [0.7021, 0.8796],  # 同一家 24HOUR 商城
         "AZUR_MONTHLY": [0.754, 0.799],           # 星轨兑换（11-29 实机）
+        "WUWA_VERSION_SHOP": [0.623, 0.210],      # 鸣潮终端「商城」图标（12-06 截图 1919x1079）
     }
     users = [
         (flow_key, s)

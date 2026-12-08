@@ -18,6 +18,7 @@ import win32con
 import win32process
 from PIL import Image
 from . import flow_vision as _flow_vision
+from .skip_signals import is_updating_skip
 from ..settings.paths import BASE_DIR, CACHE_DIR, ensure_flow_config_path
 from ..services.task_heartbeat_watchdog import beat_thread_heartbeat
 
@@ -678,6 +679,75 @@ def _window_rect(hwnd: int) -> Optional[Rect]:
         return l, t, r - l, b - t
     except Exception:
         return None
+
+
+def _window_wait_diagnostics(
+    pid: int,
+    title_keywords: Optional[List[str]],
+    process_names: Optional[List[str]],
+) -> Dict[str, object]:
+    """「未找到窗口」失败出口的诊断证据（2026-12-06 WoolFlow 五连败）。
+
+    - 目标 pid 是否存活：死了=启动器交接/闪退；活着=窗口没出来或名称失配
+    - 桌面现存「相似进程」：进程名与标题关键词互相包含者（排除配置内名称与
+      python 自身）——直接暴露 WorkBuddy-app.exe 这类改名/双进程结构
+    - 标题命中的可见窗口数：0 个说明窗口在托盘/最小化（-32000 矩形被
+      _window_rect 排除，EnumWindows 层面根本进不了候选）
+    只在失败路径调用一次，psutil 双枚举 + EnumWindows 开销 <100ms 可忽略。
+    """
+    pid_alive = False
+    try:
+        proc = psutil.Process(pid)
+        pid_alive = proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+    except Exception:
+        pid_alive = False
+
+    configured = {str(n).strip().lower() for n in (process_names or []) if str(n).strip()}
+    keywords = [
+        str(k).strip().lower()
+        for k in (title_keywords or [])
+        if len(str(k).strip()) >= 4  # 过短关键词（如单字）会大面积误命中
+    ]
+    similar: List[str] = []
+    if keywords:
+        try:
+            for proc in psutil.process_iter(["name"]):
+                name = (proc.info.get("name") or "").strip()
+                low = name.lower()
+                if not low or low in configured or low.startswith("python"):
+                    continue
+                if any(k in low or low in k for k in keywords):
+                    similar.append(f"{name}(pid={proc.pid})")
+        except Exception:
+            pass
+    similar = list(dict.fromkeys(similar))[:8]
+
+    visible = 0
+
+    def _count_visible(hwnd, _):
+        nonlocal visible
+        try:
+            if win32gui.IsWindowVisible(hwnd) and _matches_window_keywords(hwnd, title_keywords):
+                visible += 1
+        except Exception:
+            pass
+
+    try:
+        win32gui.EnumWindows(_count_visible, None)
+    except Exception:
+        pass
+
+    hint = ""
+    if similar and not pid_alive:
+        hint = "（目标进程已退出且桌面有相似进程存活——疑似启动器把启动请求交给已有实例，属单实例交接）"
+    elif similar and pid_alive:
+        hint = "（目标进程存活但等不到窗口——进程名/窗口名可能与配置失配，或窗口在托盘/最小化）"
+    return {
+        "pid_alive": pid_alive,
+        "similar_procs": similar,
+        "visible_windows": visible,
+        "hint": hint,
+    }
 
 
 def _visible_windows_by_pid(pid: int) -> List[int]:
@@ -2190,6 +2260,7 @@ _BUILTIN_ACTIONS = (
     "codearts_claim_daily",
     "astudio_claim_daily",
     "dumate_claim_daily",
+    "lingxi_claim_daily",
     "wool_open_close_app",
     "wool_dismiss_update",
     "wool_verify_log",
@@ -2389,6 +2460,23 @@ def _dispatch_step_action(
         if not claim_ok:
             return False, f"[{flow_key}] 步骤失败: {name} ({claim_msg})", hwnd, pid
         logger.info(f"[{flow_key}] 步骤{step_no}DuMate 每日签到完成: {claim_msg}")
+    elif action == "lingxi_claim_daily":
+        # 灵犀AI助手：左下角「AI每日畅想计划」卡片 → 点「立即领取」→ 核验
+        # 居中「领取成功/发放算力豆」弹窗 → 关弹窗。卡片找不到直接失败，
+        # 不按幂等成功糊弄（卡片有独立 × 关闭按钮，缺席不能证明已领）。
+        from .lingxi_claim import claim_daily
+
+        claim_ok, claim_msg = claim_daily(
+            logger,
+            hwnd,
+            scales=scales,
+            confidences=confidences,
+            timeout_sec=int(step.get("timeout_sec", 90)),
+            stop_check=stop_check,
+        )
+        if not claim_ok:
+            return False, f"[{flow_key}] 步骤失败: {name} ({claim_msg})", hwnd, pid
+        logger.info(f"[{flow_key}] 步骤{step_no}灵犀每日算力豆领取完成: {claim_msg}")
     elif action == "wool_open_close_app":
         # 「打开一次再关闭」型羊毛任务（商汤小浣熊）：奖励只认当天打开过客户端，
         # 无需任何点击。停留 + 关闭逻辑集中在 wool_app_session，含三条安全闸
@@ -3411,11 +3499,44 @@ def run_flow(
     if not hwnd:
         if _stop_requested(stop_check):
             return _abort_for_stop()
+        # 等窗口失败诊断（2026-12-06 WoolFlow 五连败事故）：旧实现此出口一行
+        # 日志都不落，事后只能靠时间差反推；当天真因混着「已有实例接管启动请求
+        # （TeleAgent 应用日志实锤 Second instance detected）」与「真实进程名
+        # 与配置失配（WorkBuddy-app.exe vs 配置 WorkBuddy.exe）」，无证据可分。
+        wait_used = max(0, int(time.time() - launch_ts)) if launch_ts else 0
+        diag = _window_wait_diagnostics(pid, window_title_keywords, window_process_names)
+        reason = (
+            f"[{flow_key}] 未找到窗口（等了 {wait_used}s / window_wait_sec={window_wait_sec}s；"
+            f"目标进程存活={diag['pid_alive']}；桌面现存相似进程={diag['similar_procs'] or '无'}；"
+            f"标题可见窗口={diag['visible_windows']}个）{diag['hint']}"
+        )
+        logger.warning(reason)
+        # 落 flow_failures 表（sqlite 不受日志通道断流影响；hwnd=None → 全屏取证，
+        # 2026-11-02 教训：启动器级失败只有全屏截图才看得见桌面真实状态）
+        try:
+            from .flow_diagnostics import record_failure
+
+            record_failure(
+                logger,
+                flow_key=flow_key,
+                step="等待窗口",
+                error=reason,
+                hwnd=None,
+                save_image=True,
+                extra={
+                    "kind": "window_wait",
+                    "window_wait_sec": window_wait_sec,
+                    "wait_used_sec": wait_used,
+                    "diag": diag,
+                },
+            )
+        except Exception as exc:
+            logger.debug(f"[{flow_key}] 等窗口失败落库异常: {exc}")
         # 失败也按 close_on_fail 清理（WuwaLauncher finish=false 但 fail 默认 true）。
         # 否则残留启动器进程导致下一轮 launched_after 永远错过，变成无限未找到窗口。
         if close_on_exit or close_on_fail:
             close_flow_processes(logger, flow_key, pid, window_process_names)
-        return False, f"[{flow_key}] 未找到窗口"
+        return False, reason
     if window_pid and window_pid != pid:
         logger.info(f"[{flow_key}] 窗口由新进程承载: PID {pid} -> {window_pid}")
         pid = window_pid
@@ -4024,6 +4145,13 @@ def run_flow(
                         # 用户主动停止不是故障：只留一行日志，不写 flow_failures
                         # （否则每次手动停止都多一条假失败记录）。
                         logger.info(f"[{flow_key}] 步骤{step_no}由用户停止: {name}")
+                        return False, dispatch_msg
+                    if is_updating_skip(dispatch_msg):
+                        # 客户端/游戏在更新：外部原因，不是失败。不写失败取证、
+                        # 不重试，直接把跳过语缀带回上层记 skipped（2026-12-07 #694）。
+                        logger.warning(
+                            f"[{flow_key}] 步骤{step_no}因更新跳过: {name} ({dispatch_msg})"
+                        )
                         return False, dispatch_msg
                     # 2026-11-03 实锤（崩铁自塑尘脂）：action 分支失败以前三层都不打日志，
                     # 只留日报一行 ❌，连 flow_failures 都没记录。这里补日志 + 统一取证

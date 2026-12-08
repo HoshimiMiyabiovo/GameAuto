@@ -32,6 +32,7 @@ from .baijing_common import (
     _click_ratio,
     _dismiss_overlay,
     _ensure_window,
+    _normalize_text,
     _ocr_best_match,
     _pick_result,
     _record_step_failure,
@@ -142,6 +143,22 @@ EVENT_ANNOUNCE_BLANK = (0.10, 0.50)   # 11-04 帧实测：横幅左界 ≈ x0.18
 # 固定页面上若常驻这俩字，加载规则会一直命中，_scene_exit_loading 白等满 60s；
 # panel/main 在 _match_scene_rule 之前先短路，但仍只挑加载页独占的中央大字。
 LOADING_SCREEN_MARKERS = ("ASHECHOES", "ASH ECHOES", "白荆廊", "白荆回廊", "白荆回廓")
+
+# 2026-12-06 16:32:22 #673 实锤：穷举 logo 错字这条路必须封死。
+# 当帧 OCR 读成「铂荆廊」(0.78)——首字被认成「铂」，规则词「白荆廊」不是它的
+# 子串（`_pick_result` 只做正向包含：规则词 ⊆ OCR 行），于是五条登记词全落空，
+# 连续两轮 unknown 落假失败（随后 4s 画面自己漂成定巡之礼就自愈了，白等 8s）。
+# 历史日志统计：白荆廊 544 次 / 铂荆廊 50 次 / 自荆廊 33 次——错的是**首字**，
+# 「荆廊」两个字稳定可读。所以 logo 判定改成形态匹配（`_loading_logo_hit`）：
+# 极短行 + 以「荆廊/荆廓」结尾 + 落在中央 logo 带，错哪个字都无所谓。
+# **仍然不许把泛化短词「白荆」塞进 markers**：固定页面常驻这俩字会让加载规则
+# 一直命中、白等 60s（见上方 11-10 注释）。中央带 + 极短行 + 进度百分比三道闸
+# 一起兜住误判面。
+LOADING_LOGO_CENTER_REGION = (0.30, 0.28, 0.70, 0.62)   # 中央 logo 实测 (967,478)@1920x1080
+
+LOADING_LOGO_TAIL_RE = re.compile(r"荆[廊廓]$")
+
+LOADING_LOGO_MAX_LEN = 6          # 「白荆回廊」4 字；留余量接噪字（实测「三编队队长三」式前缀）
 
 
 LOADING_WAIT_TIMEOUT_SEC = 60.0
@@ -379,10 +396,7 @@ def _scene_exit_loading(logger: logging.Logger, hwnd, results, stop_check=None) 
         if _stopped(stop_check):
             return False
         time.sleep(1.0)
-        if _pick_result(
-            logger, hwnd, _scene_results(logger, hwnd),
-            LOADING_SCREEN_MARKERS, min_conf=0.5,
-        ) is None:
+        if _loading_screen_hit(logger, hwnd, _scene_results(logger, hwnd)) is None:
             logger.info("[白荆回廊·日常] 场景退出·加载过场：加载完成，交回下一轮识别")
             return True
     logger.warning(
@@ -845,6 +859,34 @@ def _scene_exit_echo_deploy(logger: logging.Logger, hwnd, results, stop_check=No
 
 
 
+def _loading_logo_row(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
+    """中央 logo 行：极短、以「荆廊/荆廓」结尾、落在中央带——认错哪个字都算。
+
+    2026-12-06 #673 的教训：穷举 logo 错字必然漏（首字千变万化，日志里已见
+    「白/铂/自」三种）。稳定事实是「荆廊」尾字 + 它在屏幕正中央那一小块。
+    只当形态判定的辅助闸，页面判定仍要叠进度百分比（见 `_loading_screen_hit`）。
+    """
+    abs_region = _abs_region(hwnd, LOADING_LOGO_CENTER_REGION)
+    for r in results or []:
+        try:
+            if float(r.get("confidence") or 0.0) < 0.5:
+                continue
+        except Exception:
+            continue
+        text = _normalize_text(str(r.get("text") or ""))
+        if not text or len(text) > LOADING_LOGO_MAX_LEN:
+            continue
+        if not LOADING_LOGO_TAIL_RE.search(text):
+            continue
+        center = r.get("center")
+        if abs_region and center:
+            ax0, ay0, aw, ah = abs_region
+            if not (ax0 <= center[0] <= ax0 + aw and ay0 <= center[1] <= ay0 + ah):
+                continue
+        return r
+    return None
+
+
 def _loading_screen_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
     """加载过场 = 中央 logo + 进度百分比，两样都在才算。
 
@@ -852,8 +894,13 @@ def _loading_screen_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
     的子串匹配），随后 `_scene_exit_loading` 白等满 60s。进度数字本身每帧不稳
     （11-10 实测 47%→98%），但「这一帧有百分比」是加载页的稳定事实，正好当
     第二道闸；其它规则仍走普通 markers 匹配，不受影响。
+
+    logo 两路取一：先按登记词正向包含（拉丁 ASHECHOES / 已实测中文变体），
+    取不到再走形态匹配 `_loading_logo_row`（首字认错也能命中，见 #673 注释）。
     """
     hit = _pick_result(logger, hwnd, results, LOADING_SCREEN_MARKERS, min_conf=0.5)
+    if not hit:
+        hit = _loading_logo_row(logger, hwnd, results)
     if not hit:
         return None
     has_percent = any(

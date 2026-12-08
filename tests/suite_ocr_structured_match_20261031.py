@@ -426,10 +426,13 @@ def test_configs():
                   s.get("target_text") == "Buddy加油站", s.get("target_text"))
             check(f"{name} WORKBUDDY {label} 保存标注图",
                   s.get("ocr_debug_snapshot") is True, s.get("ocr_debug_snapshot"))
-        if len(steps) >= 7:
-            check(f"{name} WorkBuddy 验证步保存标注图",
+        if len(steps) >= 8:
+            check(f"{name} WorkBuddy 到达确认步保存标注图",
                   steps[6].get("ocr_debug_snapshot") is True,
                   steps[6].get("ocr_debug_snapshot"))
+            check(f"{name} WorkBuddy 验证步保存标注图",
+                  steps[7].get("ocr_debug_snapshot") is True,
+                  steps[7].get("ocr_debug_snapshot"))
 
 
 def main():

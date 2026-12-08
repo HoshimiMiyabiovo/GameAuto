@@ -80,7 +80,15 @@
   配置）。运行日志：`data/logs/okhna_module_runner.log` +
   `ok-hna/logs/ok-script.log`；失败截图在 `ok-hna/screenshots/`。
 - **判定口径**：NexusAnima 暂无 `daily_parser`，批次结论以 runner task 结果为准
-  （`task_batch_runner` 对 module_mode 跳过日志复核）；日报暂不展示逐项详情。
+  （`task_batch_runner` 对 module_mode 跳过日志复核）；**日报逐项明细**（2026-12-06 起）：
+  ok-hna `DailyActivityTask.run()` 把精力作战/每日目标/今日活跃/里程碑/帮会助力/邮件
+  写进 `task.info['DailyItems']`（WelfareTask 自记、一条龙末尾合并，`_raise_with_evidence`
+  兜底补写精力作战部分结果），runner 经 `ModuleTaskResult.info` 透传，
+  `automation_controller.execute_task` 快照到 `last_module_task_info`，
+  `task_batch_runner` 逐条 `record_task` 落 daily_progress（task_key=中文环节名，
+  current/total 进 extra_json）；failed/skipped 子项不覆盖当天已有 success/already
+  （多轮重跑保真实历史），success 覆盖一切；回归 `tests/suite_okhna_daily_items_
+  20261206.py`。
   ok-script 的失败常用 `TaskDisabledException` 表达，它不写 `task.info['Error']`、
   只打一行 `TaskDisabledException, continue`；runner 会扫描本次任务新增的
   `ok-script.log` 把它判成失败（并尽量带上邻近的「失败/超时/权限」上下文），

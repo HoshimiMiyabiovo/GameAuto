@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 import logging
 import queue
@@ -10,7 +11,7 @@ import psutil
 import pyautogui
 import win32gui
 import win32process
-from logging.handlers import TimedRotatingFileHandler
+from logging.handlers import QueueHandler, QueueListener, TimedRotatingFileHandler
 from pathlib import Path
 from typing import Tuple, Optional, Dict, List
 
@@ -93,10 +94,143 @@ def clear_motw_marker(path: str) -> bool:
 # （2026-10-15 蓝屏复盘：同步写盘把任务线程挂到系统崩溃）。
 _LOG_LISTENER = None
 _LOG_LISTENER_ATEXIT = False
+# 格式器提为模块常量：_rebuild_log_queue 与 _init_logger 共用，避免两处漂移
+_LOG_FORMATTER = logging.Formatter(
+    '[%(asctime)s.%(msecs)03d] [%(levelname)-8s] %(name)s:%(funcName)s:%(lineno)d - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
+# 重建互斥 + 哨兵（2026-12-06 断流事故）：QueueListener 消费线程停止后业务
+# 线程入队即返回、一切照常跑，文件日志静默丢失（当天 18:03:49 起 30+ 分钟
+# 零写入，OCR 快照/sqlite 落库全正常，排查被日志骗了两轮）。哨兵线程周期
+# 检查消费线程存活，死亡即自动重挂。
+_LOG_QUEUE_LOCK = threading.Lock()
+_LOG_GUARD: Optional[threading.Thread] = None
+_LOG_GUARD_STOP = threading.Event()
+
+
+def _file_log_disabled() -> bool:
+    """测试子进程禁文件日志（GAMEAUTO_LOG_FILE_DISABLED / pytest 环境兜底）。"""
+    return (
+        os.environ.get("GAMEAUTO_LOG_FILE_DISABLED", "").strip().lower() in ("1", "true", "yes")
+        or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    )
+
+
+def _rebuild_log_queue(logger: logging.Logger) -> None:
+    """原子重建日志队列（QueueHandler + QueueListener + file/console）。
+
+    2026-12-06 事故：旧实现先 stop 旧 listener、移除旧 QueueHandler，再构造新
+    file handler——WebUI 懒初始化（state.get_controller 首次调用）等路径二次
+    执行 _init_logger 时，构造中途失败（文件被瞬时占用等）会让旧 listener 已停、
+    新 handler 没挂上 → 永久断流。现改为先构造全部新对象，成功后才替换旧件；
+    构造失败抛异常时旧 listener 继续服务，日志不断流。
+    """
+    global _LOG_LISTENER
+    with _LOG_QUEUE_LOCK:
+        preserved = [
+            h for h in logger.handlers[:]
+            if h.__class__.__name__ in ("WebLogHandler", "UILogHandler")
+        ]
+        # 1) 先构造新组件——此时旧 listener 仍在服务，构造失败即抛、不断流
+        new_file: Optional[TimedRotatingFileHandler] = None
+        if not _file_log_disabled():
+            os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+            from ..settings.manager import get_log_config
+            backup_count = max(0, int(get_log_config().get("backup_count", BACKUP_COUNT) or 0))
+            new_file = TimedRotatingFileHandler(
+                LOG_FILE, when='midnight', interval=1, backupCount=backup_count, encoding='utf-8'
+            )
+            new_file.setFormatter(_LOG_FORMATTER)
+        console = logging.StreamHandler()
+        console.setFormatter(_LOG_FORMATTER)
+        new_queue: "queue.Queue" = queue.Queue(-1)
+        new_qh = QueueHandler(new_queue)
+        listener_handlers = [h for h in (new_file, console, *preserved) if h is not None]
+        new_listener = QueueListener(
+            new_queue, *listener_handlers, respect_handler_level=True,
+        )
+        # 2) 构造全部成功，才替换旧件：停旧 listener、移除旧 QueueHandler、
+        #    close 旧 listener 持有的 file 流（旧实现从不 close，每次重建泄漏一个）
+        old_listener = _LOG_LISTENER
+        _LOG_LISTENER = None
+        if old_listener is not None:
+            try:
+                old_listener.stop()
+            except Exception:
+                pass
+        for h in logger.handlers[:]:
+            if h.__class__.__name__ in ("WebLogHandler", "UILogHandler"):
+                continue
+            logger.removeHandler(h)
+        if old_listener is not None:
+            for h in getattr(old_listener, "handlers", []) or []:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+        logger.addHandler(new_qh)
+        new_listener.start()
+        _LOG_LISTENER = new_listener
+
+
+def _log_listener_alive() -> bool:
+    """哨兵判活：消费线程还在即认为可用（拿不到引用时不误判）。
+
+    CPython ≥3.13 的 QueueListener 把消费线程存 `_thread`（`_monitor` 是
+    推送方法本身）；旧版本 `_monitor` 直接是线程对象。两者都防御。
+    """
+    listener = _LOG_LISTENER
+    if listener is None:
+        return False
+    monitor = getattr(listener, "_thread", None) or getattr(listener, "_monitor", None)
+    if monitor is None or not hasattr(monitor, "is_alive"):
+        return True
+    return bool(monitor.is_alive())
+
+
+def _ensure_log_guard(logger: logging.Logger) -> None:
+    """启动日志哨兵线程（生产文件日志启用时；daemon、进程退出自动消亡）。"""
+    global _LOG_GUARD
+    if _file_log_disabled() or _LOG_GUARD_STOP.is_set():
+        return
+    if _LOG_GUARD is not None and _LOG_GUARD.is_alive():
+        return
+    _LOG_GUARD = threading.Thread(
+        target=_log_guard_loop, args=(logger,), name="log-listener-guard", daemon=True
+    )
+    _LOG_GUARD.start()
+
+
+def _log_guard_loop(logger: logging.Logger) -> None:
+    """日志哨兵主循环：消费线程死亡 → 自动重挂文件日志。
+
+    告警走 stderr 而非 GameAutomation logger——此刻正是日志通道死亡的时刻，
+    走正常 logger 会再次静默入队丢失。
+    """
+    while not _LOG_GUARD_STOP.wait(5.0):
+        try:
+            if _log_listener_alive():
+                continue
+            with _LOG_QUEUE_LOCK:
+                if _LOG_LISTENER is not None:
+                    continue  # 其他线程已并发重建
+            print("[日志哨兵] QueueListener 消费线程已停止，自动重挂文件日志",
+                  file=sys.stderr, flush=True)
+            _rebuild_log_queue(logger)
+            print("[日志哨兵] 文件日志已重挂", file=sys.stderr, flush=True)
+        except Exception as exc:  # noqa: BLE001 - 哨兵绝不能死
+            try:
+                print(f"[日志哨兵] 重挂失败: {exc}", file=sys.stderr, flush=True)
+            except Exception:
+                pass
 
 
 def _stop_log_listener():
     global _LOG_LISTENER
+    _LOG_GUARD_STOP.set()
+    guard = _LOG_GUARD
+    if guard is not None and guard.is_alive():
+        guard.join(timeout=2.0)
     listener = _LOG_LISTENER
     _LOG_LISTENER = None
     if listener is not None:
@@ -207,6 +341,11 @@ class AutomationController:
         self._module_session = None
         self._module_task_thread = None
         self._module_task_result = None
+        # 模块任务返回的 task.info 快照（ok-hna DailyItems 等子项结果）。execute_task
+        # 的 finally 会清 _module_task_result，但日报子项落库在批次层、晚于 finally，
+        # 所以单独留一份；下个模块任务启动时覆盖。测试桩 __new__ 绕过构造时，读取侧
+        # 一律 getattr 防御。
+        self.last_module_task_info = {}
         # 当前任务的 BetterGI 日志监控（仅原神：task_batch_runner 在 execute_task
         # 前挂载、execute_task 的 finally 里清空）。_monitor_game 每轮
         # poll_stall() 轮询，命中"等待主界面后日志停滞"即提前强杀
@@ -244,67 +383,14 @@ class AutomationController:
         logger.setLevel(logging.DEBUG if DEBUG_MODE else logging.INFO)
         logger.propagate = False
 
-        # 保留 WebUI / QML 的内存转发 handler，避免初始化时清掉导致日志不可见
-        preserved = []
-        for handler in logger.handlers[:]:
-            cname = handler.__class__.__name__
-            if cname in ("WebLogHandler", "UILogHandler"):
-                preserved.append(handler)
-                continue
-            logger.removeHandler(handler)
-            try:
-                handler.close()
-            except Exception:
-                # 日志 handler 自身关闭失败，不能写日志
-                pass
-        formatter = logging.Formatter(
-            '[%(asctime)s.%(msecs)03d] [%(levelname)-8s] %(name)s:%(funcName)s:%(lineno)d - %(message)s',
-            datefmt='%Y-%m-%d %H:%M:%S'
-        )
-        # 2026-11-04：回归套件会实例化 AutomationController，旧逻辑无条件把
-        # TimedRotatingFileHandler 挂到生产 LOG_FILE，FakeSession 等测试日志直接
-        # 混进 data/logs/auto_runner.log（当天 1.86MB），次日排障分不清真假运行。
-        # 测试子进程由 tests/test_suites.py 设 GAMEAUTO_LOG_FILE_DISABLED=1；
-        # pytest 进程靠 PYTEST_CURRENT_TEST 兜底。生产 GUI/CLI 两者都不满足，
-        # 文件日志行为完全不变（日志长期保留的约定也不受影响）。
-        disable_file = (
-            os.environ.get("GAMEAUTO_LOG_FILE_DISABLED", "").strip().lower()
-            in ("1", "true", "yes")
-            or bool(os.environ.get("PYTEST_CURRENT_TEST"))
-        )
-        file_handler = None
-        if not disable_file:
-            os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
-            from ..settings.manager import get_log_config
-            backup_count = max(0, int(get_log_config().get("backup_count", BACKUP_COUNT) or 0))
-            file_handler = TimedRotatingFileHandler(
-                LOG_FILE, when='midnight', interval=1, backupCount=backup_count, encoding='utf-8'
-            )
-            file_handler.setFormatter(formatter)
-
-        console_handler = logging.StreamHandler()
-        console_handler.setFormatter(formatter)
-
-        # 日志队列化：logger 只挂 QueueHandler（入队即返回），file/console/UI
-        # 转发全部交给 QueueListener 消费线程。IO 卡住时只卡消费线程。
-        global _LOG_LISTENER, _LOG_LISTENER_ATEXIT
-        if _LOG_LISTENER is not None:
-            try:
-                _LOG_LISTENER.stop()
-            except Exception:
-                # 日志监听器自身停止失败，不能写日志
-                pass
-            _LOG_LISTENER = None
-        log_queue: "queue.Queue" = queue.Queue(-1)
-        logger.addHandler(logging.handlers.QueueHandler(log_queue))
-        listener_handlers = [
-            h for h in (file_handler, console_handler, *preserved) if h is not None
-        ]
-        _LOG_LISTENER = logging.handlers.QueueListener(
-            log_queue, *listener_handlers,
-            respect_handler_level=True,
-        )
-        _LOG_LISTENER.start()
+        # 原子重建队列：构造失败时旧 listener 继续服务，绝不断流
+        # （旧实现先停旧 listener 再构造新件，WebUI 懒初始化等二次执行路径
+        # 构造失败即永久断流——2026-12-06 事故，见 _rebuild_log_queue）。
+        # 旧 handler 清理（保留 WebUI / QML 的内存转发 handler，避免初始化时
+        # 清掉导致日志不可见）已并入 _rebuild_log_queue 的替换段。
+        global _LOG_LISTENER_ATEXIT
+        _rebuild_log_queue(logger)
+        _ensure_log_guard(logger)
         if not _LOG_LISTENER_ATEXIT:
             atexit.register(_stop_log_listener)
             _LOG_LISTENER_ATEXIT = True
@@ -2437,6 +2523,32 @@ class AutomationController:
                     return False, enter_msg, 0
                 self.logger.info(f"[{game_display}] {enter_msg}")
 
+            if launch_config.get("post_launch_ensure_main") == "nshm":
+                # 2026-12-07 实机：网易 NGP 壳（requireAdministrator）必须先点掉
+                # 更新弹窗、进「进入游戏」，本体登录页还要再点一次「进入游戏」。
+                # 没有日常脚本可兜底，任何一步失败都应诚实收口，不假装已进入。
+                from .nshm_launcher import ensure_game_main as ensure_nshm_main
+
+                self.logger.info(f"[{game_display}] 接管 NGP 启动器并完成登录...")
+                try:
+                    entered, enter_msg = ensure_nshm_main(
+                        self.logger,
+                        stop_check=self._task_abort_requested,
+                        launcher_path=str(launch_config.get("launcher") or ""),
+                        timeout_sec=float(
+                            launch_config.get("post_launch_ensure_main_timeout", 300) or 300
+                        ),
+                    )
+                except Exception as exc:
+                    entered, enter_msg = False, f"NGP 启动/登录接管异常: {exc}"
+                if not entered:
+                    self.logger.error(f"[{game_display}] {enter_msg}")
+                    self._kill_related_processes(
+                        config, include_script=True, runtime_processes=runtime_processes
+                    )
+                    return False, enter_msg, 0
+                self.logger.info(f"[{game_display}] {enter_msg}")
+
             if launch_config.get("post_launch_ocr_flow") == "nte_start":
                 self.logger.info(f"[{game_display}] 启动后 OCR 点击启动 ok-nte 任务...")
                 run_nte_post_launch_ocr_click(launch_config, self.logger)
@@ -2492,6 +2604,9 @@ class AutomationController:
             # MIN_RUN_TIME；DailyTask 2-4 分钟完成是正常现象。
             if self._module_mode_active(config):
                 result = self._module_task_result
+                # task.info 快照留给批次层写日报子项（ok-hna DailyItems）——
+                # 本函数 finally 会把 _module_task_result 清成 None
+                self.last_module_task_info = dict(result.info) if result is not None and isinstance(result.info, dict) else {}
                 if self._task_abort_requested():
                     status = "看门狗止损" if self.watchdog_aborted_task else "用户终止"
                 elif monitor_result:

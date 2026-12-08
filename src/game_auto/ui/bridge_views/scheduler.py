@@ -17,6 +17,7 @@ from ...services.game_update_calendar import (
     get_update_info,
 )
 from .common import TONE_DANGER, TONE_INFO, TONE_SUCCESS, TONE_WARNING, logger
+from ...runtime.skip_signals import CLIENT_UPDATING_SKIP
 
 
 # 程序启动后的补跑宽限：启动瞬间立刻跑“更新补跑”会把刚打开的界面直接占住
@@ -24,6 +25,12 @@ from .common import TONE_DANGER, TONE_INFO, TONE_SUCCESS, TONE_WARNING, logger
 # 宽限期内补跑不自动开跑，让用户有机会点自己的一条龙。
 UPDATE_RETRY_STARTUP_GRACE_SEC = 120.0
 _BOOT_MONOTONIC = time.monotonic()
+
+# 客户端自身更新（无公告可查）的补跑延迟：首次 20 分钟，之后逐次翻倍（见
+# `_schedule_client_update_retry`）。773MB 实测量级 ~10 分钟，留一倍余量；
+# 上限 2 小时避免慢速网络把条目拖到深夜。
+CLIENT_UPDATE_RETRY_DELAY_MIN = 20
+CLIENT_UPDATE_RETRY_DELAY_MAX_MIN = 120
 
 
 class SchedulerView:
@@ -440,6 +447,68 @@ class SchedulerView:
             info.get("version") or "",
         )
 
+    def _schedule_client_update_retry(
+        self,
+        app_key: str,
+        script_choice,
+        message: str,
+        now: Optional[datetime] = None,
+    ) -> None:
+        """客户端自身下载更新导致跳过的补跑：按固定短延迟重排（无公告可查）。
+
+        为什么不用公告开服时间：搭子/羊毛类客户端不在更新日历里，
+        `get_update_info` 返回 None，走公告分支等于把排队整个丢掉。
+        这里给固定延迟（`CLIENT_UPDATE_RETRY_DELAY_MIN`），多次尝试逐步拉长，
+        给几百 MB 的下载留出时间；次日条目照旧按 due_at 的日期归日。
+        """
+        app_key = str(app_key or "")
+        if not app_key:
+            return
+        now = now or datetime.now(CN_TZ)
+        today = now.strftime("%Y-%m-%d")
+        with self._update_retry_lock:
+            items = [e for e in self._load_update_retries()
+                     if self._retry_scheduled_date(e) >= today]
+            entry = next(
+                (e for e in items
+                 if str(e.get("app_key") or "") == app_key
+                 and e.get("kind") == "client_update"),
+                None,
+            )
+            attempt = int(entry.get("attempt") or 0) if entry else 0
+            # 首次 20 分钟，之后每次翻倍（20/40/80min），封顶 2 小时：
+            # 更新下载 773MB 实测约 10 分钟量级，20 分钟足够；翻倍是给
+            # 慢速网络/安装重启留余量，又不至于把一天拖没。
+            delay_min = min(
+                CLIENT_UPDATE_RETRY_DELAY_MIN * (2 ** attempt),
+                CLIENT_UPDATE_RETRY_DELAY_MAX_MIN,
+            )
+            due = now + timedelta(minutes=delay_min)
+            due_day = due.astimezone(CN_TZ).strftime("%Y-%m-%d")
+            if entry is None:
+                entry = {
+                    "app_key": app_key,
+                    "script_choice": script_choice,
+                    "kind": "client_update",
+                    "date": due_day,
+                    "attempt": 0,
+                    "max_attempts": 3,
+                    "created_at": now.isoformat(timespec="seconds"),
+                }
+                items.append(entry)
+            entry.update({
+                "script_choice": script_choice,
+                "date": due_day,
+                "due_at": due.isoformat(timespec="seconds"),
+                "source": str(message or "客户端更新中")[:200],
+                "last_seen_at": now.isoformat(timespec="seconds"),
+            })
+            self._save_update_retries(items)
+        logger.info(
+            "[更新补跑] %s 客户端更新中，已排队 %s 补跑（第 %d 次）",
+            app_key, due.strftime("%H:%M"), int(entry.get("attempt") or 0) + 1,
+        )
+
     def _remove_update_retry(self, app_key: str, reason: str = "") -> None:
         app_key = str(app_key or "")
         if not app_key:
@@ -455,7 +524,16 @@ class SchedulerView:
                     logger.info("[更新补跑] %s 移除队列：%s", app_key, reason)
 
     def _handle_update_retry_result(self, result, now: Optional[datetime] = None) -> None:
-        """根任务结果更新补跑队列：成功移除，维护跳过/失败按公告重排。"""
+        """根任务结果更新补跑队列：成功移除，维护跳过/失败按公告重排。
+
+        两类「更新跳过」要分开排队（2026-12-07 #694）：
+
+        - 游戏维护（`GAME_UPDATING_SKIP`）：有官方公告开服时间，排到开服 +5min；
+        - 客户端自身下载更新（`CLIENT_UPDATING_SKIP`）：没有任何公告可查
+          （搭子这类桌面客户端不在更新日历里），按固定短延迟重排——更新
+          动辄几百 MB，20 分钟后一般已下完并提示重启，此时补跑才有意义。
+          绝不能去问 `get_update_info`：它查不到会直接 return，等于排队丢失。
+        """
         try:
             app_key = str(getattr(result, "app_key", "") or "")
             if not app_key:
@@ -463,9 +541,13 @@ class SchedulerView:
             state = str(getattr(result, "state", "") or "")
             message = str(getattr(result, "message", "") or "")
             success = bool(getattr(result, "success", False)) or state in ("success", "already")
-            update_skip = state == "skipped" and any(k in message for k in ("更新", "维护"))
             now = now or datetime.now(CN_TZ)
             today = now.strftime("%Y-%m-%d")
+            # 客户端更新跳过要看 message 而不是 state：WoolFlow 是聚合任务，
+            # 「MINIMAX ✅ DUMATE ⏭ 客户端更新中」这种混合批次整体记 success，
+            # 但被跳过的那一项仍需要补跑（否则当天的签到就永远丢了）。
+            client_updating = CLIENT_UPDATING_SKIP in message
+            update_skip = state == "skipped" and any(k in message for k in ("更新", "维护"))
             with self._update_retry_lock:
                 items = self._load_update_retries()
             entry = next(
@@ -474,6 +556,16 @@ class SchedulerView:
                  and self._retry_scheduled_date(e) == today),
                 None,
             )
+            if client_updating:
+                attempt = int(entry.get("attempt") or 0) if entry else 0
+                max_attempts = int(entry.get("max_attempts") or 3) if entry else 3
+                if attempt < max_attempts:
+                    self._schedule_client_update_retry(
+                        app_key, getattr(result, "script_choice", None), message, now=now,
+                    )
+                else:
+                    self._remove_update_retry(app_key, f"客户端更新补跑次数用尽（{attempt}）")
+                return
             if success or (state == "skipped" and not update_skip):
                 if entry is not None:
                     self._remove_update_retry(app_key, "已完成/无需补跑")

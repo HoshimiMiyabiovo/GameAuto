@@ -12,6 +12,13 @@
 所有点击都有独立页面/状态校验：礼盒点完必须看到「可用积分」，积分页点完
 必须看到「立即签到」或已签到文案；「立即签到」点完只认「今日已签到 / 已签到 /
 签到成功 / 明日再来」。拿不到明确已签到证据一律失败，不把“点过了”当成功。
+
+客户端自身的更新下载浮层（「正在下载更新...v1.0.101」+ 进度条 + 「最小化」，
+2026-12-07 #694 实锤）：它带全屏半透明遮罩，整页压灰、签到点击原样被吞，
+且不像「项目功能上新」那样有明确标题可判。处理顺序是「先收起来，再不行就跳过」——
+最小化能收起（浮层本身就是最小化按钮），收不起说明更新已在安装，此时任何点击
+都不会生效，按 `CLIENT_UPDATING_SKIP` 出口交给上层记 skipped（不记失败、不重试），
+绝不把「客户端自己在下 773MB 更新」写成签到失败。
 """
 
 from __future__ import annotations
@@ -19,6 +26,8 @@ from __future__ import annotations
 import logging
 import time
 from typing import List, Optional, Sequence, Tuple
+
+from .skip_signals import CLIENT_UPDATING_SKIP
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -46,6 +55,23 @@ SIGNIN_PAGE_TEXTS = ("积分账单", "赠送积分", "每日签到", "快来签�
 #     把签到卡关掉。
 ANNOUNCE_TITLE_TEXT = "项目功能上新"
 ANNOUNCE_GLYPHS = ("×", "x", "X", "✕", "ⅹ", "Ⅹ")
+
+# ── 客户端更新下载浮层（2026-12-07 #694 实锤）────────────────────────────
+# 搭子自己拉新版本时，在窗口中部浮一张卡片：标题「正在下载更新...v1.0.101」、
+# 进度「363.53 / 773.46 MB」、「剩余28秒」、右下角「最小化」，再罩一层全屏
+# 半透明遮罩（当帧左侧栏平均亮度 143.6 / 正常帧 237.9，纯白像素 0% / 91%）。
+#
+# 与公告弹窗的区别：没有模态标题可当独占特征，遮罩也没有「点空白关闭」的
+# 约定；唯一稳定抓手是这三条文案。用「任意两条同时在场」而不是「任一条
+# 命中」——「剩余」「最小化」这类词在正常业务界面（任务倒计时、窗口按钮）
+# 也会出现，单条命中会把正常页判成更新中而误跳过整个签到。
+UPDATE_TITLE_TEXTS = ("正在下载更新", "正在下载新版本", "正在更新")
+UPDATE_PROGRESS_TEXTS = ("剩余", "/ ")          # 「363.53 / 773.46 MB」
+UPDATE_MINIMIZE_TEXT = "最小化"
+
+# 收起浮层后的复核窗口：点「最小化」到遮罩淡出要一点时间，太短会误判没收起
+# 而白走「跳过」分支（跳过会让当天不签到，代价比多等两秒大）。
+UPDATE_DISMISS_WAIT_SEC = 3.0
 
 MENU_WAIT_SEC = 10.0
 POINTS_PAGE_WAIT_SEC = 20.0
@@ -107,6 +133,84 @@ def signin_page_visible(results: Sequence[dict]) -> bool:
 def announce_title_block(results: Sequence[dict]) -> Optional[dict]:
     """「项目功能上新」公告弹窗标题；首页/积分页正常界面均无此文案。"""
     return find_block(results, ANNOUNCE_TITLE_TEXT)
+
+
+def update_overlay_present(results: Sequence[dict]) -> bool:
+    """客户端更新下载浮层是否在场（「任意两条特征同时命中」口径）。
+
+    为什么不用单条命中：`UPDATE_PROGRESS_TEXTS` 里的「剩余」在任务倒计时
+    界面也会出现、「最小化」是任何窗口都有的按钮。单条命中会把正常页误判
+    成更新中而直接跳过签到——代价是当天真的没签，比漏判大得多。因此要求
+    至少两类特征同时在帧内：标题 + (进度 或 最小化) 才算。
+    """
+    hits = 0
+    for group in (UPDATE_TITLE_TEXTS, UPDATE_PROGRESS_TEXTS, (UPDATE_MINIMIZE_TEXT,)):
+        if any(find_block(results, keyword) is not None for keyword in group):
+            hits += 1
+    return hits >= 2
+
+
+def update_minimize_point(results: Sequence[dict]) -> Optional[Tuple[int, int]]:
+    """更新浮层「最小化」按钮的屏幕坐标。
+
+    只用精确的「最小化」文字块：界面右上角的窗口最小化按钮通常是纯图标、
+    OCR 未必出字；即便同帧出现两个「最小化」，其余候选要求位于浮层标题
+    下方（更新卡片里按钮在标题/进度条之下），据此挑与更新标题垂直距离
+    最近的那个，避免误点窗口按钮把整个搭子最小化。
+    """
+    candidates = []
+    for item in results or []:
+        if _norm_text((item or {}).get("text")) != _norm_text(UPDATE_MINIMIZE_TEXT):
+            continue
+        center = (item or {}).get("center")
+        if not center or len(center) < 2:
+            continue
+        candidates.append((int(center[0]), int(center[1])))
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    title = None
+    for keyword in UPDATE_TITLE_TEXTS:
+        title = find_block(results, keyword)
+        if title:
+            break
+    if title and title.get("center"):
+        ty = int(title["center"][1])
+        # 浮层内按钮在标题下方（y 更大）；窗口按钮在标题上方，用距离取最近
+        below = [c for c in candidates if c[1] >= ty]
+        pool = below or candidates
+        return min(pool, key=lambda c: abs(c[1] - ty))
+    return min(candidates, key=lambda c: c[0])
+
+
+def _dismiss_update_overlay(logger, hwnd, rect, results) -> bool:
+    """点「最小化」收起更新下载浮层；复核浮层消失才算收起。
+
+    返回 True 表示浮层已消失（可以继续签到），False 表示收不起（调用方按
+    「客户端更新中」跳过）。收不起的典型场景是更新已进入安装阶段——此时
+    最小化按钮失效、遮罩仍在，任何点击都不会被业务界面接收。
+    """
+    point = update_minimize_point(results)
+    if not point:
+        logger.warning("[DuMate] 检测到更新下载浮层，但未找到「最小化」按钮")
+        return False
+    lx, ly = _to_local(rect, point)
+    if not _click(hwnd, lx, ly):
+        logger.warning("[DuMate] 更新浮层「最小化」点击被前台防护闸拦截")
+        return False
+    logger.info("[DuMate] 已点击更新浮层「最小化」@ (%d, %d)，等待遮罩收起", point[0], point[1])
+    end = time.time() + UPDATE_DISMISS_WAIT_SEC
+    while time.time() < end:
+        time.sleep(0.4)
+        if not update_overlay_present(_ocr(logger, hwnd)):
+            logger.info("[DuMate] 更新浮层已收起，继续签到")
+            return True
+    logger.warning(
+        "[DuMate] 更新浮层收起失败（可能是更新已进入安装阶段），按「客户端更新中」跳过"
+    )
+    return False
+
 
 
 def claim_click_point(block: dict) -> Optional[Tuple[int, int]]:
@@ -246,6 +350,11 @@ def _wait_for(logger, hwnd, judge, timeout_sec, stop_check=None):
 
 
 _ANNOUNCE_BLOCKED = object()  # verify 哨兵：核验帧里见到公告弹窗（点击被遮罩吞了）
+_UPDATE_OVERLAY_BLOCKED = object()  # verify 哨兵：见到更新浮层且已收起（需重点一次）
+
+
+class _ClientUpdating:
+    """verify 判据：更新浮层收不起 → 按「客户端更新中」跳过，不记失败。"""
 
 
 class _SigninRejected:
@@ -269,26 +378,35 @@ def _log_screen_texts(logger, hwnd) -> None:
     logger.warning("[DuMate] 签到失败时页面文字: %s", " | ".join(texts)[:1200])
 
 
+_MAX_CLAIM_CLICKS = 2  # 首点 + 遮罩（公告弹窗/更新浮层）挡掉后的重点
+
+
 def _click_claim_and_verify(logger, hwnd, rect, deadline, stop_check=None) -> Tuple[bool, str]:
+    """点「立即签到」并核验出已签到证据；遮罩挡掉时最多重点一次。
+
+    返回 (ok, 说明)。三条出口必须分清，别混成"签到失败"：
+    - True：页面出现「今日已签到/今日已签/已签到/签到成功/明日再来」；
+    - False + `CLIENT_UPDATING_SKIP`：客户端在下载更新、浮层收不起（外部原因，
+      上层记 skipped，不写失败取证、不重试）；
+    - False + 具体原因：真的没签上（没按钮/被防护闸拦/服务端拒绝/点后无证据）。
+    """
     results = _ocr(logger, hwnd)
     already = claimed_text(results)
     if already:
         return True, f"页面显示「{already}」"
-    button = claim_button_block(results)
-    point = claim_click_point(button or {})
-    if not point:
-        return False, "未找到独立的「立即签到」按钮"
-    lx, ly = _to_local(rect, point)
-    if not _click(hwnd, lx, ly):
-        return False, "「立即签到」点击被前台防护闸拦截"
-    logger.info("[DuMate] 已点击「立即签到」@ (%d, %d)", point[0], point[1])
-
-    remaining = max(1.0, deadline - time.time())
 
     def verify_judge(ocr_results):
         evidence = claimed_text(ocr_results)
         if evidence:
             return evidence
+        if update_overlay_present(ocr_results):
+            # 点击后（或在核验途中）客户端开始下更新：遮罩会吞掉后续所有点击。
+            # 先尝试收起；收不起就立刻改判跳过，别把 25 秒核验白等满后
+            # 记成「签到失败」——这不是签到失败（2026-12-07 #694）。
+            logger.warning("[DuMate] 核验途中出现更新下载浮层")
+            if _dismiss_update_overlay(logger, hwnd, rect, ocr_results):
+                return _UPDATE_OVERLAY_BLOCKED
+            return _ClientUpdating()
         if announce_title_block(ocr_results):
             # 公告弹窗在场 = 刚才那次点击落在遮罩上没生效，关掉后哨兵返回，
             # 别把 25 秒核验白等满
@@ -301,39 +419,50 @@ def _click_claim_and_verify(logger, hwnd, rect, deadline, stop_check=None) -> Tu
             return _SigninRejected(rejected)
         return None
 
-    evidence = _wait_for(logger, hwnd, verify_judge, min(VERIFY_POLL_SEC, remaining), stop_check)
-    if isinstance(evidence, _SigninRejected):
-        logger.warning("[DuMate] 签到被拒绝: %s", evidence.message)
-        _log_screen_texts(logger, hwnd)
-        return False, f"签到失败（服务端提示：{evidence.message}）"
-    if evidence and evidence is not _ANNOUNCE_BLOCKED:
-        logger.info("[DuMate] 签到核验通过: %s", evidence)
-        return True, f"签到成功（页面显示「{evidence}」）"
-    if stop_check and stop_check():
-        return False, "用户请求停止"
-    if evidence is _ANNOUNCE_BLOCKED:
-        # 2026-11-27 #514：第一次点击被弹窗遮罩吞掉——弹窗已关，重点一次，
-        # 别直接判死（2026-11-02 MiniMax 同形态实锤：点对了坐标也发不出请求）
-        time.sleep(0.8)
-        results = _ocr(logger, hwnd)
-        already = claimed_text(results)
-        if already:
-            return True, f"页面显示「{already}」"
+    blocked_reason = ""
+    for attempt in range(_MAX_CLAIM_CLICKS):
+        if attempt:
+            # 哨兵说明遮罩已撤，重扫一帧再点：此刻可能已是已签到态（首次点击
+            # 虽被遮罩吞掉，但请求可能已发出）
+            time.sleep(0.8)
+            results = _ocr(logger, hwnd)
+            already = claimed_text(results)
+            if already:
+                return True, f"页面显示「{already}」"
         button = claim_button_block(results)
         point = claim_click_point(button or {})
-        if point:
-            lx, ly = _to_local(rect, point)
-            if _click(hwnd, lx, ly):
-                logger.info("[DuMate] 公告弹窗关闭后重点「立即签到」@ (%d, %d)", point[0], point[1])
-                remaining = max(1.0, deadline - time.time())
-                evidence = _wait_for(logger, hwnd, verify_judge, min(VERIFY_POLL_SEC, remaining), stop_check)
-                if isinstance(evidence, _SigninRejected):
-                    logger.warning("[DuMate] 签到被拒绝: %s", evidence.message)
-                    _log_screen_texts(logger, hwnd)
-                    return False, f"签到失败（服务端提示：{evidence.message}）"
-                if evidence and evidence is not _ANNOUNCE_BLOCKED:
-                    logger.info("[DuMate] 签到核验通过: %s", evidence)
-                    return True, f"签到成功（页面显示「{evidence}」）"
+        if not point:
+            return False, "未找到独立的「立即签到」按钮"
+        lx, ly = _to_local(rect, point)
+        if not _click(hwnd, lx, ly):
+            return False, "「立即签到」点击被前台防护闸拦截"
+        logger.info("[DuMate] %s点击「立即签到」@ (%d, %d)",
+                    blocked_reason, point[0], point[1])
+
+        remaining = max(1.0, deadline - time.time())
+        evidence = _wait_for(logger, hwnd, verify_judge, min(VERIFY_POLL_SEC, remaining), stop_check)
+        if isinstance(evidence, _ClientUpdating):
+            _log_screen_texts(logger, hwnd)
+            return False, CLIENT_UPDATING_SKIP
+        if isinstance(evidence, _SigninRejected):
+            logger.warning("[DuMate] 签到被拒绝: %s", evidence.message)
+            _log_screen_texts(logger, hwnd)
+            return False, f"签到失败（服务端提示：{evidence.message}）"
+        if evidence is not None and evidence not in (_ANNOUNCE_BLOCKED, _UPDATE_OVERLAY_BLOCKED):
+            logger.info("[DuMate] 签到核验通过: %s", evidence)
+            return True, f"签到成功（页面显示「{evidence}」）"
+        if stop_check and stop_check():
+            return False, "用户请求停止"
+        if evidence is _ANNOUNCE_BLOCKED:
+            # 2026-11-27 #514：第一次点击被弹窗遮罩吞掉——弹窗已关，重点一次，
+            # 别直接判死（2026-11-02 MiniMax 同形态实锤：点对了坐标也发不出请求）
+            blocked_reason = "遮罩收起后重"
+            continue
+        if evidence is _UPDATE_OVERLAY_BLOCKED:
+            blocked_reason = "更新浮层收起后重"
+            continue
+        # evidence is None：25 秒核验白等完、连遮罩都没有——不再重点
+        break
     _log_screen_texts(logger, hwnd)
     return False, "点击「立即签到」后未出现已签到/签到成功文案"
 
@@ -362,11 +491,22 @@ def claim_daily(
         return False, reason
 
     results = _ocr(logger, hwnd)
+    # 更新下载浮层要先处理：它带全屏遮罩，签到按钮即便 OCR 命中（conf 1.00）
+    # 点击也会被遮罩吞掉，白等满核验窗口后记一条"签到失败"（2026-12-07 #694）。
+    # 收不起就走跳过出口——这是外部原因，不该记成签到失败、也不该重试。
+    if update_overlay_present(results):
+        if not _dismiss_update_overlay(logger, hwnd, rect, results):
+            return False, CLIENT_UPDATING_SKIP
+        time.sleep(0.8)
+        results = _ocr(logger, hwnd)
     if announce_title_block(results):
         # 公告弹窗带全屏遮罩，不先关掉，后面礼盒/按钮的点击全会落在遮罩上
         if _dismiss_announce_popup(logger, hwnd, rect, results):
             time.sleep(0.8)
             results = _ocr(logger, hwnd)
+    # 收起浮层/关掉弹窗后可能已是已签到态（点了被吞但服务端其实入账），先认一次
+    if update_overlay_present(results):
+        return False, CLIENT_UPDATING_SKIP
     already = claimed_text(results)
     if already:
         return True, f"今日已签到（页面显示「{already}」）"

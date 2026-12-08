@@ -24,7 +24,7 @@ def run_cj_background(
 
 
 # 薅羊毛集合：依次执行的子流程 key（flow_configs.json），新增羊毛任务在此追加
-WOOL_FLOW_KEYS: List[str] = ["MINIMAX", "WORKBUDDY", "TRAE", "QODER", "TELEAGENT", "CODEARTS", "ASTUDIO", "DUMATE", "RACCOON", "DOUBAOWORK"]
+WOOL_FLOW_KEYS: List[str] = ["MINIMAX", "WORKBUDDY", "TRAE", "QODER", "TELEAGENT", "CODEARTS", "ASTUDIO", "DUMATE", "RACCOON", "DOUBAOWORK", "LINGXI"]
 
 
 def _start_ocr_warmup(logger: logging.Logger):
@@ -82,8 +82,23 @@ def _flow_time_allowed(cfg, now_hm: Optional[str] = None) -> bool:
 
 
 def run_wool_flow_background(logger: logging.Logger, flow_keys: List[str]) -> Tuple[bool, str]:
-    """按给定子流程顺序执行；支持 not_before 时间门槛（如 Qoder 10:00 刷新）。"""
+    """按给定子流程顺序执行；支持 not_before 时间门槛（如 Qoder 10:00 刷新）。
+
+    返回 (all_ok, 汇总消息)。三个状态要分清（2026-12-07）：
+
+    - 成功 → `KEY ✅`
+    - 更新中跳过 → `KEY ⏭ <原因>`，**不算失败**（`all_ok` 保持 True）：
+      客户端/游戏自己在下载新版本时，业务界面被遮罩盖住、任何点击都不会
+      生效，这不是流程写错，重试也只会再撞一次同一张遮罩（#694）。
+      上层凭 `is_updating_skip` 把整条结果判成 skipped：不计失败统计、
+      不进统一重试、不落失败取证。
+    - 真失败 → `KEY ❌`，`all_ok=False`，照旧走重试与取证。
+
+    为什么跳过也要写进消息：日报里「⏭ 客户端更新中」能让人一眼看出
+    "今天这类任务是外部原因没跑"，而不是被静默吞掉以为跑过了。
+    """
     from .foreground_flow_runner import _load_flow_config
+    from .skip_signals import updating_skip_reason
 
     _start_ocr_warmup(logger)
 
@@ -103,9 +118,18 @@ def run_wool_flow_background(logger: logging.Logger, flow_keys: List[str]) -> Tu
         ok, msg = run_flow(logger, flow_key)
         _close_wool_flow(logger, flow_key, cfg, ok)
         # 每日进度仅需精简状态，详细 msg 已在日志中，避免卡片文字过长
-        messages.append(f"{flow_key} {'✅' if ok else '❌'}")
-        if not ok:
-            all_ok = False
+        if ok:
+            messages.append(f"{flow_key} ✅")
+            continue
+        skip_reason = updating_skip_reason(msg)
+        if skip_reason:
+            # 跳过不记 ❌：外部更新不是任务失败（保持 all_ok=True）。
+            # 语缀沿用标准标记，上层 is_updating_skip 才能整批判成 skipped。
+            messages.append(f"{flow_key} ⏭ {skip_reason}")
+            logger.warning("[%s] %s（不计失败，交由上层排队补跑）", flow_key, skip_reason)
+            continue
+        messages.append(f"{flow_key} ❌")
+        all_ok = False
     if not ran_any:
         return True, "已跳过（全部禁用或未到刷新时间）"
     return all_ok, " ".join(messages)
@@ -333,20 +357,26 @@ def version_cycle_due(
     return False, f"日历不可用，距上次成功 {days} 天（CD {VERSION_CYCLE_CD_DAYS} 天未满）"
 
 
-def _fetch_hsr_update_info() -> Optional[dict]:
-    """更新日历取崩铁当前版本公告（模块缓存 6h）；不可用返回 None 走 CD 兜底。
+def _fetch_update_info(app_key: str) -> Optional[dict]:
+    """更新日历取该游戏当前版本公告（模块缓存 6h）；不可用返回 None 走 CD 兜底。
 
-    键必须是 app_key「HonkaiStarRail」——日历的 APP_KEY_TO_GAME 由注册表
-    app_key/game_key 生成，不含公告解析 key「hsr」（2026-11-14 实锤：传 "hsr"
-    恒得 None，版本商店上线起就没读到过日历，首跑标记版本号落成了 "?"）。
+    app_key 必须是 games 注册表里的 app_key（HonkaiStarRail / WutheringWaves …）——
+    日历的 APP_KEY_TO_GAME 由注册表 app_key/game_key 生成，不含公告解析 key 本身
+    （「hsr」/「wuwa」）：2026-11-14 实锤传 "hsr" 恒得 None，版本商店上线起就没读到
+    过日历、首跑标记版本号落成了 "?"。
     """
     try:
         from ..services.game_update_calendar import get_update_info
 
-        return get_update_info("HonkaiStarRail")
+        return get_update_info(app_key)
     except Exception as exc:  # noqa: BLE001 - 日历不可用不影响门控兜底
-        LOGGER.warning("[版本商店] 读取更新日历失败: %s", exc)
+        LOGGER.warning("[版本商店] 读取更新日历失败(%s): %s", app_key, exc)
         return None
+
+
+def _fetch_hsr_update_info() -> Optional[dict]:
+    """崩铁版本公告（保留旧入口名，测试与调用点无需跟着改）。"""
+    return _fetch_update_info("HonkaiStarRail")
 
 
 def _version_shop_open(info: dict, now: Optional[datetime] = None) -> bool:
@@ -387,10 +417,12 @@ def _run_version_cycle_flow(
     *,
     update_info: Optional[dict] = None,
     now: Optional[datetime] = None,
+    app_key: str = "HonkaiStarRail",
 ) -> Tuple[bool, str]:
     """版本周期流程通用门控 + 执行：到期才 run_flow，成功才写标记。
 
-    `update_info`/`now` 可注入（测试用）；不注入走真实日历与时钟。
+    `update_info`/`now` 可注入（测试用）；不注入时按 `app_key` 读真实日历与时钟。
+    `app_key` 默认崩铁（该函数原先只服务崩铁），鸣潮等新流程显式传入。
     """
     from datetime import date as _date, datetime as _dt
 
@@ -400,7 +432,7 @@ def _run_version_cycle_flow(
     db = WorkflowDB(str(WORKFLOW_DB_PATH))
     meta_key = version_cycle_meta_key(flow_key)
     stored = db.get_task_meta(meta_key)
-    info = update_info if update_info is not None else _fetch_hsr_update_info()
+    info = update_info if update_info is not None else _fetch_update_info(app_key)
     now_dt = now or _dt.now()
     today = now_dt.date() if isinstance(now_dt, _dt) else now_dt
     due, reason = version_cycle_due(stored, info, today=today)
@@ -428,3 +460,22 @@ def run_hsr_version_shop_background(logger: logging.Logger) -> Tuple[bool, str]:
     """
     return _run_version_cycle_flow(logger, "HSR_VERSION_SHOP", "崩铁戏言成真商店")
 
+
+def run_wuwa_version_shop_background(logger: logging.Logger) -> Tuple[bool, str]:
+    """鸣潮「海市兑换 → 残振珊瑚」随版本买满折扣抽卡道具（2026-12-06）。
+
+    口径（用户截图 + 口述定标）：残振珊瑚页里 -46% 的三件中，只买两件**金色限定**
+    浮金波纹（角色活动唤取）+ 铸潮波纹（武器活动唤取），各限购 7 个、单价 70（原价
+    128），买满一轮花 980 珊瑚；第三件唤声涡纹是常驻唤取道具，不买。
+
+    为什么走 version_cycle 而不是 monthly_flow：该商店「限购次数随新版本更新重置」，
+    与自然月无关——一个月里跨一次版本，月度标记会把新版本的份额误判成「本月已买」；
+    反过来一个月两个版本时月度标记又只买一次。version_cycle 按日历版本号变化触发，
+    与崩铁戏言成真同一套语义（窗口内不启动客户端、未开服顺延、失败不写标记）。
+    """
+    return _run_version_cycle_flow(
+        logger,
+        "WUWA_VERSION_SHOP",
+        "鸣潮海市兑换",
+        app_key="WutheringWaves",
+    )

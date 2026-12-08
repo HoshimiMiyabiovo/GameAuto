@@ -14,6 +14,20 @@ Item {
     // 字号下限：窗口变窄时 fs 会把 11px 小字压到 9px，中文 9px 笔画糊成一团
     function fsPx(base) { return Math.max(12, Math.round(base * root.fs)) }
 
+    // 池卡最小宽度：低于它就换行而不是继续压缩（1630px 宽的窗口约一行 7 张）。
+    // 再窄的话「当前 X / Y 抽」和右侧「N 抽 · 出金 M」会互相挤到省略号。
+    readonly property int padMinCell: 200
+    // 最近获得卡片最小宽度：比池卡宽一档，卡片里要放头像 + 池名 + 时间
+    readonly property int recentMinCell: 240
+
+    // 统计表列宽：表头与数据行必须用同一套算法。之前只有池名列 fillWidth、
+    // 数字列写死宽度，两边分配规则不同，表头和数据对不齐，中间还空一大片。
+    // 宽度按视图宽度估算而不是读 poolRowsColumn.width——后者由同一次布局决定，
+    // 拿它算 preferredWidth 会触发绑定循环（实测直接卡死界面）。
+    readonly property real statTotal: Math.max(640, root.width - 60)
+    function statNameW() { return Math.max(180, Math.min(380, Math.round(root.statTotal * 0.26))) }
+    function statNumW() { return Math.max(60, (root.statTotal - 20 - root.statNameW() - 8 * 6) / 6) }
+
     property var hub: ({})
     property string selectedGame: "hk4e"
     property string selectedUid: ""
@@ -36,7 +50,7 @@ Item {
         { code: "wuwa", label: "鸣潮", high_label: "5★", record_count: 0 },
         { code: "endfield", label: "终末地", high_label: "6★", record_count: 0 },
         { code: "nikki", label: "无限暖暖", high_label: "5★", record_count: 0 },
-        { code: "nte", label: "异环", high_label: "5★", record_count: 0 },
+        { code: "nte", label: "异环", high_label: "S级", record_count: 0 },
         { code: "azur_promilia", label: "蓝色星原", high_label: "5★", record_count: 0 }
     ]
 
@@ -507,18 +521,18 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
-                GachaMetricCard { id: totalCard; title: "总抽数"; value: "0"; note: "等待导入"; Layout.fillWidth: true }
-                GachaMetricCard { id: highCard; title: "出金数"; value: "0"; note: "等待导入"; Layout.fillWidth: true }
-                GachaMetricCard { id: rateCard; title: "出货率"; value: "0%"; note: "等待导入"; Layout.fillWidth: true }
-                GachaMetricCard { id: avgCard; title: "平均出金"; value: "0"; note: "等待导入"; Layout.fillWidth: true }
+                GachaMetricCard { id: totalCard; title: "总抽数"; value: "0"; note: "等待导入"; accent: "#2563eb"; Layout.fillWidth: true }
+                GachaMetricCard { id: highCard; title: "出金数"; value: "0"; note: "等待导入"; accent: "#d4a017"; Layout.fillWidth: true }
+                GachaMetricCard { id: rateCard; title: "出货率"; value: "0%"; note: "等待导入"; accent: "#16a34a"; Layout.fillWidth: true }
+                GachaMetricCard { id: avgCard; title: "平均出金"; value: "0"; note: "等待导入"; accent: "#7c3aed"; Layout.fillWidth: true }
             }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
-                GachaMetricCard { id: pityCard; title: "当前垫数"; value: "0"; note: "等待导入"; Layout.fillWidth: true }
-                GachaMetricCard { id: luckCard; title: "UP 歪率"; value: "-"; note: "等待导入"; Layout.fillWidth: true }
-                GachaMetricCard { id: rangeCard; title: "记录范围"; value: "-"; note: "等待导入"; Layout.fillWidth: true }
-                GachaMetricCard { id: catalogCard; title: "图鉴更新"; value: "-"; note: "头像/名称图鉴"; Layout.fillWidth: true }
+                GachaMetricCard { id: pityCard; title: "当前垫数"; value: "0"; note: "等待导入"; accent: "#d97706"; Layout.fillWidth: true }
+                GachaMetricCard { id: luckCard; title: "UP 歪率"; value: "-"; note: "等待导入"; accent: "#dc2626"; Layout.fillWidth: true }
+                GachaMetricCard { id: rangeCard; title: "记录范围"; value: "-"; note: "等待导入"; accent: "#0891b2"; Layout.fillWidth: true }
+                GachaMetricCard { id: catalogCard; title: "图鉴更新"; value: "-"; note: "头像/名称图鉴"; accent: "#52525b"; Layout.fillWidth: true }
             }
 
             // ── 卡池垫数 ──
@@ -534,15 +548,24 @@ Item {
                         font.pixelSize: root.fsPx(18)
                         font.bold: true
                     }
-                    Flow {
+                    // 池卡按容器宽度自适应列数：一行尽量多铺、放不下再换行，卡片宽度
+                    // 始终把整行填满（写死宽度会在右侧留一大片空白）。
+                    GridLayout {
+                        id: padGrid
                         Layout.fillWidth: true
-                        spacing: 10
+                        columnSpacing: 10
+                        rowSpacing: 10
+                        columns: Math.max(1, Math.min(root.pools.length,
+                                    Math.floor((padGrid.width + padGrid.columnSpacing)
+                                               / (root.padMinCell + padGrid.columnSpacing))))
+
                         Repeater {
                             model: root.pools
                             delegate: Rectangle {
                                 required property var modelData
-                                width: 220
-                                height: 82
+                                objectName: "gachaPadCard"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 68
                                 radius: 8
                                 color: padMouse.containsMouse ? "#f4f4f5" : "#fafafa"
                                 border.color: padMouse.containsMouse ? "#d4a017" : "#e4e4e7"
@@ -556,10 +579,26 @@ Item {
                                     onClicked: root.expandPoolFromRecent(modelData.pool_name, "", "")
                                 }
 
+                                // 左侧类别色条：卡片再小也能一眼分出角色/武器/常驻
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    anchors.leftMargin: 3
+                                    anchors.topMargin: 8
+                                    anchors.bottomMargin: 8
+                                    width: 3
+                                    radius: 1.5
+                                    color: root.categoryColor(modelData.category)
+                                }
+
                                 ColumnLayout {
                                     anchors.fill: parent
-                                    anchors.margins: 10
-                                    spacing: 4
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 8
+                                    anchors.topMargin: 7
+                                    anchors.bottomMargin: 7
+                                    spacing: 3
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 6
@@ -569,6 +608,24 @@ Item {
                                             font.bold: true
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
+                                        }
+                                        // 机制标（异环弧盘研募「含歪」）：池卡上直接标出口径，
+                                        // 避免 S 弧盘列表被当成「全是当期专武」。
+                                        Rectangle {
+                                            objectName: "gachaPadMechanicTag"
+                                            visible: String(modelData.mechanic_tag || "") !== ""
+                                            width: padMechanicTagText.implicitWidth + 10
+                                            height: 17
+                                            radius: 8
+                                            color: "#fee2e2"
+                                            HusText {
+                                                id: padMechanicTagText
+                                                anchors.centerIn: parent
+                                                text: String(modelData.mechanic_tag || "")
+                                                color: "#dc2626"
+                                                font.pixelSize: root.fsPx(10)
+                                                font.bold: true
+                                            }
                                         }
                                         Rectangle {
                                             width: 36; height: 18; radius: 9
@@ -581,12 +638,25 @@ Item {
                                             }
                                         }
                                     }
-                                    HusText {
-                                        text: "当前 " + (modelData.current_pity_estimated && (modelData.current_pity || 0) > 0 ? "≈" : "")
-                                              + (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90) + " 抽"
-                                        font.pixelSize: root.fsPx(13)
-                                        color: root.categoryColor(modelData.category)
-                                        font.bold: true
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        HusText {
+                                            text: "当前 " + (modelData.current_pity_estimated && (modelData.current_pity || 0) > 0 ? "≈" : "")
+                                                  + (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90) + " 抽"
+                                            font.pixelSize: root.fsPx(13)
+                                            color: root.categoryColor(modelData.category)
+                                            font.bold: true
+                                        }
+                                        HusText {
+                                            text: (modelData.total_pulls || 0) + " 抽 · "
+                                                  + (modelData.high_noun || "出金") + " " + (modelData.high_rarity_count || 0)
+                                            font.pixelSize: root.fsPx(11)
+                                            color: "#52525b"
+                                            Layout.fillWidth: true
+                                            horizontalAlignment: Text.AlignRight
+                                            elide: Text.ElideRight
+                                        }
                                     }
                                     Rectangle {
                                         Layout.fillWidth: true
@@ -599,11 +669,6 @@ Item {
                                             radius: 3
                                             color: root.categoryColor(modelData.category)
                                         }
-                                    }
-                                    HusText {
-                                        text: (modelData.total_pulls || 0) + " 抽 · 出金 " + (modelData.high_rarity_count || 0)
-                                        font.pixelSize: root.fsPx(11)
-                                        color: "#52525b"
                                     }
                                 }
                             }
@@ -635,15 +700,20 @@ Item {
                             color: "#71717a"
                         }
                     }
+                    // 各列宽度走 root.statNameW/statNumW：表头与数据行同宽同边距才对得齐。
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.leftMargin: 10
+                        Layout.rightMargin: 10
                         spacing: 8
-                        HusText { text: "卡池"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.fillWidth: true }
-                        HusText { text: "抽数"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                        HusText { text: "出金"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
-                        HusText { text: "出货率"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                        HusText { text: "均价"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                        HusText { text: "当前垫"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
+                        HusText { text: "卡池"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: root.statNameW() }
+                        HusText { text: "抽数"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                        HusText { text: "出金"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                        HusText { text: "出货率"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                        HusText { text: "均价"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                        HusText { text: "当前垫"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                        HusText { text: "最近出金"; font.pixelSize: root.fsPx(12); color: "#52525b"; Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                        Item { Layout.fillWidth: true }
                     }
                     Column {
                         id: poolRowsColumn
@@ -688,7 +758,11 @@ Item {
                                         anchors.rightMargin: 10
                                         spacing: 8
                                         RowLayout {
-                                            Layout.fillWidth: true
+                                            // 名称列必须和表头同宽：嵌套布局的隐式宽度会把它撑大，
+                                            // 不加 maximumWidth 的话表头和数据行会整体错开十几个像素。
+                                            Layout.preferredWidth: root.statNameW()
+                                            Layout.maximumWidth: root.statNameW()
+                                            Layout.minimumWidth: 0
                                             spacing: 6
                                             Rectangle {
                                                 width: 34; height: 18; radius: 9
@@ -706,12 +780,38 @@ Item {
                                                 Layout.fillWidth: true
                                                 elide: Text.ElideRight
                                             }
+                                            // 与池卡同一枚机制标：含歪池在列表里也要一眼可见
+                                            Rectangle {
+                                                objectName: "gachaPoolMechanicTag"
+                                                visible: String(modelData.mechanic_tag || "") !== ""
+                                                width: poolMechanicTagText.implicitWidth + 10
+                                                height: 17
+                                                radius: 8
+                                                color: "#fee2e2"
+                                                HusText {
+                                                    id: poolMechanicTagText
+                                                    anchors.centerIn: parent
+                                                    text: String(modelData.mechanic_tag || "")
+                                                    color: "#dc2626"
+                                                    font.pixelSize: root.fsPx(10)
+                                                    font.bold: true
+                                                }
+                                            }
                                         }
-                                        HusText { text: modelData.total_pulls || 0; font.pixelSize: root.fsPx(13); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                                        HusText { text: modelData.high_rarity_count || 0; font.pixelSize: root.fsPx(13); color: "#d4a017"; Layout.preferredWidth: 60; horizontalAlignment: Text.AlignRight }
-                                        HusText { text: root.fmtRate(modelData.high_rarity_rate); font.pixelSize: root.fsPx(13); color: "#16a34a"; Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                                        HusText { text: root.fmtNum1(modelData.average_pity); font.pixelSize: root.fsPx(13); Layout.preferredWidth: 70; horizontalAlignment: Text.AlignRight }
-                                        HusText { text: (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90); font.pixelSize: root.fsPx(13); color: "#d97706"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
+                                        HusText { text: modelData.total_pulls || 0; font.pixelSize: root.fsPx(13); Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                                        HusText { text: modelData.high_rarity_count || 0; font.pixelSize: root.fsPx(13); color: "#d4a017"; Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                                        HusText { text: root.fmtRate(modelData.high_rarity_rate); font.pixelSize: root.fsPx(13); color: "#16a34a"; Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                                        HusText { text: root.fmtNum1(modelData.average_pity); font.pixelSize: root.fsPx(13); Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                                        HusText { text: (modelData.current_pity || 0) + " / " + (modelData.pity_cap || 90); font.pixelSize: root.fsPx(13); color: "#d97706"; Layout.preferredWidth: root.statNumW(); horizontalAlignment: Text.AlignRight }
+                                        HusText {
+                                            text: modelData.latest_time ? root.fmtTime(modelData.latest_time) : "—"
+                                            font.pixelSize: root.fsPx(12)
+                                            color: "#52525b"
+                                            Layout.preferredWidth: root.statNumW()
+                                            horizontalAlignment: Text.AlignRight
+                                            elide: Text.ElideRight
+                                        }
+                                        Item { Layout.fillWidth: true }
                                     }
                                 }
 
@@ -746,9 +846,24 @@ Item {
                                         Layout.fillWidth: true
                                         visible: !root.recordsLoading && poolBlock.goldRows.length === 0
                                                  && (root.recordPayload.note || "") === ""
-                                        text: "该卡池暂无出金记录"
+                                        text: modelData.high_noun
+                                              ? ("该卡池暂无 " + modelData.high_noun + " 记录")
+                                              : "该卡池暂无出金记录"
                                         font.pixelSize: root.fsPx(12)
                                         color: "#52525b"
+                                    }
+
+                                    // 池机制口径（异环弧盘研募）：官方明细不标 UP/歪，
+                                    // 这里把 60 抽 S 保底 / 80 抽 UP 必出 / 25% UP 率写清楚，
+                                    // 避免把「S 弧盘 12 件」误读成「12 把当期专武」。
+                                    HusText {
+                                        objectName: "gachaPoolMechanicNote"
+                                        Layout.fillWidth: true
+                                        visible: String(modelData.mechanic_note || "") !== ""
+                                        text: String(modelData.mechanic_note || "")
+                                        font.pixelSize: root.fsPx(11)
+                                        color: "#b45309"
+                                        wrapMode: Text.Wrap
                                     }
 
                                     // 歪/中汇总 + 大保底状态（仅 50/50 机制明确的限定角色池会出标签）
@@ -821,27 +936,45 @@ Item {
                                                         }
                                                     }
                                                     HusText {
-                                                        Layout.fillWidth: true
+                                                        Layout.preferredWidth: 200
+                                                        Layout.maximumWidth: 260
                                                         text: modelData.name || "?"
                                                         font.pixelSize: root.fsPx(13)
                                                         font.bold: true
                                                         color: "#b45309"
                                                         elide: Text.ElideRight
                                                     }
-                                                    // 歪/中标签：仅限定角色池出金有值（lost=歪到常驻，up=命中UP）
+                                                    // 垫数条：名字和右侧标签之间原本是一大片空白，改成「这一金
+                                                    // 吃了多少保底」的进度条，颜色沿用欧非档位色。
                                                     Rectangle {
-                                                        visible: String(modelData.up_state || "") !== ""
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredHeight: 6
+                                                        Layout.leftMargin: 4
+                                                        Layout.rightMargin: 4
+                                                        radius: 3
+                                                        color: "#f4f4f5"
+                                                        Rectangle {
+                                                            width: parent.width * Math.min(1, (modelData.pity || 0)
+                                                                   / Math.max(1, poolBlock.modelData.pity_cap || 90))
+                                                            height: parent.height
+                                                            radius: 3
+                                                            color: root.luckBadgeColors(String(modelData.luck_tag || ""))[1]
+                                                        }
+                                                    }
+                                                    // 歪标签：只标歪不标中（2026-12-06 拍板：中了看角色名就知道），仅限定角色池出金有值
+                                                    Rectangle {
+                                                        visible: String(modelData.up_state || "") === "lost"
                                                         width: rowUpText.implicitWidth + 12
                                                         height: 19
                                                         radius: 9
-                                                        color: String(modelData.up_state) === "lost" ? "#fee2e2" : "#dcfce7"
+                                                        color: "#fee2e2"
                                                         HusText {
                                                             id: rowUpText
                                                             anchors.centerIn: parent
-                                                            text: String(modelData.up_state) === "lost" ? "歪" : "中"
+                                                            text: "歪"
                                                             font.pixelSize: root.fsPx(10)
                                                             font.bold: true
-                                                            color: String(modelData.up_state) === "lost" ? "#dc2626" : "#16a34a"
+                                                            color: "#dc2626"
                                                         }
                                                     }
                                                     // 双黄标签：同池相邻两金间隔≤2分钟（后端判定）
@@ -941,15 +1074,20 @@ Item {
                         font.pixelSize: root.fsPx(13)
                         color: "#52525b"
                     }
-                    Flow {
+                    GridLayout {
+                        id: recentGrid
                         Layout.fillWidth: true
-                        spacing: 10
+                        columnSpacing: 10
+                        rowSpacing: 10
+                        columns: Math.max(1, Math.min(root.recent.length,
+                                    Math.floor((recentGrid.width + recentGrid.columnSpacing)
+                                               / (root.recentMinCell + recentGrid.columnSpacing))))
                         Repeater {
                             model: root.recent
                             delegate: Rectangle {
                                 required property var modelData
-                                width: 250
-                                height: 78
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 78
                                 radius: 8
                                 color: recentMouse.containsMouse ? "#fffdf5" : "#ffffff"
                                 border.color: recentMouse.containsMouse ? "#d4a017" : "#e4e4e7"
@@ -1194,7 +1332,7 @@ Item {
                         spacing: 8
                         visible: root.selectedGame === "nte"
                         HusText {
-                            text: "异环：塔吉多官方接口可拉聚合统计与稀有出货明细（凭据复用「塔吉多」页登录）；完整逐抽流水仍需 NTE_Gacha_Exporter 导出 JSON 导入。名称与头像按图鉴自动补齐。"
+                            text: "异环：塔吉多官方接口可拉聚合统计与稀有出货明细（凭据复用「塔吉多」页登录）；完整逐抽流水仍需 NTE_Gacha_Exporter 导出 JSON 导入。名称与头像按图鉴自动补齐。弧盘研募是含歪池：S 弧盘 60 抽小保底、当期 UP 80 抽大保底，出金列表只统计 S 弧盘、不区分 UP/歪。"
                             font.pixelSize: root.fsPx(12)
                             color: "#52525b"
                             wrapMode: Text.Wrap
@@ -1221,7 +1359,8 @@ Item {
                                 var pools = off.pools || []
                                 for (var i = 0; i < pools.length; i++) {
                                     var p = pools[i]
-                                    lines.push("· " + p.pool_name + "：累计 " + p.draw_count + " 抽 / 出金 "
+                                    lines.push("· " + p.pool_name + "：累计 " + p.draw_count + " 抽 / "
+                                               + (p.high_noun || "出金") + " "
                                                + p.rare_count + " / 平均 " + root.fmtNum1(p.average) + "（保底 " + p.pity_cap + "）"
                                                + (p.player_over ? "，超越 " + p.player_over + " 玩家" : ""))
                                 }

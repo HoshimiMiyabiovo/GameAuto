@@ -372,9 +372,9 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - **假成功事故（2026-10-21 WorkBuddy，用户怒点）**：`optional_if_missing: true` 的步骤找不到元素时**直接跳过并报成功**——WorkBuddy 流程 11 秒没等到「立即领取」按钮（单实例应用，用户旧会话的加油站弹窗早已自动消失）→ 跳过 → 报 ✅ 实际没领。**规则：optional 的点击/等待步后面必须跟一个非 optional 的验证步**（确认达成态，如 MINIMAX 的「今日已签到」二步结构），否则弹窗不在时无法区分"已领取"和"没领到"。
 - **用户正在用的软件：默认不关，但尊重显式勾选**：WorkBuddy 是日常聊天软件（GUI 还常从其进程树外启动，`_protected_pids` 护不住），默认 `close_process_on_finish/fail=false`；TRAE/QODER 是同类 IDE，默认建议 false。**但用户可以在 GUI 薅羊毛页显式勾选「完成后关闭」，勾选后必须执行**——2026-10-30 用户明确要求关 WorkBuddy/Qoder，曾加过 `PROTECTED_CLOSE_FLOWS` 硬保护并锁 QML，已按要求撤掉。禁止再用代码拦截用户的显式关闭选择。
 - **弹窗是自动轮换的展示卡（2026-10-21 用户截图三连修正）**：WorkBuddy「Buddy加油站 每日可领 100 积分」弹窗为左下角**轮换 carousel**，至少三张卡（加油站→积分包购买→做任务赚积分），所以「立即领取」按钮**只有轮到的那个间隙可见**。展示一段时间后会整体退场，**悬停不唤回、二次启动不重弹**（单实例）。靠它领不可靠——用户提的"延迟太高点错"在轮换场景下是真实风险（匹配→点击间隙卡片转走），仅靠确认失败重试兜底不够。
-- **常驻入口（2026-10-21 用户指点，流程已重构走这条）**：**左下角头像 → 菜单「Buddy加油站」→ 加油站页面**（可领时显示「立即领取」，已领显示「今日已领取」，积分余额在头像菜单里可见）。头像菜单任何时候都能打开，不依赖轮换弹窗。流程七步：两次头像均走 `click_fixed` 窗口比例坐标（1920x1035 基准 `(43,1006)`，用户指定参照 `x=95` 左移 52）→ 两次菜单行均纯 OCR 定位「Buddy加油站」→ 等「立即领取」（optional）→ 点领取+确认（optional）→ **确认「今日已领取」（非 optional，导航失败就老实 ❌）**。
+- **常驻入口（2026-10-21 用户指点，流程已重构走这条）**：**左下角头像 → 菜单「Buddy加油站」→ 加油站页面**（可领时显示「立即领取」，已领显示「今日已领取」，积分余额在头像菜单里可见）。头像菜单任何时候都能打开，不依赖轮换弹窗。流程八步：两次头像均走 `click_fixed` 窗口比例坐标（1920x1035 基准 `(43,1006)`，用户指定参照 `x=95` 左移 52）→ 两次菜单行均纯 OCR 定位「Buddy加油站」→ 等「立即领取」（optional）→ 点领取+确认（optional）→ **「到达加油站页」确认（OCR 等「每日可领/今日已领取」，未到 retry_prev 重新导航，2026-12-08 #693 补）** → **确认「今日已领取」（非 optional，导航失败就老实 ❌）**。
 - **领取后加油站页面会整个关闭（2026-10-27 实锤，假失败事故）**：10-27 流程点完「立即领取」（领取成功）后页面退回底下的聊天窗口，验证步在 74 秒里扫了 15+ 轮都找不到「今日已领取」→ 判 ❌，用户实看已领取。修复即在点击与验证之间插两个 optional 重新导航步——页面还开着时头像被盖住、超时跳过，验证照常命中；页面关了则重新进站再看。**不能**删掉非 optional 验证步来"修"这个问题（会退回 10-21 假成功事故）。
-  头像区不再依赖模板：2026-11-27 用户更换头像后 `hy4-左下角头像.png` 失配，WorkBuddy 5.11.3 第一歩即失败、根本没到领取。现按用户指定固定区点击：历史成功点 `(43,1006)@1920x1035`（参照 `x=95` 左移 52），配置写 `x_frac/y_frac` 随窗口等比缩放；缺失或越界坐标拒绝点击。回归 `tests/suite_wool_workbuddy_20261029.py`（固定坐标换算/双份配置/七步结构），参考截图固化在 `artifacts/ref_workbuddy_*_20261021.png`。
+  头像区不再依赖模板：2026-11-27 用户更换头像后 `hy4-左下角头像.png` 失配，WorkBuddy 5.11.3 第一歩即失败、根本没到领取。现按用户指定固定区点击：历史成功点 `(43,1006)@1920x1035`（参照 `x=95` 左移 52），配置写 `x_frac/y_frac` 随窗口等比缩放；缺失或越界坐标拒绝点击。回归 `tests/suite_wool_workbuddy_20261029.py`（固定坐标换算/双份配置/八步结构），参考截图固化在 `artifacts/ref_workbuddy_*_20261021.png`。
 - **挂机类流程禁止开启关闭**：`CJ`（重聚脱机）是挂机流程，跑完必须继续运行，`close_process_on_finish` 与 `close_process_on_fail` 均为 `false`，配置里已加 `_comment` 标注，不要改。XM 走 `stop_after_step="运行中确认"` 提前返回，同样不关。
 ### UIPI 权限护栏（2026-10-20 白荆实测，重要）
 
@@ -629,6 +629,22 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   配置为流程级/步骤级可选，默认 45s，`0` 可退回旧行为；只写在 `NTE_MONTHLY`。
   **只判窗口不可用，不判被遮挡**：异环可后台点击，被别的窗口挡住不影响操作，
   把遮挡当失败是过度保守。
+- **单步内长循环也要窗口止损（2026-12-06）**：上面 run_flow 的
+  `window_dead_timeout_sec` 只罩得住「步骤匹配循环」；`baijing_trial` 这类
+  单步长挂机（`_wait_battle_settled` 420s）整段绕过 run_flow，窗口死了照样
+  「挂机中… 页面=unknown」空转——12-06 白荆角色试玩实锤：窗口中途被关，
+  OCR 防护层按铁律 1 每轮返回空帧（设计正确），循环傻等 7 分钟才超时。
+  试玩链四个等待循环（等活动页/试玩页、挂机结算、结算回试玩页、开战后等
+  布阵/战斗的内联循环）统一接 `_window_unusable`（IsWindow 失效 / IsIconic
+  最小化 / GetWindowRect 零尺寸，异常一律按不可用）守卫：连续
+  `WINDOW_DEAD_ABORT_STREAK=3` 轮（约 3s）不可用 → 打 ERROR、以
+  `dead_window` 哨兵页中止等待，交上层按失败收尾（周期门控下批重跑）。
+  **最小化不误伤**：OCR 防护层会自动 SW_RESTORE，还原成功下一轮 streak 即
+  清零（suite [2b] 用例锁住）。与「长等待循环必须打心跳」同级的必答题：
+  **以后新增单步内 while+sleep 等待循环，窗口活性守卫和心跳都要接**。
+  回归：`tests/suite_baijing_trial_dead_window_20261206.py`（29 项）登记 CI；
+  `suite_baijing_trial_20261119` 打桩流程同步补 `_window_unusable` 桩——
+  桩 hwnd（如 123）在真实 win32 下必然判死，不补桩会连轮 3 次误触闸门。
 - **米游社 cookie_token 有两份来源**：签到链路
   `mihoyo_sign._ensure_fresh_cookie_token` 会用 stoken 刷新，但结果只用于当次
   签到、不回写 `app_config.json`；`check_games_progress` 每次 `load(force=True)`
@@ -711,5 +727,47 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   捕获的无超时调用堵死。
 - 两个阈值都只作用于「任务 running」期间；等游戏启动阶段由 GUI 侧启动超时兜底。
 - 回归：`tests/suite_okww_stall_focus_guard_20261128.py`（已登记 ci 清单）。
+
+### 日志队列断流自愈：哨兵 + 原子重建（2026-12-06）
+
+- **事故**：12-06 18:03:49 起 auto_runner.log 静默断流 30+ 分钟，但任务照常跑
+  （OCR 快照、sqlite 落库全正常）——QueueListener 消费线程死亡后，业务线程
+  `logger.*` 只是内存入队即返回，没人消费。排查时被日志骗了两轮（先误判
+  TELEAGENT 卡死、又误判失败是图标残留），最后靠 sqlite daily_progress 与
+  ocr_debug 快照时间戳才定案。**数据层比日志层可信，断流时日志会骗人。**
+- **缺陷根**：旧 `_init_logger` 是「先 stop 旧 listener、移除旧 QueueHandler，
+  再构造新 file handler」——WebUI `state.get_controller()` 懒初始化等路径二次
+  执行时，构造中途失败（文件被瞬时占用等）即永久断流。
+- **修复**（`automation_controller.py`）：
+  - `_rebuild_log_queue`：**先构造全部新对象，成功后才替换旧件**；构造失败抛
+    异常时旧 listener 继续服务，绝不断流。顺带 close 旧 listener 持有的
+    file 流（旧实现每次重建泄漏一个句柄）。
+  - `_log_guard_loop` 哨兵线程：每 5s 检查消费线程存活（CPython ≥3.13 的
+    QueueListener 线程存 `_thread`，旧版存 `_monitor`，两代都防御），死亡即
+    自动重挂；告警走 stderr——日志通道死亡时刻走正常 logger 只会再次静默入队。
+  - `_stop_log_listener` 先置位 `_LOG_GUARD_STOP` 再停 listener（退出场景哨兵
+    不许重挂）。
+- **排查纪律**：怀疑运行状态先查 `data/workflow.sqlite3` daily_progress 与
+  `data/artifacts/ocr_debug/` 快照时间戳，别只信 auto_runner.log。
+- 回归：`tests/suite_log_guard_window_diag_20261206.py`（已登记 ci 清单）。
+
+### 「未找到窗口」出口必须落诊断 + 失败记录（2026-12-06）
+
+- **事故**：WoolFlow 五连败（WORKBUDDY/CODEARTS/ASTUDIO/DUMATE/RACCOON）每个
+  约 53s（startup_wait+45s 窗口超时）静默收场——无日志、无失败记录、无截图，
+  事后无法区分「单实例交接」与「进程名失配」。
+- **实锤两真因并存**：①TeleAgent 应用侧日志 18:00:59(UTC)
+  `Second instance detected, focusing existing window`——已有实例接管启动请求，
+  新窗口永不出现（stale 兜底撞上用户开着的窗口才救回）；②WorkBuddy 是
+  「启动器 WorkBuddy.exe → 常驻 WorkBuddy-app.exe」双进程结构，配置只认
+  `WorkBuddy.exe` → 就算 app 窗口存在也被 `_find_window_by_filters` 的进程名
+  过滤排掉。配置已补 `WorkBuddy-app.exe`（双份）。
+- **修复**（`foreground_flow_runner.py`）：`if not hwnd:` 出口新增
+  `_window_wait_diagnostics`（目标 pid 存活 + 桌面相似进程 + 标题可见窗口数，
+  附单实例交接/名称失判的 hint），打 WARNING 并 `record_failure(step="等待窗口",
+  extra.kind="window_wait")` 落库——sqlite 不受日志断流影响；hwnd=None → 全屏
+  截图（2026-11-02 教训：启动器级失败只有全屏才看得见桌面真实状态）。
+- **纪律**：新流程接入时核对真实进程名（tasklist 实测），启动器+app 双进程结构
+  必须把两个名都写进 `window_process_names`。
 
 > AI生成

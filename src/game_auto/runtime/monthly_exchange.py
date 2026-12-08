@@ -46,6 +46,7 @@ from .zzz_monthly_shop import (
     ALREADY_BOUGHT_REASONS,
     BOUGHT,
     CONFIRM_GONE_FAIL,
+    INSUFFICIENT_CURRENCY,
     ITEM_MISSING,
     NO_POPUP,
     NON_MONTHLY_CARD,
@@ -1098,6 +1099,44 @@ def _record_scroll_failure(
         logger.debug(f"[{label}] 翻页失败取证写入失败（已忽略）: {exc}")
 
 
+def _close_item_panel(
+    logger: logging.Logger,
+    hwnd: int,
+    step: Optional[Dict],
+    label: str,
+    stop_check: Optional[Callable[[], bool]],
+) -> None:
+    """关掉商品详情面板（step.item_panel_markers 命中才按 ESC）。
+
+    2026-12-06 蓝色星原实锤：点商品卡打开的详情面板**成交/失败都不自动关**，面板
+    盖住整个商品网格后，下一件商品的模板/OCR 全落空（12-04/05/06 三天「析光忆痕
+    商品未找到」都是这个次生伤害），买满模式下一轮也读不到卡片角标。
+
+    只认面板标记文字：没看到标记就**绝不按 ESC**——蓝原在商店页按一次 ESC 就退回
+    主菜单，会直接把后续采购带偏。标记消失即收手，按两次还在就记 WARNING 交给
+    上层（不静默）。
+    """
+    step = step or {}
+    markers = [
+        str(m).strip() for m in (step.get("item_panel_markers") or []) if str(m).strip()
+    ]
+    if not markers:
+        return
+    if _content_markers_present(logger, hwnd, markers) is None:
+        return
+    for attempt in (1, 2):
+        if stop_check is not None and stop_check():
+            return
+        _press_escape(hwnd)
+        _sleep(1.0, stop_check)
+        if _content_markers_present(logger, hwnd, markers) is None:
+            logger.info(f"[{label}] 已按 ESC 关闭商品详情面板（第 {attempt} 次）")
+            return
+    logger.warning(
+        f"[{label}] 商品详情面板按 2 次 ESC 仍未关闭，下一件商品可能被遮挡"
+    )
+
+
 def _buy_items(
     logger: logging.Logger,
     hwnd: int,
@@ -1129,6 +1168,14 @@ def _buy_items(
     `max_buy_rounds` 轮「MAX → 兑换」；每轮买完重读卡片「本月限购」剩余数，
     >0 继续买、归零/读不到才收口。轮数用尽仍有剩余 → 判未买满（不写月度标记），
     避免货币不足时把「只买了 1 个」记成买满。
+
+    `step.afford_gate`（2026-12-06 蓝色星原）：点商品前先看价格是不是红字，红字
+    （且顶部货币确实不够）直接记「余额不足」并跳过 —— 不点开面板、不进兑换链路，
+    失败摘要能一眼看出是没钱，不是界面卡死。
+
+    `step.item_panel_markers`：每件商品开始前/每次 `_buy_once` 返回后检查详情
+    面板标记，命中就按 ESC 关掉。蓝原面板成交/失败都不自动关，留着会盖住整片网格，
+    下一件商品和买满模式的下一轮都会定位失败（2026-12-04/05/06 实锤）。
     """
     summaries: List[str] = []
     all_ok = True
@@ -1175,17 +1222,27 @@ def _buy_items(
         reason = ""
         remain = None
         sold_out_done = False
+        # _buy_once 把「为什么没买成」写进来（如"星轨余额不足（30 < 90）"），
+        # 让失败摘要说人话，不把稳定业务状态报成界面异常（2026-12-06 蓝原）。
+        detail: Dict[str, str] = {}
         rounds = max_rounds if max_mode else count
+        # 上一件留下的详情面板先清掉，否则本件从一开始就看不见（2026-12-06 蓝原）
+        _close_item_panel(logger, hwnd, step, label, stop_check)
         for _ in range(rounds):
             # step 只在调用方传了配置时才透传：旧回归套件直接打桩 `_buy_once`
             # 且签名不含新参数，无条件传 keyword 会把它们全部打挂。
             buy_kwargs = {"label": label, "scroll_finder": scroll_finder}
             if step is not None:
                 buy_kwargs["step"] = step
+                buy_kwargs["detail_out"] = detail
             result = _buy_once(
                 logger, hwnd, item, confirm_template,
                 scales, confidences, stop_check, **buy_kwargs,
             )
+            # 面板收尾放在结果分派之前：买满模式下一轮要重新定位卡片，失败退出时也
+            # 不能让面板留在屏幕上挡死下一件商品。
+            if result != STOPPED:
+                _close_item_panel(logger, hwnd, step, label, stop_check)
             if result == BOUGHT:
                 bought += 1
                 if max_mode:
@@ -1233,6 +1290,11 @@ def _buy_items(
                 break
             if result == CONFIRM_GONE_FAIL:
                 reason = "确认后弹窗未关"
+                break
+            if result == INSUFFICIENT_CURRENCY:
+                # 2026-12-06 蓝原：价格红字 = 买不起。这不是界面异常，也不是"已买过"，
+                # 摘要原样带出余额/价格，用户看一眼就知道要去补哪种货币。
+                reason = detail.get("reason") or "货币余额不足，未购买"
                 break
             if result == REWARD_POPUP_STUCK:
                 reason = "「获得物品」浮层未关闭，无法继续采购"
@@ -1365,7 +1427,13 @@ def buy_monthly_exchange(
     - forbidden_texts: 错页签拦截词（如原神星辉兑换的宗室武器），命中即失败、不购买
     - confirm_template: 兑换确认弹窗的「确认」按钮模板
     - confirm_texts: 确认按钮词表覆盖（蓝色星原弹窗按钮是「兑换」）
-    - quantity_max_point_frac / quantity_max_template: 弹窗数量 MAX 控件（买满用）
+    - quantity_max_template / quantity_max_region_frac / quantity_max_point_frac:
+      弹窗数量 MAX 控件（买满用）。MIN/MAX 同形，模板必须限定搜索区域，比例坐标作兜底
+    - confirm_verify_numbers: 成交判据改用「本月限购」数字变化 +「获得物品」浮层
+      （蓝原「兑换」常驻详情面板，成交也不会让按钮消失，旧判据恒失败）
+    - afford_gate: {currency_label, currency_slot, ...} 点商品前读价格红字判「买不起」
+    - item_panel_markers: 商品详情面板的 OCR 标记词（如「拥有数量」）；命中即按 ESC
+      关面板，避免面板盖住网格让下一件商品定位/读角标全落空
     - buy_mode: "max" 时每件商品点 MAX 后兑换，直到「本月限购」剩余数归零
     - max_buy_rounds: 买满模式单件最多几轮（默认 3；MAX 失效时按默认数量逐轮补买）
     - exit_marker_template: 买完后用于确认已回主世界的模板（主世界特征）

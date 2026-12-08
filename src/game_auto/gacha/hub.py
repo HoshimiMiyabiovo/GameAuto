@@ -72,7 +72,9 @@ GACHA_GAME_DEFS: Dict[str, Dict[str, Any]] = {
     "nte": {
         "label": "异环",
         "high_rank": "5",
-        "high_label": "5★",
+        # 异环的稀有度叫 S 级（S 角色 / S 弧盘），不是五星。
+        "high_label": "S级",
+        # 角色棋盘 90 抽必出当期 UP；弧盘研募单独按 60 抽 S 保底，见 _pity_cap。
         "pity_cap": 90,
         "icon_group": "nte",
     },
@@ -170,6 +172,11 @@ def _pool_category(game_code: str, pool_name: str, history: Sequence[Dict[str, A
 
 def _pity_cap(game_code: str, pool_name: str) -> int:
     base = int(GACHA_GAME_DEFS.get(game_code, {}).get("pity_cap", 90) or 90)
+    # 异环弧盘研募是「60 抽 S 保底 + 80 抽当期 UP 大保底」两段机制，欧非档位
+    # 与池头垫数都按 S 保底 60 算；80 抽那条单独写在 mechanic_note 里，不能
+    # 拿 80 当统一上限——否则 57 抽会被标成「正常」，实际离 S 保底只剩 3 抽。
+    if game_code == "nte" and "弧盘" in pool_name:
+        return 60
     if "武器" in pool_name or "光锥" in pool_name or "音擎" in pool_name or "申领" in pool_name or "弧盘" in pool_name:
         return 80
     if game_code == "nap" and "邦布" in pool_name:
@@ -590,6 +597,31 @@ NTE_POOL_NAMES = {
     "3": "弧盘研募",
 }
 
+# 异环卡池机制口径（2026-12-06 按官方公告/攻略核对）：
+# - 限定棋盘：90 抽必出当期 UP 角色，100% 不歪；
+# - 弧盘研募：S 弧盘 60 抽小保底、当期 UP 80 抽大保底，80 抽前出的 S 只有
+#   25% 是当期 UP（约 75% 歪）。
+# 官方接口只给稀有明细（charid/rareCount/luckyType/timeStamp），不告诉每件
+# 是不是 UP，luckyType 也不是歪/中标记，所以这里只把机制写在池卡上，不逐条
+# 编造「歪」标签。high_noun 供 QML 把通用「出金」换成实际产物名。
+NTE_POOL_MECHANICS: Dict[str, Dict[str, Any]] = {
+    "弧盘研募": {
+        "high_noun": "S 弧盘",
+        "mechanic_tag": "含歪",
+        "mechanic_note": (
+            "含歪池：S 弧盘 60 抽小保底，当期 UP 80 抽大保底；80 抽前出 S 只有 "
+            "25% 是当期 UP（约 75% 歪）。官方明细不带 UP 标记，本页只列 S 弧盘、"
+            "不逐条判歪。"
+        ),
+        "up_pity_cap": 80,
+    },
+}
+
+
+def _nte_pool_mechanics(pool_name: str) -> Dict[str, Any]:
+    """异环池的机制说明字段（空 dict 表示按通用口径展示）。"""
+    return dict(NTE_POOL_MECHANICS.get(str(pool_name or ""), {}))
+
 
 def _load_nte_snapshot(uid: str) -> Dict[str, Any]:
     """读塔吉多官方抽卡快照（nte_fetch 落盘），缺失/损坏返回空 dict。
@@ -751,6 +783,9 @@ def _build_nte(db, uid: str) -> Dict[str, Any]:
         _merge_nte_snapshot(pools, snapshot)
         overview_raw["total_records"] = sum(_num(p["total_pulls"]) for p in pools)
         overview_raw["high_rarity_count"] = sum(_num(p["high_rarity_count"]) for p in pools)
+    # 机制口径在快照合并后再盖一次：官方快照可能造出新池，不能只给记录口径的池打标。
+    for pool in pools:
+        pool.update(_nte_pool_mechanics(pool.get("pool_name", "")))
     payload = _assemble("nte", uid, overview_raw, pools, recent, latest, {})
     if snapshot:
         payload["official"] = {
@@ -763,6 +798,8 @@ def _build_nte(db, uid: str) -> Dict[str, Any]:
                     "rare_count": _num(p.get("rareCount")),
                     "average": _fnum(p.get("average")),
                     "pity_cap": _num(p.get("pity_cap")),
+                    # 官方框也按池产物名显示（弧盘研募是「S 弧盘」而不是「出金」）
+                    "high_noun": _nte_pool_mechanics(str(p.get("pool_name") or "")).get("high_noun", ""),
                     "player_over": str(p.get("playerOver") or ""),
                     "latest_time": str(p.get("latest_time") or ""),
                 }

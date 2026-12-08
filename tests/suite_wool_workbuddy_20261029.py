@@ -11,6 +11,8 @@
 本套件锁定：
 - 步骤1/5 使用头像固定区比例坐标，不再依赖会随用户头像变化的模板；
 - 步骤2/6 改为纯 OCR 定位「Buddy加油站」（无模板、OCR 开启、失败回退上一步）；
+- 2026-12-08 #693 后，步骤6 与「今日已领取」验证之间有「到达加油站页」确认步
+  （OCR 等「每日可领/今日已领取」，未到 retry_prev 重新导航）；
 - WORKBUDDY / QODER 的 close_process_on_finish/fail 均为 false；
 - _close_wool_flow 成功看 finish、失败看 fail，尊重配置。
 """
@@ -50,7 +52,7 @@ def test_config():
         cfg = _load(name)
         wb = cfg.get("WORKBUDDY") or {}
         steps = wb.get("steps") or []
-        check(f"{name} WORKBUDDY 7 步", len(steps) == 7, len(steps))
+        check(f"{name} WORKBUDDY 8 步", len(steps) == 8, len(steps))
         for idx, label in ((0, "步骤1"), (4, "步骤5")):
             s = steps[idx]
             check(f"{name} {label} 使用固定头像坐标", s.get("action") == "click_fixed", s.get("action"))
@@ -66,6 +68,14 @@ def test_config():
             check(f"{name} {label} OCR 定位 Buddy加油站", s.get("target_text") == "Buddy加油站")
             check(f"{name} {label} 启用 OCR", s.get("enable_ocr_fallback") is True)
             check(f"{name} {label} 失败回退上一步", s.get("on_fail") == "retry_prev")
+        s_arrive = steps[6]
+        check(f"{name} 步骤7 到达确认步（等待页特征）",
+              s_arrive.get("action") == "wait_template" and not s_arrive.get("template"),
+              (s_arrive.get("action"), s_arrive.get("template")))
+        check(f"{name} 步骤7 到达信号=每日可领/今日已领取",
+              s_arrive.get("target_text") == ["每日可领", "今日已领取"], s_arrive.get("target_text"))
+        check(f"{name} 步骤7 未到回退重新导航", s_arrive.get("on_fail") == "retry_prev")
+        check(f"{name} 步骤7 逐帧留证", s_arrive.get("ocr_debug_snapshot") is True)
         qoder = cfg.get("QODER") or {}
         if name.endswith("example.json"):
             # 共享示例保持安全默认；本地配置由用户自己勾选，不强制

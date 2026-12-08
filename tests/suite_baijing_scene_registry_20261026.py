@@ -194,6 +194,13 @@ class Screen:
             data = {"白荆廊": (967, 476),
                     "【筑术师】具备极远的射程和较大的攻击范围": (960, 1010),
                     "98%": (1797, 1022), "24919904": (1661, 1068)}
+        elif self.state == "loading_cn_platinum":
+            # 2026-12-06 16:32:22 #673 生产当帧（4 个文本区域，原样抄录）：
+            # 同一张加载页，首字这回认成「铂」——「铂荆廊」(0.78)。旧登记词
+            # 全是「白X」开头，正向包含永远落空，连落两轮 unknown 假失败。
+            data = {"铂荆廊": (967, 478),
+                    "若漫巡中携带的记忆烙痕存在“技能解锁提升”属性，有几率在漫巡推进点解锁额外的技能。": (953, 1010),
+                    "98%": (1797, 1022), "24919904": (1661, 1068)}
         elif self.state == "event_announce":
             # 2026-11-04 09:13 取证帧：活动公告横幅（生死轮回×叶脉联结计划），
             # 关闭提示/勾选在横幅下部（960 图 ×2 换算到 1920 屏幕坐标）
@@ -1187,11 +1194,63 @@ def test_cleanup():
     check("三个入口都调用 recover_scene", n_calls >= 3, n_calls)
 
 
+def test_loading_logo_first_char_20261206():
+    print("[4.9] 12-06 #673 实锤：加载页 logo 首字认错（铂荆廊）也要认出来")
+    # 生产当帧：中央 logo 认成「铂荆廊」+ 轮换提示 + 98% + 拉丁乱码。
+    # 旧登记词全是「白X」开头，正向包含永远落空 → 连落两轮 unknown 假失败。
+    # switch_after 复刻 16:32:22 的真实时序：连续两帧都在加载，随后加载完进主界面。
+    scr = Screen(state="loading_cn_platinum", switch_after=4, next_state="main",
+                 switch_from="loading_cn_platinum")
+    state, acted = scr.run(lambda: bd.recover_scene(LOG, 1, context="t-loading-platinum"))
+    check("首字认错仍命中「加载过场」并等到加载完成", state == "main" and acted is True,
+          (state, acted))
+    check("只等待零点击零 ESC", scr.clicks == [] and scr.esc == 0, (scr.clicks, scr.esc))
+    check("不落失败证据", scr.failures == [], scr.failures)
+
+    # 纯判定：形态闸的边界（需注入窗口区域，否则 region 过滤失效，闸形同虚设）
+    gate = Screen(state="blank")
+    gate.install()
+    try:
+        # 长句即便带「荆廊」尾字也不是 logo（长度闸）：固定页面上的说明长文本
+        long_row = [{"text": "在回廊深处探索时叠加的荆廊印记会随时间消散", "confidence": 0.95,
+                     "center": (960, 478)},
+                    {"text": "98%", "confidence": 0.98, "center": (1797, 1022)}]
+        rule, _ = bd._match_scene_rule(LOG, 1, long_row)
+        check("长句不冒充中央 logo", rule is None or rule["name"] != "加载过场",
+              rule["name"] if rule else None)
+
+        # 中央带之外的同款短词不算数（别的页面角落也可能出现三字短词）
+        off_center = [{"text": "铂荆廊", "confidence": 0.78, "center": (300, 1000)},
+                      {"text": "98%", "confidence": 0.98, "center": (1797, 1022)}]
+        rule_off, _ = bd._match_scene_rule(LOG, 1, off_center)
+        check("中央带外的短词不判加载过场",
+              rule_off is None or rule_off["name"] != "加载过场",
+              rule_off["name"] if rule_off else None)
+
+        # 只有 logo 没有进度 → 仍不判加载（组合闸的第二道）
+        logo_only = [{"text": "铂荆廊", "confidence": 0.78, "center": (967, 478)}]
+        rule_np, _ = bd._match_scene_rule(LOG, 1, logo_only)
+        check("首字认错但没进度 → 不判加载过场",
+              rule_np is None or rule_np["name"] != "加载过场",
+              rule_np["name"] if rule_np else None)
+
+        # 已实测的首字变体全部覆盖（日志统计：白 544 / 铂 50 / 自 33）
+        for variant in ("白荆廊", "铂荆廊", "自荆廊", "白荆回廊", "白荆回廓"):
+            frame = [{"text": variant, "confidence": 0.78, "center": (967, 478)},
+                     {"text": "98%", "confidence": 0.98, "center": (1797, 1022)}]
+            r, _ = bd._match_scene_rule(LOG, 1, frame)
+            check(f"logo 变体「{variant}」判加载过场",
+                  r is not None and r["name"] == "加载过场", r["name"] if r else None)
+    finally:
+        gate.restore()
+
+
 def main():
     test_single_scenes()
     test_new_scenes_20261027()
     test_loading_and_claim_20261107()
     test_loading_cn_and_failure_detail_20261110()
+    test_loading_logo_first_char_20261206()
     test_rounds_exhausted_not_failure_20261112()
     test_friend_page_20261113()
     test_mail_panel_20261122()

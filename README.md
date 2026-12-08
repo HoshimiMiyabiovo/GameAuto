@@ -31,7 +31,7 @@
 - **抽卡分析**：米哈游系 UIGF 格式、终末地 JSON（含 token 同步抓取）、鸣潮 Excel / ADB 抓取、无限暖暖共鸣目录等多种数据源，数据统一落 SQLite
 - **前置流程**：支持异环、白荆回廊等需要先启动启动器再点"开始游戏"的图像模板流程
 - **邮件通知**：运行结束可发每日报告邮件，邮箱密码经 Windows DPAPI 加密落盘
-- **薅羊毛集合**：一键串行跑多款 AI 工具的每日福利领取（MiniMax Code / WorkBuddy / Trae / Qoder / TeleAgent / 码道 Agent Space / AStudio / DuMate / 商汤小浣熊 共 9 个子流程），GUI/WebUI 可单独启停，失败自动取证截图
+- **薅羊毛集合**：一键串行跑多款 AI 工具的每日福利领取（MiniMax Code / WorkBuddy / Trae / Qoder / TeleAgent / 码道 Agent Space / AStudio / DuMate / 商汤小浣熊 / 豆包工作 / 灵犀AI助手 共 11 个子流程），GUI/WebUI 可单独启停，失败自动取证截图
 
 ## 环境要求
 

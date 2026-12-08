@@ -226,8 +226,10 @@ def test_dispatch_passes_launch_ts():
 def test_wiring():
     print("[4] 接线锁：WOOL_FLOW_KEYS / 显示名 meta / friendly_note / 路径配置页")
     check("WOOL_FLOW_KEYS 含 DOUBAOWORK", "DOUBAOWORK" in btr.WOOL_FLOW_KEYS, btr.WOOL_FLOW_KEYS)
-    check("DOUBAOWORK 排末位（后接入的不打断既有顺序）",
-          btr.WOOL_FLOW_KEYS[-1] == "DOUBAOWORK", btr.WOOL_FLOW_KEYS)
+    check("DOUBAOWORK 在 LINGXI 之前（2026-12-08 LINGXI 接入后让出末位，末位锁移交 lingxi 套件）",
+          "LINGXI" in btr.WOOL_FLOW_KEYS
+          and btr.WOOL_FLOW_KEYS.index("DOUBAOWORK") < btr.WOOL_FLOW_KEYS.index("LINGXI")
+          and btr.WOOL_FLOW_KEYS[-1] == "LINGXI", btr.WOOL_FLOW_KEYS)
     from game_auto.ui.bridge_views.automation import AutomationView
     check("GUI _WOOL_FLOW_META 含 DOUBAOWORK",
           AutomationView._WOOL_FLOW_META.get("DOUBAOWORK") == "豆包工作 每日打开",

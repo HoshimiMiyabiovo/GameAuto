@@ -213,17 +213,29 @@ def test_log_isolation():
     okww_src = (PROJECT_ROOT / "tests" / "suite_okww_module_20261104.py").read_text(encoding="utf-8")
     check("手动单跑套件也有兜底 setdefault",
           'os.environ.setdefault("GAMEAUTO_LOG_FILE_DISABLED", "1")' in okww_src)
-    init_src = ast.get_source_segment(
-        Path(ac.__file__).read_text(encoding="utf-8"),
-        next(
-            n for n in ast.walk(ast.parse(Path(ac.__file__).read_text(encoding="utf-8")))
-            if isinstance(n, ast.FunctionDef) and n.name == "_init_logger"
-        ),
-    ) or ""
-    check("开关与 PYTEST_CURRENT_TEST 双判据",
-          "GAMEAUTO_LOG_FILE_DISABLED" in init_src and "PYTEST_CURRENT_TEST" in init_src)
-    check("Console/UI handler 仍在（只是不挂文件）",
-          "listener_handlers" in init_src and "console_handler" in init_src)
+    # 判据与 handler 组成走行为验证（不锁 _init_logger 源码文本）：
+    # 开关=1 或 PYTEST_CURRENT_TEST 任一成立都不构造生产文件 handler，
+    # 但 console handler 仍然挂上，日志不会因为测试而整体消失。
+    for label, env in (
+        ("开关=1", {"GAMEAUTO_LOG_FILE_DISABLED": "1"}),
+        ("PYTEST_CURRENT_TEST 存在", {"PYTEST_CURRENT_TEST": "tests/x.py::test_y (call)"}),
+    ):
+        for key in ("GAMEAUTO_LOG_FILE_DISABLED", "PYTEST_CURRENT_TEST"):
+            os.environ.pop(key, None)
+        os.environ.update(env)
+        inst = object.__new__(ac.AutomationController)
+        with mock.patch.object(ac, "TimedRotatingFileHandler") as file_handler:
+            inst._init_logger()
+        listener = ac._LOG_LISTENER
+        handlers = list(getattr(listener, "handlers", []) or [])
+        check(f"{label} → 不挂生产文件 handler", file_handler.called is False, file_handler.called)
+        check(f"{label} → console handler 仍在（只是不挂文件）",
+              any(isinstance(h, logging.StreamHandler) for h in handlers),
+              [type(h).__name__ for h in handlers])
+        if listener is not None and hasattr(listener, "stop"):
+            listener.stop()
+    for key in ("GAMEAUTO_LOG_FILE_DISABLED", "PYTEST_CURRENT_TEST"):
+        os.environ.pop(key, None)
 
     # 两条路径的动态验证：mock 掉文件 handler 与 listener，避免真写日志/起线程
     for label, flag, expected in (("生产(默认)", None, True), ("测试(开关=1)", "1", False)):

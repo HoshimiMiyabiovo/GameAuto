@@ -95,6 +95,10 @@ PURCHASE_UNVERIFIED = "purchase_unverified"  # 点完确认但余额/库存没�
 STOPPED = "stopped"              # 用户请求停止
 # 定位到的卡片是「不限购」常驻商品，不是本月折扣券 —— 不点击，由上层结合售罄标记收口。
 NON_MONTHLY_CARD = "non_monthly_card"
+# 卡片价格显示红字 = 货币买不起（2026-12-06 蓝色星原实锤，见 _afford_shortage）。
+# 与 CONFIRM_GONE_FAIL 区分开：这是"没钱"这条稳定的业务事实，不是界面异常，
+# 日志与失败摘要要能一眼看出来，别再把用户引到"弹窗卡住"的死胡同。
+INSUFFICIENT_CURRENCY = "insufficient_currency"
 
 # 2026-12-03 实机（#630 / #638，两次同型）：绝区零「邦布币」页改版后，主货架多出一张
 # **常驻「不限购」邦布券**（原价 40 邦布币），月度 5 折券挪到底部「珍藏兑换」条，
@@ -118,6 +122,26 @@ ALREADY_BOUGHT_REASONS = (
     "页面上没看到该商品，按已购买处理",
     "月度券已售罄，按本月已完成处理",
 )
+
+# ── 「买不起」判据（2026-12-06 蓝色星原 #680 实锤）─────────────────────────
+# 事故链：星轨余额 30、璀璨/析光忆痕单价 90 → 卡片价格「90」是**红字**（可买的
+# 10 是白字）→ 点「兑换」什么都不会发生 → 面板不关 → 旧判据报「确认后弹窗未关」，
+# 日志完全看不出是没钱，连续三天（12-04/05/06）同一个坑。
+# 这里用游戏自己给的信号：价格数字的红/白。只按价格数字的 OCR box 取色，不认货币
+# 图标（蓝原顶部三格货币靠图标区分容易认错），红像素占比过阈值才算"买不起"。
+AFFORD_PRICE_DX_FRAC = 0.09        # 价格行相对商品卡心的横向容差（窗口宽比例）
+AFFORD_PRICE_DY_MIN_FRAC = 0.05    # 价格行在卡心下方的最小偏移（窗口高比例）
+AFFORD_PRICE_DY_MAX_FRAC = 0.30    # 最大偏移（再往下就是下一排卡了）
+AFFORD_PRICE_MIN_CONF = 0.5        # 价格数字的 OCR 置信度下限
+AFFORD_RED_MIN = 110               # 红色通道下限（防止暗背景/灰字误算成红）
+AFFORD_RED_DOMINANCE = 45          # R 比 max(G,B) 至少高这么多才算"红字"
+AFFORD_MIN_RED_RATIO = 0.02        # box 内红像素占比阈值（白字实测 ≈0，红字 >0.1）
+AFFORD_CURRENCY_REGION_FRAC = (0.60, 0.0, 1.0, 0.065)  # 顶部货币条（窗口比例）
+
+# 成交判据按数字走时（step.confirm_verify_numbers）的轮询间隔：读「本月限购」
+# 签名很贵（整窗 OCR ~250ms），0.6s 足够覆盖面板刷新又不烧 CPU。
+PURCHASE_NUMBER_POLL_SEC = 0.6
+QUANTITY_MAX_TIMEOUT_SEC = 3       # 找弹窗数量 MAX 的模板轮询上限（失配马上转比例兜底）
 
 
 def _abs_template(path: str) -> str:
@@ -507,6 +531,10 @@ _REMAIN_PATTERNS = (
     re.compile(r"可兑换\s*[:：]?\s*(\d+)\s*[／/]"),
     # 蓝色星原：卡片/弹窗角标「本月限购：5/5」，第一个数字是剩余可买数。
     re.compile(r"本月限购\s*[:：]?\s*(\d+)"),
+    # 鸣潮海市兑换（残振珊瑚页）：卡片/弹窗角标「限购：7/7」，第一个数字是
+    # 剩余可买数（2026-12-06 用户截图定标）。放在最后：带「本月限购」的角标
+    # 已被上一条先命中，而「不限购」（绝区零常驻券）没有数字，不会误命中。
+    re.compile(r"限购\s*[:：]?\s*(\d+)"),
 )
 
 
@@ -766,6 +794,253 @@ def _dismiss_reward_popup(logger: logging.Logger, hwnd: int, label: str):
     return False
 
 
+def _locate_template_in_region(
+    hwnd: int,
+    template: str,
+    scales,
+    confidences,
+    region_frac: Sequence[float],
+    timeout_sec: int,
+    stop_check: Optional[Callable[[], bool]] = None,
+    interval: float = 0.4,
+) -> Optional[Tuple[int, int]]:
+    """只在窗口的限定区域里找模板，返回窗口局部坐标；区域/模板无效返回 None。
+
+    2026-12-06 蓝色星原：兑换面板数量条上的 MIN 和 MAX 是同一颗灰圆按钮，裁出来的
+    模板灰度互匹 ≈1.0，整窗匹配会先命中左边的 MIN（点了等于没点，数量一直是 1）。
+    把搜索区收在数量条右端（step.quantity_max_region_frac）才能稳定命中 MAX。
+    """
+    from .foreground_flow_runner import _locate_template_on_screen, _window_rect
+
+    if not template or not os.path.isfile(template):
+        return None
+    rect = _window_rect(hwnd)
+    if not rect:
+        return None
+    left, top, width, height = rect
+    try:
+        fx0, fy0, fx1, fy1 = [float(v) for v in region_frac]
+    except (TypeError, ValueError):
+        return None
+    if not (0.0 <= fx0 < fx1 <= 1.0 and 0.0 <= fy0 < fy1 <= 1.0):
+        return None
+    # round 而不是 int：0.6-0.5 在浮点里是 0.0999…，截断会把区域少算 1px
+    region = (
+        left + int(fx0 * width),
+        top + int(fy0 * height),
+        max(8, int(round((fx1 - fx0) * width))),
+        max(8, int(round((fy1 - fy0) * height))),
+    )
+    end = time.time() + max(1, int(timeout_sec))
+    while time.time() < end:
+        if stop_check is not None and stop_check():
+            return None
+        point = _locate_template_on_screen(template, region, scales, confidences)
+        if point:
+            return (int(point[0]) - left, int(point[1]) - top)
+        time.sleep(interval)
+    return None
+
+
+def _read_card_price_color(
+    logger: logging.Logger,
+    hwnd: int,
+    center: Tuple[int, int],
+    afford: Dict,
+) -> Optional[Dict]:
+    """读商品卡下方的价格数字与它的颜色 → {"price": int|None, "red_ratio": float}。
+
+    2026-12-06 蓝色星原实锤：星轨余额 30、忆痕单价 90，卡片价格「90」是**红字**，
+    可买的「10」（涌动的灵粹）是白字 —— 红字就是游戏自己给的"买不起"信号，比先认
+    货币图标再比余额可靠（蓝原顶部三格货币靠图标区分容易认错）。
+
+    只认**价格数字自身**的像素：先在卡心下方找纯数字文本（价格行取最低的一条，
+    避开上面的「本月限购 4/5」角标），再用它的 OCR box 截一小块算红像素占比。
+    读不到价格 → 返回 None，调用方必须按"看不出买不起"放行（fail-open）。
+    """
+    from .foreground_flow_runner import _window_rect
+    from .ocr_click_tester import grab_screen, ocr_window_content
+
+    rect = _window_rect(hwnd)
+    if not rect:
+        return None
+    left, top, width, height = rect
+    dx = int(width * float(afford.get("price_dx_frac", AFFORD_PRICE_DX_FRAC)))
+    dy_min = int(height * float(afford.get("price_dy_min_frac", AFFORD_PRICE_DY_MIN_FRAC)))
+    dy_max = int(height * float(afford.get("price_dy_max_frac", AFFORD_PRICE_DY_MAX_FRAC)))
+    cx, cy = int(center[0]), int(center[1])
+    try:
+        results = ocr_window_content(logger, hwnd=hwnd) or []
+    except Exception as exc:  # noqa: BLE001 - 读不到价格就放行，绝不拦死购买
+        logger.debug(f"[商店采购] 读取商品价格失败: {exc}")
+        return None
+    best = None
+    for result in results:
+        try:
+            text = str(result.get("text") or "").strip()
+            if not re.fullmatch(r"\d{1,4}", text):
+                continue
+            if float(result.get("confidence") or 0) < AFFORD_PRICE_MIN_CONF:
+                continue
+            point = result.get("center") or (0, 0)
+            # OCR 的 center 是屏幕绝对坐标，center 参数是窗口局部坐标，先换算
+            x = int(point[0]) - left
+            y = int(point[1]) - top
+            if abs(x - cx) > dx or not (dy_min <= y - cy <= dy_max):
+                continue
+            if best is None or y > best["y"]:
+                best = {"y": y, "price": int(text), "box": result.get("box")}
+        except Exception:
+            continue
+    if not best:
+        return None
+    red_ratio = 0.0
+    box = best.get("box")
+    try:
+        if box and len(box) == 4:
+            x1, y1, x2, y2 = [int(v) for v in box]
+            pad = 2
+            shot = grab_screen(
+                region=(x1 - pad, y1 - pad, max(2, x2 - x1 + 2 * pad), max(2, y2 - y1 + 2 * pad)),
+            ).convert("RGB")
+            total = 0
+            red = 0
+            for (r_val, g_val, b_val) in shot.getdata():
+                total += 1
+                if r_val >= AFFORD_RED_MIN and r_val - max(g_val, b_val) >= AFFORD_RED_DOMINANCE:
+                    red += 1
+            red_ratio = (red / total) if total else 0.0
+    except Exception as exc:  # noqa: BLE001 - 取色失败按"看不出红字"处理
+        logger.debug(f"[商店采购] 价格取色失败: {exc}")
+        return None
+    return {"price": best.get("price"), "red_ratio": red_ratio}
+
+
+def _read_currency_balances(
+    logger: logging.Logger,
+    hwnd: int,
+    afford: Dict,
+) -> List[int]:
+    """读商店顶部货币条上的数字（左→右），只用于日志/失败说明；读不到返回 []。"""
+    from .foreground_flow_runner import _window_rect
+    from .ocr_click_tester import ocr_window_content
+
+    rect = _window_rect(hwnd)
+    if not rect:
+        return []
+    left, top, width, height = rect
+    try:
+        fx0, fy0, fx1, fy1 = [float(v) for v in (afford.get("currency_region_frac") or AFFORD_CURRENCY_REGION_FRAC)]
+    except (TypeError, ValueError):
+        fx0, fy0, fx1, fy1 = AFFORD_CURRENCY_REGION_FRAC
+    region = (
+        left + int(fx0 * width),
+        top + int(fy0 * height),
+        max(8, int((fx1 - fx0) * width)),
+        max(8, int((fy1 - fy0) * height)),
+    )
+    try:
+        results = ocr_window_content(logger, hwnd=hwnd, region=region) or []
+    except Exception as exc:  # noqa: BLE001 - 只影响日志，读不到就空
+        logger.debug(f"[商店采购] 读取顶部货币失败: {exc}")
+        return []
+    found: List[Tuple[int, int]] = []
+    for result in results:
+        try:
+            text = str(result.get("text") or "").strip()
+            if not re.fullmatch(r"\d{1,7}", text):
+                continue
+            if float(result.get("confidence") or 0) < 0.4:
+                continue
+            point = result.get("center") or (0, 0)
+            found.append((int(point[0]), int(text)))
+        except Exception:
+            continue
+    found.sort(key=lambda pair: pair[0])
+    return [value for _x, value in found]
+
+
+def _afford_shortage(
+    logger: logging.Logger,
+    hwnd: int,
+    center: Tuple[int, int],
+    item_name: str,
+    afford: Dict,
+    label: str,
+) -> Optional[str]:
+    """点商品前判「买不起」：价格红字（且余额确实不够）→ 返回说明串；否则 None。
+
+    2026-12-06 蓝色星原 #680 实锤：星轨 30、忆痕 90，点「兑换」什么都没发生、
+    面板不关，被记成"确认后弹窗未关"，日志看不出真实原因。这里把"没钱"提前拦下来，
+    不进点击链路、也不再把面板留在屏幕上。
+
+    交叉校验：红字与顶部货币矛盾时（余额 ≥ 价格）以余额为准放行 —— 宁可照常买，
+    也不因为认错色块少买一件。
+    """
+    info = _read_card_price_color(logger, hwnd, center, afford)
+    if not info:
+        return None
+    try:
+        red_ratio = float(info.get("red_ratio") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if red_ratio < float(afford.get("min_red_ratio", AFFORD_MIN_RED_RATIO)):
+        return None
+    price = info.get("price")
+    balances = _read_currency_balances(logger, hwnd, afford)
+    slot = afford.get("currency_slot")
+    currency = str(afford.get("currency_label") or "货币").strip() or "货币"
+    balance = None
+    if isinstance(slot, int) and 0 <= slot < len(balances):
+        balance = balances[slot]
+    if balance is not None and price is not None and balance >= price:
+        logger.warning(
+            f"[{label}] {item_name} 价格 {price} 取色偏红，但{currency}余额 {balance} ≥ {price}，"
+            "按可买继续（红字判据让步）"
+        )
+        return None
+    if balance is not None and price is not None:
+        detail = f"{currency}余额不足（{balance} < {price}）"
+    elif price is not None:
+        detail = f"{currency}余额不足（价格 {price} 显示红字）"
+    else:
+        detail = f"{currency}余额不足（价格显示红字）"
+    if balances:
+        detail += f"，顶部货币 {'/'.join(str(v) for v in balances)}"
+    logger.warning(
+        f"[{label}] {item_name} {detail} → 跳过本件，不点商品（余额不足，不是界面异常）"
+    )
+    return detail
+
+
+def _wait_purchase_numbers(
+    logger: logging.Logger,
+    hwnd: int,
+    verify: Optional[Dict],
+    before,
+    timeout_sec: int = CONFIRM_GONE_SEC,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Tuple[bool, str]:
+    """用数字证据判成交：本月限购/月剩余数字变了，或出现「获得物品」浮层。
+
+    2026-12-06 蓝色星原实锤：蓝原的「兑换」是物品详情面板里的常驻按钮，成交**不会
+    让按钮消失**，旧的"等确认按钮不在原位"判据恒失败（12-05/12-06 都因此把"没买成"
+    报成"确认后弹窗未关"）。改成读 step.purchase_verify.labels 指向的数字签名：
+    变了就是真成交；另外「获得物品」浮层也是成交的正证据。
+    """
+    end = time.time() + max(2, int(timeout_sec))
+    while time.time() < end:
+        if stop_check is not None and stop_check():
+            return False, "用户停止"
+        after = _read_verify_signature(logger, hwnd, verify)
+        if after is not None and after != before:
+            return True, f"本月限购数字 {before} → {after}"
+        if _reward_popup_present(logger, hwnd):
+            return True, "出现「获得物品」浮层"
+        time.sleep(PURCHASE_NUMBER_POLL_SEC)
+    return False, ""
+
+
 def _buy_once(
     logger: logging.Logger,
     hwnd: int,
@@ -777,8 +1052,12 @@ def _buy_once(
     label: str = "商店采购",
     scroll_finder: Optional[Callable[..., Optional[Tuple[int, int]]]] = None,
     step: Optional[Dict] = None,
+    detail_out: Optional[Dict] = None,
 ) -> str:
-    """执行一次「点商品 → 确认」。返回 BOUGHT/NO_POPUP/.../PURCHASE_UNVERIFIED/STOPPED。
+    """执行一次「点商品 → 确认」。返回 BOUGHT/NO_POPUP/.../INSUFFICIENT_CURRENCY/STOPPED。
+
+    detail_out：调用方传入的可选 dict，返回前会写入 reason（如"星轨余额不足（30 < 90）"），
+    供上层拼失败摘要，避免"余额不足"被笼统报成界面异常。
 
     商品定位只有 模板 → OCR 文字 两道（2026-11-07 起 point_frac 盲点购买已废除，
     见 `_locate_item` 注释），点完同样要等确认弹窗出现，点空/点错照样会暴露成
@@ -788,8 +1067,12 @@ def _buy_once(
     为 None 时保持旧行为（找不到 = 已买过，不做额外操作）。
     step：`confirm_min_y_ratio`（底部按钮下界比例）/ `purchase_verify`（购买证据
     标签词表）/ `confirm_texts`（按钮词表覆盖，如蓝色星原的「兑换」）/
-    `quantity_max_point_frac`、`quantity_max_template`（弹窗数量 MAX 按钮，
-    蓝色星原买满用）等可选配置，缺省时只启用底部按钮过滤，不做数字核对。
+    `quantity_max_point_frac`、`quantity_max_template` + `quantity_max_region_frac`
+    （弹窗数量 MAX 按钮，蓝色星原买满用；MIN/MAX 同形，必须限定区域）/
+    `confirm_verify_numbers`（成交判据改用「本月限购」数字变化 +「获得物品」浮层，
+    蓝原这种"兑换按钮常驻面板、成交也不消失"的商店必须开）/ `afford_gate`
+    （点商品前读价格红字判买不起，见 `_afford_shortage`）等可选配置；
+    缺省时只启用底部按钮过滤，不做数字核对。
     """
     from .foreground_flow_runner import _click_window_local
 
@@ -817,6 +1100,17 @@ def _buy_once(
             return STOPPED
         logger.warning(f"[{label}] {item_name} 定位失败（模板/OCR 均未命中）")
         return ITEM_MISSING
+
+    # 买不起就别点（2026-12-06 蓝色星原 #680）：价格红字 = 货币不足，点「兑换」什么
+    # 都不会发生，面板还赖着不走，旧链路会把它报成"确认后弹窗未关"。这一步在点商品
+    # **之前**拦下，既不点开面板、也不进点击链路。
+    afford = step.get("afford_gate")
+    if isinstance(afford, dict) and afford:
+        shortage = _afford_shortage(logger, hwnd, center, item_name, afford, label)
+        if shortage:
+            if detail_out is not None:
+                detail_out["reason"] = shortage
+            return INSUFFICIENT_CURRENCY
 
     # 2026-12-03 护栏：定位到的卡片带「不限购」= 常驻商品，不是本月折扣券。
     # 绝区零邦布币页两张券图标相同，模板只认图标 → 必须靠文字区分，命中就绝不点击
@@ -872,29 +1166,68 @@ def _buy_once(
         return NO_POPUP
 
     # 蓝色星原：兑换弹窗带数量滑条 + MIN/-/+/MAX，买满先点 MAX（2026-11-29）。
-    # MAX 是弹窗内的固定控件，坐标跟着窗口尺寸走；模板配了就先模板，失配再比例兜底。
-    # 找不到就按默认数量 ×1 继续，上层 buy_mode=max 会再用角标剩余数决定是否补买。
+    # 2026-12-06 实锤两件事：①MIN/MAX 是同一颗灰圆按钮，整窗模板匹配先命中 MIN，
+    # 点了数量纹丝不动（面板一直是 1）→ 必须限定搜索区域；②旧比例坐标
+    # (0.736, 0.574) 落在 MAX 圆左边缘外约 10px，等于空点，已按实测圆心改成
+    # (0.7464, 0.5787)。模板限定区域 → 比例坐标兜底，两条都失配才按 ×1 兑换。
     max_template = _abs_template(str(step.get("quantity_max_template") or ""))
     max_point_frac = step.get("quantity_max_point_frac")
+    max_region_frac = step.get("quantity_max_region_frac")
     if max_point_frac or (max_template and os.path.isfile(max_template)):
         max_center = None
+        max_way = ""
         if max_template and os.path.isfile(max_template):
-            max_center = _locate(
-                hwnd, max_template, scales, confidences, 3, stop_check,
-            )
+            if max_region_frac:
+                max_center = _locate_template_in_region(
+                    hwnd, max_template, scales, confidences, max_region_frac,
+                    QUANTITY_MAX_TIMEOUT_SEC, stop_check,
+                )
+            else:
+                max_center = _locate(
+                    hwnd, max_template, scales, confidences, QUANTITY_MAX_TIMEOUT_SEC, stop_check,
+                )
+            if max_center:
+                max_way = "模板"
         if max_center is None and max_point_frac:
             max_center = _frac_point(hwnd, max_point_frac)
+            max_way = "比例坐标"
         if max_center is None:
             logger.warning(f"[{label}] {item_name} 未定位到数量 MAX 按钮，按默认数量兑换")
         else:
             _click_window_local(hwnd, max_center[0], max_center[1], clicks=1)
-            logger.info(f"[{label}] {item_name} 已点数量 MAX @ {max_center}")
+            logger.info(f"[{label}] {item_name} 已点数量 MAX（{max_way}）@ {max_center}")
             time.sleep(SETTLE_SEC)
+
+    # 成交判据换成数字（step.confirm_verify_numbers）：在**点兑换之前**读一次签名，
+    # 点完对比同一个面板里的「本月限购」—— 蓝原面板常驻，按钮消失这条判据不成立。
+    verify_by_numbers = bool(step.get("confirm_verify_numbers")) and verify is not None
+    sig_before = None
+    if verify_by_numbers:
+        sig_before = _read_verify_signature(logger, hwnd, verify)
+        if sig_before is None:
+            logger.info(f"[{label}] {item_name} 读不到「本月限购」数字，成交判定退回按钮消失口径")
+            verify_by_numbers = False
 
     _click_window_local(hwnd, confirm_center[0], confirm_center[1], clicks=1)
     time.sleep(SETTLE_SEC)
 
-    if confirm_method == "ocr":
+    if verify_by_numbers:
+        bought_ok, evidence = _wait_purchase_numbers(
+            logger, hwnd, verify, sig_before, CONFIRM_GONE_SEC, stop_check,
+        )
+        if not bought_ok:
+            if stop_check is not None and stop_check():
+                return STOPPED
+            logger.warning(
+                f"[{label}] {item_name} 点「兑换」后本月限购仍是 {sig_before}、"
+                "也没出现「获得物品」浮层 —— 本次没成交"
+            )
+            return CONFIRM_GONE_FAIL
+        logger.info(f"[{label}] {item_name} 成交证据：{evidence}")
+        # 数字已经变了就是真成交，下面那次"前后签名一致=假成功"的复核不用再跑。
+        before = None
+        gone = True
+    elif confirm_method == "ocr":
         # 模板本来就没命中时 `_wait_gone` 会立刻返回 True，等于「点了标题也算买成功」。
         # 必须用同一套底部探测复核按钮真的从原位消失，否则 OCR 兜底反而开了假成功通道。
         gone = _wait_confirm_button_gone(

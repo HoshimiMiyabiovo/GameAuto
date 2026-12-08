@@ -96,9 +96,34 @@ def test_config():
               == ["璀璨忆痕", "析光忆痕"],
               step.get("items"))
         check(f"{path} 购买证据标签", (step.get("purchase_verify") or {}).get("labels") == ["本月限购"])
-        check(f"{path} MAX 坐标", step.get("quantity_max_point_frac"))
+        mx_point = [float(v) for v in (step.get("quantity_max_point_frac") or [])]
+        check(
+            f"{path} MAX 比例坐标按实测圆心（0.746/0.578，12-06 实锤旧值 0.736 点在圆外）",
+            len(mx_point) == 2 and abs(mx_point[0] - 0.746) < 0.002 and abs(mx_point[1] - 0.578) < 0.002,
+            step.get("quantity_max_point_frac"),
+        )
+        check(
+            f"{path} MAX 模板限定区域（避开同形的 MIN）",
+            isinstance(step.get("quantity_max_region_frac"), list)
+            and len(step.get("quantity_max_region_frac")) == 4,
+            step.get("quantity_max_region_frac"),
+        )
+        check(f"{path} 成交判据走数字", step.get("confirm_verify_numbers") is True)
+        gate = step.get("afford_gate") or {}
+        check(
+            f"{path} 买不起门控（星轨余额/价格红字）",
+            isinstance(gate, dict) and gate.get("currency_label") == "星轨"
+            and gate.get("currency_slot") == 1,
+            gate,
+        )
+        check(
+            f"{path} 详情面板标记（每件处理后关面板）",
+            step.get("item_panel_markers") == ["拥有数量"],
+            step.get("item_panel_markers"),
+        )
         check(f"{path} 确认词表含兑换", step.get("confirm_texts") == ["兑换"])
-        for key in ("shop_entry_template", "confirm_template", "exit_marker_template"):
+        for key in ("shop_entry_template", "confirm_template", "exit_marker_template",
+                    "quantity_max_template"):
             rel = step.get(key)
             check(f"{path} {key} 存在", bool(rel) and (PROJECT_ROOT / rel).is_file(), rel)
         for it in step.get("items") or []:
@@ -215,11 +240,172 @@ def test_buy_once_max_and_confirm_texts():
     check("OCR 兜底收到覆盖词表", point == (1000, 700) and captured.get("texts") == ("兑换",), captured)
 
 
+def test_afford_gate():
+    print("[5] 买不起门控（价格红字）")
+    step = {"afford_gate": {"currency_label": "星轨", "currency_slot": 1}}
+
+    # 红字价格 90 + 顶部货币 100/30/3660 → 第 2 格 30 < 90 → 拦下，不点商品
+    with mock.patch.object(shop, "_read_card_price_color",
+                           return_value={"price": 90, "red_ratio": 0.22}), \
+         mock.patch.object(shop, "_read_currency_balances", return_value=[100, 30, 3660]):
+        detail = shop._afford_shortage(LOG, 1, (400, 300), "璀璨忆痕", step["afford_gate"], "星轨兑换")
+    check("余额 30 < 90 → 判买不起", bool(detail) and "30" in detail and "90" in detail, detail)
+
+    # 余额充足就不许拦（红字判据让步），宁可照常买也不因认错色少买一件
+    with mock.patch.object(shop, "_read_card_price_color",
+                           return_value={"price": 90, "red_ratio": 0.22}), \
+         mock.patch.object(shop, "_read_currency_balances", return_value=[100, 3660, 30]):
+        detail = shop._afford_shortage(LOG, 1, (400, 300), "璀璨忆痕", step["afford_gate"], "星轨兑换")
+    check("余额 3660 ≥ 90 → 放行（红字判据让步）", detail is None, detail)
+
+    # 白字价格（可买）→ 放行
+    with mock.patch.object(shop, "_read_card_price_color",
+                           return_value={"price": 10, "red_ratio": 0.0}), \
+         mock.patch.object(shop, "_read_currency_balances", return_value=[100, 30, 3660]):
+        detail = shop._afford_shortage(LOG, 1, (400, 300), "涌动的灵粹", step["afford_gate"], "星轨兑换")
+    check("白字价格 → 不拦", detail is None, detail)
+
+    # 读不到价格 → fail-open（绝不因为 OCR 失灵就少买）
+    with mock.patch.object(shop, "_read_card_price_color", return_value=None):
+        detail = shop._afford_shortage(LOG, 1, (400, 300), "璀璨忆痕", step["afford_gate"], "星轨兑换")
+    check("读不到价格 → 放行", detail is None, detail)
+
+    # _buy_once 里：拦下时必须真的不点击、返回 INSUFFICIENT_CURRENCY 并带回说明
+    clicks = []
+    out = {}
+    with mock.patch.object(shop, "_locate_item", return_value=(400, 300)), \
+         mock.patch.object(shop, "_afford_shortage", return_value="星轨余额不足（30 < 90）"), \
+         mock.patch.object(ffr, "_click_window_local",
+                           side_effect=lambda hwnd, x, y, clicks=1: clicks_list.append((x, y))), \
+         mock.patch.object(shop.time, "sleep", return_value=None):
+        clicks_list = clicks
+        result = shop._buy_once(
+            LOG, 1, {"name": "璀璨忆痕", "ocr_text": "璀璨忆痕"}, "confirm.png",
+            [], [], None, label="星轨兑换", step=step, detail_out=out,
+        )
+    check("买不起 → INSUFFICIENT_CURRENCY", result == shop.INSUFFICIENT_CURRENCY, result)
+    check("买不起 → 一次点击都没有", clicks == [], clicks)
+    check("买不起 → 摘要带余额说明", out.get("reason") == "星轨余额不足（30 < 90）", out)
+
+
+def test_wait_purchase_numbers():
+    print("[6] 成交判据走数字（本月限购变化 / 获得物品浮层）")
+    verify = {"labels": ["本月限购"]}
+
+    with mock.patch.object(shop, "_read_verify_signature", side_effect=[(4, 5), (4, 5), (3, 5)]), \
+         mock.patch.object(shop, "_reward_popup_present", return_value=False), \
+         mock.patch.object(shop.time, "sleep", return_value=None):
+        ok, evidence = shop._wait_purchase_numbers(LOG, 1, verify, (4, 5), 3, None)
+    check("数字变化 → 成交", ok and "3" in evidence, evidence)
+
+    with mock.patch.object(shop, "_read_verify_signature", return_value=(4, 5)), \
+         mock.patch.object(shop, "_reward_popup_present", return_value=False), \
+         mock.patch.object(shop.time, "sleep", return_value=None), \
+         mock.patch.object(shop.time, "time", side_effect=[0, 5]):
+        ok, evidence = shop._wait_purchase_numbers(LOG, 1, verify, (4, 5), 2, None)
+    check("数字不变 → 不判成交", not ok, evidence)
+
+    with mock.patch.object(shop, "_read_verify_signature", return_value=None), \
+         mock.patch.object(shop, "_reward_popup_present", return_value=True), \
+         mock.patch.object(shop.time, "sleep", return_value=None):
+        ok, evidence = shop._wait_purchase_numbers(LOG, 1, verify, (4, 5), 2, None)
+    check("读到「获得物品」浮层 → 成交", ok and "获得物品" in evidence, evidence)
+
+
+def test_close_item_panel():
+    print("[7] 详情面板收尾（按 ESC 关面板，别挡住下一件）")
+    pressed = []
+
+    def fake_press(hwnd):
+        pressed.append(hwnd)
+
+    step = {"item_panel_markers": ["拥有数量"]}
+    with mock.patch.object(mx, "_content_markers_present", side_effect=["拥有数量", None]), \
+         mock.patch.object(mx, "_press_escape", side_effect=fake_press), \
+         mock.patch.object(mx, "_sleep", return_value=None):
+        mx._close_item_panel(LOG, 1, step, "星轨兑换", None)
+    check("面板开着 → 按一次 ESC 后收手", pressed == [1], pressed)
+
+    pressed.clear()
+    with mock.patch.object(mx, "_content_markers_present", return_value=None), \
+         mock.patch.object(mx, "_press_escape", side_effect=fake_press):
+        mx._close_item_panel(LOG, 1, step, "星轨兑换", None)
+    check("没开面板 → 绝不按 ESC（否则会把商店页也关掉）", pressed == [], pressed)
+
+    pressed.clear()
+    with mock.patch.object(mx, "_content_markers_present", return_value="拥有数量"), \
+         mock.patch.object(mx, "_press_escape", side_effect=fake_press), \
+         mock.patch.object(mx, "_sleep", return_value=None):
+        mx._close_item_panel(LOG, 1, step, "星轨兑换", None)
+    check("关不掉 → 按两次就停（不无限按）", pressed == [1, 1], pressed)
+
+    pressed.clear()
+    with mock.patch.object(mx, "_press_escape", side_effect=fake_press):
+        mx._close_item_panel(LOG, 1, {}, "星轨兑换", None)
+    check("没配标记 → 不动", pressed == [], pressed)
+
+
+def test_buy_items_insufficient():
+    print("[8] _buy_items 把「余额不足」写进失败摘要")
+    items = [{"name": "璀璨忆痕", "ocr_text": "璀璨忆痕", "count": 1}]
+    step = {"buy_mode": "max", "max_buy_rounds": 3}
+
+    def fake_buy_once(*args, **kwargs):
+        out = kwargs.get("detail_out")
+        if isinstance(out, dict):
+            out["reason"] = "星轨余额不足（30 < 90）"
+        return shop.INSUFFICIENT_CURRENCY
+
+    with mock.patch.object(mx, "_buy_once", side_effect=fake_buy_once):
+        ok, summaries = mx._buy_items(
+            LOG, 1, items, "confirm.png", "星轨兑换", [], [], None,
+            scroll_search=False, step=step,
+        )
+    check("余额不足 → 判未买满", not ok, summaries)
+    check("摘要写明余额不足（不是界面异常）",
+          summaries and "余额不足" in summaries[0] and "30" in summaries[0], summaries)
+
+
+def test_max_template_region():
+    print("[9] MAX 模板按区域定位（避开同形的 MIN）")
+    seen = {}
+
+    def fake_locate_on_screen(template, region, scales, confidences, **kwargs):
+        seen["region"] = region
+        return (1500, 700)
+
+    with mock.patch.object(ffr, "_window_rect", return_value=(100, 50, 2000, 1000)), \
+         mock.patch.object(ffr, "_locate_template_on_screen",
+                           side_effect=fake_locate_on_screen):
+        center = shop._locate_template_in_region(
+            1, shop._abs_template("assets/templates/azur_promilia/quantity_max.png"),
+            [], [], [0.7, 0.5, 0.8, 0.6], 2, None,
+        )
+    check("命中后换算回窗口局部坐标", center == (1400, 650), center)
+    check("搜索区域按比例收在数量条右端",
+          seen.get("region") == (100 + int(0.7 * 2000), 50 + int(0.5 * 1000),
+                                 int(0.1 * 2000), int(0.1 * 1000)),
+          seen.get("region"))
+
+    with mock.patch.object(ffr, "_window_rect", return_value=(0, 0, 1920, 1080)), \
+         mock.patch.object(ffr, "_locate_template_on_screen", return_value=None):
+        center = shop._locate_template_in_region(
+            1, shop._abs_template("assets/templates/azur_promilia/quantity_max.png"),
+            [], [], [0.7, 0.5, 0.8, 0.6], 1, None,
+        )
+    check("区域里没命中 → None（交给比例兜底）", center is None, center)
+
+
 def main():
     test_config()
     test_nav_drag()
     test_buy_items_max()
     test_buy_once_max_and_confirm_texts()
+    test_afford_gate()
+    test_wait_purchase_numbers()
+    test_close_item_panel()
+    test_buy_items_insufficient()
+    test_max_template_region()
     print("-" * 60)
     if FAILS:
         print(f"FAILED: {len(FAILS)} 项 → {FAILS}")

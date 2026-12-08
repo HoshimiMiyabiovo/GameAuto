@@ -1,0 +1,803 @@
+"""逆水寒手游：NGP 启动器接管 + 登录/选角/主世界判定（2026-12-08 实机固化）。
+
+12-06 只把启动链记进档案，登录页之后仍靠人工；12-07 管理员权限下把整条
+链路走通并进入主世界；12-08 再跑一遍发现界面文案已改版，本模块按**页面阶段**
+固化，不再用单颗按钮字面量硬顶：
+
+    Launcher.exe（asInvoker，拉起壳后自己退出）
+      → NGP/LootHoarder.exe（Electron 壳，requireAdministrator，窗口标题
+        「逆水寒手游」；启动时会先跑 nshm_patcher 校验文件，可能弹
+        「逆水寒手游启动器（x.y.z）可更新」）
+      → 壳主界面点「闯荡江湖」→ game/nshm.exe -ngp（继承管理员）
+      → 本体登录页（UniSDK，账号已记住：156****8168）
+      → 点「进入游戏」→ 加载页（「进入游戏中 xx%」）→ 选角页
+      → 点右下角「进入游戏」→ 主世界（HUD：跳跃空格 / 冲刺左Shift / 上马 / 承影）
+
+实机口径（2026-12-08，1920x1080，启动器 3.0.4096）：
+
+- 壳与本体都提权。非管理员进程连窗口都点不进去（UIPI 静默吞点击），所以
+  本模块**第一步就查 IsUserAnAdmin**，不满足直接诚实失败，别让 OCR 空转。
+- 壳/登录页/选角页全是自绘（Electron + UniSDK + 引擎 UI），没有 UIA 控件，
+  只认 OCR 文字；每次扫描统一走 `scan_window`，阶段判定与找点共用同一帧，
+  不重复截图。
+- **壳主界面按钮 12-08 已改叫「闯荡江湖」**（12-07 之前是「进入游戏」）。
+  壳里点不到「闯荡江湖」就永远起不来本体，`SHELL_ENTRY_TEXTS` 两个都留，
+  新版本优先。
+- **登录页同时存在「进入游戏」和「闯荡江湖」**：前者是真正登录按钮
+  （卡片中央，约 y=0.56），后者是竖排/底部装饰位，12-08 实测连点 14 次
+  页面纹丝不动。登录阶段只点「进入游戏」，且用 exact 匹配——加载页的
+  「进入游戏中」是包含关系，用子串会误点。
+- 登录成功后是**加载页**（`进入游戏中 xx%` + 资源版本），约 1 分钟；再到
+  **选角页**（`登录展示` + `资讯` + 右下角「进入游戏」），点它才进主世界。
+  12-08 实测登录点击 → 主世界约 3 分 12 秒，12-07 的 300s 接管预算会卡线，
+  配置改为 480s（模块内上限 540s，仍低于任务心跳看门狗 600s）。
+- 主世界用 HUD 锚点双帧确认（`跳跃`/`冲刺`/`上马`/`承影` 命中 ≥2 个，连续
+  2 帧），不再把“登录按钮消失”当成功——加载页/选角页也会让按钮消失。
+- 进入主世界后还会弹「新活动速递」和「邮箱邮件积压」提示；它们不挡登录，
+  本模块不代点（「立即参与」会跳活动页，X 按钮无文字定位不到），交给后续
+  日常流程按目标态处理。
+- 12-06 记录的单实例锁 `%APPDATA%\\逆水寒手游\\lockfile` 仍有效：启动器 stub
+  已在跑时不要再拉第二次，模块只在确认 Launcher/LootHoarder 进程都不存在
+  时才自动补拉。
+
+接线：apps.Nshm.post_launch_ensure_main == "nshm" 时由 automation_controller
+在启动器拉起后调用 ensure_game_main；launcher 路径取 apps 配置，缺省不补拉。
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import os
+import re
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+LOGGER = logging.getLogger("GameAutomation")
+
+SHELL_PROCESS = "LootHoarder.exe"
+LAUNCHER_NAME = "Launcher.exe"
+GAME_PROCESS = "nshm.exe"
+
+# 壳主窗标题是「逆水寒手游」；更新弹窗标题是「逆水寒手游启动器（x.y.z）可更新」，
+# 两者同进程，靠「可更新」先分流，避免把弹窗当主窗点。
+SHELL_TITLE_KEYWORDS = ("逆水寒",)
+UPDATE_TITLE_KEYWORDS = ("可更新", "发现新版本", "新版本")
+
+# 更新弹窗统一取消（按当前版本继续）。exact 匹配，防止点到「取消自动更新」类长文案。
+UPDATE_CANCEL_TEXTS = ("取消", "稍后再说", "稍后", "关闭")
+
+# 页面阶段（同一窗口内随进度切换，靠 OCR 证据判定，不靠进程/标题）。
+STAGE_SHELL = "shell"
+STAGE_LOGIN = "login"
+STAGE_LOADING = "loading"
+STAGE_CHARACTER_SELECT = "character_select"
+STAGE_MAIN = "main"
+STAGE_UNKNOWN = "unknown"
+
+STAGE_LABELS = {
+    STAGE_SHELL: "启动器主界面",
+    STAGE_LOGIN: "登录页",
+    STAGE_LOADING: "加载页",
+    STAGE_CHARACTER_SELECT: "选角页",
+    STAGE_MAIN: "主世界",
+    STAGE_UNKNOWN: "过渡/未知页面",
+}
+
+# 壳主界面：12-08 起是「闯荡江湖」，旧版本仍是「进入游戏」，两个都认。
+SHELL_ENTRY_TEXTS = ("闯荡江湖", "进入游戏")
+# 登录页：只认「进入游戏」；页面上的「闯荡江湖」是装饰位，点了不动。
+# 选角页同理，只是位置在右下角（y≈0.88）。
+ENTRY_TEXTS = ("进入游戏",)
+
+# 页面专属锚点（阶段判定只用这些界面标签，不掺日志/公告正文）。
+SHELL_ANCHORS = ("当前版本", "新世界")
+LOGIN_ANCHORS = ("使用其他账号登录", "退出")
+LOADING_ANCHORS = ("进入游戏中", "正在初始化", "初始化游戏")
+CHARACTER_SELECT_ANCHORS = ("登录展示", "资讯")
+# 主世界 HUD：默认按键提示 + 坐骑/技能图标，命中 2 个即算（UI 缩放/改键后仍稳）。
+MAIN_HUD_ANCHORS = ("跳跃", "冲刺", "上马", "承影")
+
+OCR_MIN_CONFIDENCE = 0.6
+# 入口按钮都在窗口中下部：壳 y≈0.76，登录 y≈0.56，选角 y≈0.88。
+ENTRY_REGION_TOP_FRAC = 0.45
+CHARACTER_ENTRY_TOP_FRAC = 0.6
+CLICK_RETRY_SEC = 6.0
+# 同一阶段最多点几次；每次点击都要等 CLICK_RETRY_SEC，避免连点刷屏。
+ENTRY_CLICK_LIMIT = 3
+# 主世界要连续命中的帧数（单帧可能只是加载页/选角页的过渡残影）。
+MAIN_CONFIRM_FRAMES = 2
+# 登录页出现但没有「进入游戏」（未记住账号/需要验证码）时，等这么久就诚实失败。
+LOGIN_NO_ENTRY_WAIT_SEC = 60.0
+MIN_TIMEOUT_SEC = 30.0
+# 任务心跳看门狗默认 600s 无心跳止损：本模块全程在任务线程里等，预算不能贴着它。
+MAX_TIMEOUT_SEC = 540.0
+
+
+def _stop(stop_check: Optional[Callable[[], bool]]) -> bool:
+    return bool(stop_check and stop_check())
+
+
+def _sleep(seconds: float) -> None:
+    if seconds > 0:
+        time.sleep(seconds)
+
+
+def is_admin() -> bool:
+    """当前进程是否已提权（壳是 requireAdministrator，点击也受 UIPI 限制）。"""
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _process_running(name: str) -> bool:
+    try:
+        import psutil
+
+        wanted = name.lower()
+        for proc in psutil.process_iter(["name"]):
+            if (proc.info.get("name") or "").lower() == wanted:
+                return True
+    except Exception as exc:
+        LOGGER.debug("[逆水寒] 查询进程 %s 失败: %s", name, exc)
+    return False
+
+
+def _visible_windows_for_process(process_name: str) -> List[Tuple[int, str, int]]:
+    """返回进程的可见顶层窗口 [(hwnd, 标题, 面积)]，面积从大到小。"""
+    try:
+        import psutil
+        import win32gui
+        import win32process
+    except Exception as exc:
+        LOGGER.debug("[逆水寒] 窗口枚举依赖不可用: %s", exc)
+        return []
+
+    wanted = process_name.lower()
+    pids = set()
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            if (proc.info.get("name") or "").lower() == wanted:
+                pids.add(int(proc.info["pid"]))
+        except Exception:
+            continue
+    if not pids:
+        return []
+
+    found: List[Tuple[int, str, int]] = []
+
+    def callback(hwnd, _):
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if pid not in pids:
+                return
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            width, height = right - left, bottom - top
+            if width <= 0 or height <= 0:
+                return
+            # 最小化窗口的占位矩形（-32000 起）不是真实位置。
+            if left <= -30000 and top <= -30000:
+                return
+            found.append((int(hwnd), win32gui.GetWindowText(hwnd) or "", width * height))
+        except Exception:
+            return
+
+    try:
+        win32gui.EnumWindows(callback, None)
+    except Exception as exc:
+        LOGGER.debug("[逆水寒] EnumWindows 失败: %s", exc)
+        return []
+    found.sort(key=lambda item: item[2], reverse=True)
+    return found
+
+
+def find_update_window() -> int:
+    """启动器更新弹窗（独立顶层窗口）的 HWND；没有返回 0。"""
+    for hwnd, title, _ in _visible_windows_for_process(SHELL_PROCESS):
+        if any(keyword in title for keyword in UPDATE_TITLE_KEYWORDS):
+            return hwnd
+    return 0
+
+
+def find_shell_window() -> int:
+    """NGP 壳主窗 HWND；没有返回 0。"""
+    windows = _visible_windows_for_process(SHELL_PROCESS)
+    for hwnd, title, _ in windows:
+        if any(keyword in title for keyword in UPDATE_TITLE_KEYWORDS):
+            continue
+        if any(keyword in title for keyword in SHELL_TITLE_KEYWORDS):
+            return hwnd
+    # Electron 主窗偶发标题为空：退回面积最大的非更新窗。
+    for hwnd, title, _ in windows:
+        if not any(keyword in title for keyword in UPDATE_TITLE_KEYWORDS):
+            return hwnd
+    return 0
+
+
+def find_game_window() -> int:
+    """nshm.exe 的可见窗口 HWND；找不到返回 0。"""
+    try:
+        from .foreground_flow_runner import _find_window_by_filters
+
+        found = _find_window_by_filters(process_names=[GAME_PROCESS], launched_after=0.0)
+        return int(found[0]) if found else 0
+    except Exception as exc:
+        LOGGER.debug("[逆水寒] 查找游戏窗口失败: %s", exc)
+        return 0
+
+
+def window_size(hwnd: int) -> Tuple[int, int]:
+    """窗口宽高；拿不到返回 (0, 0)。"""
+    try:
+        from .foreground_flow_runner import _window_rect
+
+        rect = _window_rect(hwnd)
+        if not rect:
+            return (0, 0)
+        return (int(rect[2]), int(rect[3]))
+    except Exception:
+        return (0, 0)
+
+
+def _search_region(hwnd: int, top_frac: float) -> Optional[Tuple[int, int, int, int]]:
+    """窗口局部比例 → OCR 用的屏幕区域 (left, top, width, height)。"""
+    try:
+        from .foreground_flow_runner import _window_rect
+
+        rect = _window_rect(hwnd)
+        if not rect:
+            return None
+        left, top, width, height = rect
+        offset = max(0, min(height - 1, int(height * max(0.0, min(1.0, top_frac)))))
+        return (left, top + offset, width, height - offset)
+    except Exception:
+        return None
+
+
+def locate_text(
+    logger: logging.Logger,
+    hwnd: int,
+    texts: Sequence[str],
+    *,
+    match_mode: Optional[str] = None,
+    top_frac: float = ENTRY_REGION_TOP_FRAC,
+) -> Optional[Tuple[int, int]]:
+    """在窗口内 OCR 定位文字，返回窗口局部坐标；找不到返回 None。
+
+    只给更新弹窗这类“单点按钮”用；页面阶段与入口点击走 `scan_window` +
+    `detect_stage` / `find_entry`，一次扫描同时判页面和找点。
+    """
+    try:
+        from .foreground_flow_runner import _ocr_locate_in_window
+
+        return _ocr_locate_in_window(
+            logger=logger,
+            hwnd=hwnd,
+            target_text=list(texts),
+            min_confidence=OCR_MIN_CONFIDENCE,
+            search_region=_search_region(hwnd, top_frac),
+            match_mode=match_mode,
+        )
+    except Exception as exc:
+        logger.debug("[逆水寒] OCR 定位 %s 异常: %s", list(texts), exc)
+        return None
+
+
+def click_at(logger: logging.Logger, hwnd: int, point: Tuple[int, int]) -> bool:
+    """点击窗口局部坐标；返回是否真的发出了点击（前台闸拦下时为 False）。"""
+    try:
+        from .foreground_flow_runner import _click_window_local, _focus_window
+
+        _focus_window(hwnd)
+        return bool(_click_window_local(hwnd, int(point[0]), int(point[1]), clicks=1))
+    except Exception as exc:
+        logger.warning("[逆水寒] 点击 %s 失败: %s", point, exc)
+        return False
+
+
+def launch_launcher(logger: logging.Logger, launcher_path: str) -> bool:
+    """提权拉起安装根 Launcher.exe。调用方保证当前进程已是管理员。"""
+    if not launcher_path or not os.path.isfile(launcher_path):
+        logger.error("[逆水寒] 启动器路径不存在: %s", launcher_path)
+        return False
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", launcher_path, None, os.path.dirname(launcher_path), 1
+        )
+    except Exception as exc:
+        logger.error("[逆水寒] ShellExecuteW(runas) 异常: %s", exc)
+        return False
+    if ret <= 32:
+        logger.error("[逆水寒] 提权启动失败（ShellExecuteW 返回 %s），通常是 UAC 被取消", ret)
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# 单帧扫描：OCR 文本 + 窗口局部坐标
+# ---------------------------------------------------------------------------
+
+
+def _norm_text(text: Any) -> str:
+    """OCR 文本归一化：去空白/间隔点/尾部省略号。
+
+    2026-11-08 OCR 铁律的延伸：子串类匹配前必须先归一化，否则「闯·荡江湖」
+    这种带间隔点的稳定输出永远匹配不到「闯荡江湖」。
+    """
+    raw = str(text or "")
+    raw = re.sub(r"[\s\u3000·•・．]+", "", raw)
+    return raw.rstrip("….")
+
+
+def scan_window(logger: logging.Logger, hwnd: int) -> List[Dict[str, Any]]:
+    """对窗口做一次 OCR，返回 [{text, norm, conf, point(局部), screen_y}]。
+
+    OCR 结果为空/窗口不可用时返回 []（由上层按“页面未知”重试）——不抛异常，
+    也不回退全屏（`ocr_window_content` 内部已经守住死窗口铁律）。
+    """
+    if not hwnd:
+        return []
+    try:
+        from .foreground_flow_runner import _window_rect
+        from .ocr_click_tester import ocr_window_content
+
+        rect = _window_rect(hwnd)
+        if not rect:
+            return []
+        left, top, _, _ = rect
+        raw_items = ocr_window_content(logger, hwnd=hwnd) or []
+        items: List[Dict[str, Any]] = []
+        for raw in raw_items:
+            text = str(raw.get("text") or "").strip()
+            center = raw.get("center")
+            if not text or not center or len(center) < 2:
+                continue
+            conf = float(raw.get("confidence", raw.get("conf", 0.0)) or 0.0)
+            if conf < OCR_MIN_CONFIDENCE:
+                continue
+            items.append(
+                {
+                    "text": text,
+                    "norm": _norm_text(text),
+                    "conf": conf,
+                    "point": (int(center[0] - left), int(center[1] - top)),
+                    "screen_y": int(center[1]),
+                }
+            )
+        return items
+    except Exception as exc:
+        logger.debug("[逆水寒] 窗口 OCR 扫描失败: %s", exc)
+        return []
+
+
+def _stage_texts(items: Sequence[Dict[str, Any]]) -> List[str]:
+    return [str(item.get("norm") or _norm_text(item.get("text"))) for item in items or []]
+
+
+def detect_stage(items: Sequence[Dict[str, Any]]) -> str:
+    """按 OCR 文本判当前页面阶段（纯函数，便于回归）。
+
+    判定顺序按“证据强度”从高到低：主世界 HUD > 加载页 > 选角页 > 登录页 >
+    启动器主界面。登录页的「闯荡江湖」与壳主界面同名，所以壳必须同时命中
+    「当前版本」/「新世界」，避免把登录页误判成壳。
+    """
+    texts = _stage_texts(items)
+    joined = "\n".join(texts)
+    if not joined:
+        return STAGE_UNKNOWN
+    hits = sum(1 for anchor in MAIN_HUD_ANCHORS if anchor in joined)
+    if hits >= 2:
+        return STAGE_MAIN
+    if any(anchor in joined for anchor in LOADING_ANCHORS) and (
+        "资源版本" in joined or "%" in joined
+    ):
+        return STAGE_LOADING
+    if "登录展示" in joined and ("资讯" in joined or "进入游戏" in joined):
+        return STAGE_CHARACTER_SELECT
+    if "使用其他账号登录" in joined and "退出" in joined:
+        return STAGE_LOGIN
+    # 兜底：登录页右侧栏偶发漏识「退出」，但「使用其他账号登录」+「进入游戏」
+    # 只会在登录页同时出现（壳主界面没有前者，选角页没有后者之外的退出栏）。
+    if "使用其他账号登录" in joined and "进入游戏" in joined:
+        return STAGE_LOGIN
+    if "进入游戏" in joined and "退出" in joined:
+        return STAGE_LOGIN
+    if "闯荡江湖" in joined and any(anchor in joined for anchor in SHELL_ANCHORS):
+        return STAGE_SHELL
+    return STAGE_UNKNOWN
+
+
+def _text_matches(norm: str, target: str) -> bool:
+    if not norm or not target:
+        return False
+    if norm == target:
+        return True
+    # 4 字中文标签允许 1 个字被 OCR 认错（12-08 实锤「进入游戏」读成「进人游戏」）。
+    if len(norm) == len(target) == 4:
+        return sum(1 for a, b in zip(norm, target) if a == b) >= 3
+    return False
+
+
+def find_entry(
+    items: Sequence[Dict[str, Any]],
+    texts: Sequence[str],
+    *,
+    min_y: int = 0,
+) -> Optional[Tuple[int, int]]:
+    """在扫描结果里找入口按钮的窗口局部坐标；找不到返回 None。
+
+    min_y 用来裁掉窗口上部：公告/协议正文里也会出现「进入游戏」字样，只认
+    下半区的真按钮。同一帧多个候选取置信度最高的。
+    """
+    targets = [_norm_text(text) for text in texts or [] if str(text or "").strip()]
+    if not targets:
+        return None
+    best: Optional[Dict[str, Any]] = None
+    for item in items or []:
+        point = item.get("point")
+        if not point or len(point) < 2 or int(point[1]) < int(min_y):
+            continue
+        norm = str(item.get("norm") or _norm_text(item.get("text")))
+        if not any(_text_matches(norm, target) for target in targets):
+            continue
+        if best is None or float(item.get("conf", 0.0)) > float(best.get("conf", 0.0)):
+            best = item
+    return (int(best["point"][0]), int(best["point"][1])) if best else None
+
+
+def _ocr_excerpt(items: Sequence[Dict[str, Any]], limit: int = 8) -> str:
+    texts = [str(item.get("text") or "").strip() for item in items or []]
+    texts = [text for text in texts if text]
+    if not texts:
+        return "无文字"
+    if len(texts) > limit:
+        texts = texts[:limit] + ["…"]
+    return " / ".join(texts)
+
+
+# ---------------------------------------------------------------------------
+# 分阶段操作
+# ---------------------------------------------------------------------------
+
+
+def dismiss_update_dialog(
+    logger: logging.Logger,
+    hwnd: int,
+    stop_check: Optional[Callable[[], bool]],
+    deadline: float,
+    poll_sec: float,
+) -> Tuple[bool, str]:
+    """点「取消」关掉启动器更新弹窗，等弹窗消失。"""
+    clicks = 0
+    while time.time() < deadline:
+        if _stop(stop_check):
+            return False, "用户已请求停止"
+        if not find_update_window():
+            return True, "启动器更新弹窗已关闭" if clicks else "启动器更新弹窗已消失"
+        point = locate_text(
+            logger, hwnd, UPDATE_CANCEL_TEXTS, match_mode="exact", top_frac=0.0
+        )
+        if point:
+            click_at(logger, hwnd, point)
+            clicks += 1
+            logger.info("[逆水寒] 已点击启动器更新弹窗「取消」 @ %s（第 %d 次）", point, clicks)
+            if clicks >= 3:
+                break
+        _sleep(poll_sec)
+    if not find_update_window():
+        return True, "已取消启动器更新，按当前版本继续"
+    return False, "启动器更新弹窗未关闭（OCR 未找到「取消」），无法继续"
+
+
+def _click_shell_entry(
+    logger: logging.Logger,
+    stop_check: Optional[Callable[[], bool]],
+    deadline: float,
+    *,
+    game_wait_sec: float,
+    poll_sec: float,
+) -> Tuple[bool, str]:
+    """在壳主窗点「闯荡江湖」（旧版「进入游戏」），直到 nshm.exe 窗口出现。"""
+    phase_deadline = min(deadline, time.time() + max(1.0, game_wait_sec))
+    last_click = 0.0
+    last_stage = STAGE_UNKNOWN
+    last_items: List[Dict[str, Any]] = []
+    while time.time() < phase_deadline:
+        if _stop(stop_check):
+            return False, "用户已请求停止"
+        if find_game_window():
+            return True, "游戏窗口已出现"
+
+        update_hwnd = find_update_window()
+        if update_hwnd:
+            ok, msg = dismiss_update_dialog(
+                logger, update_hwnd, stop_check, phase_deadline, poll_sec
+            )
+            if not ok:
+                return False, msg
+            continue
+
+        shell_hwnd = find_shell_window()
+        if not shell_hwnd:
+            _sleep(poll_sec)
+            continue
+
+        items = scan_window(logger, shell_hwnd)
+        last_items = items
+        stage = detect_stage(items)
+        last_stage = stage
+
+        now = time.time()
+        if now - last_click >= CLICK_RETRY_SEC:
+            _, height = window_size(shell_hwnd)
+            point = find_entry(
+                items,
+                SHELL_ENTRY_TEXTS,
+                min_y=int(height * ENTRY_REGION_TOP_FRAC),
+            )
+            if point:
+                clicked = click_at(logger, shell_hwnd, point)
+                last_click = now
+                if clicked:
+                    logger.info(
+                        "[逆水寒] 已点击启动器「闯荡江湖/进入游戏」 @ %s（页面=%s），等本体窗口",
+                        point,
+                        STAGE_LABELS.get(stage, stage),
+                    )
+                else:
+                    logger.warning(
+                        "[逆水寒] 启动器入口点击被前台闸拦下（检查是否管理员运行）"
+                    )
+            elif stage != STAGE_SHELL:
+                logger.debug(
+                    "[逆水寒] 壳主窗未判为启动器页面（页面=%s，OCR: %s）",
+                    STAGE_LABELS.get(stage, stage),
+                    _ocr_excerpt(items),
+                )
+        _sleep(poll_sec)
+    return False, (
+        f"点击启动器入口后 {int(game_wait_sec)}s 内未出现游戏窗口"
+        f"（最后页面：{STAGE_LABELS.get(last_stage, last_stage)}；"
+        f"OCR: {_ocr_excerpt(last_items)}）"
+    )
+
+
+def _drive_to_main(
+    logger: logging.Logger,
+    stop_check: Optional[Callable[[], bool]],
+    deadline: float,
+    *,
+    login_wait_sec: float,
+    poll_sec: float,
+) -> Tuple[bool, str]:
+    """按页面阶段推进：登录页 → 加载页 → 选角页 → 主世界。
+
+    登录页/选角页各最多点 ENTRY_CLICK_LIMIT 次「进入游戏」；主世界要连续
+    MAIN_CONFIRM_FRAMES 帧命中 HUD 锚点才算成功。超时/点不动都按当前页面
+    诚实收口，并带上最后一帧 OCR 摘要，方便对着日志复核。
+    """
+    game_hwnd = find_game_window()
+    window_deadline = min(deadline, time.time() + max(1.0, login_wait_sec))
+    while not game_hwnd and time.time() < window_deadline:
+        if _stop(stop_check):
+            return False, "用户已请求停止"
+        _sleep(poll_sec)
+        game_hwnd = find_game_window()
+    if not game_hwnd:
+        return False, "游戏进程已启动但未检测到游戏窗口"
+
+    login_clicks = 0
+    character_clicks = 0
+    main_frames = 0
+    last_click = 0.0
+    login_seen_at: Optional[float] = None
+    last_stage = STAGE_UNKNOWN
+    last_items: List[Dict[str, Any]] = []
+    logged_stage = ""
+
+    while time.time() < deadline:
+        if _stop(stop_check):
+            return False, "用户已请求停止"
+        if not find_game_window():
+            return False, "游戏窗口在登录/加载过程中关闭"
+
+        items = scan_window(logger, game_hwnd)
+        last_items = items
+        stage = detect_stage(items)
+        last_stage = stage
+        if stage != logged_stage:
+            if stage != STAGE_UNKNOWN:
+                logger.info(
+                    "[逆水寒] 页面：%s（OCR: %s）",
+                    STAGE_LABELS.get(stage, stage),
+                    _ocr_excerpt(items, 5),
+                )
+            logged_stage = stage
+        _, height = window_size(game_hwnd)
+
+        if stage == STAGE_MAIN:
+            main_frames += 1
+            if main_frames >= MAIN_CONFIRM_FRAMES:
+                return True, "已进入主世界（HUD 锚点连续命中）"
+            _sleep(poll_sec)
+            continue
+        main_frames = 0
+
+        if stage == STAGE_LOADING:
+            # 加载页只等不点；此时「进入游戏中」含「进入游戏」子串，乱点等于空转。
+            _sleep(poll_sec)
+            continue
+
+        now = time.time()
+        if stage == STAGE_CHARACTER_SELECT:
+            if character_clicks >= ENTRY_CLICK_LIMIT:
+                return False, (
+                    f"选角页「进入游戏」已点击 {character_clicks} 次仍停留在选角页"
+                    f"（OCR: {_ocr_excerpt(last_items)}）"
+                )
+            if now - last_click >= CLICK_RETRY_SEC:
+                point = find_entry(
+                    items,
+                    ENTRY_TEXTS,
+                    min_y=int(height * CHARACTER_ENTRY_TOP_FRAC),
+                )
+                if point:
+                    if not click_at(logger, game_hwnd, point):
+                        return False, "选角页「进入游戏」点击被前台闸拦下（检查管理员/前台）"
+                    character_clicks += 1
+                    last_click = now
+                    logger.info(
+                        "[逆水寒] 已点击选角页「进入游戏」 @ %s（第 %d 次）",
+                        point,
+                        character_clicks,
+                    )
+                else:
+                    logger.debug(
+                        "[逆水寒] 选角页暂未定位到右下角「进入游戏」：%s",
+                        _ocr_excerpt(last_items),
+                    )
+            _sleep(poll_sec)
+            continue
+
+        if stage == STAGE_LOGIN:
+            if login_seen_at is None:
+                login_seen_at = now
+                logger.info("[逆水寒] 已到登录页，准备点「进入游戏」")
+            if login_clicks >= ENTRY_CLICK_LIMIT:
+                return False, (
+                    f"登录页「进入游戏」已点击 {login_clicks} 次仍停留在登录页"
+                    f"（可能需要验证码/公告确认；OCR: {_ocr_excerpt(last_items)}）"
+                )
+            point = find_entry(
+                items,
+                ENTRY_TEXTS,
+                min_y=int(height * ENTRY_REGION_TOP_FRAC),
+            )
+            if point:
+                if now - last_click >= CLICK_RETRY_SEC:
+                    if not click_at(logger, game_hwnd, point):
+                        return False, "登录页「进入游戏」点击被前台闸拦下（检查管理员/前台）"
+                    login_clicks += 1
+                    last_click = now
+                    logger.info(
+                        "[逆水寒] 已点击登录页「进入游戏」 @ %s（第 %d 次）",
+                        point,
+                        login_clicks,
+                    )
+            elif now - login_seen_at >= LOGIN_NO_ENTRY_WAIT_SEC:
+                return False, (
+                    "登录页没有可点的「进入游戏」按钮"
+                    f"（{int(LOGIN_NO_ENTRY_WAIT_SEC)}s 未出现，可能需要手机号/验证码登录；"
+                    f"OCR: {_ocr_excerpt(last_items)}）"
+                )
+            _sleep(poll_sec)
+            continue
+
+        # 过渡页/黑屏/登录页残影：继续等下一帧，不盲点。
+        _sleep(poll_sec)
+
+    return False, (
+        f"等待主世界超时（当前页面：{STAGE_LABELS.get(last_stage, last_stage)}；"
+        f"OCR: {_ocr_excerpt(last_items)}）"
+    )
+
+
+def ensure_game_main(
+    logger: logging.Logger,
+    stop_check: Optional[Callable[[], bool]] = None,
+    *,
+    launcher_path: str = "",
+    timeout_sec: float = 300.0,
+    shell_wait_sec: float = 90.0,
+    game_wait_sec: float = 180.0,
+    login_wait_sec: float = 180.0,
+    poll_sec: float = 1.0,
+) -> Tuple[bool, str]:
+    """接管 NGP 启动链并完成登录。
+
+    返回 (是否可继续, 说明)。非管理员、更新弹窗关不掉、点入口后本体一直不起、
+    登录/选角按钮反复点不掉、等不到主世界 → 诚实失败；已登录/已进主世界 → 放行。
+    """
+    if not is_admin():
+        return False, (
+            "需要管理员权限：逆水寒 NGP 启动器是 requireAdministrator，"
+            "非提权进程既拉不起壳也点不进窗口（UIPI 静默吞点击）。"
+            "请用管理员身份运行 GameAuto 后重试。"
+        )
+
+    timeout = max(MIN_TIMEOUT_SEC, min(float(timeout_sec), MAX_TIMEOUT_SEC))
+    poll_sec = max(0.05, float(poll_sec))
+    deadline = time.time() + timeout
+    logger.info("[逆水寒] 接管 NGP 启动链（预算 %.0fs，已提权）", timeout)
+
+    game_hwnd = find_game_window()
+    if not game_hwnd:
+        shell_hwnd = 0
+        launched = False
+        # 控制器刚拉过启动器，先给它 20% 预算（最多 10s）起壳；之后仍没有
+        # Launcher/壳进程才补拉，避免和 Electron 单实例锁抢启动。
+        launch_after = time.time() + min(10.0, max(1.0, shell_wait_sec * 0.2))
+        shell_deadline = min(deadline, time.time() + max(1.0, shell_wait_sec))
+
+        while time.time() < shell_deadline:
+            if _stop(stop_check):
+                return False, "用户已请求停止"
+
+            update_hwnd = find_update_window()
+            if update_hwnd:
+                ok, msg = dismiss_update_dialog(
+                    logger, update_hwnd, stop_check, shell_deadline, poll_sec
+                )
+                if not ok:
+                    return False, msg
+                continue
+
+            shell_hwnd = find_shell_window()
+            if shell_hwnd:
+                break
+            game_hwnd = find_game_window()
+            if game_hwnd:
+                break
+
+            # 控制器会先拉一次；这里只在明确没有 Launcher/壳进程时补拉，
+            # 避免撞上 Electron 单实例锁把已启动的壳顶掉。
+            if (
+                not launched
+                and launcher_path
+                and time.time() >= launch_after
+                and not _process_running(LAUNCHER_NAME)
+                and not _process_running(SHELL_PROCESS)
+            ):
+                logger.info("[逆水寒] 未检测到启动器/壳进程，提权补拉: %s", launcher_path)
+                if not launch_launcher(logger, launcher_path):
+                    return False, "提权启动 Launcher.exe 失败（UAC 被取消或路径不存在）"
+                launched = True
+            _sleep(poll_sec)
+
+        if not game_hwnd and not shell_hwnd:
+            return False, (
+                f"未检测到 NGP 启动器窗口（等待 {int(shell_wait_sec)}s）："
+                "确认启动器已安装、UAC 允许提权"
+            )
+
+        if shell_hwnd and not game_hwnd:
+            ok, msg = _click_shell_entry(
+                logger,
+                stop_check,
+                deadline,
+                game_wait_sec=game_wait_sec,
+                poll_sec=poll_sec,
+            )
+            if not ok:
+                return False, msg
+
+    return _drive_to_main(
+        logger,
+        stop_check,
+        deadline,
+        login_wait_sec=login_wait_sec,
+        poll_sec=poll_sec,
+    )

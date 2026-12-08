@@ -44,6 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..games import iter_profiles
 from .automation_controller import GAME_UPDATING_SKIP
+from .skip_signals import is_updating_skip
 from .background_template_runner import (
     is_monthly_flow_done,
     is_weekly_flow_done,
@@ -55,6 +56,7 @@ from .background_template_runner import (
     run_nte_monthly_background,
     run_wool_background,
     run_wool_flow_background,
+    run_wuwa_version_shop_background,
     run_xm_background,
     run_zzz_bangboo_monthly_background,
     run_zzz_logistics_monthly_background,
@@ -414,9 +416,13 @@ def _append_weekly_report(
 # 维护顺延与调度接线。
 _EXTRA_VERSION_CYCLE_FLOWS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     "HonkaiStarRail": (("HSR_VERSION_SHOP", "崩铁戏言成真商店"),),
+    # 2026-12-06 用户需求：鸣潮海市兑换（残振珊瑚 → 浮金波纹/铸潮波纹各买满 7）
+    # 限购次数随新版本重置，与自然月无关，同样走版本周期门控。
+    "WutheringWaves": (("WUWA_VERSION_SHOP", "鸣潮海市兑换"),),
 }
 _EXTRA_VERSION_CYCLE_RUNNERS: Dict[str, Callable[..., Tuple[bool, str]]] = {
     "HSR_VERSION_SHOP": run_hsr_version_shop_background,
+    "WUWA_VERSION_SHOP": run_wuwa_version_shop_background,
 }
 
 # 本批次已检查过版本商店的游戏（批次开始时清空，收尾补漏不再重复触发）。
@@ -839,6 +845,75 @@ def _auto_query_daily_progress(controller, game_key: str, display_name: str) -> 
         controller.logger.warning("[任务] %s 自动查询每日数据失败: %s", display_name, exc)
 
 
+def _record_module_daily_items(tracker, game_key: str, game_name: str, items, logger) -> int:
+    """把 ok-script 模块任务透传的子项结果逐条写入 daily_progress。
+
+    ok-hna 的 DailyActivityTask.run() 会把精力作战/每日目标/今日活跃/里程碑/
+    帮会助力/邮件等子项写进 task.info['DailyItems']，runner 原样透传
+    （ModuleTaskResult.info），controller 在 execute_task 收尾时快照到
+    last_module_task_info。子项结构与 record_task 对齐：
+    {"key", "name", "status", "message", "current", "total"}，
+    current/total 落 extra_json（对齐鸣潮「今日活跃 100/100」的展示口径）。
+
+    覆盖语义与脚本重跑一致：failed/skipped 子项不覆盖当天已有的
+    success/already 行（16:49 失败轮打了 6 场、18:25 成功轮体力耗尽没打，
+    当天口径应保留「打 6 轮」的真实历史）；success 子项正常覆盖。
+    任何异常只告警，不影响主流程。
+    """
+    recorded = 0
+    if not isinstance(items, list):
+        return recorded
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        # key 是 (date, game, task_key) UPSERT 主键的一部分，缺失一律跳过，
+        # 不用 name 兜底——防第三方工程的任意文本混进 task_key
+        key = str(item.get("key") or "").strip()
+        if not key:
+            continue
+        status = str(item.get("status") or "success").strip()
+        extra: dict = {}
+        if item.get("current") is not None:
+            extra["current"] = item["current"]
+        if item.get("total") is not None:
+            extra["total"] = item["total"]
+        try:
+            tracker.record_task(
+                game_key=game_key,
+                game_name=game_name,
+                task_key=key,
+                task_name=str(item.get("name") or key),
+                status=status,
+                source="script",
+                message=str(item.get("message") or ""),
+                extra=extra or None,
+                protect_statuses=("success", "already") if status in ("failed", "skipped") else None,
+            )
+            recorded += 1
+        except Exception as exc:  # noqa: BLE001 - 单个子项失败不拖垮其余
+            logger.warning("[任务] %s 子项 %s 落库失败: %s", game_name, key, exc)
+    return recorded
+
+
+def _all_wool_subflows_skipped(message: str) -> bool:
+    """WoolFlow 汇总消息里是否「每个真正跑过的子流程都是更新跳过」。
+
+    汇总格式见 `run_wool_flow_background`：`MINIMAX ✅ DUMATE ⏭ 客户端更新中，跳过`。
+    只有全部子流程都标 ⏭ 才算整批跳过；出现任何 ✅/❌ 都说明流程本身跑得动，
+    不该把整批改写状态（部分成功的批次仍要让失败项照常重试与取证）。
+
+    没有子流程执行（全禁用/未到刷新时间）时消息不含 ✅/❌/⏭ 子项，返回 False，
+    由上游按原有「已跳过」成功口径处理。
+    """
+    text = str(message or "")
+    if not is_updating_skip(text):
+        return False
+    # 逐个查 ✅ / ❌ 标记：任一存在即"有子流程跑过且成功/失败"
+    if "✅" in text or "❌" in text:
+        return False
+    return "⏭" in text
+
+
 def _run_single_task(
     controller,
     app_key: str,
@@ -862,6 +937,10 @@ def _run_single_task(
     _auto_query_daily_progress 补便笺数据。任何分支都不允许抛异常穿透
     （FailSafeAborted 在此收口为 should_stop_batch）。
     """
+    # 模块任务子项快照（ok-hna DailyItems）只对本次任务有效：execute_task 只在
+    # 模块模式下写它、从不清理，残留值会让后面每个任务把上一个游戏的子项写到
+    # 自己的 game_key 下（2026-12-07 实锤：因缘精灵 6 条子项复制到 6 个游戏）。
+    controller.last_module_task_info = {}
     effective_script_choice = script_choice or get_saved_script_choice(app_key)
     # 官方公告维护窗口内先别启动：快速记 skipped，桥接层会按公告开服时间自动补跑。
     # 比让 launcher/脚本白等 5~60 分钟再失败更稳，也不会留下半开的启动器。
@@ -1060,6 +1139,15 @@ def _run_single_task(
         # 游戏更新中：跳过而非失败，不计入失败统计、不触发统一重试
         state = "skipped"
         report_lines.append(f"{label:20} ⏭️ {message}")
+    elif is_updating_skip(message) and _all_wool_subflows_skipped(message):
+        # 薅羊毛整批都因客户端/游戏在更新而没跑成（2026-12-07 #694）：
+        # 同样是外部原因，记 skipped 而非 failed。必须整批都跳过才算——
+        # 混合结果（一半 ✅ 一半 ⏭）已经说明流程跑得通，归为成功侧，
+        # 部分子流程改天再补，不能因为一个 ⏭ 把整批刷成失败。
+        state = "skipped"
+        report_lines.append(f"{label:20} ⏭️ {message}")
+        if success:
+            success = True
     elif not success:
         state = "failed"
         if "超时" in message:
@@ -1130,6 +1218,16 @@ def _run_single_task(
             status=_progress_status,
             message=message,
         )
+        # 模块任务子项明细（ok-hna DailyItems：精力作战/每日目标/今日活跃/里程碑/
+        # 帮会助力/邮件），逐条落库让日报从「一条汇总」变成逐项可见
+        _module_items = getattr(controller, "last_module_task_info", None)
+        _module_items = _module_items.get("DailyItems") if isinstance(_module_items, dict) else None
+        if isinstance(_module_items, list) and _module_items:
+            _recorded = _record_module_daily_items(
+                _tracker, resolve_game_key(app_key), display_name,
+                _module_items, controller.logger)
+            controller.logger.info("[任务] %s 每日子项已落库 %d/%d 条",
+                                   display_name, _recorded, len(_module_items))
     except Exception as _exc:
         controller.logger.warning("[任务] 记录每日进度失败: %s", _exc)
 

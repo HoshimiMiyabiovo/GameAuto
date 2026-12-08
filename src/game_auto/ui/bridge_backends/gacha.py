@@ -1012,7 +1012,22 @@ def _sync_hoyo_gacha_backend(bridge, game_code: str):
         game_code = game_code if game_code in ("hk4e", "hkrpg", "nap") else "hk4e"
         label = {"hk4e": "原神", "hkrpg": "星铁", "nap": "绝区零"}.get(game_code, game_code)
         bridge.emit_event("toast", message=f"正在从 {label} 游戏缓存同步抽卡记录...", color="#295d86")
-        result = gacha_sync.sync_hoyo_gacha(game_code)
+        # 增量边界：各池库里已有的最新记录时间，整页都不晚于它就停翻页。
+        # 不传的话每次点同步都会把 6 个月历史重拉一遍（nap v3 5 条/页 = 几百请求）。
+        known_latest: Dict[str, str] = {}
+        try:
+            db = bridge._get_preference_db()
+            accounts = db.get_gacha_accounts(game_code)
+            uids = {str(account.get("uid") or "") for account in accounts}
+            # 增量边界是「按游戏」聚合的；库里有多个 uid 时套用到别的账号会把
+            # 该账号更旧的记录也截掉，这种情况宁可全量翻页。
+            if len(uids) == 1:
+                known_latest = db.get_latest_gacha_times(game_code)
+            elif uids:
+                logger.info("[Bridge] %s 存在多个 uid，本次全量翻页避免跨账号截断", label)
+        except Exception as exc:  # noqa: BLE001 - 边界读失败不该挡住同步，退回全量
+            logger.debug("[Bridge] 读取 %s 抽卡增量边界失败，本次全量翻页: %s", label, exc)
+        result = gacha_sync.sync_hoyo_gacha(game_code, known_latest_by_type=known_latest)
         rows = result["rows"]
         uid = str(result["uid"])
         stats = _save_synced_gacha_rows(

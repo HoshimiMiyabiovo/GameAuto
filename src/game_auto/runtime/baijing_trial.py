@@ -14,8 +14,13 @@
   - 「已完成/已领取」状态 UI 未取证：页面不满足双证据（或槽位点开不在试玩页）
     一律跳过该槽位，绝不盲点；整链在意外页面停下并留取证图。
   - 「获取同调者」是抽卡入口，任何情况下都不点（FORBIDDEN_TEXTS 防呆）。
-  - 结算页判据沿用拟合「作战完成 + 达成波次」；若试玩结算文案不同会落超时，
-    失败帧会带当页 OCR 供校正。
+  - 结算页判据：拟合是「作战完成 + 达成波次」，试玩（目标制单场）打赢落的是
+    另一族「任务完成」结算面板——2026-12-07 #689 取证帧已补登记
+    （TRIAL_RESULT_MARKERS 双证据，见下），退场策略点空白优先、无效按 ESC
+    （#522 同族实证），退到哪页交下一轮判页。
+  - 2026-12-06 #675：战斗是「技能同调」教学关，游戏会中途强制暂停等玩家操作
+    （14 天连败真因）；挂机循环已改为检测暂停态后按画面两条指令依次处理——
+    先点「点击空白继续」关掉教学浮层，再点右下角「继续」恢复战斗；
 
 页面判定遵守 04 分篇「页面判定铁律」：每页 ≥2 专属标记，登记表见
 tests/suite_page_judgement_policy.py，文本快照+截图矩阵见
@@ -85,12 +90,58 @@ REGION_TRIAL_TAB = (0.00, 0.55, 0.22, 0.72)
 REGION_START_BTN = (0.72, 0.72, 1.00, 0.86)
 REGION_CHAR_NAME = (0.60, 0.48, 0.95, 0.60)
 
+# 2026-12-06 #675 暂停挂机修复：角色试玩是「技能同调」教学关，游戏会强制暂停
+# 战斗弹教学（「点击空白继续」/「点击右下角按钮，或使用技能指令继续战斗」），
+# 纯等待永远等不到结算——12-06 17:35→17:42 挂机 7 分钟全程停在暂停页超时
+# （14 天连败真因；页面=unknown 还有旧 _is_battle_page 只认波次制「当前波次」、
+# 目标制 HUD「击败所有敌人」不匹配的成分，已在 baijing_fitting 补登记）。
+# 检测到暂停态就按画面给的两条指令依次处理：先点「点击空白继续」关掉教学
+# 浮层（浮层会吞掉按钮点击），再点右下角「继续」恢复战斗；OCR 定位 + 比例
+# 兜底，各自冷却防连点；坐标量自 12-06 失败帧
+# flow_failures/20261206_174236_BaiJingTrial_挂机结算.jpg。
+PAUSE_MARKERS = ("暂停中", "PAUSE", "技能同调")
+REGION_RESUME = (0.70, 0.78, 1.00, 1.00)     # 右下角「继续」按钮（带 C 快捷键）
+P_RESUME = (0.947, 0.892)
+RESUME_COOLDOWN_SEC = 6.0
+
+# 2026-12-06 #675 补：第 13 号 OCR「点击空白继续」——这是「技能同调」教学浮层
+# 自己的提示（画面上写着「点击空白继续」，指示点空白处关掉浮层），不是战斗
+# 继续键。它在浮层下方 (614,760)@1920x1080（比例 0.320,0.703），与右下角
+# 「继续」键 (1819,963)（比例 0.947,0.892）是两个不同的东西。
+# 只点右下角「继续」不够：教学浮层在时它会吞掉那次点击，战斗依然卡在暂停页。
+# 故先按浮层提示点空白关掉浮层，再点「继续」恢复战斗，两步各自冷却。
+TUTORIAL_DISMISS_MARKERS = ("点击空白继续",)
+REGION_TUTORIAL_DISMISS = (0.20, 0.60, 0.55, 0.78)   # 「点击空白继续」提示行
+P_TUTORIAL_DISMISS = (0.320, 0.703)
+TUTORIAL_DISMISS_COOLDOWN_SEC = 3.0
+
+# ── 2026-12-07 #689 结算页补登记：试玩打赢落「任务完成」结算面板 ──────────
+# 拟合结算文案是「作战完成 + 达成波次」；试玩打赢落的是另一族结算面板：
+# 标题「任务完成」+「获得战利品」区块（当帧另有 关卡目标/守卫战术终端/
+# 击败所有敌人/执行官等级/暂停，取证
+# flow_failures/20261207_110006_BaiJingTrial_挂机结算.jpg）。当帧 OCR 三条
+# 战斗证据恰好凑齐——「守卫战术终端」含 BATTLE_MARKER「战术终端」、
+# 「击败所有敌人」是目标词、「暂停」是 HUD 标记——旧判据把结算面板整段
+# 误判成 battle，挂机循环从 10:54:35 起页面恒为 battle，一直空等到 420s
+# 超时判「未结算」。双证据：标题 AND 战利品区块，缺一不判；判页必须排在
+# battle 之前（TRIAL_PAGE_CHECKS 首位），否则被 _is_battle_page 抢走。
+TRIAL_RESULT_MARKERS = ("任务完成", "获得战利品")
+
 WAIT_HUB = 10.0
 WAIT_TRIAL = 12.0
 WAIT_BACK_TRIAL = 25.0
 SLOT_SETTLE_SEC = 0.8
 BATTLE_HEARTBEAT_SEC = 20
 CLEANUP_MAIN_ATTEMPTS = 2
+
+# 2026-12-06 死窗口止损：等待循环里窗口连续 N 轮不可用即中止，不再空等到超时。
+# 起因：角色试玩挂机中游戏窗口被关/最小化还原失败，OCR 防护层按 2026-10-17
+# 铁律拒回退全屏、每轮返回空帧（设计正确），循环却把空帧当 unknown 继续
+# 「挂机中…」傻等 BATTLE_TIMEOUT_SEC=420s 才超时。run_flow 的
+# window_dead_timeout_sec 只罩得住步骤匹配循环，试玩链是单步内长循环、
+# 绕过 run_flow，必须自己看窗口还活着没。最小化不误伤：OCR 防护层会自动
+# SW_RESTORE，还原成功下一轮即恢复可用（streak 清零）。
+WINDOW_DEAD_ABORT_STREAK = 3
 
 TRIAL_CYCLE_DAYS = 14
 TRIAL_META_KEY = "periodic_flow:BAIJING_TRIAL"
@@ -146,7 +197,41 @@ def _close_skill_intro(logger: logging.Logger, hwnd) -> None:
         logger.debug(f"{LOG_TAG} 关闭技能介绍浮层异常（已忽略）: {exc}")
 
 
+def _is_trial_result_page(items) -> bool:
+    """试玩结算面板（2026-12-07 #689）：「任务完成」AND「获得战利品」双证据。"""
+    texts = _texts(items)
+    return _has(texts, TRIAL_RESULT_MARKERS[0]) and _has(texts, TRIAL_RESULT_MARKERS[1])
+
+
+def _press_esc_dismiss(logger: logging.Logger, hwnd) -> None:
+    """结算面板退场 ESC（聚焦游戏窗口后按键）。
+
+    #522 实证这族结算页点中心无效（只能翻标签），ESC 一次即离开。
+    """
+    try:
+        import pyautogui
+
+        from .baijing_flow import _focus_game_window
+
+        _focus_game_window(logger, hwnd)
+        pyautogui.press("escape")
+        logger.info(f"{LOG_TAG} 结算面板点空白无效，按 ESC 退关（#522 同族实证）")
+    except Exception as exc:  # noqa: BLE001 - 退场失败不拖垮等待循环
+        logger.debug(f"{LOG_TAG} ESC 退关异常（已忽略）: {exc}")
+
+
+def _dismiss_trial_result(logger: logging.Logger, hwnd, attempt: int) -> bool:
+    """#689 结算面板退场：奇数次点空白（拟合同款），偶数次按 ESC。"""
+    if attempt % 2 == 1:
+        return bool(_click(logger, hwnd, P_RESULT_CONTINUE, "结算页点空白"))
+    _press_esc_dismiss(logger, hwnd)
+    return True
+
+
 TRIAL_PAGE_CHECKS = (
+    # #689 结算面板帧内带 战术终端/击败所有敌人/暂停 三条战斗证据，
+    # 必须排在 battle 之前，否则被 _is_battle_page 抢走（12-07 实况）。
+    ("trial_result", _is_trial_result_page),
     ("skill_intro", _is_skill_intro_page),
     ("item_popup", _is_item_popup_page),
     ("reward", _is_reward_page),
@@ -173,6 +258,35 @@ def _trial_page_now(logger: logging.Logger, hwnd) -> Tuple[str, List[Dict]]:
     return classify_trial_page(items), items
 
 
+def _window_unusable(hwnd) -> bool:
+    """窗口句柄失效/最小化/零尺寸 → 本轮 OCR 必被防护层拒掉（返回空帧）。
+
+    与 ocr_click_tester._ensure_window_region 同判据口径：句柄死、最小化、
+    GetWindowRect 拿不到非零矩形都算不可用；异常一律按不可用（宁可止损，
+    交给周期门控下批重试，绝不空转烧超时）。
+    """
+    try:
+        import win32gui
+
+        if not hwnd or not win32gui.IsWindow(hwnd):
+            return True
+        if win32gui.IsIconic(hwnd):
+            return True
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        return (right - left) <= 0 or (bottom - top) <= 0
+    except Exception:
+        return True
+
+
+def _abort_dead_window(logger: logging.Logger, hwnd) -> str:
+    """死窗口止损：打 ERROR 并返回哨兵页名，等待循环立即退出（不等超时）。"""
+    logger.error(
+        f"{LOG_TAG} ❌ 游戏窗口已关闭/最小化且无法还原（HWND={hwnd}），"
+        f"中止等待（不再空等到超时；窗口恢复后下批按周期门控重跑）"
+    )
+    return "dead_window"
+
+
 def _wait_trial_page(
     logger: logging.Logger,
     hwnd,
@@ -183,9 +297,16 @@ def _wait_trial_page(
 ) -> Tuple[bool, str, List[Dict]]:
     deadline = time.time() + max(1.0, float(timeout))
     last_page, last_items = "unknown", []
+    dead_streak = 0
     while time.time() < deadline:
         if _stopped(stop_check):
             return False, "stopped", last_items
+        if _window_unusable(hwnd):
+            dead_streak += 1
+            if dead_streak >= WINDOW_DEAD_ABORT_STREAK:
+                return False, _abort_dead_window(logger, hwnd), last_items
+        else:
+            dead_streak = 0
         page, items = _trial_page_now(logger, hwnd)
         last_page, last_items = page, items
         if page == want or page in also_ok:
@@ -300,20 +421,56 @@ def _wait_battle_settled(
     stop_check: Optional[Callable[[], bool]],
     timeout: float = BATTLE_TIMEOUT_SEC,
 ) -> Tuple[bool, str, List[Dict]]:
-    """挂机等到结算/领奖弹窗；战斗页出现过之后再回试玩页也按已结算处理。"""
+    """挂机等到结算/领奖弹窗；战斗页出现过之后再回试玩页也按已结算处理。
+
+    2026-12-06 #675：检测到暂停态（暂停中/PAUSE/技能同调教学）按画面给的
+    两条指令依次处理——先点第 13 号「点击空白继续」关掉教学浮层，再点右下角
+    「继续」恢复战斗——不再对强制暂停的教学关空等超时。
+    """
     deadline = time.time() + timeout
     seen_battle = False
     last_heartbeat = 0.0
     last_page, last_items = "unknown", []
+    dead_streak = 0
+    last_resume = 0.0
+    last_dismiss = 0.0
     while time.time() < deadline:
         if _stopped(stop_check):
             return False, "stopped", last_items
+        if _window_unusable(hwnd):
+            dead_streak += 1
+            if dead_streak >= WINDOW_DEAD_ABORT_STREAK:
+                return False, _abort_dead_window(logger, hwnd), last_items
+        else:
+            dead_streak = 0
         page, items = _trial_page_now(logger, hwnd)
         last_page, last_items = page, items
-        if page in ("result", "reward", "item_popup"):
+        if page in ("trial_result", "result", "reward", "item_popup"):
             return True, page, items
         if page == "battle":
             seen_battle = True
+            texts = _texts(items)
+            if any(_has(texts, m) for m in PAUSE_MARKERS):
+                # 2026-12-06 #675：教学关被游戏强制暂停等玩家操作，纯等待等不到
+                # 结算。画面给了两条指令，要按顺序都走：
+                #   ① 第 13 号「点击空白继续」= 关掉「技能同调」教学浮层；
+                #      浮层在时会吞掉按钮点击，只点「继续」战斗照样卡住。
+                #   ② 右下角「继续」= 恢复战斗（游戏提示「点击右下角按钮，或
+                #      使用技能指令继续战斗」）。
+                tutorial_up = any(_has(texts, m) for m in TUTORIAL_DISMISS_MARKERS)
+                if tutorial_up:
+                    # 浮层提示在场：先关浮层，且本轮**不**点「继续」——
+                    # 浮层会吞掉按钮点击，点了也白点（12-06 当帧实锤）。
+                    if time.time() - last_dismiss >= TUTORIAL_DISMISS_COOLDOWN_SEC:
+                        if _ocr_click(logger, hwnd, "点击空白继续", "关闭技能同调教学浮层",
+                                      REGION_TUTORIAL_DISMISS,
+                                      fallback=P_TUTORIAL_DISMISS):
+                            last_dismiss = time.time()
+                    continue
+                if time.time() - last_resume >= RESUME_COOLDOWN_SEC:
+                    if _ocr_click(logger, hwnd, "继续", "战斗暂停继续",
+                                  REGION_RESUME, fallback=P_RESUME):
+                        last_resume = time.time()
         elif page == "trial" and seen_battle:
             logger.info(f"{LOG_TAG} 战斗结束直接回到试玩页（未见结算页）")
             return True, "trial", items
@@ -332,10 +489,20 @@ def _back_to_trial_page(
     items,
     stop_check: Optional[Callable[[], bool]],
 ) -> Tuple[bool, str, List[Dict]]:
-    """结算页/领奖弹窗 → 回到试玩页；可能有 结算→领奖→试玩 多段过场。"""
+    """结算页/领奖弹窗 → 回到试玩页；可能有 结算→领奖→试玩 多段过场。
+
+    #689 试玩结算面板（trial_result）退场：第 1 次点空白（拟合同款），
+    仍在本页第 2 次改按 ESC（#522 实证点中心无效、ESC 一次即出），退到
+    哪页交给下一轮判页；若退成 领奖弹窗/物品浮层，循环里按既有分支接着处理。
+    """
     if page == "trial":
         return True, page, items
-    if page == "result":
+    result_attempts = 0
+    if page == "trial_result":
+        result_attempts += 1
+        if not _dismiss_trial_result(logger, hwnd, result_attempts):
+            return False, page, items
+    elif page == "result":
         if not _click(logger, hwnd, P_RESULT_CONTINUE, "结算页点空白"):
             return False, page, items
     elif page == "reward":
@@ -345,14 +512,25 @@ def _back_to_trial_page(
         _dismiss_item_popup(logger, hwnd)
     deadline = time.time() + WAIT_BACK_TRIAL
     last_page, last_items = page, items
+    dead_streak = 0
     while time.time() < deadline:
         if _stopped(stop_check):
             return False, "stopped", last_items
+        if _window_unusable(hwnd):
+            dead_streak += 1
+            if dead_streak >= WINDOW_DEAD_ABORT_STREAK:
+                return False, _abort_dead_window(logger, hwnd), last_items
+        else:
+            dead_streak = 0
         page, items = _trial_page_now(logger, hwnd)
         last_page, last_items = page, items
         if page == "trial":
             return True, page, items
-        if page == "reward":
+        if page == "trial_result":
+            result_attempts += 1
+            if not _dismiss_trial_result(logger, hwnd, result_attempts):
+                return False, page, items
+        elif page == "reward":
             if not _click(logger, hwnd, P_REWARD_CONTINUE, "点击屏幕继续"):
                 return False, page, items
         elif page == "item_popup":
@@ -394,10 +572,18 @@ def _run_single_slot(
     deadline = time.time() + 20.0
     page, items = "unknown", []
     closed_intro = 0
+    dead_streak = 0
     while time.time() < deadline:
         if _stopped(stop_check):
             out.update(ok=False, detail="用户停止", step="作战开始")
             return "failed"
+        if _window_unusable(hwnd):
+            dead_streak += 1
+            if dead_streak >= WINDOW_DEAD_ABORT_STREAK:
+                page = _abort_dead_window(logger, hwnd)
+                break
+        else:
+            dead_streak = 0
         page, items = _trial_page_now(logger, hwnd)
         if page in ("deploy", "battle"):
             break
@@ -424,7 +610,12 @@ def _run_single_slot(
             return "failed"
     ok, page, items = _wait_battle_settled(logger, hwnd, stop_check)
     if not ok:
-        _fail(logger, hwnd, "挂机结算", f"未结算（{page}）", items, out)
+        detail = (
+            "游戏窗口已关闭/不可用，中止挂机"
+            if page == "dead_window"
+            else f"未结算（{page}）"
+        )
+        _fail(logger, hwnd, "挂机结算", detail, items, out)
         return "failed"
     ok, page, items = _back_to_trial_page(logger, hwnd, page, items, stop_check)
     if not ok:

@@ -147,8 +147,12 @@ def test_wiring_static():
     check("helper 已定义", callable(getattr(zs, "_reward_popup_present", None)))
     src = Path(zs.__file__).read_text(encoding="utf-8")
     buy_src = src.split("def _buy_once(", 1)[1].split("\ndef ", 1)[0]
-    i_detect = buy_src.find("_reward_popup_present(logger, hwnd)")
-    i_fail = buy_src.find("return CONFIRM_GONE_FAIL")
+    # 只看「确认按钮没消失」这条经典分支：2026-12-06 蓝色星原新增的
+    # confirm_verify_numbers 分支有自己的一套成交证据（_wait_purchase_numbers
+    # 内部轮询「获得物品」浮层），会让全文里第一个 CONFIRM_GONE_FAIL 提前出现。
+    classic = buy_src.split("if not gone:", 1)[-1] if "if not gone:" in buy_src else buy_src
+    i_detect = classic.find("_reward_popup_present(logger, hwnd)")
+    i_fail = classic.find("return CONFIRM_GONE_FAIL")
     check("not-gone 分支先识别后返回", 0 <= i_detect < i_fail, (i_detect, i_fail))
 
 

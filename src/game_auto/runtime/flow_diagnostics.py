@@ -190,8 +190,17 @@ def capture_failure_image(
             import win32gui
 
             try:
-                rect = win32gui.GetWindowRect(int(hwnd))
-                region = tuple(rect) if rect and len(rect) == 4 else None
+                left, top, right, bottom = win32gui.GetWindowRect(int(hwnd))
+                # grab_screen 的 region 约定是 (left, top, width, height)，而
+                # GetWindowRect 给的是 (left, top, right, bottom)：原样透传会把右下角
+                # 坐标当成宽高，裁出一块错位放大到屏幕边缘的区域（2026-12-07 鸣潮版本
+                # 商店取证图 1614x908，实为屏幕 (306,124)-(1920,1032)，而锚窗口只有
+                # 1308x784——截图看着"游戏一切正常"，把人全带偏到采集通道上）。
+                region = (
+                    (left, top, right - left, bottom - top)
+                    if right > left and bottom > top
+                    else None
+                )
             except Exception:
                 region = None
             if not region:

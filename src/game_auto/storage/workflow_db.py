@@ -959,6 +959,23 @@ class WorkflowDB:
             ).fetchone()
             return dict(row) if row else None
 
+    def get_latest_gacha_times(self, game_code: str) -> Dict[str, str]:
+        """各池库里最新记录时间 {gacha_type: 'YYYY-MM-DD HH:MM:SS'}。
+
+        供 sync_hoyo_gacha 做增量边界：接口某一页整页都不晚于该池最新时间，
+        就说明后面只剩已有历史，可以停翻页（v3 每页 5 条，全量要几百请求）。
+        返回空字典 = 该游戏还没记录，调用方走全量。
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                # 历史导入混着「2026-08-02T00:45:18+08:00」和「2026-08-02 00:45:18」两种写法，
+                # 直接 MAX(time) 会被 'T'(84) > ' '(32) 影响；先统一成 19 位再取最大值。
+                "SELECT gacha_type, MAX(REPLACE(SUBSTR(time, 1, 19), 'T', ' ')) AS latest "
+                "FROM gacha_records WHERE game_code = ? GROUP BY gacha_type",
+                (game_code,),
+            ).fetchall()
+        return {str(row["gacha_type"]): str(row["latest"] or "") for row in rows if row["latest"]}
+
     def get_gacha_records(self, game_code: str, uid: str) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(

@@ -13,8 +13,15 @@
   [7] 2026-11-25 #505 / 11-28 #536：试玩四个 OCR 区域统一 (x0,y0,x1,y1) 口径；
       曾按 (x,y,宽,高) 写导致零面积区域，1.00 置信度「活动中心」被滤掉
   [8] 2026-12-05 #664（12-04 #646 同因）：点「作战开始」加载完先弹角色技能介绍
-      浮层（异核技能+主动/自动技能双证据），流程要自动点右上 X 再等布阵页，
-      不许 20s 后判 unknown 失败；顺带锁槽位级日志（P2）
+       浮层（异核技能+主动/自动技能双证据），流程要自动点右上 X 再等布阵页，
+       不许 20s 后判 unknown 失败；顺带锁槽位级日志（P2）
+  [9] 2026-12-06 死窗口止损：等待循环新增 _window_unusable 守卫，打桩流程
+       必须同步把它 patch 成 False（桩 hwnd=123 在真实 win32 下必判死，
+       不补桩会连轮 3 次误触 dead_window 闸，见 suite_baijing_trial_dead_window_20261206）
+  [10] 2026-12-07 #689：试玩打赢落「任务完成」结算面板（与拟合「作战完成+
+       达成波次」不同族），帧内 战术终端/击败所有敌人/暂停 恰好凑齐战斗证据，
+       旧判据误判 battle 空等 420s 超时；判页登记 + 排序锁 + 退场交替
+       （点空白→ESC）+ #689 失败帧真实 OCR 回放
 
 跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_baijing_trial_20261119.py -q
 """
@@ -78,11 +85,32 @@ SKILL_INTRO_FRAME = ["言雀", "战术家(输出・控场)", "主动技能「呜
                      "异核技能可拦截范围内的投射物，并摧毁范围内的所有敌方屏障",
                      "「不规则星芒」将会自动攻击场上敌方单位，对目标造成雷元素伤害",
                      "303-51-20046"]
+# 2026-12-06 #675 生产当帧（25 个文本区域原样抄录）：试玩教学关被游戏强制暂停、
+# 弹「技能同调」教学等玩家操作——目标制 HUD（击败所有敌人 1/1，无「当前波次」），
+# 旧判据整场 unknown，挂机 7 分钟空等超时（14 天连败根因）。
+TRIAL_BATTLE_PAUSED_FRAME = [
+    "$", "O", "1/1", "击败所有敌人", "信息", "Esc", "暂停中",
+    "点击右下角按钮，或使用技能指令继续战斗", "PAUSE", "技能同调",
+    "本场战斗中，言雀主动技能被替换为【星霜螺旋】", "，请尝试使用新技能击败敌人吧。",
+    "点击空白继续", "X", "言雀", "田偌", "战术终端", "后备队", "继续",
+    "LEVEL", "04", "0%000", "N", "24919904", "303-51-20046",
+]
+# 2026-12-07 #689 生产当帧（10 个文本区域，原样抄录）：试玩打赢后落的
+# 「任务完成」结算面板——与拟合「作战完成+达成波次」不同族；帧内
+# 「守卫战术终端」含战斗标记「战术终端」、「击败所有敌人」是目标词、
+# 「暂停」是 HUD 标记，三条战斗证据恰好凑齐，旧判据把它误判成 battle、
+# 挂机从 10:54:35 起空等到 420s 超时（取证原图同行名 _挂机结算.jpg）。
+TRIAL_RESULT_FRAME = [
+    "任务完成", "关卡目标", "守卫战术终端", "击败所有敌人", "执行官等级",
+    "100", "获得战利品", "言雀：已经用完了未来一星期的体力。",
+    "暂停", "303-51-20046",
+]
 
 
 def test_text_matrix():
     print("[1] 文本快照矩阵（试玩链各页互斥）")
     cases = {
+        "trial_result": TRIAL_RESULT_FRAME,
         "skill_intro": SKILL_INTRO_FRAME,
         "trial": TRIAL_FRAME,
         "hub": HUB_FRAME,
@@ -117,6 +145,24 @@ def test_text_matrix():
           bt.classify_trial_page(_items(*deploy_with_skill_hint)))
     check("任务列表「异核技能」行不判技能介绍浮层",
           bt.classify_trial_page(_items("同调者的任意非异核技能升级1次")) == "unknown")
+
+    # 2026-12-06 #675：目标制 HUD（教学关暂停帧）判 battle；双证据缺一不可
+    got = bt.classify_trial_page(_items(*TRIAL_BATTLE_PAUSED_FRAME))
+    check("试玩教学关暂停帧（目标制 HUD）分类为 battle", got == "battle", f"got={got}")
+    check("只有「击败所有敌人」不判 battle（无 HUD 标记）",
+          bt.classify_trial_page(_items("击败所有敌人")) == "unknown")
+    check("只有 HUD 标记不判 battle（无目标词）",
+          bt.classify_trial_page(_items("战术终端", "后备队", "暂停")) == "unknown")
+
+    # 2026-12-07 #689：试玩结算面板（任务完成/获得战利品）判 trial_result，
+    # 必须排在 battle 之前——下面第 3 条实锤该帧三条战斗证据齐全，判序错了
+    # 会被 _is_battle_page 抢走（12-07 改前实况：结算面板被当成 battle 空等超时）。
+    check("只有「任务完成」不判 trial_result",
+          bt.classify_trial_page(_items("任务完成")) == "unknown")
+    check("只有「获得战利品」不判 trial_result",
+          bt.classify_trial_page(_items("获得战利品")) == "unknown")
+    check("结算面板帧确实带战斗证据（判序锁：trial_result 必须先判）",
+          bt._is_battle_page(_items(*TRIAL_RESULT_FRAME)) is True)
 
 
 # ── [2] 实机截图矩阵 ───────────────────────────────────────────────────
@@ -263,16 +309,23 @@ class Script:
         self.clicks.append(f"abs({x},{y})")
 
 
-def _run_script(pages, slot_points=(bt.SLOT_POINTS[0],), wait_team=None, closers=None):
+def _run_script(pages, slot_points=(bt.SLOT_POINTS[0],), wait_team=None, closers=None,
+                esc_calls=None):
     script = Script(pages)
     wait_team = wait_team or (True, "team", _items("作战开始"))
+    esc_calls = [] if esc_calls is None else esc_calls
 
     def _close(logger, hwnd):
         if closers is not None:
             closers.append(1)
 
+    def _esc(logger, hwnd):
+        esc_calls.append(1)
+
     with patch.object(bt, "_trial_page_now", side_effect=script.page_now), \
+         patch.object(bt, "_window_unusable", return_value=False), \
          patch.object(bt, "_close_skill_intro", side_effect=_close), \
+         patch.object(bt, "_press_esc_dismiss", side_effect=_esc), \
          patch.object(bt, "_ocr_best_match", return_value={"text": "ok", "center": (5, 5)}), \
          patch.object(bt, "_pyautogui_click_guarded", side_effect=script.guarded), \
          patch.object(bt, "_click", side_effect=script.click), \
@@ -283,14 +336,14 @@ def _run_script(pages, slot_points=(bt.SLOT_POINTS[0],), wait_team=None, closers
          patch.object(bt.time, "sleep"), \
          patch("game_auto.runtime.baijing_scene._ensure_main_ui", return_value=True):
         out = bt.run_trial_activity(LOG, 123)
-    return out, script
+    return out, script, esc_calls
 
 
 def test_flow_done():
     print("[5] 打桩全流程：主界面 → 活动中心 → 试玩 → 单槽战斗 → 返回")
     # 调用序：hub → trial → (槽位点击后)trial → deploy → battle → result → trial
     # 末尾多一帧 trial：收尾判页通过才点「返回」（2026-11-22 #447/#456 新增闸门）
-    out, script = _run_script(
+    out, script, _esc = _run_script(
         ["hub", "trial", "trial", "deploy", "battle", "result", "trial", "trial"]
     )
     check("整链成功", out.get("ok") is True, out.get("detail"))
@@ -307,8 +360,8 @@ def test_flow_done():
 
 def test_flow_skip_slot():
     print("[5b] 打桩：点「开始试玩」原地不动 → 跳过槽位不判失败")
-    out, _script = _run_script(["hub", "trial", "trial"],
-                               wait_team=(False, "trial", _items("开始试玩")))
+    out, _script, _esc = _run_script(["hub", "trial", "trial"],
+                                     wait_team=(False, "trial", _items("开始试玩")))
     check("跳过后整链仍成功", out.get("ok") is True, out.get("detail"))
     check("完成 0 场、槽位记 skipped",
           (out.get("fought") or []) == []
@@ -333,7 +386,7 @@ def test_flow_skill_intro():
     LOG.setLevel(logging.INFO)   # 默认继承 root 的 WARNING，info 级槽位日志会被丢掉
     LOG.addHandler(handler)
     try:
-        out, script = _run_script(
+        out, script, _esc = _run_script(
             ["hub", "trial", "trial", "skill_intro", "deploy",
              "battle", "result", "trial", "trial"],
             closers=closers,
@@ -361,6 +414,7 @@ def test_ocr_miss_no_crash():
     script = Script(["main", "main"])
     failures = []
     with patch.object(bt, "_trial_page_now", side_effect=script.page_now), \
+         patch.object(bt, "_window_unusable", return_value=False), \
          patch.object(bt, "_ocr_best_match", return_value=None), \
          patch.object(bt, "_click", side_effect=script.click), \
          patch.object(bt, "_pyautogui_click_guarded", side_effect=script.guarded), \
@@ -387,6 +441,8 @@ def test_region_conventions():
         "REGION_TRIAL_TAB": bt.REGION_TRIAL_TAB,
         "REGION_START_BTN": bt.REGION_START_BTN,
         "REGION_CHAR_NAME": bt.REGION_CHAR_NAME,
+        "REGION_RESUME": bt.REGION_RESUME,
+        "REGION_TUTORIAL_DISMISS": bt.REGION_TUTORIAL_DISMISS,
     }
     for name, (x0, y0, x1, y1) in regions.items():
         check(f"{name} 满足 x0<x1、y0<y1（零面积会把 OCR 候选全滤掉）",
@@ -404,6 +460,128 @@ def test_region_conventions():
         ok = bt._ocr_click(LOG, 123, "活动中心", "活动中心", bt.REGION_ACTIVITY_BTN)
     check("真实当帧坐标（1589,1006）区域过滤后仍命中并点击",
           ok is True and clicks == [(1589, 1006)], f"ok={ok} clicks={clicks}")
+
+
+def test_flow_battle_pause_resume():
+    print("[5d] 12-06 #675：教学关强制暂停 → 先关教学浮层再点「继续」，不再空等超时")
+    resume_calls = []
+
+    def _resume(logger, hwnd, keyword, label, region, fallback=None):
+        resume_calls.append((keyword, region, fallback))
+        return True
+
+    # 页序：battle(暂停态，第 13 号「点击空白继续」在场 → 先关浮层)
+    #       → battle(浮层已关 → 点右下角「继续」) → result
+    pages = ["battle", "battle", "result"]
+    frames = []
+
+    def _page(logger, hwnd):
+        page = pages.pop(0)
+        if page == "battle":
+            texts = list(TRIAL_BATTLE_PAUSED_FRAME)
+            if frames:  # 第二轮：浮层提示已消失（已关掉），只剩「继续」键
+                texts = [t for t in texts if t != "点击空白继续"]
+            frames.append(texts)
+            return page, _items(*texts)
+        return page, _items("作战完成", "达成波次")
+
+    with patch.object(bt, "_window_unusable", return_value=False), \
+         patch.object(bt, "_trial_page_now", side_effect=_page), \
+         patch.object(bt, "_ocr_click", side_effect=_resume), \
+         patch.object(bt.time, "sleep"):
+        ok, page, _ = bt._wait_battle_settled(LOG, 123, None)
+    check("结算页正常返回", (ok, page) == (True, "result"), (ok, page))
+    check("暂停态触发两次动作：先关浮层、再点继续",
+          len(resume_calls) == 2, resume_calls)
+    check("第一步点第 13 号「点击空白继续」（限定浮层提示行区域）",
+          bool(resume_calls) and resume_calls[0][0] == "点击空白继续"
+          and resume_calls[0][1] == bt.REGION_TUTORIAL_DISMISS
+          and resume_calls[0][2] == bt.P_TUTORIAL_DISMISS, resume_calls)
+    check("第二步点右下角「继续」（限定右下角区域、带比例兜底）",
+          len(resume_calls) > 1 and resume_calls[1][0] == "继续"
+          and resume_calls[1][1] == bt.REGION_RESUME
+          and resume_calls[1][2] == bt.P_RESUME, resume_calls)
+
+
+def test_flow_battle_pause_tutorial_dismiss():
+    print("[5e] 12-06 #675：第 13 号「点击空白继续」必须被处理（浮层会吞掉按钮点击）")
+    resume_calls = []
+
+    def _resume(logger, hwnd, keyword, label, region, fallback=None):
+        resume_calls.append((keyword, region, fallback))
+        return True
+
+    # 整场都停在带浮层的暂停帧：浮层提示一直在场 → 每轮都先关浮层，
+    # 不点「继续」（浮层在场时点它会被吞掉）。
+    def _page(logger, hwnd):
+        return "battle", _items(*TRIAL_BATTLE_PAUSED_FRAME)
+
+    with patch.object(bt, "_window_unusable", return_value=False), \
+         patch.object(bt, "_trial_page_now", side_effect=_page), \
+         patch.object(bt, "_ocr_click", side_effect=_resume), \
+         patch.object(bt.time, "sleep"):
+        bt._wait_battle_settled(LOG, 123, None, timeout=1.0)
+    check("浮层提示在场时优先点「点击空白继续」",
+          bool(resume_calls) and resume_calls[0][0] == "点击空白继续",
+          resume_calls)
+    check("浮层在场时不点右下角「继续」（会被浮层吞掉）",
+          all(c[0] != "继续" for c in resume_calls), resume_calls)
+    check("浮层关闭动作带冷却（不连点）",
+          len([c for c in resume_calls if c[0] == "点击空白继续"])
+          <= 2, resume_calls)
+
+
+def test_flow_trial_result_dismiss():
+    print("[5f] 12-07 #689：试玩结算面板 → 点空白无效后 ESC 退关，回试玩页整链成功")
+    # 调用序：hub → trial → (槽位后)trial → deploy → battle
+    #         → trial_result(第 1 次退场=点空白) → trial_result(仍在本页→ESC)
+    #         → trial → trial(收尾)
+    out, script, esc_calls = _run_script(
+        ["hub", "trial", "trial", "deploy", "battle",
+         "trial_result", "trial_result", "trial", "trial"]
+    )
+    check("结算面板不再导致失败，整链成功", out.get("ok") is True, out.get("detail"))
+    check("完成 1 场", len(out.get("fought") or []) == 1, out.get("fought"))
+    check("退场第 1 次点了空白（结算页点空白）",
+          script.clicks.count("结算页点空白") == 1, script.clicks)
+    check("仍在本页时按了 1 次 ESC（不再重复点空白）",
+          len(esc_calls) == 1, esc_calls)
+    check("收尾仍点「试玩页返回」", "试玩页返回" in script.clicks, script.clicks)
+
+
+def test_trial_result_dismiss_alternation():
+    print("[5g] #689 退场交替：第 1 次点空白、第 2 次按 ESC、第 3 次回到点空白")
+    clicks, escs = [], []
+    with patch.object(bt, "_click",
+                      side_effect=lambda *a: clicks.append(a[3]) or (1, 1)), \
+         patch.object(bt, "_press_esc_dismiss", side_effect=lambda *a: escs.append(1)):
+        bt._dismiss_trial_result(LOG, 123, 1)
+        bt._dismiss_trial_result(LOG, 123, 2)
+        bt._dismiss_trial_result(LOG, 123, 3)
+    check("奇数次点空白（拟合同款）",
+          clicks == ["结算页点空白", "结算页点空白"], clicks)
+    check("偶数次按 ESC（#522 同族实证）", escs == [1], escs)
+
+
+def test_trial_result_frame_regression():
+    print("[7c] 12-07 #689 失败帧回放：结算面板分类为 trial_result（改前误判 battle）")
+    shot = ART / "flow_failures" / "20261207_110006_BaiJingTrial_挂机结算.jpg"
+    if not shot.exists():
+        print("  SKIP 失败帧不存在（data/artifacts 被 gitignore，文本快照已覆盖）")
+        return
+    from game_auto.runtime import ocr_click_tester as oc
+
+    getter = getattr(oc, "_get_onnxocr_engine", None)
+    engine = getter() if getter else None
+    if not engine:
+        print("  SKIP onnxocr v6 引擎不可用（文本快照已覆盖判定逻辑）")
+        return
+    rows = _rows_from_image(engine, shot)
+    check("#689 结算面板帧分类为 trial_result（改前为 battle）",
+          bt.classify_trial_page(rows) == "trial_result",
+          f"got={bt.classify_trial_page(rows)} ocr={[r['text'] for r in rows][:14]}")
+    check("双证据判定函数对该帧成立",
+          bt._is_trial_result_page(rows) is True)
 
 
 def test_failure_frame_regression():
@@ -444,9 +622,14 @@ def main():
     test_flow_done()
     test_flow_skip_slot()
     test_flow_skill_intro()
+    test_flow_battle_pause_resume()
+    test_flow_battle_pause_tutorial_dismiss()
+    test_flow_trial_result_dismiss()
+    test_trial_result_dismiss_alternation()
     test_ocr_miss_no_crash()
     test_region_conventions()
     test_failure_frame_regression()
+    test_trial_result_frame_regression()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

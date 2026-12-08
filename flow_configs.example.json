@@ -259,6 +259,29 @@
         "post_delay_sec": 2.0,
         "on_fail": "retry_step",
         "max_attempts": 2
+      },
+      {
+        "name": "确认开打",
+        "action": "wait_template",
+        "target_text": [
+          "开始匹配",
+          "匹配成功",
+          "进入战斗"
+        ],
+        "enable_ocr_fallback": true,
+        "ocr_precision": true,
+        "ocr_region_frac": [
+          0.04,
+          0.67,
+          0.66,
+          0.86
+        ],
+        "timeout_sec": 30,
+        "clicks": 0,
+        "on_fail": "retry_prev",
+        "max_attempts": 2,
+        "post_delay_sec": 0.5,
+        "_comment": "2026-12-06：第7步 confirm_type=none 只保证找到按钮并发出点击，点空也报成功（截图任务表空、剩余无数字仍算成功）。点击成功后工具左下日志面板必然新增「开始匹配 / 匹配成功 / 即将(即)进入战斗」等行；本步非 optional，30s 内一条都没出现就回退第7步重点「一键刷任务」。区域限定左下日志面板，别扩到任务表/状态栏。"
       }
     ],
     "close_process_on_finish": false,
@@ -536,7 +559,8 @@
       "WorkBuddy"
     ],
     "window_process_names": [
-      "WorkBuddy.exe"
+      "WorkBuddy.exe",
+      "WorkBuddy-app.exe"
     ],
     "reuse_existing_window": true,
     "startup_wait_sec": 8,
@@ -672,6 +696,21 @@
         "on_fail": "retry_prev",
         "max_attempts": 3,
         "search_interval_sec": 1.0
+      },
+      {
+        "name": "确认已回到加油站页（未到则重新导航）",
+        "_comment": "2026-12-08 事故 #693：步骤6 OCR 点中菜单项（调试快照实锤头像菜单开着）但应用没跳页，屏幕停在首页，验证步空等 70s 把「导航失败」报成「未领取」。到达信号取「每日可领/今日已领取」——加油站页独有、已领/未领两态都覆盖；「Buddy加油站」页标题与头像菜单项同名，进或门会在菜单未关时假通过，故不取。未到走 retry_prev 回上一步菜单项，其自身再回退头像步，复用既有重新导航链；ocr_debug_snapshot 让点击后头几秒逐帧留 OCR 标注图，再失败可直接看图定位真因。",
+        "action": "wait_template",
+        "template": "",
+        "target_text": ["每日可领", "今日已领取"],
+        "enable_ocr_fallback": true,
+        "ocr_debug_snapshot": true,
+        "confirm_type": "none",
+        "timeout_sec": 15,
+        "post_delay_sec": 0.5,
+        "on_fail": "retry_prev",
+        "max_attempts": 3,
+        "search_interval_sec": 1.5
       },
       {
         "name": "确认今日已领取（导航失败或未领取都会失败）",
@@ -2405,6 +2444,57 @@
       }
     ]
   },
+  "LINGXI": {
+    "enabled": true,
+    "_comment": "2026-12-08 用户需求：灵犀AI助手（中国移动，Tauri+WebView2，exe 见 flow_exe_paths）左下角「AI每日畅想计划」卡片（200算力豆免费领 + [立即领取]）并入薅羊毛集合。实机取证（提权截图/OCR/点击）：卡片在左侧栏底部、用户头像上方（窗口相对 x 0.046-0.267、y 0.797-0.925）；点「立即领取」后 0.4s 内弹居中成功弹窗「领取成功 / 活动名称 AI每日畅想计划 / 发放算力豆 200个 / 有效期 31天 / [关闭]」，关闭后按钮变「已领取，去查看」。成败 fail-closed：必须同时 OCR 到「领取成功」+「发放算力豆」，或卡片出现「已领取」；卡片完全找不到直接失败（卡片有独立 ×，缺席不能证明已领）。已领态「已领取，去查看」含「领取」子串，claimed 必须先于 claimable 判。客户端以管理员运行（TokenElevation=1），本程序必须同样提权，否则 UIPI 静默吞点击（run_flow 预检会拦）。close 固定 false：灵犀是用户日常 AI 助手，集合收尾按进程名批量清理会误杀用户会话；reuse_existing_window=true，窗口在托盘/隐藏时靠重新启动 exe 触发单实例把窗口唤出。",
+    "window_title_keywords": [
+      "灵犀AI助手"
+    ],
+    "window_process_names": [
+      "lingxi-assistant.exe"
+    ],
+    "reuse_existing_window": true,
+    "startup_wait_sec": 10,
+    "ocr_match_mode": "smart",
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8
+    ],
+    "match_confidences": [
+      0.88,
+      0.84
+    ],
+    "close_process_on_finish": false,
+    "close_process_on_fail": false,
+    "steps": [
+      {
+        "name": "等待灵犀主界面",
+        "action": "wait_template",
+        "template": "",
+        "target_text": [
+          "新建对话",
+          "我是灵犀",
+          "发送消息给灵犀"
+        ],
+        "enable_ocr_fallback": true,
+        "confirm_type": "none",
+        "timeout_sec": 60,
+        "post_delay_sec": 1.0,
+        "on_fail": "fail",
+        "search_interval_sec": 1.5,
+        "_comment": "Tauri/WebView2 冷启动容错：侧栏「新建对话」、中央问候「我是灵犀」、输入框占位「发送消息给灵犀」三候选任一命中即主界面就绪。"
+      },
+      {
+        "name": "领取AI每日畅想算力豆",
+        "action": "lingxi_claim_daily",
+        "timeout_sec": 90,
+        "on_fail": "retry_step",
+        "max_attempts": 2,
+        "_comment": "内建动作全包：窗口左下角区域闸内认卡片锚点（AI每日畅想计划/算力豆免费领）→ 已领取态直接幂等通过 → 点「立即领取」（精确块取中心；并块按按钮左/下对齐换算，box 是截图局部坐标、center 是屏幕绝对坐标）→ 等居中成功弹窗「领取成功+发放算力豆」（或卡片变已领取）→ 点「关闭」收尾。卡片等 30s 仍找不到直接失败，不伪造幂等成功。"
+      }
+    ]
+  },
   "AZUR_MONTHLY": {
     "enabled": true,
     "exe_from_official_launcher": "AzurPromilia",
@@ -2530,11 +2620,26 @@
             "本月限购"
           ]
         },
+        "confirm_verify_numbers": true,
+        "afford_gate": {
+          "currency_label": "星轨",
+          "currency_slot": 1
+        },
+        "item_panel_markers": [
+          "拥有数量"
+        ],
         "buy_mode": "max",
         "max_buy_rounds": 6,
+        "quantity_max_template": "assets/templates/azur_promilia/quantity_max.png",
+        "quantity_max_region_frac": [
+          0.729,
+          0.52,
+          0.8,
+          0.64
+        ],
         "quantity_max_point_frac": [
-          0.736,
-          0.574
+          0.746,
+          0.578
         ],
         "exit_marker_template": "assets/templates/azur_promilia/char_button.png",
         "items": [
@@ -2557,11 +2662,214 @@
         "post_delay_sec": 3.0,
         "on_fail": "fail",
         "max_attempts": 1,
-        "_comment": "2026-11-29 用户口径：璀璨/析光两件忆痕买满；纯粹忆痕不买（同日拍板下架，模板 item_chuncui.png 保留便于复开）。页签必须落在「星轨回归」（专属商品 幻彩的灵粹/永耀之星辰 等做内容校验），错页签不买。商品卡带「本月限购：x/5」角标，买满以剩余数归零为准；MAX 按钮失配时按默认数量逐轮补买，最多 6 轮。"
+        "_comment": "2026-11-29 用户口径：璀璨/析光两件忆痕买满；纯粹忆痕不买（同日拍板下架，模板 item_chuncui.png 保留便于复开）。页签必须落在「星轨回归」（专属商品 幻彩的灵粹/永耀之星辰 等做内容校验），错页签不买。商品卡带「本月限购：x/5」角标，买满以剩余数归零为准；MAX 按钮失配时按默认数量逐轮补买，最多 6 轮。**2026-12-06 #680 复盘（12-04/05/06 三天连败）**：星轨余额 30、忆痕单价 90，价格红字=买不起 → afford_gate 在点商品前拦下（不点面板、不进兑换链路），摘要直接写「星轨余额不足（30 < 90）」；蓝原「兑换」是详情面板里的常驻按钮，成交也不会消失 → confirm_verify_numbers 改用「本月限购」数字变化 +「获得物品」浮层判成交；详情面板成交/失败都不自动关、会盖住整片网格 → item_panel_markers=[拥有数量]，每件处理完按 ESC 关面板；MIN/MAX 同形（灰度互匹 0.966），整窗匹配会先命中 MIN，故 MAX 模板必须限定 quantity_max_region_frac，比例坐标按实测圆心改成 0.746/0.578。"
       }
     ],
     "_comment": "蓝色星原每月商店（2026-11-29 用户截图流程）：官方启动器 → 启动游戏 → 进主世界 → ESC 菜单点「商城」→ 把底部横向分类条向左拖一屏 → 星轨兑换 → 星轨回归页签 → 璀璨忆痕/析光忆痕各买满本月限购（纯粹忆痕不买，2026-11-29 拍板）。**2026-12-03 用户口径：必须用官方启动器启动，禁止直拉 AzurPromilia.exe**（直拉只跑到 renderer 初始化就 MJUnionSDK: game quitting，AZUR_MONTHLY 当场「游戏进程已退出」失败）。页签用专属商品内容强校验（星辉重聚页也有同名忆痕，不能只靠页签高亮）；商品只认彩色模板/OCR 商品名，禁止固定坐标盲点。弹窗数量先点 MAX 再「兑换」，以卡片「本月限购」剩余数归零为买满依据。",
     "_comment_window_process_names": "launcher.exe 是通用启动器进程名，**禁止**写进 window_process_names：close_flow_processes 会按名兜底清理，把本机其他游戏的启动器一起杀掉（2026-12-03 探针实锤误杀 5 个）。启动器窗口靠启动 PID 直接定位，游戏窗口靠 AzurPromilia.exe 接管（步骤2 wait_process 会切换）。",
     "_comment_close_process": "close_process_on_fail/finish 必须为 false：window_process_names 一旦含通用的 launcher.exe，close_flow_processes 的按名兜底会把本机其他游戏的启动器一并杀掉（2026-12-03 探针实锤误杀 5 个 launcher.exe）。蓝原本体与启动器由 AzurPromilia.exe / 启动 PID 精确定位，不靠按名清理。"
+  },
+  "WUWA_VERSION_SHOP": {
+    "enabled": true,
+    "_comment": "2026-12-06 用户需求：鸣潮「海市兑换 → 残振珊瑚」页随版本重置的折扣抽卡道具买满——浮金波纹×7 + 铸潮波纹×7（单价 70、-46%、每件限购 7，共 980 残振珊瑚；唤声涡纹是常驻唤取道具不买）。**该商店限购次数随新版本更新重置**（页面底部「部分商品限购次数将随新版本更新重置」），与自然月无关：一个月跨一次版本时月度标记会把新版本份额误判成「本月已买」，故走 version_cycle 门控（background_template_runner._run_version_cycle_flow：优先更新日历版本号变化才跑、未开服顺延，日历不可用 42 天 CD 兜底），不接 monthly_flow / weekly_flow 标记。导航：主世界 ESC → 终端「商城」→ 左侧「海市兑换」→ 顶部「残振珊瑚」。首跑按商店证据图与日志校准。",
+    "exe_path": "<ProgramFiles>//Game//Wuthering Waves//launcher.exe",
+    "window_title_keywords": [
+      "wuthering",
+      "waves",
+      "鸣潮"
+    ],
+    "window_process_names": [
+      "Wuthering Waves.exe",
+      "launcher_main.exe"
+    ],
+    "reuse_existing_window": true,
+    "startup_wait_sec": 10,
+    "enable_ocr_fallback": true,
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8,
+      1.5,
+      0.67
+    ],
+    "match_confidences": [
+      0.92,
+      0.88,
+      0.84,
+      0.8
+    ],
+    "steps": [
+      {
+        "name": "游戏更新",
+        "action": "click_template",
+        "template": "assets/templates\\鸣潮-更新.png",
+        "target_text": "更新",
+        "search_scope": "window",
+        "ocr_match_mode": "exact",
+        "confirm_type": "none",
+        "timeout_sec": 8,
+        "clicks": 1,
+        "post_delay_sec": 5.0,
+        "optional_if_missing": true,
+        "on_fail": "retry_step",
+        "max_attempts": 2,
+        "_comment": "沿用 WuwaLauncher 的 2026-11-18 结论：官方启动器会弹「启动器版本更新」模态框，标题也含「更新」，必须 exact 只点真正的更新按钮；没有更新时本步直接跳过。"
+      },
+      {
+        "name": "等待更新完成",
+        "action": "wait_template",
+        "template": "assets/templates\\鸣潮-进入游戏.png",
+        "target_text": "进入游戏",
+        "search_scope": "window",
+        "timeout_sec": 3600,
+        "post_delay_sec": 2.0,
+        "on_fail": "retry_step",
+        "max_attempts": 3,
+        "_comment": "版本更新日首次跑会先下补丁，给足 3600s（与 WuwaLauncher 同口径）。"
+      },
+      {
+        "name": "进入游戏",
+        "action": "click_template",
+        "template": "assets/templates\\鸣潮-进入游戏.png",
+        "target_text": "进入游戏",
+        "search_scope": "window",
+        "confirm_type": "none",
+        "timeout_sec": 180,
+        "clicks": 1,
+        "post_delay_sec": 3.0,
+        "on_fail": "retry_step",
+        "max_attempts": 10
+      },
+      {
+        "name": "游戏启动确认",
+        "action": "wait_process",
+        "process_name": "Wuthering Waves.exe",
+        "target_text": "Wuthering Waves.exe",
+        "timeout_sec": 600,
+        "switch_window_to_process": true,
+        "post_delay_sec": 4.0,
+        "on_fail": "retry_step",
+        "max_attempts": 3,
+        "_comment": "2026-12-07 三连败（09:45/12:02/12:07）实锤：启动器点完「进入游戏」把画面让给全屏客户端，锚还停在启动器窗口（1308x784 @306,124）→ WindowFromPoint 采样 100% 命中游戏窗口、窗口级 WGC 抓启动器只剩全黑帧 → OCR 防护按铁律拒绝识别 → 第 5 步「点击连接」白等 60s 被 optional 跳过、第 6 步 ESC×12 全盲。必须切锚到 Wuthering Waves.exe 的窗口；切过去后每轮 _refresh_flow_window 还会按标题+面积纠偏到游戏主窗口。"
+      },
+      {
+        "name": "登录页确认（点击连接）",
+        "action": "click_template",
+        "template": "assets/templates/wuwa/login_click_connect.png",
+        "target_text": "点击连接",
+        "search_scope": "window",
+        "ocr_match_mode": "exact",
+        "confirm_type": "disappear",
+        "confirm_timeout_sec": 12,
+        "timeout_sec": 60,
+        "clicks": 1,
+        "post_delay_sec": 6.0,
+        "optional_if_missing": true,
+        "on_fail": "retry_step",
+        "max_attempts": 2,
+        "_comment": "2026-12-06 flow_failures #685 实锤：点完启动器「进入游戏」后客户端进程起来了却停在登录页底部「点击连接」，第 5 步按 12 轮 ESC 全空、判「主世界就绪」失败。模板裁自该失败帧 (505,858)-(805,906) 的按钮横幅（含两侧星形装饰，300x48），同帧自匹配 1.000、上半部分最高只有 0.421；OCR 兜底「点击连接」在该帧 conf 1.00。配 optional_if_missing：登录态留存的正常情况没有这个按钮，等 60s 不出现就跳过，不影响原有成功路径；confirm_type=disappear 要求点完按钮真的消失，点空会重试而不是假装进了游戏。"
+      },
+      {
+        "name": "主世界就绪（ESC 唤出终端）",
+        "action": "press_key",
+        "key": "escape",
+        "presses": 1,
+        "press_interval_sec": 2.0,
+        "verify_texts": [
+          "商城",
+          "终端"
+        ],
+        "verify_timeout_sec": 8,
+        "max_attempts": 12,
+        "post_delay_sec": 1.0,
+        "on_fail": "retry_step",
+        "_comment": "鸣潮进游戏后要过登录/加载，单次 ESC 在加载画面是空按。这里用 press_key 自带的 verify_texts 循环：按一次 ESC → 等 8s 看终端菜单的「商城/终端」，没出来就再按（最多 12 轮 ≈ 2 分钟），命中即说明已在大世界且终端已展开，下一步 monthly_exchange 直接找商城入口，不会在加载画面里空转三次 ESC 就判失败。"
+      },
+      {
+        "name": "海市兑换-残振珊瑚买满",
+        "action": "monthly_exchange",
+        "log_label": "海市兑换",
+        "item_scroll_search": false,
+        "_comment_scroll": "两件商品都在残振珊瑚页第一行（2026-12-06 截图），不开翻页；定位不到就是布局变了，诚实失败落证据，绝不盲点。",
+        "shop_entry_template": "",
+        "shop_entry_text": "商城",
+        "shop_entry_point_frac": [
+          0.623,
+          0.21
+        ],
+        "_comment_shop_entry": "终端菜单第二列「商城」图标（2026-12-06 用户截图 1919x1079 定标）。(0.623,0.210) 是图标中心；引擎只在按过 ESC 且模板/OCR 都没命中时才用它兜底，点完必须看到海市兑换页才算进去。",
+        "nav_text": "海市兑换",
+        "nav_region_frac": [
+          0.0,
+          0.3,
+          0.25,
+          0.95
+        ],
+        "_comment_nav": "商城页左侧导航第三项。区域下限 y=0.30 是为了排除页面左上角同名的「海市兑换」标题（进入后标题与导航同文案，全窗 OCR 会点错）。",
+        "tab_text": "残振珊瑚",
+        "tab_between_texts": [
+          "余波珊瑚",
+          "聆听星声"
+        ],
+        "tab_point_frac": [
+          0.4346,
+          0.1603
+        ],
+        "_comment_tab": "顶部三个页签：余波珊瑚/残振珊瑚/聆听星声。(0.4346,0.1603) 是 2026-12-06 截图里选中态「残振珊瑚」白色胶囊中心（亮度实测 x 690..978、y 150..200）。刻意不配 tab_template：引擎的模板协议要求裁**未选中态**（点完等它消失），截图只有选中态；页签落点靠内容强校验兜底。",
+        "tab_content_markers": [
+          "调频仪",
+          "高级共鸣促剂",
+          "中频蚀语声核"
+        ],
+        "_comment_tab_content": "残振珊瑚页独有商品（浮金波纹/铸潮波纹两个页签都有同名商品，不能当页签判据）：OCR 看不到这三个就整步失败、绝不买。",
+        "forbidden_texts": [
+          "回音频段"
+        ],
+        "_comment_forbidden": "「回音频段」系列只在余波珊瑚页出现；一旦命中说明还停在错的页签，立即放弃购买（第二道闸）。",
+        "confirm_template": "assets/templates/wuwa/confirm_exchange.png",
+        "confirm_texts": [
+          "确认"
+        ],
+        "confirm_min_y_ratio": 0.62,
+        "_comment_confirm": "确认模板裁自 2026-12-06 弹窗底部黑色「确认」胶囊（含文字，避免和左侧「取消」混淆）；OCR 兜底词表只认「确认」。min_y 0.62 把弹窗标题「购买详情」挡在外面。",
+        "buy_mode": "max",
+        "max_buy_rounds": 3,
+        "_comment_buy": "弹窗有数量滑条 + - + MAX：先点 MAX（=7）再确认，一轮买满；后续轮次重读卡片「限购：x/7」角标，归零即收口。珊瑚不足时 MAX 只买到可负担数量，剩余数 >0 会判未买满、不写版本标记，下次批次重试并留证据。",
+        "quantity_max_point_frac": [
+          0.7504,
+          0.6098
+        ],
+        "_comment_max": "弹窗数量行最右「MAX」胶囊中心（1919x1079 实测 1440,658）。模板失配不影响：引擎先试模板再落这个比例坐标。",
+        "purchase_verify": {
+          "labels": [
+            "限购"
+          ]
+        },
+        "_comment_verify": "购买前后各读一次整窗「限购」数字签名；点完确认数字没变 = 假成功，不写版本标记。",
+        "items": [
+          {
+            "name": "浮金波纹",
+            "ocr_text": "浮金波纹",
+            "template": "assets/templates/wuwa/item_fujinbo.png",
+            "color_match": true,
+            "count": 7
+          },
+          {
+            "name": "铸潮波纹",
+            "ocr_text": "铸潮波纹",
+            "template": "assets/templates/wuwa/item_zhuchaobo.png",
+            "color_match": true,
+            "count": 7
+          }
+        ],
+        "_comment_items": "只买两件金色限定：浮金波纹（角色活动唤取）+ 铸潮波纹（武器活动唤取），各限购 7 个、70 珊瑚/个；唤声涡纹（常驻唤取）不买。商品只认彩色模板/OCR 名字，模板图裁自卡片图区（避开会变的「限购 x/7」角标）。",
+        "timeout_sec": 900,
+        "post_delay_sec": 3.0,
+        "on_fail": "fail",
+        "max_attempts": 1
+      }
+    ],
+    "close_process_on_finish": true,
+    "_comment_close": "window_process_names 只写鸣潮专属进程（Wuthering Waves.exe / launcher_main.exe），**不写通用的 launcher.exe**：close_flow_processes 会按名兜底清理，写进去会误杀本机其它游戏的启动器（2026-12-03 探针实锤误杀 5 个）。"
   }
 }

@@ -38,12 +38,15 @@ REGISTRY = {
     ("genshin_launcher.py", "_agreement_visible"): "协议专属长标题，或「同意」+「拒绝」双短按钮",
     ("baijing_scene.py", "_on_memory_detail_page"): "强化烙痕模板优先；OCR 限定按钮区域",
     ("qoder_claim.py", "_claim_button_visible"): "模板匹配（非 OCR 文本）",
+    # 窗口诊断里的 EnumWindows 回调（统计可见窗口数），不是页面判定
+    ("foreground_flow_runner.py", "_count_visible"): "诊断用回调：只数可见窗口个数供提示文案用，不参与任何页面/状态判定",
     # 以下不是页面判定：登记是为了让「新增函数必须声明」的守卫能区分动作函数
     ("baijing_task_handlers.py", "_do_friend_medal_on_page"): "动作函数（非页面判定）",
     ("qoder_claim.py", "_ensure_visible"): "动作函数（聚焦/置前，非页面判定）",
     ("codearts_claim.py", "_ensure_visible"): "动作函数（聚焦/置前，非页面判定）",
     ("astudio_claim.py", "_ensure_visible"): "动作函数（聚焦/置前，非页面判定）",
     ("dumate_claim.py", "_ensure_visible"): "动作函数（聚焦 + 遮挡率复核，非页面判定）",
+    ("lingxi_claim.py", "_ensure_visible"): "动作函数（聚焦 + 遮挡率复核，非页面判定）",
     # 2026-11-26 DuMate 每日签到：积分页专属文案（积分账单/赠送积分/每日签到/
     # 快来签到领积分啦），用于区分「菜单还开着」与「已进积分页」
     ("dumate_claim.py", "signin_page_visible"): "积分页专属文案任一命中（SIGNIN_PAGE_TEXTS；首页/菜单态均无）",
@@ -59,7 +62,7 @@ REGISTRY = {
     ("baijing_fitting.py", "_is_activity_page"): "「拟合开始」按钮 AND「本周累积波次」正文双证据",
     ("baijing_fitting.py", "_is_team_page"): "「作战开始」AND 编队专属标记 ≥2（自动编队/载入队列/队伍/详细属性/编队队长；编队队长为 2026-12-03 角色试玩版式补入）",
     ("baijing_fitting.py", "_is_deploy_page"): "「开始战斗」AND 刻印提供的激励/深度等级 ≥1",
-    ("baijing_fitting.py", "_is_battle_page"): "「当前波次」AND 战术终端/后备队/暂停 ≥1",
+    ("baijing_fitting.py", "_is_battle_page"): "「当前波次」（波次制）或「击败所有敌人」（目标制）AND 战术终端/后备队/暂停 ≥1（目标词为 2026-12-06 #675 角色试玩教学关补登记；目标词单独出现无 HUD 标记不判）",
     ("baijing_fitting.py", "_is_result_page"): "「作战完成」AND「达成波次」双证据",
     ("baijing_fitting.py", "_is_reward_page"): "「新物品已存入」AND「点击屏幕继续」双证据（后者单独会在别的过场出现）",
     ("baijing_fitting.py", "_is_item_popup_page"): "物品详情浮层「获取方式」AND「库存」双证据（结构词不随物品名变；2026-11-08 实锤帧 ref_baijing_fitting_item_popup_20261108.jpg）",
@@ -71,6 +74,10 @@ REGISTRY = {
     ("baijing_trial.py", "_is_hub_page"): "活动中心 hub：左列菜单专属标记 ≥3（荣耀巡航/叶脉联结/分进合击战/成长投资/新手教学/烙痕限时满级）；不用「联合训练场」（外勤页同词），且先排除试玩页本体",
     # 2026-12-05 #664：点「作战开始」加载完先弹的角色技能介绍浮层（右上 X）
     ("baijing_trial.py", "_is_skill_intro_page"): "技能介绍浮层：「异核技能」AND（「主动技能」或「自动技能」）双证据；任务列表只有「非异核技能升级」一行、布阵页只有「施放主动技能」提示，都不满足双证据",
+    # 2026-12-07 #689：试玩打赢落的「任务完成」结算面板（与拟合「作战完成+
+    # 达成波次」不同族；当帧 战术终端/击败所有敌人/暂停 恰好凑齐战斗证据，
+    # 判页必须排在 battle 之前，见 TRIAL_PAGE_CHECKS 首位）
+    ("baijing_trial.py", "_is_trial_result_page"): "试玩结算面板：「任务完成」AND「获得战利品」双证据（标题+战利品区块；当帧另带 关卡目标/守卫战术终端/击败所有敌人/执行官等级，TRIAL_PAGE_CHECKS 排在 battle 之前防被战斗判据抢走）",
 }
 
 FAILURES = []

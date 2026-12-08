@@ -31,6 +31,16 @@ UA = (
 )
 CN_TZ = timezone(timedelta(hours=8))
 REQUEST_GAP = 0.4
+# 米哈游抽卡分页间隔（2026-12 起与 REQUEST_GAP 分开）。
+# nap 新版记录页（e20230424gacha-v3）每页只回 5 条，单次全量同步的请求数
+# 比旧版 20 条/页多一个量级；沿用 0.4s 连发几次就吃 2001
+# 「visit too frequently」，一次同步直接变 partial。统一 3s（落在 2~4s 区间），
+# 别为了快改回 0.4——限流冷却 10 分钟起步，比慢一点亏得多。
+HOYO_PAGE_GAP = 3.0
+# 单池翻页上限：旧实现是 200 页 × 20 条 = 4000 条；v3 每页 5 条，换算成 800 页
+# 保持同样的上限口径。真正防的是服务端忽略 end_id 时原地打转（另有「整页重复」
+# 终止条件兜底），正常账号翻不到这里。
+HOYO_MAX_PAGES = 800
 
 # game_key -> app_key（app_config.json 的 apps 键）
 HOYO_APP_KEYS = {
@@ -63,6 +73,11 @@ HOYO_GAMES = {
         "types": (1, 2, 3, 5, 102, 103),
         "cache_dirs": ("ZenlessZoneZero_Data/webCaches",),
         "prefixes": (
+            # 2026-12 起抽卡记录页迁到 gacha-v3，接口换成公共域的 getGachaLogV3
+            # （每页固定回 5 条）。必须排在旧的 e20230424gacha 前缀前面：
+            # startswith 匹配，".../e20230424gacha-v3/..." 同样会被短前缀命中。
+            ("https://webstatic.mihoyo.com/nap/event/e20230424gacha-v3",
+             "https://public-operation-common.mihoyo.com/common/gacha_record/api/getGachaLogV3"),
             ("https://webstatic.mihoyo.com/nap/event/e20230424gacha",
              "https://public-operation-nap.mihoyo.com/common/gacha_record/api/getGachaLog"),
             ("https://gs.hoyoverse.com/nap/event/e20230424gacha",
@@ -303,7 +318,18 @@ def _hoyo_fetch_page(api: str, game_code: str, gacha_type: int, page: int, end_i
     return list((payload.get("data") or {}).get("list") or [])
 
 
-def sync_hoyo_gacha(game_code: str, install_root: Optional[Path] = None) -> Dict[str, Any]:
+def sync_hoyo_gacha(
+    game_code: str,
+    install_root: Optional[Path] = None,
+    known_latest_by_type: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """抓米哈游抽卡记录：webCaches 里的 authkey → getGachaLog(V3) 分页。
+
+    known_latest_by_type：{gacha_type: 库里该池最新记录时间}，GUI 同步时由
+    bridge 从 DB 取。某页整页都不晚于该池最新时间就停翻，避免每次增量同步
+    都把 6 个月历史重拉一遍（nap v3 每页 5 条，全量是几百个请求）。
+    不传 = 一直翻到空页 / 整页都是重复 id 为止。
+    """
     if game_code not in HOYO_GAMES:
         raise GachaSyncError(f"不支持的游戏: {game_code}")
     root = install_root or find_game_install_root(game_code)
@@ -351,11 +377,14 @@ def sync_hoyo_gacha(game_code: str, install_root: Optional[Path] = None) -> Dict
     requests = probe_requests  # 候选探测阶段已经花掉的请求数
     partial = False
     warning = ""
+    latest_by_type = {str(key): str(value) for key, value in (known_latest_by_type or {}).items() if value}
     for index, gacha_type in enumerate(types):
         page = 1
         end_id = "0"
         seeded = first if index == 0 else []
-        while page <= 200:
+        # 该池的增量边界：整页都 <= 这个时间就说明已翻到库里有记录的地方，收工。
+        cutoff = latest_by_type.get(str(gacha_type), "").replace("T", " ").replace("Z", "")[:19]
+        while page <= HOYO_MAX_PAGES:
             try:
                 items = seeded if page == 1 and seeded else _hoyo_fetch_page(api, game_code, gacha_type, page, end_id)
             except GachaSyncError as exc:
@@ -367,11 +396,13 @@ def sync_hoyo_gacha(game_code: str, install_root: Optional[Path] = None) -> Dict
             requests += 1
             if not items:
                 break
+            added = 0
             for item in items:
                 record_id = str(item.get("id") or "")
                 if not record_id or record_id in seen:
                     continue
                 seen.add(record_id)
+                added += 1
                 rows.append({
                     "record_id": record_id,
                     "uid": str(item.get("uid") or uid),
@@ -388,11 +419,24 @@ def sync_hoyo_gacha(game_code: str, install_root: Optional[Path] = None) -> Dict
                     "raw_json": json.dumps(item, ensure_ascii=False),
                 })
             last_id = str(items[-1].get("id") or "")
-            if len(items) < 20 or not last_id:
+            if not last_id:
+                break
+            # 终止条件①：整页都是已见过的 id。服务端忽略 end_id 时会原地打转，
+            # 只靠「翻到空页」会一直翻到 HOYO_MAX_PAGES 白烧请求。
+            if added == 0:
+                break
+            # 终止条件②：增量同步，整页都不晚于库里该池最新记录 → 后面只有历史。
+            # 不能再拿「一页不足 20 条」当终点：nap v3 每页只回 5 条，
+            # 旧写法第一页就收工，只剩 5 条（2026-12-07 实测丢记录）。
+            if cutoff and all(
+                str(item.get("time") or "").replace("T", " ").replace("Z", "")[:19] <= cutoff
+                for item in items
+            ):
                 break
             end_id = last_id
             page += 1
-            time.sleep(REQUEST_GAP)
+            if page <= HOYO_MAX_PAGES:
+                time.sleep(HOYO_PAGE_GAP)
         if partial:
             break
     if not rows:

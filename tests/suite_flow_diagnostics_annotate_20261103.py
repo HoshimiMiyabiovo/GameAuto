@@ -126,6 +126,45 @@ def test_6_capture_writes_pair():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_7_capture_region_is_window_wh():
+    """hwnd 取证只能裁窗口自身：GetWindowRect 的 (l,t,r,b) 要换算成 (l,t,w,h)。
+
+    2026-12-07 鸣潮版本商店取证图 1614x908，看着"游戏一切正常、没有遮挡"，实际是
+    把右下角坐标当宽高裁出的错位屏幕 (306,124)-(1920,1032)；锚窗口其实是 1308x784。
+    这张错图把排查方向从"瞄错窗口"带偏到"采集通道坏了"。
+    """
+    print("[7] capture_failure_image：hwnd 取证裁的是窗口自身矩形")
+    import shutil
+    import tempfile
+    from unittest import mock
+
+    import win32gui
+
+    import game_auto.runtime.ocr_click_tester as oct
+
+    tmp = Path(tempfile.mkdtemp(prefix="fd_region_"))
+    seen = {}
+    saved_screen = oct.grab_screen
+    saved_dir = fd.FLOW_FAILURE_DIR
+
+    def fake_screen(region=None):
+        seen["region"] = region
+        return Image.new("RGB", (1920, 1080), (30, 30, 30))
+
+    oct.grab_screen = fake_screen
+    fd.FLOW_FAILURE_DIR = tmp
+    try:
+        with mock.patch("win32gui.GetWindowRect", return_value=(306, 124, 1614, 908)):
+            raw, _ann = fd.capture_failure_image(LOG, hwnd=1234, tag="region")
+    finally:
+        oct.grab_screen = saved_screen
+        fd.FLOW_FAILURE_DIR = saved_dir
+        shutil.rmtree(tmp, ignore_errors=True)
+    check("region 换算成 (left, top, width, height)",
+          seen.get("region") == (306, 124, 1308, 784), seen.get("region"))
+    check("hwnd 取证仍落盘", bool(raw), raw)
+
+
 def main():
     test_1_box_overlay()
     test_2_center_only()
@@ -133,6 +172,7 @@ def main():
     test_4_sample_format()
     test_5_font_fallback()
     test_6_capture_writes_pair()
+    test_7_capture_region_is_window_wh()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

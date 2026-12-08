@@ -237,7 +237,7 @@ def test_config():
         check(f"{name} ✕ 只用 1.0 尺度", actions[1].get("scales") == [1.0], actions[1].get("scales"))
         check(f"{name} 有预算上限", int(guard.get("max_dismiss", 0)) >= 1, guard.get("max_dismiss"))
         steps = wb.get("steps") or []
-        check(f"{name} 仍是 7 步", len(steps) == 7, len(steps))
+        check(f"{name} 仍是 8 步", len(steps) == 8, len(steps))
         for idx, label in ((2, "步骤3"), (3, "步骤4")):
             step = steps[idx]
             req = step.get("template_require_texts") or []

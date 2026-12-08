@@ -37,6 +37,7 @@ suite_ok_monitor_rotation_restart_20261203.py
 suite_bridge_batch_email_20261021.py
 suite_builtin_okww_gui_20261119.py
 suite_cj_script_update_20261107.py
+suite_cj_start_verify_20261206.py
 suite_click_guard_20261117.py
 suite_config_lock_robustness_20261109.py
 suite_confirm_button_guard_20261107.py
@@ -199,3 +200,12 @@ suite_azur_yoyo_import_20261206.py
 AI生成
 suite_network_recovery_20261205.py
 suite_stamina_configs_okap_okhna_20261205.py
+suite_baijing_trial_dead_window_20261206.py
+suite_wuwa_version_shop_20261206.py
+suite_log_guard_window_diag_20261206.py
+suite_nshm_login_20261207.py
+suite_module_items_leak_20261207.py
+suite_dumate_update_overlay_20261207.py
+suite_lingxi_wool_20261208.py
+!suite_okhna_daily_items_20261206.py  # 断言里读本机 E:\GithubProject\autoGame\ok-hna\tasks\daily.py，CI 无此路径
+suite_hoyo_v3_paging_20261208.py

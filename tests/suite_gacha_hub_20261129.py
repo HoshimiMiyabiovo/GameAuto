@@ -243,6 +243,21 @@ def test_record_tags():
           judge_up_state("endfield", "限定角色池", "character", "余烬", "没登记的池") == "")
     check("异环不判", judge_up_state("nte", "限定棋盘", "character", "某角色") == "")
 
+    # 异环弧盘研募口径（2026-12-06）：S 弧盘 60 抽小保底、当期 UP 80 抽大保底，
+    # 80 抽前出 S 只有 25% 是 UP。欧非档位必须按 60 算——按 80 算会把 57 抽
+    # 标成「正常」，实际离 S 保底只剩 3 抽。官方明细不标 UP，逐条仍不出歪标。
+    from game_auto.gacha.hub import _nte_pool_mechanics, _pity_cap
+
+    check("异环弧盘 S 保底 60", _pity_cap("nte", "弧盘研募") == 60, _pity_cap("nte", "弧盘研募"))
+    check("异环角色池保持 90", _pity_cap("nte", "限定棋盘") == 90, _pity_cap("nte", "限定棋盘"))
+    check("其它武器池仍 80", _pity_cap("wuwa", "限定武器池") == 80)
+    arc_meta = _nte_pool_mechanics("弧盘研募")
+    check("异环弧盘含歪口径",
+          arc_meta.get("up_pity_cap") == 80 and arc_meta.get("mechanic_tag") == "含歪"
+          and arc_meta.get("high_noun") == "S 弧盘"
+          and "60" in arc_meta.get("mechanic_note", "") and "80" in arc_meta.get("mechanic_note", "")
+          and "25%" in arc_meta.get("mechanic_note", ""), arc_meta)
+
     # 暖暖数据口径特殊（Pearpal 摘要/套装部件机制），逐条标签整体不启用
     from game_auto.gacha.luck_analysis import mark_record_tags
 
@@ -256,10 +271,15 @@ def test_record_tags():
     nte_rows = [
         {"pool_name": "弧盘研募", "pity": 40, "time": "2026-11-05 20:04:21", "twin": True},
         {"pool_name": "弧盘研募", "pity": 12, "time": "2026-11-05 20:04:45", "twin": True},
+        {"pool_name": "弧盘研募", "pity": 57, "time": "2026-11-06 20:04:00", "twin": True},
+        {"pool_name": "弧盘研募", "pity": 38, "time": "2026-11-06 20:05:00", "twin": True},
     ]
-    mark_record_tags(nte_rows, "nte", lambda _pool: 60)
+    mark_record_tags(nte_rows, "nte", lambda pool: _pity_cap("nte", pool))
     check("异环保留欧非", nte_rows[0]["luck_tag"] == "正常" and nte_rows[1]["luck_tag"] == "欧皇",
           [r["luck_tag"] for r in nte_rows])
+    # 按旧口径 80 会算成「正常」；真实 S 保底 60，57 抽离吃满只剩 3 抽
+    check("异环弧盘 57 抽按 60 算非", nte_rows[2]["luck_tag"] == "非", nte_rows[2]["luck_tag"])
+    check("异环弧盘 38 抽按 60 算正常", nte_rows[3]["luck_tag"] == "正常", nte_rows[3]["luck_tag"])
     check("异环不判双黄", not nte_rows[0]["twin"] and not nte_rows[1]["twin"],
           [r["twin"] for r in nte_rows])
 
@@ -689,6 +709,9 @@ def test_qml_load():
                 "pool_name": "测试卡池", "category": "character",
                 "total_pulls": 10, "high_rarity_count": 2, "high_rarity_rate": "20%",
                 "average_pity": 5, "current_pity": 0, "pity_cap": 90,
+                # 异环弧盘研募的机制字段：含歪标 + 60/80 口径说明
+                "high_noun": "S 弧盘", "mechanic_tag": "含歪", "up_pity_cap": 80,
+                "mechanic_note": "含歪池：S 弧盘 60 抽小保底，当期 UP 80 抽大保底。",
             }],
             "recent": [], "top_items": [], "accounts": [], "games": [],
             "overview": {},
@@ -746,6 +769,16 @@ def test_qml_load():
         check("展开高度含出金列表", bool(blocks) and blocks[0].height() > 42,
               blocks[0].height() if blocks else None)
         check("出金行已实例化", len(gold_rows) == 2, len(gold_rows))
+
+        # 机制口径必须真的渲染出来：只有「含歪」标 + 60/80 说明同时在场，
+        # 12 件 S 弧盘才不会被读成 12 把当期专武。
+        stat_tags = find_visual("gachaPoolMechanicTag", scene)
+        check("池机制标已渲染", len(stat_tags) == 1 and stat_tags[0].property("visible") is True,
+              [tag.property("visible") for tag in stat_tags])
+        notes = find_visual("gachaPoolMechanicNote", scene)
+        note_text = str(notes[0].property("text")) if notes else ""
+        check("池机制说明已渲染", len(notes) == 1 and "60 抽" in note_text and "80 抽" in note_text,
+              note_text)
 
         # 蓝色星原：面板与采集状态绑定必须在真引擎里实例化一次——
         # 该面板用到了 azurCapture/azurCapturing 两个派生属性，
