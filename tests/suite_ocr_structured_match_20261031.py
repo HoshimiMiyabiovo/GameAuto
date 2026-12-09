@@ -417,22 +417,29 @@ def test_configs():
         check(f"{name} WORKBUDDY 流程 smart",
               workbuddy.get("ocr_match_mode") == "smart", workbuddy.get("ocr_match_mode"))
         steps = workbuddy.get("steps") or []
-        for idx, label in ((1, "步骤2"), (5, "步骤6")):
-            if idx >= len(steps):
-                check(f"{name} WORKBUDDY {label} 存在", False, len(steps))
-                continue
-            s = steps[idx]
-            check(f"{name} WORKBUDDY {label} OCR 定位 Buddy加油站",
-                  s.get("target_text") == "Buddy加油站", s.get("target_text"))
-            check(f"{name} WORKBUDDY {label} 保存标注图",
+        # 2026-12-09：改为「App 自领 + 菜单气泡点击 + 日志核验」，用 OCR 定位的只剩
+        # 点菜单气泡的「立即领取」一步（结构化匹配 + 锚点 + 限定菜单区域）。
+        ocr_steps = [s for s in steps if s.get("target_text") == "立即领取" and s.get("template")]
+        check(f"{name} WORKBUDDY 有 OCR 点气泡的步骤", bool(ocr_steps),
+              [s.get("name") for s in steps])
+        for s in ocr_steps:
+            check(f"{name} WORKBUDDY 气泡步保存标注图",
                   s.get("ocr_debug_snapshot") is True, s.get("ocr_debug_snapshot"))
-        if len(steps) >= 8:
-            check(f"{name} WorkBuddy 到达确认步保存标注图",
-                  steps[6].get("ocr_debug_snapshot") is True,
-                  steps[6].get("ocr_debug_snapshot"))
-            check(f"{name} WorkBuddy 验证步保存标注图",
-                  steps[7].get("ocr_debug_snapshot") is True,
-                  steps[7].get("ocr_debug_snapshot"))
+            check(f"{name} WORKBUDDY 气泡步限定菜单区域",
+                  s.get("ocr_region_frac") == [0.0, 0.38, 0.42, 0.8], s.get("ocr_region_frac"))
+            check(f"{name} WORKBUDDY 气泡步锚点=加油站页面特征",
+                  (s.get("ocr_anchor") or {}).get("texts") == ["Buddy加油站", "每日可领"],
+                  s.get("ocr_anchor"))
+        log_steps = [s for s in steps if s.get("action") == "wait_for_log"]
+        # 2026-12-10：除「自领确认」「领取终验」两处领取证据，最前面还有一步等
+        # App 状态就绪（pattern=uiState:available|claimed），共 3 处日志等待。
+        check(f"{name} WorkBuddy 三处日志等待", len(log_steps) == 3, len(log_steps))
+        ready_steps = [s for s in log_steps if s.get("pattern")]
+        check(f"{name} 其中一处是状态就绪等待（pattern）", len(ready_steps) == 1,
+              [(s.get("name"), s.get("pattern")) for s in log_steps])
+        for s in log_steps:
+            check(f"{name} 日志核验来源 WORKBUDDY ({s.get('name')})",
+                  s.get("source") == "WORKBUDDY", s.get("source"))
 
 
 def main():

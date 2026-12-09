@@ -310,6 +310,33 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - **排查手法**：`flow_failures.window_title` + 失败日志里的 `region=(left, top, width, height)` 能直接看出选中的是不是主窗口——客户端主窗口至少几百像素，出现个两位数宽高必是宠物/气泡/工具窗。
 - 回归：`tests/suite_flow_window_pick_20261117.py`（尺寸门槛纯函数 / 事故复现 / 先尺寸后关键词 / 双大窗取面积 / 只有小窗回退 / 关键词优先 / 句柄稳定性 / `_find_window_by_filters` 同源）。
 
+### 托盘隐藏主窗 + 极小辅助壳窗（2026-12-08 灵犀实锤）
+
+- **现象**：薅羊毛 LINGXI 步骤 1 两连败，失败取证图只有 **321 字节 / 16×16**（用户：
+  「这是什么鬼」）。日志写的是「目标窗口被遮挡约 100%」「窗口 WGC 帧为空/全黑」，
+  看着像采集通道坏了，其实**瞄错了窗口**。
+- **根因**：灵犀客户端（Tauri）把主窗「灵犀AI助手」(1650×919) 收进托盘后
+  `IsWindowVisible=false`，而进程里还留着一个**可见**的 16×16 辅助壳窗
+  （标题 `com.cmcc.lingxi-assistant-siw`）与一个隐藏的 136×39 设备变更窗。
+  旧 `_find_window_by_pid` 取 `EnumWindows` 命中列表的**第一个**，Z 序让壳窗排前面；
+  `_filter_flow_window_candidates` 在「全是小窗」时原样回退，尺寸门槛兜不住；
+  `_wait_window_for_flow` 又对标题不命中的窗**无条件**「按进程接管」——
+  三条路任一条都能把壳窗扶正。
+- **修法**：
+  1. `_find_window_by_pid` 改为按 `(够尺寸, 面积)` 取主窗；
+  2. 标题不命中关键词的候选加尺寸门槛（`_find_window_by_filters` 与
+     `_wait_window_for_flow` 各一处）。**边界**：标题**命中**的小窗仍走「全是小窗」
+     回退（迷你模式应用要用）；标题不命中但够尺寸的大窗仍按旧口径接管
+     （WorkBuddy 这类改名双进程要靠它）。
+  3. `reuse_existing_window` 流程补「隐藏主窗可唤回」：`_find_hidden_main_window`
+     在进程内找标题命中、够尺寸、当前隐藏的顶层窗，`_reveal_hidden_window` 用
+     `ShowWindow(SW_RESTORE)` + `SetForegroundWindow` 唤回后直接复用。**不要**指望
+     「重拉 exe 唤出」：单实例应用收到启动请求只会激活已有实例再退出，窗口仍隐藏。
+- **排查手法**：取证图字节数（<1KB）和尺寸就能一眼定性；再按 `flow_failures.hwnd`
+  枚举该 PID 的全部顶层窗（含 hidden）看有没有标题命中的大窗。
+- 回归：`tests/suite_lingxi_tray_shell_window_20261208.py`（5 组：主窗优先 / 小壳窗拒收 /
+  `<wait_window_for_flow>` 不盲接管 / 隐藏主窗识别 / 唤回成功与诚实失败）。
+
 ### 同 PID 模态弹窗不得算遮挡（2026-11-18 #431）
 - **事故**：鸣潮 WuwaLauncher 11:37 启动官方启动器后弹「启动器版本更新」模态框（独立顶层窗 `krupdatereminderdlg`，同 `launcher_main.exe` PID）。`_window_obscured_ratio` 按 `WindowFromPoint` 归属采样，把同 PID 弹窗全部算成遮挡 → 比例 100% → OCR 防护拒绝识别；同时该窗口标题 `krupdatereminderdlg` 不含 `window_title_keywords`，`_find_window_by_filters` 也按归属不符跳过。于是步骤1 扫不到「更新」按钮，步骤3 点「进入游戏」被模态框吞掉，步骤4 等进程空转 40 分钟。
 - **口径**：遮挡防护的目标是拦截**其他进程**窗口的文字污染；目标应用自己的模态/提醒窗属于同一应用内容，必须放行。`_window_obscured_ratio` 对 `WindowFromPoint` 命中窗口与目标窗口 PID 相同的情况不计覆盖（`_foreground_click_block_reason` 早在 11-17 已同口径放行同 PID 点击）。
@@ -372,7 +399,16 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - **假成功事故（2026-10-21 WorkBuddy，用户怒点）**：`optional_if_missing: true` 的步骤找不到元素时**直接跳过并报成功**——WorkBuddy 流程 11 秒没等到「立即领取」按钮（单实例应用，用户旧会话的加油站弹窗早已自动消失）→ 跳过 → 报 ✅ 实际没领。**规则：optional 的点击/等待步后面必须跟一个非 optional 的验证步**（确认达成态，如 MINIMAX 的「今日已签到」二步结构），否则弹窗不在时无法区分"已领取"和"没领到"。
 - **用户正在用的软件：默认不关，但尊重显式勾选**：WorkBuddy 是日常聊天软件（GUI 还常从其进程树外启动，`_protected_pids` 护不住），默认 `close_process_on_finish/fail=false`；TRAE/QODER 是同类 IDE，默认建议 false。**但用户可以在 GUI 薅羊毛页显式勾选「完成后关闭」，勾选后必须执行**——2026-10-30 用户明确要求关 WorkBuddy/Qoder，曾加过 `PROTECTED_CLOSE_FLOWS` 硬保护并锁 QML，已按要求撤掉。禁止再用代码拦截用户的显式关闭选择。
 - **弹窗是自动轮换的展示卡（2026-10-21 用户截图三连修正）**：WorkBuddy「Buddy加油站 每日可领 100 积分」弹窗为左下角**轮换 carousel**，至少三张卡（加油站→积分包购买→做任务赚积分），所以「立即领取」按钮**只有轮到的那个间隙可见**。展示一段时间后会整体退场，**悬停不唤回、二次启动不重弹**（单实例）。靠它领不可靠——用户提的"延迟太高点错"在轮换场景下是真实风险（匹配→点击间隙卡片转走），仅靠确认失败重试兜底不够。
-- **常驻入口（2026-10-21 用户指点，流程已重构走这条）**：**左下角头像 → 菜单「Buddy加油站」→ 加油站页面**（可领时显示「立即领取」，已领显示「今日已领取」，积分余额在头像菜单里可见）。头像菜单任何时候都能打开，不依赖轮换弹窗。流程八步：两次头像均走 `click_fixed` 窗口比例坐标（1920x1035 基准 `(43,1006)`，用户指定参照 `x=95` 左移 52）→ 两次菜单行均纯 OCR 定位「Buddy加油站」→ 等「立即领取」（optional）→ 点领取+确认（optional）→ **「到达加油站页」确认（OCR 等「每日可领/今日已领取」，未到 retry_prev 重新导航，2026-12-08 #693 补）** → **确认「今日已领取」（非 optional，导航失败就老实 ❌）**。
+- **常驻入口（2026-10-21 用户指点）**：**左下角头像 → 菜单「Buddy加油站」→ 加油站页面**（可领时显示「立即领取」，已领显示「今日已领取」，积分余额在头像菜单里可见）。头像菜单任何时候都能打开，不依赖轮换弹窗。头像走 `click_fixed` 窗口比例坐标（1920x1035 基准 `(43,1006)`，用户指定参照 `x=95` 左移 52）。
+- **2026-12-09 第五次返工：卡片路线整个作废，改「App 自领 + 菜单气泡 + 日志核验」**（12-05~12-08 连续四天 ❌ 的复盘）：
+  - 12-04（5.11.3）流程点左下角轮换卡的「立即领取」，App 侧 48ms 内就出 `[Checkin] handleClaim`；12-07/08 升级 5.12.3 后点同一坐标，App 侧**零 handleClaim**，`today_checked_in` 始终 false——**桌面卡片路径在新版上点不动了**（12-06 人工领取能成功，说明账号/接口都好）。
+  - 12-05 15:41 卡片在匹配与点击之间换成「去邀约」（去邀约≠立即领取，界面判定为最像），点击落空——**匹配成功到真正发点击之间有窗口**。
+  - 12-08 的「到达确认」用「每日可领」判断，而轮播卡自己的文案就是「每日可领 100 积分」→ 在首页假通过，失败只是推迟到验证步。
+  - 「今日已领取」这四个字只出现在轮换卡按钮上，卡片换页就没有；12-06 人工领取成功后卡片也不显示它——**拿它做非 optional 验证必然反复假失败**。
+  - 现路线五步（2026-12-10 补了第 1 步）：①等 App 签到状态就绪（`wait_for_log` + `pattern` 等 `uiState:available|claimed`，`optional_if_missing`；12-05/07/08/09 的点击都比状态就绪早 2.4~4.0s，固定等 2s 仍会早 0.4~2s）→ ②点头像（`focus_settle_sec=2.0`，等 App 拉回签到状态后自动 `handleClaim`；12-08 那次头像点击比状态返回早了约 70ms，自动领取被 `!shouldShow` 跳过）→ ③`wait_for_log` 核验（15s）→ ④点菜单气泡「立即领取」（`optional_if_missing`，自领已成功就跳过；`ocr_region_frac` 限定头像菜单区域、`template_require_texts` + `ocr_anchor` 要求「Buddy加油站/每日可领」、`click_guard_missing_texts` 点前复核）→ ⑤`wait_for_log` 非 optional 终验（`since_step` 取④命中时刻，只认这之后日志）。
+  - 两个新通用能力（2026-12-09）：`click_guard_missing_texts`（点击前时效围栏：目标文字已不在点击带就作废本轮点击，回匹配循环重找，不消耗重试次数）、`focus_settle_sec`（点击前等 App 状态回填，期间保持置顶并实时重算固定坐标）、`wait_for_log` 内建动作（`source` / `since_epoch` / `since_step`，只认指定时刻之后的日志，防读到昨天或人工代领的记录）。
+  - **「领没领到」只看 App 日志**（`%USERPROFILE%/.workbuddy/logs/main.log`，JSON 行）：`[Checkin] claimDailyCheckin success`（接口成功，最硬）/ `handleClaim skipped: today already checked in`（当天早先已领，幂等通过）/ `fetchCheckinStatus ... today_checked_in:true`（服务端确认）。所以不把轮换卡上的「立即领取 / 今日已领取」当证据——它只能说明卡片长得像。
+  - 回归 `tests/suite_workbuddy_logverify_20261209.py`（日志三类证据 + since 过滤 + 时效围栏 + 接线 + 双份配置 5 步契约，含真实日志行格式）与 `tests/suite_workbuddy_logwait_20261210.py`（`wait_for_log` 的 `pattern`：状态就绪命中、旧行不认、非法正则/未知来源报错、optional 语义）。
 - **领取后加油站页面会整个关闭（2026-10-27 实锤，假失败事故）**：10-27 流程点完「立即领取」（领取成功）后页面退回底下的聊天窗口，验证步在 74 秒里扫了 15+ 轮都找不到「今日已领取」→ 判 ❌，用户实看已领取。修复即在点击与验证之间插两个 optional 重新导航步——页面还开着时头像被盖住、超时跳过，验证照常命中；页面关了则重新进站再看。**不能**删掉非 optional 验证步来"修"这个问题（会退回 10-21 假成功事故）。
   头像区不再依赖模板：2026-11-27 用户更换头像后 `hy4-左下角头像.png` 失配，WorkBuddy 5.11.3 第一歩即失败、根本没到领取。现按用户指定固定区点击：历史成功点 `(43,1006)@1920x1035`（参照 `x=95` 左移 52），配置写 `x_frac/y_frac` 随窗口等比缩放；缺失或越界坐标拒绝点击。回归 `tests/suite_wool_workbuddy_20261029.py`（固定坐标换算/双份配置/八步结构），参考截图固化在 `artifacts/ref_workbuddy_*_20261021.png`。
 - **挂机类流程禁止开启关闭**：`CJ`（重聚脱机）是挂机流程，跑完必须继续运行，`close_process_on_finish` 与 `close_process_on_fail` 均为 `false`，配置里已加 `_comment` 标注，不要改。XM 走 `stop_after_step="运行中确认"` 提前返回，同样不关。

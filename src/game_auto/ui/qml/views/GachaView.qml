@@ -130,14 +130,20 @@ Item {
     }
 
     // ── 出金记录逐条标签（歪/中 · 欧非 · 双黄），后端 luck_analysis.mark_record_tags 装配 ──
+    // 欧非只留三档（欧 / 正常 / 非），标签与垫数条共用同一组颜色：垫得越少越绿、越多越红。
     function luckBadgeColors(tag) {
-        if (tag === "欧皇") return ["#fef9c3", "#a16207"]
-        if (tag === "很欧") return ["#dcfce7", "#15803d"]
-        if (tag === "偏欧") return ["#ecfccb", "#65a30d"]
-        if (tag === "偏非") return ["#ffedd5", "#c2410c"]
-        if (tag === "非") return ["#fed7aa", "#ea580c"]
-        if (tag === "非酋") return ["#fee2e2", "#b91c1c"]
-        return ["#f4f4f5", "#71717a"]  // 正常 / 未知
+        if (tag === "欧") return ["#dcfce7", "#15803d"]
+        if (tag === "非") return ["#fee2e2", "#b91c1c"]
+        return ["#fef3c7", "#b45309"]  // 正常
+    }
+
+    // 垫数条单独取色：标签文字色是给浅底胶囊配的，直接拿来涂条会出现「少抽反而是褐色」
+    // 这种反序，所以条按档位走绿→黄→红；未打标签（暖暖等不判欧非）一律灰。
+    function pityBarColor(tag) {
+        if (tag === "欧") return "#16a34a"
+        if (tag === "正常") return "#f59e0b"
+        if (tag === "非") return "#dc2626"
+        return "#a1a1aa"
     }
 
     // 某卡池的歪/中汇总与大保底状态：后端 luck_analysis.pool_up_stats 按整条时间线算好，
@@ -945,7 +951,7 @@ Item {
                                                         elide: Text.ElideRight
                                                     }
                                                     // 垫数条：名字和右侧标签之间原本是一大片空白，改成「这一金
-                                                    // 吃了多少保底」的进度条，颜色沿用欧非档位色。
+                                                    // 吃了多少保底」的进度条，颜色按欧非三档走绿→黄→红。
                                                     Rectangle {
                                                         Layout.fillWidth: true
                                                         Layout.preferredHeight: 6
@@ -954,11 +960,12 @@ Item {
                                                         radius: 3
                                                         color: "#f4f4f5"
                                                         Rectangle {
+                                                            objectName: "gachaPityBar"
                                                             width: parent.width * Math.min(1, (modelData.pity || 0)
                                                                    / Math.max(1, poolBlock.modelData.pity_cap || 90))
                                                             height: parent.height
                                                             radius: 3
-                                                            color: root.luckBadgeColors(String(modelData.luck_tag || ""))[1]
+                                                            color: root.pityBarColor(String(modelData.luck_tag || ""))
                                                         }
                                                     }
                                                     // 歪标签：只标歪不标中（2026-12-06 拍板：中了看角色名就知道），仅限定角色池出金有值
@@ -993,7 +1000,7 @@ Item {
                                                             color: "#db2777"
                                                         }
                                                     }
-                                                    // 欧非档位：按该金垫数 / 硬保底上限分档（欧皇…非酋）
+                                                    // 欧非档位：按该金垫数 / 硬保底上限分档（欧 / 正常 / 非）
                                                     Rectangle {
                                                         visible: String(modelData.luck_tag || "") !== ""
                                                         width: rowLuckText.implicitWidth + 12
@@ -1014,14 +1021,15 @@ Item {
                                                         width: rowPityText.implicitWidth + 12
                                                         height: 19
                                                         radius: 9
-                                                        color: "#fef3c7"
+                                                        // 抽数只是数字，用中性灰：琥珀色留给「正常」档，否则两枚黄胶囊并排会混
+                                                        color: "#f4f4f5"
                                                         HusText {
                                                             id: rowPityText
                                                             anchors.centerIn: parent
                                                             text: (modelData.pity || 0) + " 抽"
                                                             font.pixelSize: root.fsPx(10)
                                                             font.bold: true
-                                                            color: "#b45309"
+                                                            color: "#52525b"
                                                         }
                                                     }
                                                     HusText {

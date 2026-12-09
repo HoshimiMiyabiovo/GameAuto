@@ -409,17 +409,21 @@ def _launch_maybe_elevated(logger: logging.Logger, exe_path: str) -> Optional[in
 
 
 def _find_window_by_pid(pid: int) -> Optional[int]:
-    found = []
+    """取进程内最像「主窗口」的可见顶层窗（够尺寸优先、面积大者优先）。
 
-    def callback(hwnd, _):
-        if not win32gui.IsWindowVisible(hwnd):
-            return
-        _, wpid = win32process.GetWindowThreadProcessId(hwnd)
-        if wpid == pid:
-            found.append(hwnd)
-
-    win32gui.EnumWindows(callback, None)
-    return found[0] if found else None
+    2026-12-08 灵犀实锤：进程同时持有可见的 16×16 辅助壳窗
+    （标题 com.cmcc.lingxi-assistant-siw）和真正主窗「灵犀AI助手」(1650×919)。
+    旧实现取 EnumWindows 枚举到的**第一个**可见窗，Z 序恰好让壳窗排在前面 →
+    锚到 16×16、OCR 防护按「被遮挡 100%」拒绝识别、失败取证只有 321 字节。
+    按「够尺寸 + 面积」选主窗可避开这类托盘壳窗/设备变更窗。
+    """
+    candidates = _visible_windows_by_pid(pid)
+    if not candidates:
+        return None
+    return max(
+        candidates,
+        key=lambda h: (1 if _is_full_size_flow_window(h) else 0, _window_area(h)),
+    )
 
 
 def _window_pid(hwnd: int) -> Optional[int]:
@@ -518,13 +522,20 @@ def _find_window_by_filters(
             return
         # 归属校验：进程名是"多游戏通用启动器名"时，窗口标题必须命中本流程的
         # title_keywords，否则一律不认（防止把别的游戏的启动器当自己的）。
+        # 另外，标题不符且**不够尺寸**的窗也不能认：2026-12-08 灵犀实锤——用户把
+        # 主窗关到托盘后，进程里只剩一个可见的 16×16 壳窗
+        # （标题 com.cmcc.lingxi-assistant-siw，主窗「灵犀AI助手」1650×919 已隐藏），
+        # 而 _filter_flow_window_candidates 在"全是小窗"时会原样回退，壳窗就被
+        # 当成主界面接管：OCR 按「被遮挡 100%」拒绝识别，失败取证只有 321 字节。
         if process_names and title_keywords and not title_matched:
-            if not _is_window_owned(pid, title_matched, title_keywords):
+            if not _is_window_owned(pid, title_matched, title_keywords) \
+                    or not _is_full_size_flow_window(hwnd):
                 if logger:
                     logger.warning(
                         f"窗口归属不符已跳过: HWND={hwnd} PID={pid} "
                         f"进程={_process_name_of(pid)!r} 标题={_window_title(hwnd)!r} "
-                        f"（通用启动器名需标题命中 {list(title_keywords)}）"
+                        f"尺寸={_window_rect(hwnd)} "
+                        f"（标题需命中 {list(title_keywords)} 且够主窗尺寸）"
                     )
                 return
         candidates.append(hwnd)
@@ -615,6 +626,17 @@ def _wait_window_by_pid(
     return None
 
 
+def _switch_window_wait_sec(step: dict, timeout_sec: int) -> int:
+    """切锚窗口等待秒数：默认 45s，步骤可用 switch_window_timeout_sec 放宽。
+
+    上限仍是步骤自身的 timeout_sec——进程都等不到，就更不该无限等窗口。
+    2026-12-08 鸣潮：切对 UE 客户端进程后窗口出现仍可能几十秒，旧的 45s 硬上限
+    会让切锚静默失败、后续 OCR 继续对着启动器空扫。
+    """
+    configured = int(step.get("switch_window_timeout_sec", 45))
+    return min(max(int(timeout_sec), 5), max(configured, 5))
+
+
 def _wait_window_for_flow(
     pid: int,
     timeout: int = 45,
@@ -631,13 +653,17 @@ def _wait_window_for_flow(
         _heartbeat_beat()
         hwnd = _find_window_by_pid(pid)
         if hwnd:
-            if not title_keywords or _matches_window_keywords(hwnd, title_keywords):
+            title_matched = _matches_window_keywords(hwnd, title_keywords)
+            # 标题未命中的窗，只有「够主窗尺寸」时才按进程名接管。2026-12-08 灵犀：
+            # 主窗缩到托盘后进程只剩一个 16×16 可见壳窗，旧逻辑无条件「按进程接管」
+            # 就把它当主界面，OCR 按「被遮挡 100%」拒绝识别、取证图 321 字节。
+            # 够尺寸的大窗仍按旧口径接管（WorkBuddy 双进程等改名场景不受影响）。
+            if not title_keywords or title_matched or _is_full_size_flow_window(hwnd):
+                if title_keywords and not title_matched and logger:
+                    logger.warning(
+                        f"检测到进程窗口但标题未命中关键词，按进程接管: PID={pid} HWND={hwnd} 标题={_window_title(hwnd)!r}"
+                    )
                 return hwnd, pid
-            if logger:
-                logger.warning(
-                    f"检测到进程窗口但标题未命中关键词，按进程接管: PID={pid} HWND={hwnd} 标题={_window_title(hwnd)!r}"
-                )
-            return hwnd, pid
 
         fallback = _find_window_by_filters(
             title_keywords=title_keywords,
@@ -835,6 +861,80 @@ def _flow_window_sort_key(
         1 if foreground_hwnd is not None and hwnd == foreground_hwnd else 0,
         1 if current_hwnd is not None and hwnd == current_hwnd else 0,
     )
+
+
+def _find_hidden_main_window(
+    pid: int,
+    title_keywords: Optional[List[str]] = None,
+) -> Optional[int]:
+    """在进程内找「标题命中关键词、尺寸够主窗、但当前被隐藏」的顶层窗。
+
+    2026-12-08 灵犀实锤：用户把主窗关到托盘后，进程只剩一个可见的 16×16 壳窗
+    （com.cmcc.lingxi-assistant-siw），真正主窗「灵犀AI助手」(1650×919) 仍在、
+    只是 IsWindowVisible=false。EnumWindows 能看到它，`_find_window_by_filters`
+    却只认可见窗 → 永远接管壳窗。这里补一条「隐藏主窗可唤回」的路径。
+    """
+    if not pid:
+        return None
+    keywords = [str(k).lower() for k in (title_keywords or []) if str(k).strip()]
+    if not keywords:
+        return None
+    best = None
+    best_area = 0
+
+    def callback(hwnd, _):
+        nonlocal best, best_area
+        try:
+            if win32gui.IsWindowVisible(hwnd):
+                return
+            _, wpid = win32process.GetWindowThreadProcessId(hwnd)
+            if wpid != pid:
+                return
+            title = _window_title(hwnd)
+            if not title or not any(k in title for k in keywords):
+                return
+            # 最小化窗口 rect 是 -32000 占位值（_window_rect 判 None），那种交给
+            # _focus_window 的 SW_RESTORE 处理，不在这里挑。
+            if not _window_rect(hwnd):
+                return
+            if not _is_full_size_flow_window(hwnd):
+                return
+            area = _window_area(hwnd)
+            if area > best_area:
+                best, best_area = hwnd, area
+        except Exception:
+            return
+
+    try:
+        win32gui.EnumWindows(callback, None)
+    except Exception:
+        return None
+    return best
+
+
+def _reveal_hidden_window(hwnd: int, logger: logging.Logger, flow_key: str) -> bool:
+    """把隐藏的主窗口唤回可见并置前，返回是否成功可见。
+
+    只做 ShowWindow + SetForegroundWindow（不发送鼠标/键盘事件），失败不抛异常：
+    唤不回就按既有失败出口走，不在这里伪造成功。
+    """
+    try:
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception as exc:
+            logger.debug(f"[{flow_key}] 隐藏窗口 SetForegroundWindow 失败（恢复可见即可）: {exc}")
+        if win32gui.IsWindowVisible(hwnd):
+            logger.info(
+                f"[{flow_key}] 主窗口被收进托盘（HWND={hwnd}），已唤回可见: "
+                f"标题={_window_title(hwnd)!r} 尺寸={_window_rect(hwnd)}"
+            )
+            return True
+        logger.warning(f"[{flow_key}] 唤回隐藏主窗口失败（仍不可见）HWND={hwnd}")
+        return False
+    except Exception as exc:
+        logger.warning(f"[{flow_key}] 唤回隐藏主窗口异常: {exc}")
+        return False
 
 
 def _choose_best_window_for_flow(
@@ -1500,6 +1600,62 @@ def _locate_with_ocr_fallback(
             return center, "ocr"
 
     return None, None
+
+
+# 点击前复核的「时效围栏」（2026-12-09 WorkBuddy 实锤）：目标命中后，若窗口里
+# 出现这行提示的文字，说明匹配到的元素已经换了内容（轮播卡换了张、按钮变灰），
+# 本轮点击作废、回到匹配循环重找。为什么需要它：默认匹配循环每轮都会重新定位，
+# 唯一会「拿着旧坐标点」的窗口是弹窗处理那 1.5s 的 sleep 之后的那一次 break——
+# 2026-12-05 15:41 WorkBuddy 就是卡片在这几秒里从「立即领取」换成「去邀约」，
+# 点击落空。
+def _stale_target_reason(
+    logger: logging.Logger,
+    hwnd: int,
+    step: dict,
+    center: Tuple[int, int],
+) -> Optional[str]:
+    """点击前复核：目标区域里是否已经出现「不在场就说明换内容了」的文字。
+
+    配置键：``click_guard_missing_texts``（目标文字）+ 可选
+    ``click_guard_region_frac``（窗口相对 [x0,y0,x1,y1] 复核区域，缺省用窗口
+    全宽、目标点上下 ``click_guard_band_frac``（默认 0.08）高度的横带，避免把
+    同文案的推广卡算进来）。未配置则永远返回 None（零开销，其他流程不受影响）。
+    返回 None=可以点；否则返回原因字符串。
+    """
+    required = _normalize_target_text_candidates(step.get("click_guard_missing_texts"))
+    if not required:
+        return None
+    rect = _window_rect(hwnd)
+    if not rect:
+        return None
+    left, top, width, height = rect
+    region = _step_ocr_region(step.get("click_guard_region_frac"), rect)
+    if region is None:
+        try:
+            band = float(step.get("click_guard_band_frac", 0.08))
+        except (TypeError, ValueError):
+            band = 0.08
+        band = min(max(band, 0.01), 0.5)
+        cy = int(center[1]) if center else int(height / 2)
+        y0 = max(0, int(cy - band * height))
+        y1 = min(int(height), int(cy + band * height))
+        region = (int(left), int(top) + y0, max(1, int(width)), max(1, y1 - y0))
+    try:
+        hit = _ocr_locate_labeled_in_window(
+            logger,
+            hwnd,
+            required,
+            search_region=region,
+            match_mode="smart",
+            ambiguous_action="first",
+        )
+    except Exception as exc:  # OCR 引擎异常不能拦点击（只是复核）
+        logger.debug(f"[时效围栏] 复核 OCR 失败，放行点击: {exc}")
+        return None
+    if hit:
+        return None
+    # 复核区域内找不到目标文字 = 元素已经换了内容
+    return f"目标文字 {required} 已不在点击区域（元素可能已轮换/变更）"
 
 
 def _post_click_window(hwnd: int, x_local: int, y_local: int) -> bool:
@@ -2261,11 +2417,13 @@ _BUILTIN_ACTIONS = (
     "astudio_claim_daily",
     "dumate_claim_daily",
     "lingxi_claim_daily",
+    "raccoon_claim_daily",
     "wool_open_close_app",
     "wool_dismiss_update",
     "wool_verify_log",
     "script_checklist_sync",
     "press_key",
+    "wait_for_log",
 )
 
 
@@ -2284,6 +2442,8 @@ def _dispatch_step_action(
     stop_check: Optional[Callable[[], bool]],
     reused_window: bool = False,
     launched_after: float = 0.0,
+    steps_hit_ts: Optional[Dict[str, float]] = None,
+    flow_started_ts: float = 0.0,
 ) -> Tuple[bool, str, int, Optional[int]]:
     """执行内建动作步骤（采购/兑换/进入主界面/Qoder 领取/日志核验）。
 
@@ -2294,6 +2454,8 @@ def _dispatch_step_action(
     `wool_open_close_app` 用它决策「今天已打开过 → 不关，别打断用户」。
     `launched_after`：本轮启动进程的时刻，供 `wool_open_close_app` 判定
     「pid 是不是本轮自己拉起的」（单实例交接会把既有进程的 pid 交回来）。
+    `steps_hit_ts` / `flow_started_ts`：本轮各步骤命中时刻与本轮开始时刻，
+    供 `wait_for_log` 决定「只认哪个时刻之后的日志」。
     """
     if action == "zzz_shop_buy":
         # 绝区零后勤商店采购：内部完成页签切换 + 逐商品「点商品→确认」循环
@@ -2477,10 +2639,36 @@ def _dispatch_step_action(
         if not claim_ok:
             return False, f"[{flow_key}] 步骤失败: {name} ({claim_msg})", hwnd, pid
         logger.info(f"[{flow_key}] 步骤{step_no}灵犀每日算力豆领取完成: {claim_msg}")
+    elif action == "raccoon_claim_daily":
+        # 商汤小浣熊：左下角「今日积分待领取 300」卡片 → 点「领取积分」→
+        # 识别「积分已到账」/阿里云安全验证/失败文案。2026-12-09 起积分不再
+        # 随打开自动入账，必须手动领（见 runtime/raccoon_claim.py 模块注释）。
+        # 命中安全验证只在 manual_verify_wait_sec 内等人拖滑块，不解验证码。
+        from .raccoon_claim import claim_daily as raccoon_claim_daily
+
+        def _as_float(value, default):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return default
+
+        claim_ok, claim_msg = raccoon_claim_daily(
+            logger,
+            hwnd,
+            timeout_sec=int(step.get("timeout_sec", 240)),
+            stop_check=stop_check,
+            card_wait_sec=_as_float(step.get("card_wait_sec"), None),
+            manual_verify_wait_sec=_as_float(step.get("manual_verify_wait_sec"), None),
+        )
+        if not claim_ok:
+            return False, f"[{flow_key}] 步骤失败: {name} ({claim_msg})", hwnd, pid
+        logger.info(f"[{flow_key}] 步骤{step_no}小浣熊每日积分领取完成: {claim_msg}")
     elif action == "wool_open_close_app":
-        # 「打开一次再关闭」型羊毛任务（商汤小浣熊）：奖励只认当天打开过客户端，
-        # 无需任何点击。停留 + 关闭逻辑集中在 wool_app_session，含三条安全闸
-        # （复用实例不关 / 宿主祖先进程不关 / 非本轮拉起的进程不关）。
+        # 「打开一次再关闭」型羊毛任务的收尾动作（商汤小浣熊 / 豆包工作）：
+        # 停留后按 pid 精确关闭。2026-12-09 起小浣熊的积分要先手动领取
+        # （见 raccoon_claim_daily 分支），本动作只负责收尾；豆包工作仍是
+        # 「打开即完成」。三条安全闸在 wool_app_session：复用实例不关 /
+        # 宿主祖先进程不关 / 非本轮拉起的进程不关。
         from .wool_app_session import open_close_app_once
 
         session_ok, session_msg = open_close_app_once(
@@ -2663,6 +2851,45 @@ def _dispatch_step_action(
             f"[{flow_key}] 步骤失败: {name} "
             f"(按 {key} ×{attempts} 轮后未见 {verify_texts})"
         ), hwnd, pid
+    elif action == "wait_for_log":
+        # 以应用自己的日志为准的等待/核验步（2026-12-09 WorkBuddy 引入）。
+        # 为什么需要：WorkBuddy 的签到是账号级动作，界面上的「立即领取 / 今日已领取」
+        # 来自轮播推广卡，卡片换页就会消失——12-05~12-08 连续四天 OCR 等不到
+        # 「今日已领取」判 ❌，而 App 日志 today_checked_in 也一直是 false，
+        # 说明确实没领到；反过来 12-06 人工领取后卡片也没显示已领取文案。
+        # 所以「领没领到」只能看日志里的 claimDailyCheckin success / today_checked_in。
+        #
+        # since 取值优先级：`since_step` 命中时刻 > `since_epoch`（步骤显式给的）
+        # > 本轮流程开始时刻。只认本轮之后的行，避免把昨天/人工代领的旧记录
+        # 当成本次成果（12-08 12:22 那轮日志里全是人工领取留下的 true）。
+        from .wool_claim_logs import verify as verify_wool_log
+
+        since_epoch = None
+        since_step = str(step.get("since_step") or "").strip()
+        if since_step and since_step in steps_hit_ts:
+            since_epoch = steps_hit_ts[since_step]
+        if since_epoch is None:
+            since_epoch = step.get("since_epoch") or flow_started_ts
+        log_ok, log_msg = verify_wool_log(
+            logger,
+            str(step.get("source") or flow_key),
+            hwnd,
+            scales,
+            confidences,
+            {**step, "since_epoch": since_epoch},
+            int(step.get("timeout_sec", 30)),
+        )
+        if not log_ok:
+            # 2026-12-10：`optional_if_missing` 对 wait_for_log 也生效——「等状态
+            # 就绪」这类前置等待等不到就当没看见继续跑（后面还有非 optional 的
+            # 终验兜底），别为了一个提速用的前置步把整条流程判死。
+            if bool(step.get("optional_if_missing", False)):
+                logger.warning(
+                    f"[{flow_key}] 步骤{step_no}日志等待未命中，按 optional 跳过: {name} ({log_msg})"
+                )
+                return True, "", hwnd, pid
+            return False, f"[{flow_key}] 步骤失败: {name} ({log_msg})", hwnd, pid
+        logger.info(f"[{flow_key}] 步骤{step_no}日志核验通过: {log_msg}")
     else:
         return False, f"[{flow_key}] 未知动作: {action}", hwnd, pid
     return True, "", hwnd, pid
@@ -3433,6 +3660,10 @@ def run_flow(
 
     # 先复用已存在的窗口（如残留/用户已开的启动器），没有再拉新进程。
     # 默认关闭（游戏类流程复用陈旧窗口状态不可预期）；启动器类流程可配 reuse_existing_window。
+    # 本轮流程开始时刻（不因复用已有窗口而清零）：供 `wait_for_log` 之类「只认
+    # 本轮之后日志」的核验步使用。launch_ts 复用窗口时会被置 0（用于判断进程是不是
+    # 本次拉起的），不能拿来当时刻锚点——否则复用窗口的流程会读到历史日志。
+    flow_started_ts = time.time()
     launch_ts = time.time()
     pid = None
     reused_window = False
@@ -3468,6 +3699,25 @@ def run_flow(
             launch_ts = 0.0
             reused_window = True
             logger.info(f"[{flow_key}] 发现已存在的窗口，直接复用 HWND={existing[0]} PID={pid}，跳过启动")
+        else:
+            # 2026-12-08 灵犀：主窗被用户关进托盘后只剩 16×16 壳窗可见，单实例应用
+            # 重新启动 exe 只会把进程唤醒再退出（窗口仍隐藏）。先按进程找「标题命中
+            # 但被隐藏」的主窗，能唤回就复用；唤不回再走启动路径。
+            hidden_pid = None
+            for name in window_process_names:
+                proc = _find_process_by_exact_name(name)
+                if proc:
+                    hidden_pid = proc.pid
+                    break
+            hidden = (
+                _find_hidden_main_window(hidden_pid, window_title_keywords)
+                if hidden_pid else None
+            )
+            if hidden and _reveal_hidden_window(hidden, logger, flow_key):
+                pid = hidden_pid
+                launch_ts = 0.0
+                reused_window = True
+                logger.info(f"[{flow_key}] 复用唤回的托盘主窗口 HWND={hidden} PID={pid}，跳过启动")
     if pid is None:
         launch_ts = time.time()
         pid = _launch_maybe_elevated(logger, exe_path)
@@ -3808,9 +4058,14 @@ def run_flow(
                     if proc:
                         match_method = "process"
                         if bool(step.get("switch_window_to_process", False)):
+                            # 2026-12-08 鸣潮：Wuthering Waves.exe 只是 487KB 启动壳，
+                            # 真正承载游戏窗口的是子进程 Client-Win64-Shipping.exe。
+                            # 切对进程后窗口出现仍可能要几十秒（首次启动/机械盘更慢），
+                            # 默认 45s 不够；步骤可用 switch_window_timeout_sec 单独放宽，
+                            # 未配时保持旧的 45s 行为。
                             switched_hwnd = _wait_window_by_pid(
                                 proc.pid,
-                                timeout=min(max(timeout_sec, 5), 45),
+                                timeout=_switch_window_wait_sec(step, timeout_sec),
                                 stop_check=stop_check,
                             )
                             if switched_hwnd:
@@ -4061,6 +4316,21 @@ def run_flow(
                 if local_region:
                     logger.debug(f"[{flow_key}] 步骤{step_no} 局部搜索区域: {local_region}")
 
+            # 点击前时效围栏（2026-12-09 WorkBuddy 卡片轮换实锤）：匹配到目标后、
+            # 真正发点击之前，再确认一次目标文字还在点击区域里。只在步骤显式配置
+            # `click_guard_missing_texts` 时生效；复核不过就当本轮没匹配上，交给
+            # 既有的重试/回退链（不在这里消耗重试次数，避免和确认失败叠加）。
+            if center and action in ("click_template", "click_fixed") and not no_click and not hover:
+                stale_reason = _stale_target_reason(logger, hwnd, step, center)
+                if stale_reason:
+                    logger.warning(
+                        f"[{flow_key}] 步骤{step_no}「{name}」点击前复核未通过: {stale_reason}，"
+                        "放弃本次点击，重新定位"
+                    )
+                    center = None
+                    match_method = None
+                    continue
+
             if action in ("click_template", "click_fixed"):
                 if hover:
                     # 悬停型入口：只移动鼠标不点击（浮层菜单/预览卡片）
@@ -4079,6 +4349,37 @@ def run_flow(
                 elif no_click:
                     logger.info(f"[{flow_key}] 仅确认不点击: {name}")
                 else:
+                    # 新人像点击的「先等再点」（2026-12-09 WorkBuddy）：App 在窗口
+                    # 聚焦后要几百毫秒才把签到状态拉回来，状态到了才会在头像菜单
+                    # 打开时自动领取（handleIndicatorClick → handleClaim）。12-08
+                    # 的头像点击比状态返回早了约 70ms，自动领取被 `!shouldShow` 跳过，
+                    # 桌面那条「立即领取」路径又点不动 → 一整天没领到。配置了
+                    # `focus_settle_sec` 就点之前先等这段（期间保持置顶并实时换算
+                    # 坐标，窗口移动/换屏不会点歪），未配置的流程零变化。
+                    try:
+                        settle_sec = max(0.0, float(step.get("focus_settle_sec") or 0.0))
+                    except (TypeError, ValueError):
+                        settle_sec = 0.0
+                    if settle_sec > 0:
+                        if not _sleep_interruptible(settle_sec, stop_check):
+                            return _abort_for_stop()
+                        _focus_window(hwnd)
+                        settled_center = (
+                            _fixed_click_point(hwnd, step) if action == "click_fixed" else center
+                        )
+                        if settled_center is None:
+                            return False, (
+                                f"[{flow_key}] 步骤失败: {name}"
+                                "（等待 App 状态回填期间窗口坐标失效，无法点击）"
+                            )
+                        if settled_center != center:
+                            logger.info(
+                                f"[{flow_key}] 步骤{step_no}等待 {settle_sec:.1f}s 后窗口已移动，"
+                                f"点击点重算: {center} -> {settled_center}"
+                            )
+                        else:
+                            logger.info(f"[{flow_key}] 步骤{step_no}已等待 {settle_sec:.1f}s（App 状态回填），准备点击")
+                        center = settled_center
                     # 2026-11-04：所有前台点击默认极短按住（见 DEFAULT_CLICK_HOLD_SEC）。
                     # 未配置 → None 用全局默认；显式 0 → 瞬时；>0 → 指定时长（绝区零 0.08）。
                     raw_hold = step.get("click_hold_sec", cfg.get("click_hold_sec", None))
@@ -4139,6 +4440,8 @@ def run_flow(
                     stop_check=stop_check,
                     reused_window=reused_window,
                     launched_after=launch_ts,
+                    steps_hit_ts=steps_hit_ts,
+                    flow_started_ts=flow_started_ts,
                 )
                 if not dispatch_ok:
                     if "用户停止" in str(dispatch_msg):

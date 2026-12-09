@@ -218,38 +218,64 @@
     `runtime/skip_signals.py`，新增加「因更新跳过」的流程一律复用这里的常量，
     不要再写字面量。
 
-### 商汤小浣熊 每日打开（2026-11-22 接入薅羊毛集合）
+### 商汤小浣熊 每日积分领取（2026-11-22 接入，2026-12-09 改口径）
 
-- **任务事实**：商汤小浣熊桌面端（Electron）。用户给的入口是开始菜单快捷方式
+- **任务事实**：商汤小浣熊桌面端（Electron）。入口仍是开始菜单快捷方式
   `<ProgramData>\Microsoft\Windows\Start Menu\Programs\商汤小浣熊.lnk`，
-  用户口径「**每天打开一次再关闭就行了**」——奖励只认当天打开过客户端，零点击。
-  WOOL_FLOW_KEYS 追加 RACCOON（排末位）；exe 走 `flow_exe_paths.RACCOON`。
-- **`.lnk` 支持（run_flow 启动段新增）**：`_resolve_shortcut_target` 用
-  WScript.Shell 把快捷方式解析成真实 exe 再启动。Popen 对 .lnk 直接抛
-  WinError 193，且 `window_process_names` 要匹配真实进程名（`商汤小浣熊.exe`），
-  解析一次同时对齐启动、窗口匹配、版本日志三处。非 .lnk 路径原样返回。
-- **实现**：内建动作 `wool_open_close_app`（`runtime/wool_app_session.py`）——
-  停留 `hold_sec`（默认 15s）→ `WM_CLOSE` 优雅退出 → `close_timeout_sec` 内没退
-  再按 pid 精确结束进程树。流程配置单步、OCR/模板全关，`reuse_existing_window=true`，
-  `startup_wait_sec=8`。
-- **⚠ 三条安全闸（本流程的安全核心，改动时不要绕过）**：
-  1. **复用既有实例 → 不打开也不关闭**：`reuse_existing_window` 命中即按「今天已打开过」
-     记成功。用户日常在用这个客户端，关掉等于打断会话。
-  2. **宿主祖先进程 → 不关闭**：目标 PID 在本程序祖先链上时只告警。这不是假想——
-     本自动化（box-agent-acp）的父进程就是 `商汤小浣熊.exe`；而 Electron 单实例
-     会让新拉起的进程把手交回宿主的窗口，`_wait_window_for_flow` 的**陈旧窗口兜底
-     会把宿主 pid 交回来**（2026-11-22 真机复现：`PID 11052 -> 32872`）。
-  3. **年龄闸**：PID 存活超过 `max_process_age_sec`（默认 600s）视为执行前就存在，
-     不关闭。与闸 2 互为兜底（闸 2 依赖祖先链读取成功）。
-- **`close_process_on_finish/fail` 必须为 false**：`_close_wool_flow` 是**按进程名
-  批量**清理（`close_flow_processes` 的 `process_names` 分支），置 true 会把宿主
-  和用户会话一起杀掉。真正的关闭由本步骤按 pid 精确完成。同理**不要**改成
-  `close_reused_window: true`。
-- **成败口径**：无领取日志可核验，成败=本轮进程被拉起并关闭；复用实例/宿主/老进程
-  三种情况都按「今天已打开」记成功（奖励口径是打开过，不是这一段代码关没关）。
-  真机验证：`.lnk → exe` 解析、宿主闸、WM_CLOSE 优雅退出（Tk 探针 exit code 0）、
-  强杀兜底四条路径均实测通过。
-- 回归 `tests/suite_raccoon_wool_20261122.py`（配置契约/三道闸行为/接线锁/.lnk 解析）。
+  `run_flow` 启动段用 `_resolve_shortcut_target` 解析成真实 exe
+  （`<ProgramFiles>\商汤\@raccoonoffice-desktop\商汤小浣熊.exe`）再 Popen；
+  `window_process_names` 必须写真实进程名（`商汤小浣熊.exe`）。WOOL_FLOW_KEYS 里
+  RACCOON 位置不变（DUMATE 之后、DOUBAOWORK 之前），exe 走 `flow_exe_paths.RACCOON`。
+- **2026-12-09 规则变更（用户反馈「小浣熊的积分现在需要手动领取了」）**：打开客户端
+  只让积分**可领**，不再自动到账。客户端安装包 `app.asar` 取证：
+  - i18n `dailyClaimRule`：「每日积分需当天领取，领取后到账，有效期为 7 天。」
+    `dailyGrantRule`：「每日积分每天 00:00 发放，默认当日 24:00 清零，当天登录后
+    有效期延长至 7 天。」
+  - 侧栏左下角卡片（用户截图实锤；1920×1032 窗口相对坐标 x 0.016-0.130、y 0.72-0.98）：
+    小浣熊头像 + 「今日积分待领取」+「**300**」+「今日 24:00 前领取 · 领取后可用 7 天」
+    + 胶囊按钮「**领取积分**」+ 右上角 ×。卡片只在
+    `daily_point_claim.enabled && status==="claimable"` 时渲染；点 × 会把当天
+    `business_date_timestamp` 写进 localStorage `office:daily-claim:<账号>`，当天不再自动弹。
+  - 点「领取积分」后的链路：`POST /api/web/points/v2/daily-claim/prepare` 取
+    `{claim_token, points}` → **阿里云验证码**（`aliyunCaptcha-window-popup`、
+    `mode:"popup"`、`slideStyle:{width:320,height:40}`，弹窗标题「安全验证」，滑块）
+    → 过验证拿 `captcha_param` → `POST /api/web/points/v2/daily-claim` →
+    `{status:"claimed", granted_points}` → 卡片就地变「积分已到账 + 我知道了」。
+    失败文案（`dailyClaim.errors`）：验证失败请重新验证 / 验证服务暂不可用 /
+    领取凭证失效 / 该笔每日积分已领取 / 领取处理中 / 领取失败 / 结果未确认 /
+    领取信息加载失败。
+- **流程（三步）**：①等主界面（OCR「新建任务 / 我的文档 / 历史会话」任一）→
+  ②内建动作 `raccoon_claim_daily`（`runtime/raccoon_claim.py`）→ ③`wool_open_close_app`。
+  ①② 的参数在配置里：`card_wait_sec=40`（冷启动等卡片）、
+  `manual_verify_wait_sec=60`（留给人拖滑块）、`timeout_sec=240`（总预算）。
+- **领取内建动作的边界（重要，别"顺手"扩功能）**：自动化只做「认卡片 → 点
+  『领取积分』→ 识别结果」，**不解验证码**。命中「安全验证」后只在
+  `manual_verify_wait_sec` 内等用户自己拖滑块，期间纯 OCR 轮询、不碰鼠标；拖完看到
+  「积分已到账」就点掉「我知道了」按成功收尾；超时 fail-closed 报「需要完成安全验证（阿里云滑块）」，
+  流程失败退出、窗口保留（`close_process_on_fail=false`），用户回来还能直接拖。
+  `manual_verify_wait_sec=0` = 一看到验证码就失败退出，不干等。
+- **成败口径（fail-closed）**：成功只认四条证据——卡片变「积分已到账 / 我知道了」、
+  「该笔每日积分已领取」（幂等）、「积分领取处理中 / 领取结果确认中」（服务端已受理），
+  或人工验证后上述证据迟到出现。点了按钮既无成功也无失败文案 → 失败（当帧 OCR 进日志，
+  取证落 `flow_failures`）。**卡片 `card_wait_sec` 内等不到 → WARN + 幂等成功**：
+  卡片只在可领时自动渲染，缺席基本等于今天已领或用户手动关掉；这是唯一一条"假设型"
+  出口（日志写明），怀疑漏领时去 设置→资源用量 核对——同一入口也能手动点，
+  服务端对同一笔 `daily-claim` 不会重复发放。
+- **⚠ 三条安全闸保持不变**（`runtime/wool_app_session.py`，改动时不要绕过）：
+  ①复用既有实例（`reuse_existing_window=true` 命中）→ 只记账、不打开也不关闭；
+  ②目标 PID 在本程序祖先链上（宿主 `商汤小浣熊.exe`，本自动化就跑在它里面）→ 不关闭；
+  ③PID 存活超过 `max_process_age_sec`（600s）或早于本轮 `launched_after` → 不关闭。
+- **`close_process_on_finish/fail` 在入库配置里必须是 false**：集合收尾
+  `_close_wool_flow` 是**按进程名批量**清理，置 true 会连宿主/用户会话一起杀掉；
+  真正的关闭由第③步按 pid 精确完成。本机 `flow_configs.json` 那两个是 GUI 个人开关，
+  套件只报告不判红（口径见 `tests/wool_config_contract.py`）。
+- **回归**：`tests/suite_raccoon_claim_20261209.py`（区域闸/状态机/并块点击点、领取行为
+  全打桩、dispatch 参数透传、双份配置三步契约，已登记 CI）+
+  `tests/suite_raccoon_wool_20261122.py`（配置契约 / 三道安全闸 / 接线 / `.lnk` 解析）。
+- **实机验证到哪一步**：交互与文案来自 `app.asar` 与用户截图取证；纯函数与全链路行为由
+  打桩套件覆盖。**「拉起 → 点领取 → 真机过验证码」尚未实机跑通**（验证码必须人工），
+  首跑按日志核对三件事：卡片命中坐标对不对、点完是直接到账还是弹「安全验证」、
+  人工拖完后是否识别到「积分已到账」。
 
 ### DoubaoWork 每日打开 5 秒（2026-12-02 接入薅羊毛集合）
 
@@ -329,6 +355,23 @@
   （已领取态）。
 - **回归**：`tests/suite_lingxi_wool_20261208.py`（双份配置/接线锁/纯函数三态/
   并块换算/区域闸/成功弹窗双词/打桩 claim_daily 6 组），已登记 CI。
+- **托盘壳窗劫持（2026-12-08 11:37 / 12:30 两连败）**：失败取证图
+  `flow_failures/20261208_113757_LINGXI_等待灵犀主界面.jpg` 只有 **321 字节 / 16×16 像素**
+  （用户原话「这是什么鬼」）。实机枚举 PID=29496 的窗口：主窗「灵犀AI助手」
+  (1650×919) **visible=false**（用户把它收进了托盘）、设备变更窗 136×39（隐藏）、
+  唯一可见窗是 16×16 的辅助壳窗 `com.cmcc.lingxi-assistant-siw`。旧
+  `_find_window_by_filters` 只认可见窗，且 `_filter_flow_window_candidates` 在「全是
+  小窗」时原样回退 → 壳窗被当主界面接管 → OCR 防护按「被遮挡 100%」拒绝识别
+  （16×16 里也放不下任何界面文字）→ 三连重试全败。修法三处：①`_find_window_by_pid`
+  按「够尺寸 + 面积」选主窗（不再取 EnumWindows 的第一个）；②`_find_window_by_filters`
+  与 `_wait_window_for_flow` 对「标题不命中关键词」的候选加尺寸门槛（标题命中的小窗
+  仍可回退，迷你模式不受影响；标题不命中的大窗仍按旧口径接管，WorkBuddy 改名双进程
+  不回归）；③`reuse_existing_window` 路径新增 `_find_hidden_main_window` +
+  `_reveal_hidden_window`：主窗被收进托盘时直接 ShowWindow 唤回原窗口复用，不再
+  重拉 exe（单实例应用会立刻退出、窗口照样不出现）。回归：
+  `tests/suite_lingxi_tray_shell_window_20261208.py`（5 组，旧代码上 3 组必红已做对照
+  实验），已登记 CI。运行时代码改动需重启 GUI 生效；**待实机验证**：下次灵犀主窗
+  收在托盘时看日志是否出现「主窗口被收进托盘…已唤回可见」。
 
 ## 定时任务补跑 (2026-10-21)
 
@@ -469,10 +512,64 @@
   其自身再回退头像步，复用既有重新导航链（≤3 轮）；`ocr_debug_snapshot` 让点击后头几秒逐帧留
   OCR 标注图（`data/artifacts/ocr_debug/ocr_match_WORKBUDDY_s7_*.jpg`），再失败直接看图定位真因。
 - **生效口径**：flow 配置每次运行现读（`_load_flow_config`），改完下轮薅羊毛即生效，无需重启 GUI。
-- **回归**：`suite_wool_workbuddy_20261029`（8 步结构 + 到达步断言）、
-  `suite_wool_overlay_guard_20261126`（8 步）、`suite_ocr_structured_match_20261031`
-  （到达步/验证步标注图）三套 ALL PASS。
+- **回归**：`suite_wool_workbuddy_20261029`（4 步新路线结构 + 头像等待 + 日志核验断言）、
+  `suite_wool_overlay_guard_20261126`（模板门控保留在气泡步）、`suite_ocr_structured_match_20261031`
+  （气泡步标注图/菜单区域/锚点）、`suite_workbuddy_logverify_20261209`（日志证据 + since + 时效围栏）
+  四套 ALL PASS。
 - **待实机确认**：重新导航链与逐帧取证未实机验证，下次导航再失败看 `ocr_debug` 帧定位真因。
+  （2026-12-09 已整个改走「App 自领 + 菜单气泡 + 日志核验」，上述 12-08 到达确认步随之删除，
+  详见下方 12-09 段。）
+
+## WorkBuddy 2026-12-09：连续四天 ❌ 的根因与路线重构
+
+- **现象**：12-05 #670、12-07 #693、12-08 #709/#718 全部 ❌，同一环节「确认今日已领取」。
+- **根因（四层，实锤）**：
+  1. **5.12.3 上桌面卡片点不动**：12-04（5.11.3）点卡片「立即领取」后 App 日志 48ms 内出
+     `[Checkin] handleClaim`；12-07/08 点同一坐标 `(229,958)`（十字线校验确在按钮内），
+     App 日志零 handleClaim、`today_checked_in` 恒 false。
+  2. **卡片轮换竞态**：12-05 15:41 步骤 3 匹配到按钮，8 秒后步骤 4 再找已变成「去邀约」，
+     点击被跳过。
+  3. **到达确认假通过**：12-08 新加的确认用「每日可领」判定，轮播卡自身文案就是
+     「每日可领 100 积分」→ 在首页通过。
+  4. **验证信号选错**：「今日已领取」只存在于轮换卡按钮上；12-06 人工领取成功后卡片
+     也不显示它 → 非 optional 验证必然反复假失败。
+- **新路线（四步）**：点头像（`focus_settle_sec=2.0`，等 App 拉回状态后自动 `handleClaim`）
+  → `wait_for_log` 核验（15s）→ 点头像菜单气泡的「立即领取」（限定菜单区域 + 页面特征门控
+  + 点击前时效围栏，optional）→ `wait_for_log` 非 optional 终验（`since_step`=气泡点击命中时刻）。
+- **判定口径**：只认 App 日志 `%USERPROFILE%/.workbuddy/logs/main.log`：
+  `claimDailyCheckin success` / `handleClaim skipped: today already checked in` /
+  `fetchCheckinStatus ... today_checked_in:true`。UI 文案一律不作证据。
+- **新增通用能力**：`click_guard_missing_texts`（点前时效围栏）、`focus_settle_sec`（点前等待
+  并重算固定坐标）、`wait_for_log`（`source`/`since_epoch`/`since_step` 的日志核验内建动作）。
+  三者不配置时对其它流程零开销。
+- **回归**：新增 `tests/suite_workbuddy_logverify_20261209.py`（已登记 CI）；
+  三套既有 WorkBuddy 套件按新路线同步断言，四套 + 相关 wool/ocr 套件全部通过。
+- **待实机确认**：真机首跑看日志是否出现「已等待 2.0s（App 状态回填）」且随后 15s 内命中
+  `claimDailyCheckin`；若气泡步坐标需校正，`ocr_debug` 标注图会直接给出命中位置。
+
+## WorkBuddy 2026-12-10：点头像时机改为「等日志说状态就绪」
+
+- **现象**：12-09 的四步路线本身没跑过实机，但复盘 App 日志发现「点头像前等 2s」这个
+  固定秒数根本不够，改完照样会挂。
+- **证据**（`%USERPROFILE%/.workbuddy/logs/main.log`，本地时间）：
+  - 12-07 11:18:34.9 点击，11:18:38.9 才 `refreshStatus -> active uiState:available`（晚 4.0s）
+  - 12-08 11:26:39.6 点击，11:26:43.5 才 available（晚 3.9s）
+  - 12-09 12:05:27.0 点击，12:05:29.4 才 available（晚 2.4s）
+  - 这三天 App 侧都是零 `handleClaim`、`today_checked_in` 全天 false——状态没就绪时
+    点头像，菜单不展开、App 也不自动领。
+- **改法**：`wait_for_log` 增加 `pattern`（正则命中日志行才算过，`since` 之后无证据不认），
+  流程第 1 步改成等 `\[Checkin\] refreshStatus -> active.*"uiState":"(available|claimed)"`
+  （20s）；`optional_if_missing` 对 `wait_for_log` 也生效，等不到就跳过，交给后面非 optional
+  的领取终验。`focus_settle_sec=2.0` 保留当点击前的保险，不再当"状态就绪"的判据。
+- **为什么不用更长秒数**：四天里状态就绪时间在 2.4~4.4s 之间波动（机器忙时更慢），
+  任何固定值都是赌；日志行是 App 自己写的，命中就是真的就绪。
+- **pattern 校验**：拿本机 main.log 现有 84 条 `refreshStatus -> active`（47 available /
+  37 claimed）全命中，`[Settings]` 之类带 `uiState` 的无关行不误伤。
+- **回归**：新增 `tests/suite_workbuddy_logwait_20261210.py`（已登记 CI）；
+  `suite_workbuddy_logverify_20261209` 配置契约 4 步 → 5 步。
+- **待实机确认**：明天未领取状态下首跑，日志应依次出现「步骤1日志核验通过（uiState）」
+  → 「已等待 2.0s（App 状态回填）」→ 15s 内 `claimDailyCheckin success`；若第 1 步超时
+  跳过（会打 WARN），说明这台机器启动更慢或 App 改了日志文案，按新文案补 pattern 即可。
 
 ## 崩铁自塑尘脂每月合成（HSR_MONTHLY 第 3 步，2026-11-01）
 

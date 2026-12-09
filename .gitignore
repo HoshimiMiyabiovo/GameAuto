@@ -108,8 +108,9 @@ storage/cache/
 
 # 测试临时目录兜底（2026-11-16：tempfile.mkdtemp/pytest tmp_path 在 TMP 环境变量
 # 缺失时会落到 cwd，跑几轮全量就在项目根堆 tmp*/ 和 pytest-of-*/；套件侧已修
-# 清理，这里再兜一层防误提交）
-/tmp*/
+# 清理，这里再兜一层防误提交。2026-12-10 由 /tmp*/ 放宽为 /tmp*：沙箱下 mkstemp
+# 偶发在根目录留 tmpXXXX 0 字节文件，同样不入库）
+/tmp*
 /pytest-of-*/
 
 # 工作区根 _tmp_* 取证/探针脚本与缓存快照（2026-11-17 Kilo 排查产物，防误提交）
@@ -119,3 +120,16 @@ storage/cache/
 # 用完即删；.temp 允许存在但永不入库，套件临时目录前缀 ga_* 同样不入库）
 /.temp/
 /ga_*/
+
+# 会话自动备份快照（*.py.bak_YYYYMMDD_* / *.md.bak_* 等；2026-12-10 批次提交前
+# 兜底：备份文件是编辑会话留的恢复点，不是项目产物，历来不入库）
+*.bak_*
+
+# Windows 保留名误落文件（向 nul 重定向/误写产生，无法正常 checkout，防误提交）
+/nul
+
+# GUI 运行时实例锁目录（根目录同名 game_auto/ 只存 *.instance.lock，运行时产物）
+/game_auto/
+
+# Qoder IDE 会话输入图目录（会话产物不入库，2026-12-10 批次提交前兜底）
+/.qoder-input-images/

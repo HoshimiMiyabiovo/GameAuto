@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -578,6 +579,204 @@ def verify_trae(
     return False, "TRAE 今日日志未找到 checkin_credits/claim 200 OK"
 
 
+# ── WorkBuddy 签到日志 ─────────────────────────────────────────────────────
+# 2026-12-09：WorkBuddy 的签到是账号级动作（头像菜单气泡 / 左下角卡），
+# 判定必须看 App 自己的日志——UI 上的「立即领取 / 今日已领取」是轮换推广卡，
+# 只能说明卡片长得像，不能证明账号真领到（12-05~12-08 连续四天 UI 查不到
+# 「今日已领取」而 today_checked_in 一直是 false）。
+# 日志里的判定证据（%USERPROFILE%/.workbuddy/logs/main.log，JSON 行）：
+#   [Checkin] claimDailyCheckin success      领取接口成功（最硬）
+#   [Checkin] handleClaim skipped: today...  当天早先已领（幂等通过）
+#   [Checkin] fetchCheckinStatus success ... today_checked_in:true  服务端确认已领
+
+
+def workbuddy_log_path() -> Path:
+    """App 主进程日志（Electron main，单位毫秒级写入）。"""
+    root = Path(os.environ.get("USERPROFILE") or str(Path.home()))
+    return root / ".workbuddy" / "logs" / "main.log"
+
+
+def _parse_log_ts(value: str) -> Optional[datetime]:
+    """解析 ISO8601 UTC 时间戳（日志里是 ``2026-12-08T03:33:54.371Z``）。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.strptime(text[:23].rstrip("Z"), "%Y-%m-%dT%H:%M:%S.%f")
+    except ValueError:
+        try:
+            return datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            return None
+
+
+def workbuddy_claim_evidence(text: str, since: Optional[datetime] = None) -> Optional[str]:
+    """从日志尾部文本里找「今天真的领到」的证据，返回证据说明或 None。
+
+    since 给定时只认该时刻之后的行（本轮流程开始时间），避免把昨天/人工领取
+    的旧记录当成自己的成果；省缺时只看内容不看时间（供离线取证用）。
+    """
+    for line in reversed(str(text or "").splitlines()):
+        if "[Checkin]" not in line:
+            continue
+        if since is not None:
+            ts = None
+            idx = line.find('"timestamp":"')
+            if idx >= 0:
+                start = idx + len('"timestamp":"')
+                end = line.find('"', start)
+                ts = _parse_log_ts(line[start:end]) if end > start else None
+            if ts is None or ts < since:
+                continue
+        if "claimDailyCheckin success" in line:
+            return "WorkBuddy 领取接口成功（claimDailyCheckin success）"
+        if "handleClaim skipped: today already checked in" in line:
+            return "WorkBuddy 今日稍早已领取（handleClaim skipped）"
+        if "fetchCheckinStatus success" in line and '"today_checked_in":true' in line:
+            return "WorkBuddy 服务端确认今日已领取（today_checked_in=true）"
+    return None
+
+
+def workbuddy_today_checked_in(timeout_sec: int = 0, since: Optional[datetime] = None) -> bool:
+    """一次性判断：日志里是否已有今日领取证据（timeout_sec>0 时轮询等待）。"""
+    end = time.time() + max(0, int(timeout_sec))
+    while True:
+        path = workbuddy_log_path()
+        text = ""
+        try:
+            if path.is_file():
+                text = _tail(path)
+        except OSError:
+            text = ""
+        if text and workbuddy_claim_evidence(text, since):
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(1.0)
+
+
+def _log_since_from_epoch(since_epoch: Optional[float]) -> Optional[datetime]:
+    """把「本轮流程开始时刻」（本地 epoch）换算成日志用的 UTC 时间。"""
+    if not since_epoch:
+        return None
+    try:
+        return datetime.fromtimestamp(float(since_epoch), tz=timezone.utc).replace(tzinfo=None)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _log_line_timestamp(line: str) -> Optional[datetime]:
+    """从 JSON 日志行里取 ``"timestamp":"..."``（取不到返回 None）。"""
+    idx = str(line or "").find('"timestamp":"')
+    if idx < 0:
+        return None
+    start = idx + len('"timestamp":"')
+    end = line.find('"', start)
+    if end <= start:
+        return None
+    return _parse_log_ts(line[start:end])
+
+
+# 能用 `pattern` 等待日志的来源（2026-12-10）：只登记有稳定 JSON 行、路径确定的
+# App。加新来源时在 resolve_log_source_path 里加一行分支即可。
+def resolve_log_source_path(source: str) -> Optional[Path]:
+    key = str(source or "").upper()
+    if key == "WORKBUDDY":
+        return workbuddy_log_path()
+    return None
+
+
+def wait_log_pattern(
+    logger: Optional[logging.Logger] = None,
+    timeout_sec: int = 20,
+    pattern: str = "",
+    since: Optional[datetime] = None,
+    source: str = "",
+) -> Tuple[bool, str]:
+    """等日志里出现匹配 ``pattern`` 的行，返回 (是否命中, 说明)。
+
+    2026-12-10 引入：`wait_for_log` 原来只会核验「领没领到」这一种结论，
+    但 WorkBuddy 的坑在**点之前**——App 刚启动那几秒还没把签到状态拉回来
+    （`[Checkin] refreshStatus -> active` 那条 JSON 行），此时点头像，菜单
+    不展开、App 也不自动 `handleClaim`（12-05/07/08/09 四天日志里点击都比
+    状态就绪早 2~4s）。固定 `focus_settle_sec` 只能猜秒数，这里改成等真实
+    证据：pattern 命中才算就绪。
+
+    ``since`` 给定时只看这之后的行（找不到时间戳的行一律不认），避免拿昨天
+    的 `available` 当今天的就绪信号。
+    """
+    logger = logger or LOGGER
+    path = resolve_log_source_path(source)
+    if path is None:
+        return False, f"日志等待不支持来源: {source or '空'}"
+    try:
+        regex = re.compile(str(pattern or ""))
+    except re.error as exc:
+        return False, f"日志等待正则无效: {pattern} ({exc})"
+    if not str(pattern or "").strip():
+        return False, "日志等待未配置 pattern"
+    if since is not None and since.tzinfo is not None:
+        # 日志时间戳是 UTC naive；带时区的 since 先统一，免得比较时抛 TypeError。
+        since = since.astimezone(timezone.utc).replace(tzinfo=None)
+    deadline = time.time() + max(1, int(timeout_sec))
+    while True:
+        text = ""
+        try:
+            if path.is_file():
+                text = _tail(path)
+        except OSError as exc:
+            logger.debug("[日志等待] 读取失败: %s", exc)
+        for line in reversed(text.splitlines()):
+            if not regex.search(line):
+                continue
+            if since is not None:
+                ts = _log_line_timestamp(line)
+                if ts is None or ts < since:
+                    continue
+            return True, f"日志命中 {pattern}: {line.strip()[:180]}"
+        if time.time() >= deadline:
+            return False, (
+                f"{max(1, int(timeout_sec))}s 内日志未出现 {pattern}（{path.name}）"
+            )
+        time.sleep(1.0)
+
+
+def verify_workbuddy(
+    logger: Optional[logging.Logger] = None,
+    timeout_sec: int = 30,
+    since_epoch: Optional[float] = None,
+) -> Tuple[bool, str]:
+    """WorkBuddy 每日领取核验：只看 App 日志，不看轮换卡片文案。
+
+    为什么不再用 UI「今日已领取」：2026-12-05~12-08 连续四天，流程把左下角
+    轮换卡上的「立即领取」当成领取入口（点击后 App 侧零 handleClaim），验证步
+    再 OCR 找「今日已领取」——卡片轮换后文字消失，报 ❌；而 App 日志里的
+    today_checked_in 一直是 false，说明这四天确实一次都没领到。
+    日志是唯一能区分「点了但没领到」与「领到了只是卡片换了」的证据。
+    """
+    logger = logger or LOGGER
+    since = _log_since_from_epoch(since_epoch)
+    end = time.time() + max(1, int(timeout_sec))
+    while time.time() < end:
+        path = workbuddy_log_path()
+        text = ""
+        try:
+            if path.is_file():
+                text = _tail(path)
+        except OSError as exc:
+            logger.debug("[WorkBuddy] 读日志失败: %s", exc)
+        evidence = workbuddy_claim_evidence(text, since) if text else None
+        if evidence:
+            logger.info("[WorkBuddy] 日志核验通过: %s", evidence)
+            return True, evidence
+        time.sleep(1.5)
+    horizon = "（仅本轮开始后）" if since else ""
+    return False, (
+        f"WorkBuddy 日志{horizon}没有今日领取记录"
+        "（无 claimDailyCheckin success / today_checked_in=true）"
+    )
+
+
 def verify(
     logger: Optional[logging.Logger] = None,
     source: str = "",
@@ -589,6 +788,17 @@ def verify(
 ) -> Tuple[bool, str]:
     source = str(source or "").upper()
     step = step or {}
+    # `pattern` 优先：等的是"某个状态出现了"（如 WorkBuddy 的 uiState:available），
+    # 不是"有没有领到"，与各来源固定的领取证据互不影响。
+    pattern = str(step.get("pattern") or "").strip()
+    if pattern:
+        return wait_log_pattern(
+            logger,
+            timeout_sec,
+            pattern,
+            _log_since_from_epoch(step.get("since_epoch")),
+            source,
+        )
     if source == "MINIMAX":
         return verify_minimax(
             logger,
@@ -608,5 +818,9 @@ def verify(
             step.get("ui_texts"),
         )
     if source == "WORKBUDDY":
-        return False, "WorkBuddy 没有可用的本地领取日志"
+        return verify_workbuddy(
+            logger,
+            timeout_sec,
+            step.get("since_epoch") if step else None,
+        )
     return False, f"不支持的日志核验来源: {source or '空'}"

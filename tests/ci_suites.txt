@@ -127,6 +127,7 @@ suite_update_calendar_20261021.py
 suite_update_preflight_20261021.py
 suite_update_retry_crossday_20261111.py
 suite_view_release_20261101.py
+suite_qml_dialogs_import_20261208.py
 suite_watchdog_task_scope_20261116.py
 suite_weekly_flow_disabled_20261111.py
 suite_wool_workbuddy_20261029.py
@@ -209,3 +210,8 @@ suite_dumate_update_overlay_20261207.py
 suite_lingxi_wool_20261208.py
 !suite_okhna_daily_items_20261206.py  # 断言里读本机 E:\GithubProject\autoGame\ok-hna\tasks\daily.py，CI 无此路径
 suite_hoyo_v3_paging_20261208.py
+suite_lingxi_tray_shell_window_20261208.py
+suite_raccoon_claim_20261209.py
+suite_workbuddy_logverify_20261209.py
+suite_workbuddy_logwait_20261210.py
+suite_trae_signin_config_20261209.py

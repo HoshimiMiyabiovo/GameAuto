@@ -18,6 +18,12 @@
     另一族「任务完成」结算面板——2026-12-07 #689 取证帧已补登记
     （TRIAL_RESULT_MARKERS 双证据，见下），退场策略点空白优先、无效按 ESC
     （#522 同族实证），退到哪页交下一轮判页。
+  - 2026-12-08 #704：点「作战开始」加载完还可能弹**特性**介绍弹窗（角色名+
+    职业名+定位标签+特性句，右上图标 X 在左半屏 0.404,0.287）——与 #664 的
+    **技能**介绍浮层是同族姊妹弹窗但文案与 X 位置都不同（帧里没有「异核技能」
+    四连字，旧判据不认、技能浮层关闭 0 次，空等到 20s 超时）。判据与场景
+    登记表同源（TRAIT_INTRO_* 定义在 baijing_scene），同样点右上 X 关闭；
+    每日流程场景恢复也已登记同一弹窗（baijing_scene 角色特性介绍弹窗规则）。
   - 2026-12-06 #675：战斗是「技能同调」教学关，游戏会中途强制暂停等玩家操作
     （14 天连败真因）；挂机循环已改为检测暂停态后按画面两条指令依次处理——
     先点「点击空白继续」关掉教学浮层，再点右下角「继续」恢复战斗；
@@ -197,6 +203,28 @@ def _close_skill_intro(logger: logging.Logger, hwnd) -> None:
         logger.debug(f"{LOG_TAG} 关闭技能介绍浮层异常（已忽略）: {exc}")
 
 
+# 角色特性介绍弹窗（2026-12-08 #704 补登记）：#664 技能浮层的姊妹弹窗，判据
+# 与 X 坐标同源登记表（TRAIT_INTRO_* 定义在 baijing_scene，延迟导入避免成环）。
+def _is_trait_intro_page(items) -> bool:
+    """特性介绍弹窗 = 职业名 + 特性机制词 ≥1，排除词（编队/试玩/技能浮层）让路。"""
+    try:
+        from .baijing_scene import _trait_intro_hit
+
+        return _trait_intro_hit(None, None, list(items or [])) is not None
+    except Exception:  # noqa: BLE001 - 判据失败按不命中处理
+        return False
+
+
+def _close_trait_intro(logger: logging.Logger, hwnd) -> None:
+    """点掉角色特性介绍弹窗（复用场景登记表的 X 定位，避免两套坐标）。"""
+    try:
+        from .baijing_scene import _click_trait_intro_close
+
+        _click_trait_intro_close(logger, hwnd)
+    except Exception as exc:  # noqa: BLE001 - 关弹窗失败不能拖垮试玩链
+        logger.debug(f"{LOG_TAG} 关闭特性介绍弹窗异常（已忽略）: {exc}")
+
+
 def _is_trial_result_page(items) -> bool:
     """试玩结算面板（2026-12-07 #689）：「任务完成」AND「获得战利品」双证据。"""
     texts = _texts(items)
@@ -233,6 +261,10 @@ TRIAL_PAGE_CHECKS = (
     # 必须排在 battle 之前，否则被 _is_battle_page 抢走（12-07 实况）。
     ("trial_result", _is_trial_result_page),
     ("skill_intro", _is_skill_intro_page),
+    # #704 特性介绍弹窗紧随技能浮层：同族 UI，排除词保证两族互斥，
+    # 且必须排在 battle/deploy/team 之前（弹窗叠在战斗地图上，帧里若
+    # 恰好有 HUD 词会被战斗判据抢走——同 #689 教训）。
+    ("trait_intro", _is_trait_intro_page),
     ("item_popup", _is_item_popup_page),
     ("reward", _is_reward_page),
     ("result", _is_result_page),
@@ -593,6 +625,13 @@ def _run_single_slot(
             closed_intro += 1
             logger.info(f"{LOG_TAG} 开战前技能介绍浮层，点右上 X 关闭（第 {closed_intro} 次）")
             _close_skill_intro(logger, hwnd)
+            continue
+        if page == "trait_intro":
+            # 2026-12-08 #704：加载完也可能弹特性介绍弹窗（技能浮层姊妹弹窗，
+            # X 在左半屏），不点掉同样等不到布阵/战斗页，超时判失败。
+            closed_intro += 1
+            logger.info(f"{LOG_TAG} 开战前特性介绍弹窗，点右上 X 关闭（第 {closed_intro} 次）")
+            _close_trait_intro(logger, hwnd)
             continue
         time.sleep(1.0)
     if page not in ("deploy", "battle"):

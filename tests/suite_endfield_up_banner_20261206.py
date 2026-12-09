@@ -12,7 +12,7 @@ endfield_banners.json 档期表：≠当期 UP 就是歪，表里没有的池不
 1. 档期表本身（14 期、池名/池号双键、每条带来源）；
 2. judge_up_state 的正反样本（含复刻/辉光/常驻/武器池不判）；
 3. mark_record_tags 跑一遍本机真实 11 金序列 → 6 歪 5 中、双黄只在同日同秒；
-4. 保底上限 99→80（80 抽吃满=非酋，79 抽=非）；
+4. 保底上限 99→80（80 抽吃满与 79 抽都=非）；
 5. pool_up_stats 的终末地口径（无「必中链」）与文案；
 6. GachaView 池汇总行走 summary_text 绑定。
 
@@ -134,10 +134,10 @@ def test_mark_tags():
     check("逐条歪/中与真值一致", states == [item[4] for item in _REAL_SEQUENCE], states)
     check("歪 6 / 中 5", states.count("lost") == 6 and states.count("up") == 5, states)
     tags = [row["luck_tag"] for row in rows]
-    check("80 抽吃满=非酋", tags[4] == "非酋", tags)
-    check("79 抽=非（旧 99 上限会错标偏非）", tags[7] == "非", tags)
-    check("11 抽=欧皇", tags[6] == "欧皇", tags)
-    check("58 抽=偏非", tags[1] == "偏非", tags)
+    check("80 抽吃满=非", tags[4] == "非", tags)
+    check("79 抽=非（旧 99 上限会错标正常）", tags[7] == "非", tags)
+    check("11 抽=欧", tags[6] == "欧", tags)
+    check("58 抽=正常", tags[1] == "正常", tags)
     twins = [row["twin"] for row in rows]
     check("双黄只标同池同秒那对", twins == [False] * 9 + [True, True], twins)
 
@@ -159,8 +159,8 @@ def test_pity_cap():
           GACHA_GAME_DEFS["endfield"]["pity_cap"])
     check("角色池 _pity_cap=80", _pity_cap("endfield", "限定角色池") == 80)
     check("武器池 _pity_cap=80", _pity_cap("endfield", "限定武器池") == 80)
-    check("80 抽=非酋", luck_tag_for_pity(80, 80) == "非酋", luck_tag_for_pity(80, 80))
-    check("40 抽=偏欧", luck_tag_for_pity(40, 80) == "偏欧", luck_tag_for_pity(40, 80))
+    check("80 抽=非", luck_tag_for_pity(80, 80) == "非", luck_tag_for_pity(80, 80))
+    check("40 抽=欧", luck_tag_for_pity(40, 80) == "欧", luck_tag_for_pity(40, 80))
     check("旧 99 口径会错标", luck_tag_for_pity(80, 99) != luck_tag_for_pity(80, 80),
           (luck_tag_for_pity(80, 99), luck_tag_for_pity(80, 80)))
 

@@ -591,6 +591,85 @@ def _scene_exit_skill_intro(logger: logging.Logger, hwnd, results, stop_check=No
 
 
 
+# ── 试玩角色特性介绍弹窗（2026-12-08 #704 补登记）──────────────────────
+# 角色试玩点「作战开始」后加载完，先弹**特性**介绍弹窗（另见上方 #664 的
+# **技能**介绍浮层——同族 UI、都是角色名+职业定位+说明句+右上图标 X，文案
+# 不同、X 同位见下）。#704 当帧实锤（10:16:23，试玩「作战开始」步超时）：
+# 面板在屏幕左半侧（右边缘 fx≈0.41），内容 = 角色名「司旸」+ 职业名「游徒」
+# + 定位标签「输出·爆发·元素区域」+ 四句特性描述（含「异核充能」「元素反应」
+# 等）。旧判据全不认识：
+# - 「异核技能」四连字不出现在帧里（只有「异核充能/异核可降低」）→ 技能浮层
+#   判据落空，试玩链「技能浮层关闭 0 次」、20s 判「作战开始」失败；
+# - 每日流程场景恢复也认不出 → 同帧 10:16:30 落「场景恢复:恢复主界面」假失败
+#   （一条龙主体正常走完关游戏，只是这两步白烧）。
+# 判据（铁律双证据 + 排除词）：
+# - 主证据「游徒」：职业名，试玩页角色名区不显示职业（TRIAL_FRAME 只有角色名
+#   「伊琅相思」）、编队页/战斗页/结算帧也都没有职业名；
+# - 辅证据 ≥1：特性句机制词（异核/元素反应/输出·爆发 定位标签）——「输出·爆发」
+#   取自定位标签前两段（整行「元素区域」与正文「雷元素区域」重叠，不作辅证）；
+# - 排除词任一命中即不判：编队页（作战开始/编队队长）、试玩页（开始试玩/
+#   体验角色）、技能浮层（异核技能）各自独占词，保证两族浮层互斥、不会在
+#   试玩页/编队页上误点特性弹窗的 X。
+# ⚠ v1 边界：试玩角色每期轮换（14 天），下期角色/职业不同时主证据会失效——
+#   判不中会照常落取证帧，按新帧把新职业名补进 TRAIT_INTRO_MARKERS 即可
+#   （登记表一贯的取证驱动演进，#664→#704 即此模式）。
+TRAIT_INTRO_MARKERS = ("游徒",)
+TRAIT_INTRO_AUX_MARKERS = ("异核", "元素反应", "输出·爆发")
+TRAIT_INTRO_EXCLUDE_MARKERS = ("作战开始", "编队队长", "开始试玩", "体验角色", "异核技能")
+
+# 右上 X (0.806,0.323)@1920x1080：#729（12-09 11:34）与 #704（12-08 10:16）两帧
+# 「白荆回廊-关闭.png」模板匹配最佳点均在 (1548,348)——特性弹窗的 X 与技能浮
+# 层 (0.806,0.322) **同位**（面板在左半屏但 × 在面板右上角，#704 当时目测的
+# (775,310) 系误判：12-09 试玩链按旧比例兜底连点 7 次、场景恢复又点 20+ 次
+# 全落空才实锤，取证 flow_failures/20261209_113417_BaiJingTrial_作战开始.jpg）。
+# region 与技能浮层一致（0.92 上限同样排除宿主面板右上角 X fx≈0.962）；模板
+# 阈值放 0.80——特性面板底色与技能浮层不同，同模板两帧实测最佳分 0.813 <
+# 技能浮层 0.882，卡 0.85 会在模板路径落空白走兜底（#729 当天实锤）。
+TRAIT_INTRO_CLOSE = (0.806, 0.323)
+TRAIT_INTRO_CLOSE_REGION = (0.55, 0.18, 0.92, 0.45)
+
+
+def _trait_intro_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
+    """特性介绍弹窗 = 职业名 + 特性机制词 ≥1（铁律双证据），排除词任一在场即让路。"""
+    texts = [str(r.get("text") or "") for r in (results or [])]
+    if any(m in t for m in TRAIT_INTRO_EXCLUDE_MARKERS for t in texts):
+        return None
+    if not any(TRAIT_INTRO_MARKERS[0] in t for t in texts):
+        return None
+    aux = [m for m in TRAIT_INTRO_AUX_MARKERS if any(m in t for t in texts)]
+    if not aux:
+        return None
+    return {"text": f"角色特性介绍弹窗:{TRAIT_INTRO_MARKERS[0]}+{aux[0]}", "confidence": 1.0, "center": (0, 0)}
+
+
+def _click_trait_intro_close(logger: logging.Logger, hwnd) -> bool:
+    """点特性介绍弹窗右上 X（模板优先 → 实测比例兜底），供试玩链复用。"""
+    center = _template_center(
+        logger,
+        hwnd,
+        str(TEMPLATES_DIR / "白荆回廊-关闭.png"),
+        frac_region=TRAIT_INTRO_CLOSE_REGION,
+        threshold=0.80,  # 特性面板底色不同，实测最佳分 0.813，0.85 会模板落空（#729）
+    )
+    if center:
+        _pyautogui_click_guarded(*center)
+        logger.info(f"[白荆回廊·日常] 关闭角色特性介绍弹窗（模板「关闭」）@ {center}")
+        time.sleep(1.2)
+        return True
+    _click_ratio(logger, hwnd, TRAIT_INTRO_CLOSE, "角色特性介绍弹窗右上 X（比例兜底）")
+    time.sleep(1.2)
+    return True
+
+
+def _scene_exit_trait_intro(logger: logging.Logger, hwnd, results, stop_check=None) -> bool:
+    """特性介绍弹窗：点右上 X 关闭，落点（战斗页/布阵页）交下一轮重新识别。"""
+    if not _trait_intro_hit(logger, hwnd, results):
+        return False
+    return _click_trait_intro_close(logger, hwnd)
+
+
+
+
 # 好友页：2026-11-13 10:18 取证（#282，友情勋章任务领完留在好友页，恢复认不出
 # 白等 90s）。OCR 实测「一键领取/赠送」的「一」常被截成「键领取/赠送」，两个
 # 变体都登记；判定走 detector ≥2 独有词（铁律），「好友列表」单词太泛不上表。
@@ -947,6 +1026,10 @@ SCENE_RULES = (
     # 只有图标 X、必须点掉才进布阵；不认它就双双落 unknown（见常量区注释）。
     {"name": "角色技能介绍浮层", "markers": SKILL_INTRO_MARKERS, "min_conf": 0.55,
      "detector": _skill_intro_hit, "exit": _scene_exit_skill_intro},
+    # 角色特性介绍弹窗（2026-12-08 #704）：试玩开战加载完弹的特性说明层（技能
+    # 浮层的姊妹弹窗，X 在左半屏；排除词保证两族互斥），点右上 X 关闭。
+    {"name": "角色特性介绍弹窗", "markers": TRAIT_INTRO_MARKERS, "min_conf": 0.55,
+     "detector": _trait_intro_hit, "exit": _scene_exit_trait_intro},
     # 快速战斗设置弹窗/关卡页：2026-11-28 补登记（#535，结算 ESC 后游戏自动
     # 重弹设置窗、取消后停在关卡页，都曾落 unknown 假失败）
     {"name": "快速战斗设置", "markers": (QUICK_BATTLE_DIALOG_TITLE,), "min_conf": 0.55,

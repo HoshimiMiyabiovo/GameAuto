@@ -525,7 +525,7 @@
     "close_process_on_fail": true
   },
   "WORKBUDDY": {
-    "_comment": "2026-10-31：OCR 统一走 smart 排序（精确>前缀>子串），导航与验证步保存候选标注图，避免促销卡/宣传语抢走命中。2026-11-26：加 overlay_guard 兜「WorkBuddy 成长计划」整屏遮罩（领取后弹出，压住头像菜单导致步骤6 永远找不到「Buddy加油站」）。",
+    "_comment": "2026-10-31：OCR 统一走 smart 排序（精确>前缀>子串）。2026-11-26：加 overlay_guard 兜「WorkBuddy 成长计划」整屏遮罩。2026-12-09：放弃「点左下角卡片的立即领取 + OCR 找今日已领取」路线（5.12.3 上点不动卡片、卡片轮换让验证必挂），改为「头像点击后等 App 状态回填自动领取 → 菜单气泡立即领取 → 两处日志核验」。",
     "enabled": true,
     "ocr_match_mode": "smart",
     "overlay_guard": {
@@ -576,155 +576,88 @@
     ],
     "steps": [
       {
+        "name": "等待 App 签到状态就绪（以 App 日志为准）",
+        "action": "wait_for_log",
+        "source": "WORKBUDDY",
+        "pattern": "\\[Checkin\\] refreshStatus -> active.*\"uiState\":\"(available|claimed)\"",
+        "timeout_sec": 20,
+        "_comment": "2026-12-10：点头像前先等 App 把签到状态拉回来，不拿秒数猜。实测 12-05/07/08/09 的点头像都发生在 refreshStatus -> active 之前 2.4~4.0s（12-07 11:18:34.9 点、38.9 才 available），那几次 App 侧零 handleClaim；固定 focus_settle_sec=2.0 仍会早 0.4~2s。这里等日志真出现 uiState:available（未领）或 claimed（今天已领，点了走 skipped 幂等）；等不到就按 optional 跳过，交给后面非 optional 的终验。",
+        "optional_if_missing": true
+      },
+      {
         "name": "点击左下角头像（固定区域）",
         "action": "click_fixed",
         "x_frac": 0.022395833333333334,
         "y_frac": 0.9719806763285024,
-        "_comment": "2026-11-27：头像模板随用户头像变化失效；固定区锚定历史成功点击 (43,1006)@1920x1035（参照 x=95 左移 52），不跟随轮播广告卡。",
+        "_comment": "2026-11-27：头像模板随用户头像变化失效；固定区锚定历史成功点击 (43,1006)@1920x1035（参照 x=95 左移 52），不跟随轮播广告卡。2026-12-09：点前先等 2s（focus_settle_sec）——App 在窗口聚焦后要几百毫秒才拉回签到状态，状态到了才在头像菜单打开时自动领取（handleIndicatorClick → handleClaim）；12-08 的头像点击比状态返回早了约 70ms，自动领取被跳过，桌面「立即领取」又点不动，整天没领到。",
         "target_text": "头像",
         "enable_ocr_fallback": false,
         "confirm_type": "none",
         "timeout_sec": 10,
         "clicks": 1,
-        "post_delay_sec": 1.2,
+        "focus_settle_sec": 2.0,
+        "post_delay_sec": 1.5,
         "on_fail": "retry_step",
         "max_attempts": 2,
         "search_interval_sec": 1.0
       },
       {
-        "name": "点击菜单里的Buddy加油站",
-        "action": "click_template",
-        "target_text": "Buddy加油站",
-        "enable_ocr_fallback": true,
-        "ocr_debug_snapshot": true,
-        "confirm_type": "none",
-        "timeout_sec": 12,
-        "clicks": 1,
-        "post_delay_sec": 2.5,
+        "name": "确认 App 自动领取结果（以 App 日志为准）",
+        "action": "wait_for_log",
+        "source": "WORKBUDDY",
+        "timeout_sec": 15,
+        "_comment": "2026-12-09：签到是账号级动作，界面上的「立即领取 / 今日已领取」是轮播推广卡，卡片换页就消失（12-05~12-08 连续四天 OCR 等不到「今日已领取」判 ❌，而 App 日志 today_checked_in 一直是 false——确实没领到）。点开左下角头像后 App 自己会领（handleIndicatorClick → handleClaim，约 6s 回执），这里只认日志里的证据：claimDailyCheckin success / handleClaim skipped: today already checked in / fetchCheckinStatus today_checked_in=true。",
         "on_fail": "retry_prev",
-        "max_attempts": 3,
-        "search_interval_sec": 1.0,
-        "_comment": "2026-10-29：模板会把聊天侧栏的「做任务赢积分好礼」促销卡误认成菜单项，导致点完领取后重新导航失败、假报未领取；改为纯 OCR 定位「Buddy加油站」，失败时回退上一步重点头像。"
+        "max_attempts": 2,
+        "search_interval_sec": 1.0
       },
       {
-        "name": "等待加油站页面的立即领取",
-        "_comment": "2026-11-26：模板只在「加油站卡片」在场时才算命中（template_require_texts），OCR 侧同样用 required 锚点把住页面上下文——侧栏促销卡上也有「立即领取」，不能只凭长得像就认。",
-        "action": "wait_template",
+        "name": "点击菜单Buddy加油站气泡的立即领取",
+        "action": "click_template",
         "template": "assets/templates\\hy4-立即领取.png",
         "target_text": "立即领取",
+        "ocr_region_frac": [
+          0.0,
+          0.38,
+          0.42,
+          0.8
+        ],
         "template_require_texts": [
           "Buddy加油站",
-          "每日可领",
-          "今日已领取"
+          "每日可领"
         ],
         "ocr_anchor": {
           "texts": [
             "Buddy加油站",
-            "每日可领",
-            "今日已领取"
+            "每日可领"
           ],
           "required": true
         },
-        "ocr_debug_snapshot": true,
-        "enable_ocr_fallback": true,
-        "confirm_type": "none",
-        "timeout_sec": 30,
-        "post_delay_sec": 0.5,
-        "optional_if_missing": true,
-        "on_fail": "retry_step",
-        "max_attempts": 2,
-        "search_interval_sec": 1.5
-      },
-      {
-        "name": "点击立即领取",
-        "_comment": "2026-10-25：领取接口约 6s 才回，原 text_change 在 +3s 单次检查必然误判；本步改为不确认，成败交给后续非 optional 的「今日已领取」验证。2026-11-26：同步骤3 加页面特征门控（template_require_texts + required 锚点），页面不在加油站卡片状态就不点。",
-        "action": "click_template",
-        "template": "assets/templates\\hy4-立即领取.png",
-        "target_text": "立即领取",
-        "template_require_texts": [
-          "Buddy加油站",
-          "每日可领",
-          "今日已领取"
+        "click_guard_missing_texts": [
+          "立即领取"
         ],
-        "ocr_anchor": {
-          "texts": [
-            "Buddy加油站",
-            "每日可领",
-            "今日已领取"
-          ],
-          "required": true
-        },
         "ocr_debug_snapshot": true,
         "enable_ocr_fallback": true,
-        "confirm_type": "none",
-        "timeout_sec": 10,
-        "clicks": 1,
-        "post_delay_sec": 1.0,
-        "optional_if_missing": true,
-        "on_fail": "retry_step",
-        "max_attempts": 3,
-        "search_interval_sec": 1.0
-      },
-      {
-        "name": "重新点击左下角头像（固定区域）",
-        "_comment": "2026-11-27：头像区改固定坐标，避免换头像/轮播卡导致模板失效；2026-10-27：领取后加油站页关闭，需重新导航才能验证「今日已领取」。",
-        "action": "click_fixed",
-        "x_frac": 0.022395833333333334,
-        "y_frac": 0.9719806763285024,
-        "target_text": "头像",
-        "enable_ocr_fallback": false,
-        "confirm_type": "none",
-        "timeout_sec": 6,
-        "clicks": 1,
-        "post_delay_sec": 1.2,
-        "optional_if_missing": true,
-        "on_fail": "retry_step",
-        "max_attempts": 2,
-        "search_interval_sec": 1.0
-      },
-      {
-        "name": "重新点击菜单里的Buddy加油站",
-        "_comment": "2026-10-29：模板会把聊天侧栏的「做任务赢积分好礼」促销卡误认成菜单项，导致点完领取后重新导航失败、假报未领取；改为纯 OCR 定位「Buddy加油站」，失败时回退上一步重点头像。",
-        "action": "click_template",
-        "target_text": "Buddy加油站",
-        "enable_ocr_fallback": true,
-        "ocr_debug_snapshot": true,
-        "confirm_type": "none",
-        "timeout_sec": 12,
-        "clicks": 1,
-        "post_delay_sec": 2.5,
-        "on_fail": "retry_prev",
-        "max_attempts": 3,
-        "search_interval_sec": 1.0
-      },
-      {
-        "name": "确认已回到加油站页（未到则重新导航）",
-        "_comment": "2026-12-08 事故 #693：步骤6 OCR 点中菜单项（调试快照实锤头像菜单开着）但应用没跳页，屏幕停在首页，验证步空等 70s 把「导航失败」报成「未领取」。到达信号取「每日可领/今日已领取」——加油站页独有、已领/未领两态都覆盖；「Buddy加油站」页标题与头像菜单项同名，进或门会在菜单未关时假通过，故不取。未到走 retry_prev 回上一步菜单项，其自身再回退头像步，复用既有重新导航链；ocr_debug_snapshot 让点击后头几秒逐帧留 OCR 标注图，再失败可直接看图定位真因。",
-        "action": "wait_template",
-        "template": "",
-        "target_text": ["每日可领", "今日已领取"],
-        "enable_ocr_fallback": true,
-        "ocr_debug_snapshot": true,
         "confirm_type": "none",
         "timeout_sec": 15,
-        "post_delay_sec": 0.5,
-        "on_fail": "retry_prev",
-        "max_attempts": 3,
-        "search_interval_sec": 1.5
-      },
-      {
-        "name": "确认今日已领取（导航失败或未领取都会失败）",
-        "action": "wait_template",
-        "template": "",
-        "target_text": "今日已领取",
-        "enable_ocr_fallback": true,
-        "ocr_debug_snapshot": true,
-        "confirm_type": "none",
-        "timeout_sec": 20,
-        "post_delay_sec": 0.5,
+        "clicks": 1,
+        "post_delay_sec": 1.5,
+        "optional_if_missing": true,
         "on_fail": "retry_step",
         "max_attempts": 2,
-        "search_interval_sec": 1.5
+        "search_interval_sec": 1.0,
+        "_comment": "2026-12-09：原「点左下角卡片立即领取」路线失效（5.12.3 上点同一坐标 App 侧零 handleClaim，12-07/08 两天复现）。改点头像菜单里那张 Petro 气泡的「立即领取」：搜索区域限定窗口左侧 0~42% 宽、38%~80% 高（头像菜单展开区域），避免命中聊天侧栏同文案的轮换推广卡；模板命中还要看到「Buddy加油站 / 每日可领」页面特征（12-08 假通过实锤：卡片自身文案就是「每日可领 100 积分」）。click_guard_missing_texts 是点击前时效围栏：12-05 15:41 卡片在匹配与点击之间换成了「去邀约」，点击落空。"
+      },
+      {
+        "name": "确认今日领取结果（以 App 日志为准）",
+        "action": "wait_for_log",
+        "source": "WORKBUDDY",
+        "timeout_sec": 25,
+        "since_step": "点击菜单Buddy加油站气泡的立即领取",
+        "_comment": "2026-12-09：替换原「确认今日已领取（OCR 找今日已领取）」验证步——那个文字只出现在轮播卡按钮上，轮换后就消失，12-05~12-08 连续四天因此假失败。since_step 取气泡点击命中时刻，只看这之后的日志，避免把本轮开始前人工代领的记录算成自动领取的成果。这是非 optional 验证步，没领到就老实 ❌。",
+        "on_fail": "retry_prev",
+        "max_attempts": 2,
+        "search_interval_sec": 1.0
       }
     ],
     "close_process_on_finish": false,
@@ -736,6 +669,50 @@
     "window_process_names": [
       "Trae CN.exe"
     ],
+    "overlay_guard": {
+      "_comment": "2026-12-09 #733：TRAE 冷启动后左下角被「会员首月立减¥30/立即升级」促销浮窗占位、居中再压「双12限时优惠/查看优惠」模态卡，签到入口整场不可见（56 个 OCR 区域零「签到」）→ 步骤3 白等 2 分钟判失败。促销浮层只在活动期弹、轮换占位，晚上 #737 同一位置是签到卡所以没触发。特征/偏移取自 #733 取证原图像素级测量：小浮窗锚「会员首月立减¥30」OCR 中心 (94,877)、× (298,892)；居中卡锚「查看优惠」(959,760)、× (1155,264)，anchor_click 自带 180x140 内 × 字形精修。促销文案有周期，再换文案按新取证帧补 texts。",
+      "texts": [
+        "双12限时优惠",
+        "双十二限时优惠",
+        "查看优惠",
+        "会员首月立减",
+        "立即升级"
+      ],
+      "require": 1,
+      "actions": [
+        {
+          "type": "key",
+          "key": "escape"
+        },
+        {
+          "type": "anchor_click",
+          "anchor_texts": [
+            "会员首月立减"
+          ],
+          "offset": [
+            204,
+            15
+          ]
+        },
+        {
+          "type": "anchor_click",
+          "anchor_texts": [
+            "查看优惠"
+          ],
+          "offset": [
+            196,
+            -496
+          ]
+        },
+        {
+          "type": "click_frac",
+          "x": 0.154,
+          "y": 0.851
+        }
+      ],
+      "settle_sec": 1.2,
+      "max_dismiss": 3
+    },
     "startup_wait_sec": 10,
     "reuse_existing_window": true,
     "match_scales": [
@@ -777,9 +754,14 @@
       },
       {
         "name": "等待侧边栏签到按钮出现",
+        "_comment": "2026-12-09 #737：目标「签到」在 legacy 模式下被 OCR 阅读顺序更靠前的「【每日签到】领取100积分」标题行子串命中，点击落在 (75,623) 标题行而非深色「签到」按钮（约 143,667），签到没发出去，末步日志核验如实判失败。改 smart（exact「签到」按钮压倒 substring 标题行）+ 排除「每日签到」兜底。",
         "action": "wait_template",
         "template": "assets/templates\\trae-签到.png",
         "target_text": "签到",
+        "ocr_match_mode": "smart",
+        "ocr_exclude_texts": [
+          "每日签到"
+        ],
         "enable_ocr_fallback": true,
         "confirm_type": "none",
         "timeout_sec": 30,
@@ -793,6 +775,10 @@
         "action": "click_template",
         "template": "assets/templates\\trae-签到.png",
         "target_text": "签到",
+        "ocr_match_mode": "smart",
+        "ocr_exclude_texts": [
+          "每日签到"
+        ],
         "enable_ocr_fallback": true,
         "confirm_type": "none",
         "timeout_sec": 10,
@@ -2372,7 +2358,7 @@
   },
   "RACCOON": {
     "enabled": true,
-    "_comment": "2026-11-22 用户需求：商汤小浣熊桌面端并入薅羊毛集合。用户给的入口是开始菜单快捷方式（<ProgramData>\\Microsoft\\Windows\\Start Menu\\Programs\\商汤小浣熊.lnk），run_flow 启动段会先把它解析成真实 exe（<ProgramFiles>\\商汤\\@raccoonoffice-desktop\\商汤小浣熊.exe）——Popen 不认 .lnk，且进程名字段要对得上真实进程名。用户口径「每天打开一次再关闭就行了」：奖励只认当天打开过客户端，无需点击，唯一步骤是内建动作 wool_open_close_app（停留 hold_sec → WM_CLOSE → 超时强制结束本轮进程树）。**三条安全闸**（runtime/wool_app_session.py）：①执行前已有实例（reuse_existing_window=true 命中）时只记账、不打开也不关闭——今天已经打开过，关掉等于打断用户；②目标 PID 在本程序祖先链上（=宿主应用，本自动化就跑在它里面）时不关闭；③PID 存活超过 max_process_age_sec 视为既有实例，不关闭。**close_process_on_finish/fail 必须保持 false**：用户日常在用这个客户端，而 background_template_runner._close_wool_flow 是**按进程名批量**清理的，置 true 会连宿主/用户会话一起杀掉；真正的关闭由本步骤按 pid 精确完成。",
+    "_comment": "2026-12-09 用户反馈「小浣熊的积分现在需要手动领取了」——规则变了：打开客户端只让积分可领，不再自动到账（应用内文案 dailyClaimRule：「每日积分需当天领取，领取后到账，有效期为 7 天」；dailyGrantRule：「每天 00:00 发放，默认当日 24:00 清零，当天登录后有效期延长至 7 天」）。实测口径（客户端安装包 app.asar 取证）：侧栏左下角卡片「今日积分待领取 300 / 今日 24:00 前领取·领取后可用 7 天 / [领取积分]」→ 点按钮 → POST /api/web/points/v2/daily-claim/prepare 拿 claim_token → **阿里云验证码滑块（弹窗标题「安全验证」）** → 拖过滑块才 POST /v2/daily-claim 到账 → 卡片就地变「积分已到账 + 我知道了」。所以流程改成两步：①内建动作 raccoon_claim_daily（认卡片→点领取→识别到账/验证/失败，命中安全验证只等人工拖滑块，不解验证码）②wool_open_close_app（停留后按 pid 精确关闭）。用户给的入口仍是开始菜单快捷方式（<ProgramData>\\Microsoft\\Windows\\Start Menu\\Programs\\商汤小浣熊.lnk），run_flow 启动段解析成真实 exe（<ProgramFiles>\\商汤\\@raccoonoffice-desktop\\商汤小浣熊.exe）。**三条安全闸**（runtime/wool_app_session.py）不变：①执行前已有实例（reuse_existing_window=true 命中）只记账、不打开也不关闭；②目标 PID 在本程序祖先链上（宿主应用）不关闭；③PID 存活超过 max_process_age_sec 视为既有实例不关闭。**close_process_on_finish/fail 必须保持 false**：background_template_runner._close_wool_flow 是**按进程名批量**清理的，置 true 会连宿主/用户会话一起杀掉。",
     "window_title_keywords": [
       "商汤小浣熊"
     ],
@@ -2395,7 +2381,33 @@
     "close_process_on_fail": false,
     "steps": [
       {
-        "name": "打开即关闭",
+        "name": "等待主界面（侧栏可读）",
+        "action": "wait_template",
+        "template": "",
+        "target_text": [
+          "新建任务",
+          "我的文档",
+          "历史会话"
+        ],
+        "enable_ocr_fallback": true,
+        "confirm_type": "none",
+        "timeout_sec": 60,
+        "post_delay_sec": 1.0,
+        "on_fail": "fail",
+        "search_interval_sec": 1.5,
+        "_comment": "Electron 冷启动容错：侧栏「新建任务」「我的文档」「历史会话」任一命中即主界面就绪。先确认界面再领积分，才能把「没登录/停在上次文档页」和「卡片没渲染」分开报。"
+      },
+      {
+        "name": "领取每日积分（含安全验证交接）",
+        "action": "raccoon_claim_daily",
+        "card_wait_sec": 40,
+        "manual_verify_wait_sec": 60,
+        "timeout_sec": 240,
+        "on_fail": "fail",
+        "_comment": "内建动作全包（runtime/raccoon_claim.py）：左下角区域闸（x≤0.40w、y≥0.55h）内认卡片锚点（今日积分待领取/积分待领取/领取后可用）→ 点「领取积分」→ 识别三种结果：卡片变「积分已到账/我知道了」（成功，顺手点掉我知道了）、弹出「安全验证」（阿里云滑块：只等 manual_verify_wait_sec=60s 让用户自己拖，自动化不解验证码，超时 fail-closed 并保留窗口）、硬失败文案（领取失败/凭证失效/验证服务不可用等）。卡片 40s 未出现→WARN+幂等成功（卡片只在可领时自动渲染，缺席=今日已领或用户手动关掉）。manual_verify_wait_sec=0 表示不等，一看到验证码就失败退出。"
+      },
+      {
+        "name": "打开即关闭（复用实例时只记账）",
         "action": "wool_open_close_app",
         "app_label": "商汤小浣熊",
         "hold_sec": 15,
@@ -2403,7 +2415,7 @@
         "graceful_close": true,
         "max_process_age_sec": 600,
         "on_fail": "fail",
-        "_comment": "内建动作 wool_open_close_app：停留 15s（Electron 冷启动 + 奖励入账留余量）→ 发 WM_CLOSE 走正常退出 → 20s 内没退再按 pid 精确结束进程树。零点击、零 OCR，成败口径=本轮进程被拉起且被关闭；复用既有实例时直接按「今天已打开」记成功。"
+        "_comment": "内建动作 wool_open_close_app：停留 15s 后发 WM_CLOSE 走正常退出 → 20s 内没退再按 pid 精确结束进程树；复用既有实例/宿主/年龄超限时只记账不关闭（三道安全闸）。领取步失败时流程在此步之前就退出，窗口保留，用户可以直接拖掉验证码。"
       }
     ]
   },

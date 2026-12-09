@@ -261,7 +261,7 @@ def test_record_tags():
     # 暖暖数据口径特殊（Pearpal 摘要/套装部件机制），逐条标签整体不启用
     from game_auto.gacha.luck_analysis import mark_record_tags
 
-    nikki_rows = [{"pool_name": "我心不落", "pity": 6, "twin": True, "up_state": "up", "luck_tag": "欧皇"}]
+    nikki_rows = [{"pool_name": "我心不落", "pity": 6, "twin": True, "up_state": "up", "luck_tag": "欧"}]
     mark_record_tags(nikki_rows, "nikki", lambda _pool: 20)
     check("暖暖不打标签", nikki_rows[0]["up_state"] == "" and nikki_rows[0]["luck_tag"] == "" and not nikki_rows[0]["twin"])
 
@@ -275,7 +275,7 @@ def test_record_tags():
         {"pool_name": "弧盘研募", "pity": 38, "time": "2026-11-06 20:05:00", "twin": True},
     ]
     mark_record_tags(nte_rows, "nte", lambda pool: _pity_cap("nte", pool))
-    check("异环保留欧非", nte_rows[0]["luck_tag"] == "正常" and nte_rows[1]["luck_tag"] == "欧皇",
+    check("异环保留欧非", nte_rows[0]["luck_tag"] == "正常" and nte_rows[1]["luck_tag"] == "欧",
           [r["luck_tag"] for r in nte_rows])
     # 按旧口径 80 会算成「正常」；真实 S 保底 60，57 抽离吃满只剩 3 抽
     check("异环弧盘 57 抽按 60 算非", nte_rows[2]["luck_tag"] == "非", nte_rows[2]["luck_tag"])
@@ -283,15 +283,15 @@ def test_record_tags():
     check("异环不判双黄", not nte_rows[0]["twin"] and not nte_rows[1]["twin"],
           [r["twin"] for r in nte_rows])
 
-    check("欧皇档", luck_tag_for_pity(10, 90) == "欧皇")
-    check("很欧档", luck_tag_for_pity(21, 90) == "很欧")
-    check("偏欧档", luck_tag_for_pity(36, 90) == "偏欧")
-    check("正常档", luck_tag_for_pity(62, 90) == "正常")
-    check("偏非档", luck_tag_for_pity(74, 90) == "偏非")
-    check("非档", luck_tag_for_pity(88, 90) == "非")
-    check("非酋档", luck_tag_for_pity(90, 90) == "非酋")
-    check("鸣潮 80 抽换算", luck_tag_for_pity(66, 80) == "偏非" and luck_tag_for_pity(40, 80) == "偏欧")
-    check("终末地 99 抽换算", luck_tag_for_pity(50, 99) == "偏欧" and luck_tag_for_pity(62, 99) == "正常" and luck_tag_for_pity(99, 99) == "非酋")
+    # 欧非只留三档（≤56% 欧 / ≤83% 正常 / 其余 非），垫数条与标签共用这套阈值
+    check("欧档", luck_tag_for_pity(10, 90) == "欧")
+    check("欧档上界", luck_tag_for_pity(50, 90) == "欧", luck_tag_for_pity(50, 90))
+    check("正常下界", luck_tag_for_pity(51, 90) == "正常", luck_tag_for_pity(51, 90))
+    check("正常上界", luck_tag_for_pity(74, 90) == "正常", luck_tag_for_pity(74, 90))
+    check("非下界", luck_tag_for_pity(75, 90) == "非", luck_tag_for_pity(75, 90))
+    check("吃满硬保底=非", luck_tag_for_pity(90, 90) == "非", luck_tag_for_pity(90, 90))
+    check("鸣潮 80 抽换算", luck_tag_for_pity(66, 80) == "正常" and luck_tag_for_pity(40, 80) == "欧")
+    check("终末地 99 抽换算", luck_tag_for_pity(50, 99) == "欧" and luck_tag_for_pity(62, 99) == "正常" and luck_tag_for_pity(99, 99) == "非")
     check("非法输入", luck_tag_for_pity(0, 90) == "" and luck_tag_for_pity(10, 0) == "")
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -323,8 +323,8 @@ def test_record_tags():
         check("莫娜标歪", by_name["莫娜"]["up_state"] == "lost")
         check("双黄成对", by_name["琴"]["twin"] and by_name["测试UP角色"]["twin"] and not by_name["莫娜"]["twin"])
         check("琴非档", by_name["琴"]["luck_tag"] == "非")
-        check("UP欧皇档", by_name["测试UP角色"]["luck_tag"] == "欧皇")
-        check("莫娜很欧档", by_name["莫娜"]["luck_tag"] == "很欧")
+        check("UP欧档", by_name["测试UP角色"]["luck_tag"] == "欧")
+        check("莫娜欧档", by_name["莫娜"]["luck_tag"] == "欧")
         # 池级歪率：歪→必中→歪，真正打 50/50 的只有 2 金且全歪
         char_stats = (payload.get("pool_stats") or {}).get("角色活动祈愿") or {}
         check("池级歪率分母剔除必中",
@@ -728,13 +728,13 @@ def test_qml_load():
                  "rank": "5", "rank_label": "5★", "is_high": True, "pity": 10,
                  "pool_name": "测试卡池", "category": "character", "item_type": "角色",
                  "item_id": "", "draw_index": 10, "is_new": False,
-                 "up_state": "lost", "luck_tag": "偏非", "twin": False,
+                 "up_state": "lost", "luck_tag": "非", "twin": False,
                  "icon_url": "", "icon_path": ""},
                 {"name": "测试五星二", "time": "2026-11-01 10:11:00", "time_label": "",
                  "rank": "5", "rank_label": "5★", "is_high": True, "pity": 1,
                  "pool_name": "测试卡池", "category": "weapon", "item_type": "武器",
                  "item_id": "", "draw_index": 11, "is_new": False,
-                 "up_state": "up", "luck_tag": "欧皇", "twin": True,
+                 "up_state": "up", "luck_tag": "欧", "twin": True,
                  "icon_url": "", "icon_path": ""},
             ],
         })
@@ -769,6 +769,12 @@ def test_qml_load():
         check("展开高度含出金列表", bool(blocks) and blocks[0].height() > 42,
               blocks[0].height() if blocks else None)
         check("出金行已实例化", len(gold_rows) == 2, len(gold_rows))
+
+        # 垫数条颜色必须随档位单调：欧=绿、非=红。旧实现直接复用标签文字色，
+        # 「欧皇」是褐色、比「偏欧」的绿更接近「非」的红（2026-12-08 用户指出）。
+        bars = find_visual("gachaPityBar", scene)
+        bar_colors = sorted(bar.property("color").name() for bar in bars)
+        check("垫数条按三档取色", bar_colors == ["#16a34a", "#dc2626"], bar_colors)
 
         # 机制口径必须真的渲染出来：只有「含歪」标 + 60/80 说明同时在场，
         # 12 件 S 弧盘才不会被读成 12 把当期专武。

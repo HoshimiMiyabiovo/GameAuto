@@ -21,6 +21,11 @@
 到账弹窗」（只点「开心收下」，optional 12s，刻意不配区域闸：按钮在窗口正中）+ 等主界面/等用户
 面板配 dismiss_texts，等待途中命中就点掉再继续等（不算步骤命中、不吃重试）。
 
+2026-12-08 追加（#719 实锤）：更新弹窗「检测到当前有可更新版本，是否更新？」在主界面就绪约
+17s 后才弹，晚于步骤 2 的 3s 窗口，且正好盖住左下角 user_——步骤 4 的扫描区只剩弹窗三行字，
+两轮都找不到 user_ 整条失败。修法 = 步骤 4 也配 dismiss_texts「忽略」（本步区域已覆盖该按钮），
+等待途中先点掉弹窗再继续找 user_；仍只忽略不更新。本套件锁住该配置。
+
 跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_teleagent_sign_20261114.py -q
 （经 tests/test_suites.py 子进程跑；直接文件调用有 stdout 包装 capture 老毛病）
 """
@@ -130,6 +135,8 @@ def test_flow_configs():
         check(f"{name}: 用户名 prefix 可容忍改名", "user_" in (click_user.get("target_text") or []))
         region = click_user.get("ocr_region_frac") or []
         check(f"{name}: 用户名区域锁左下角（y1≥0.8）", len(region) == 4 and region[1] >= 0.8, region)
+        check(f"{name}: 用户名步骤容忍晚到的更新弹窗（等待途中点掉「忽略」）",
+              "忽略" in (click_user.get("dismiss_texts") or []), click_user.get("dismiss_texts"))
         wait_panel = by_name.get("等待用户面板") or {}
         check(f"{name}: 面板闸用专属词积分余额", "积分余额" in (wait_panel.get("target_text") or []))
         check(f"{name}: 面板没开即失败（on_fail=fail）", wait_panel.get("on_fail") == "fail")

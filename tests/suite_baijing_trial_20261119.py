@@ -22,6 +22,11 @@
        达成波次」不同族），帧内 战术终端/击败所有敌人/暂停 恰好凑齐战斗证据，
        旧判据误判 battle 空等 420s 超时；判页登记 + 排序锁 + 退场交替
        （点空白→ESC）+ #689 失败帧真实 OCR 回放
+  [11] 2026-12-08 #704：点「作战开始」加载完弹特性介绍弹窗（#664 技能浮层的
+       姊妹弹窗，帧里无「异核技能」；X 与技能浮层同位右上 0.806,0.323，
+       #704 目测的左半屏 0.404 系误判、12-09 #729 实锤修正），旧判据不认、
+       技能浮层关闭 0 次，空等到 20s 超时；判页登记 + 开战前等待循环自动点 X
+       + 排除词互斥（编队/试玩/技能浮层帧不许认领）+ #704 失败帧真实 OCR 回放
 
 跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_baijing_trial_20261119.py -q
 """
@@ -105,6 +110,19 @@ TRIAL_RESULT_FRAME = [
     "100", "获得战利品", "言雀：已经用完了未来一星期的体力。",
     "暂停", "303-51-20046",
 ]
+# 2026-12-08 #704 生产当帧（9 个文本区域，原样抄录）：点「作战开始」加载完
+# 弹出的角色特性介绍弹窗（左侧半透明面板：角色名+职业名+定位标签+特性句，
+# 右上角纯图标 X 同技能浮层位 (1548,348)@1920x1080，底部无按钮）——帧里没有
+# 「异核技能」四连字，#664 技能浮层判据落空（「技能浮层关闭 0 次」），20s 后判
+# 「作战开始」失败；同帧 10:16:30 在每日流程场景恢复也落了假失败（#704）。
+TRAIT_INTRO_FRAME = [
+    "司旸", "游徒", "输出·爆发·元素区域",
+    "每隔一段时间可施放「雷之界域」，视为雷元素区域可触发元素反应",
+    "主动技能连击时可获得护盾，并回复异核充能",
+    "异核可降低目标雷元素抗性，并提高自身伤害",
+    "触发元素反应时可获得护盾，拥有护盾时提高额外攻击力",
+    "24919904", "305-33-20008",
+]
 
 
 def test_text_matrix():
@@ -112,6 +130,7 @@ def test_text_matrix():
     cases = {
         "trial_result": TRIAL_RESULT_FRAME,
         "skill_intro": SKILL_INTRO_FRAME,
+        "trait_intro": TRAIT_INTRO_FRAME,
         "trial": TRIAL_FRAME,
         "hub": HUB_FRAME,
         "team": TEAM_FRAME,
@@ -145,6 +164,24 @@ def test_text_matrix():
           bt.classify_trial_page(_items(*deploy_with_skill_hint)))
     check("任务列表「异核技能」行不判技能介绍浮层",
           bt.classify_trial_page(_items("同调者的任意非异核技能升级1次")) == "unknown")
+
+    # 2026-12-08 #704：特性介绍弹窗双证据 + 排除词互斥（编队/试玩/技能浮层帧不许认领）
+    check("只有「游徒」不判特性介绍弹窗",
+          bt.classify_trial_page(_items("游徒", "游徒可切换形态")) == "unknown")
+    check("只有「异核」不判特性介绍弹窗（任务行/编队页同词）",
+          bt.classify_trial_page(_items("异核可降低目标雷元素抗性")) == "unknown")
+    trial_frame_with_trait = TRIAL_FRAME + ["司旸", "游徒", "异核可降低目标雷元素抗性"]
+    check("试玩页角色名区带「游徒+异核」仍判 trial（排除词拦截）",
+          bt.classify_trial_page(_items(*trial_frame_with_trait)) == "trial",
+          bt.classify_trial_page(_items(*trial_frame_with_trait)))
+    team_frame_with_trait = ["返回", "三编队队长三", "品详细属性", "作战开始",
+                             "长按同调者可查看详情", "言雀", "游徒",
+                             "异核可提升属性", "系统锁定", "查看详情"]
+    check("编队页带「游徒+异核」仍判 team（排除词拦截）",
+          bt.classify_trial_page(_items(*team_frame_with_trait)) == "team",
+          bt.classify_trial_page(_items(*team_frame_with_trait)))
+    check("技能浮层帧带「异核技能」不判特性介绍弹窗（两族互斥）",
+          bt.classify_trial_page(_items(*SKILL_INTRO_FRAME)) == "skill_intro")
 
     # 2026-12-06 #675：目标制 HUD（教学关暂停帧）判 battle；双证据缺一不可
     got = bt.classify_trial_page(_items(*TRIAL_BATTLE_PAUSED_FRAME))
@@ -325,6 +362,7 @@ def _run_script(pages, slot_points=(bt.SLOT_POINTS[0],), wait_team=None, closers
     with patch.object(bt, "_trial_page_now", side_effect=script.page_now), \
          patch.object(bt, "_window_unusable", return_value=False), \
          patch.object(bt, "_close_skill_intro", side_effect=_close), \
+         patch.object(bt, "_close_trait_intro", side_effect=_close), \
          patch.object(bt, "_press_esc_dismiss", side_effect=_esc), \
          patch.object(bt, "_ocr_best_match", return_value={"text": "ok", "center": (5, 5)}), \
          patch.object(bt, "_pyautogui_click_guarded", side_effect=script.guarded), \
@@ -406,6 +444,33 @@ def test_flow_skill_intro():
     check("收尾仍点「试玩页返回」", "试玩页返回" in script.clicks, script.clicks)
 
 
+# ── [5h] 2026-12-08 #704：开战前特性介绍弹窗自动点 X ──────────────────
+def test_flow_trait_intro():
+    print("[5h] 12-08 #704：点「作战开始」后弹特性介绍弹窗 → 自动点 X 再进布阵")
+    closers = []
+    handler = _ListHandler()
+    old_level = LOG.level
+    LOG.setLevel(logging.INFO)   # 默认继承 root 的 WARNING，info 级槽位日志会被丢掉
+    LOG.addHandler(handler)
+    try:
+        out, script, _esc = _run_script(
+            ["hub", "trial", "trial", "trait_intro", "deploy",
+             "battle", "result", "trial", "trial"],
+            closers=closers,
+        )
+    finally:
+        LOG.removeHandler(handler)
+        LOG.setLevel(old_level)
+    check("特性弹窗不再导致失败，整链成功", out.get("ok") is True, out.get("detail"))
+    check("弹窗只关一次（改前关闭 0 次、20s 超时判失败）", closers == [1], closers)
+    check("完成 1 场", len(out.get("fought") or []) == 1, out.get("fought"))
+    check("日志记录了「特性介绍弹窗…右上 X 关闭」",
+          any("特性介绍弹窗" in m and "右上 X" in m for m in handler.messages),
+          handler.messages)
+    check("槽位级日志（P2）带 idx/总数",
+          any("槽位 1/1" in m for m in handler.messages), handler.messages)
+    check("失败取证未触发", out.get("step") == "done", out.get("step"))
+    check("收尾仍点「试玩页返回」", "试玩页返回" in script.clicks, script.clicks)
 
 
 # ── [6] 2026-11-22 #447/#456：OCR 未命中 → 不抛异常，收尾不盲点 ──────────
@@ -584,6 +649,27 @@ def test_trial_result_frame_regression():
           bt._is_trial_result_page(rows) is True)
 
 
+def test_trait_intro_frame_regression():
+    print("[7d] 12-08 #704 失败帧回放：特性介绍弹窗分类为 trait_intro（改前 unknown 空等超时）")
+    shot = ART / "flow_failures" / "20261208_101623_BaiJingTrial_作战开始.jpg"
+    if not shot.exists():
+        print("  SKIP 失败帧不存在（data/artifacts 被 gitignore，文本快照已覆盖）")
+        return
+    from game_auto.runtime import ocr_click_tester as oc
+
+    getter = getattr(oc, "_get_onnxocr_engine", None)
+    engine = getter() if getter else None
+    if not engine:
+        print("  SKIP onnxocr v6 引擎不可用（文本快照已覆盖判定逻辑）")
+        return
+    rows = _rows_from_image(engine, shot)
+    check("#704 特性弹窗帧分类为 trait_intro（改前为 unknown）",
+          bt.classify_trial_page(rows) == "trait_intro",
+          f"got={bt.classify_trial_page(rows)} ocr={[r['text'] for r in rows][:14]}")
+    check("双证据判定函数对该帧成立",
+          bt._is_trait_intro_page(rows) is True)
+
+
 def test_failure_frame_regression():
     print("[7b] 11-28 #536 失败帧 OCR 回放：区域过滤后命中「活动中心」")
     shot = ART / "flow_failures" / "20261128_153857_BaiJingTrial_打开活动中心.jpg"
@@ -622,6 +708,7 @@ def main():
     test_flow_done()
     test_flow_skip_slot()
     test_flow_skill_intro()
+    test_flow_trait_intro()
     test_flow_battle_pause_resume()
     test_flow_battle_pause_tutorial_dismiss()
     test_flow_trial_result_dismiss()
@@ -630,6 +717,7 @@ def main():
     test_region_conventions()
     test_failure_frame_regression()
     test_trial_result_frame_regression()
+    test_trait_intro_frame_regression()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

@@ -38,6 +38,9 @@
 5. **禁止硬编码文件路径**: 所有数据路径必须通过 `settings/paths.py` 或 `app_config.json` 配置，**禁止**在代码中写死绝对路径（如 `<ProgramFiles>\...`）。抽卡数据必须写入 SQLite 数据库（`gacha_records` 表），从数据库读取，不能依赖本地文件系统中的固定文件。`ui/shared.py` 中的 `DEFAULT_ENDFIELD_PATH` 是反面教材，新代码不得效仿。
 
 6. **HusTag 枚举只有 5 个值**: `State_Default / State_Success / State_Processing / State_Error / State_Warning`（见 pyhuskarui 的 HusTag.qml）。**没有 State_Info**，写了不会编译报错，但赋给 `tagState`（int）时是 undefined，控制台报 `Unable to assign [undefined] to int` 且 Tag 落回默认样式。蓝色"信息感"用 `State_Processing`（2026-11-03 已修正 ClickSequenceView 的误用；测试套件离屏跑 QML 时这类错会暴露）。
+
+7. **QtQuick.Dialogs 是「受保护模块」，别让 qrc 抢在磁盘模块前面（2026-12-08）**: 切视图时控制台会刷 `Cannot install element 'MessageDialog' into protected module 'QtQuick.Dialogs' version '6'` + `module "QtQuick.Dialogs" plugin "qtquickdialogsplugin" not found`，每个 import 它的页一组 11 行。该模块的 FileDialog/MessageDialog 等类型只能由 C++ 插件 `qtquickdialogsplugin` 注册；引擎默认 import 路径把 `qrc:/qt-project.org/imports` 排在 `PySide6/qml` 之前，qrc 侧一旦出现 `QtQuick/Dialogs`（模块 QML 编进 `Qt6QuickDialogs2.dll` 的资源，被其它 Qt 组件提前加载就会注册），就会被那份「没有插件」的 qmldir 命中并被拒。`app/gui.py` 已把 `QLibraryInfo.path(QmlImportsPath)` 前插到 import 路径最前（磁盘模块优先）并启动预编译一次。**新增视图时 `import QtQuick.Dialogs` 必须真用到对话框类型**，白导入等于纯刷警告（`ClickSequenceView` / `NikkiView` 已删）。回归：`tests/suite_qml_dialogs_import_20261208.py`。
+
 ### QML 签到按钮 + 桥接 (重要)
 
 - **"执行签到"按钮必须**调 `bridge.run*Sign()` 才能真正签到，只调 `bridge.saveCredential(...)` 只会把 token 存进 config，**不会触发签到**。各 view 对应关系：

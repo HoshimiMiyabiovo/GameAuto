@@ -73,8 +73,8 @@ def _launch_qml_ui(dep_report=None) -> None:
     ui_logger = logging.getLogger("GameAutomation.UI")
 
     from PySide6.QtWidgets import QApplication
-    from PySide6.QtQml import QQmlApplicationEngine
-    from PySide6.QtCore import QTimer, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
+    from PySide6.QtCore import QLibraryInfo, QTimer, QUrl
     from pyhuskarui.husapp import HusApp
 
     app = QApplication(sys.argv)
@@ -98,6 +98,29 @@ def _launch_qml_ui(dep_report=None) -> None:
 
     engine = QQmlApplicationEngine()
     HusApp.initialize(engine)
+
+    # ── QtQuick.Dialogs 解析兜底（2026-12-08）──
+    # QtQuick.Dialogs 是 Qt 的「受保护模块」：FileDialog/MessageDialog/FolderDialog 等类型
+    # 只能由 C++ 插件 qtquickdialogsplugin 注册。引擎默认 import 路径里
+    # qrc:/qt-project.org/imports 排在 PySide6/qml 之前；一旦 qrc 侧出现
+    # QtQuick/Dialogs 目录（Qt 把该模块的 QML 文件编进 Qt6QuickDialogs2 的资源，
+    # 被其它 Qt 组件提前加载时就会出现在 qrc 里），每个 import 它的视图都会刷
+    #   Cannot install element '...' into protected module 'QtQuick.Dialogs' version '6'
+    #   module "QtQuick.Dialogs" plugin "qtquickdialogsplugin" not found
+    # 把 PySide6 的 qml 目录顶到搜索路径最前，保证命中磁盘模块（插件 DLL 就在旁边）。
+    engine.addImportPath(QLibraryInfo.path(QLibraryInfo.QmlImportsPath))
+
+    # 启动时预热一次，模块有问题只在启动日志提示一次，不再每切一个视图刷一组 Qt 警告。
+    _dialogs_probe = QQmlComponent(engine)
+    _dialogs_probe.setData(
+        b"import QtQuick\nimport QtQuick.Dialogs\nQtObject {}\n",
+        QUrl("qrc:/game_auto_probe_qtquick_dialogs.qml"),
+    )
+    if _dialogs_probe.isError():
+        ui_logger.warning(
+            "[UI] QtQuick.Dialogs 模块加载失败，文件/目录选择对话框将不可用：%s",
+            "; ".join(err.toString() for err in _dialogs_probe.errors()[:2]),
+        )
 
     from ..ui.bridge import UiBridge
     from ..ui.shared import UILogHandler

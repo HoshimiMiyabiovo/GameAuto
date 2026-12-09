@@ -237,11 +237,15 @@ def test_config():
         check(f"{name} ✕ 只用 1.0 尺度", actions[1].get("scales") == [1.0], actions[1].get("scales"))
         check(f"{name} 有预算上限", int(guard.get("max_dismiss", 0)) >= 1, guard.get("max_dismiss"))
         steps = wb.get("steps") or []
-        check(f"{name} 仍是 8 步", len(steps) == 8, len(steps))
-        for idx, label in ((2, "步骤3"), (3, "步骤4")):
-            step = steps[idx]
+        # 2026-12-09 改走「App 自领 + 菜单气泡 + 日志核验」，2026-12-10 又在最前面
+        # 补了「等 App 状态就绪」的后台等待，现为 5 步；模板门控仍然保留在气泡点击
+        # 步上（页面特征缺一不放行，防止在错误页/推广卡上闭眼点）。
+        check(f"{name} 仍是 5 步", len(steps) == 5, len(steps))
+        for label, step in ((f"步骤{idx + 1}", s) for idx, s in enumerate(steps)):
             req = step.get("template_require_texts") or []
             anchor = step.get("ocr_anchor") or {}
+            if not step.get("template"):
+                continue
             check(f"{name} {label} 模板要求加油站页面特征",
                   "Buddy加油站" in req, req)
             check(f"{name} {label} OCR 锚点 required",
@@ -249,6 +253,9 @@ def test_config():
                   anchor)
             check(f"{name} {label} 开标注图取证",
                   step.get("ocr_debug_snapshot") is True, step.get("ocr_debug_snapshot"))
+        check(f"{name} 至少一步用到模板门控",
+              any(s.get("template") and s.get("template_require_texts") for s in steps),
+              [s.get("name") for s in steps])
 
     src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "foreground_flow_runner.py").read_text(encoding="utf-8")
     check("run_flow 步骤循环调用遮罩兜底", "_dismiss_flow_overlay(" in src)

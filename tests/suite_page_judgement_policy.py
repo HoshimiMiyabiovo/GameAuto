@@ -78,6 +78,7 @@ REGISTRY = {
     # 达成波次」不同族；当帧 战术终端/击败所有敌人/暂停 恰好凑齐战斗证据，
     # 判页必须排在 battle 之前，见 TRIAL_PAGE_CHECKS 首位）
     ("baijing_trial.py", "_is_trial_result_page"): "试玩结算面板：「任务完成」AND「获得战利品」双证据（标题+战利品区块；当帧另带 关卡目标/守卫战术终端/击败所有敌人/执行官等级，TRIAL_PAGE_CHECKS 排在 battle 之前防被战斗判据抢走）",
+    ("baijing_trial.py", "_is_trait_intro_page"): "角色特性介绍弹窗（#704）：职业名「游徒」AND 特性机制词（异核/元素反应/输出·爆发）≥1，排除词（作战开始/编队队长/开始试玩/体验角色/异核技能）任一在场即让路；与 #664 技能浮层（「异核技能」判据）互斥，判据唯一定义点在 baijing_scene._trait_intro_hit",
 }
 
 FAILURES = []

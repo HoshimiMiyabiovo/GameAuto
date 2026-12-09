@@ -15,6 +15,8 @@
     ESC→商城→海市兑换→残振珊瑚、页签内容强校验（不能用两个页签都有的商品名）、
     清单与买满参数、确认词表、模板文件存在、进程名不含通用 launcher.exe；
     #685 登录页确认步骤（optional + disappear 确认 + exact OCR 兜底）与其位置；
+    游戏启动确认等 Client-Win64-Shipping.exe（真正持有窗口的 UE 客户端）并放宽
+    切锚等待，第 5/6 步补出现即切锚兜底（2026-12-08 四连败实锤）；
 [2] 「限购：x/7」剩余数解析：新增 pattern 命中，且「不限购」不会误命中；
 [3] 日历读取按 app_key 通用化：鸣潮传 WutheringWaves（在日历映射表里），
     崩铁旧入口 _fetch_hsr_update_info 仍走 HonkaiStarRail；
@@ -106,16 +108,26 @@ def test_flow_configs():
               {"商城", "终端"} <= set(press.get("verify_texts") or []) and
               int(press.get("max_attempts") or 0) >= 6, press.get("verify_texts"))
 
-        # 2026-12-07 三连败：启动器点完「进入游戏」把画面让给全屏客户端，锚却还停在
-        # 启动器窗口 → 屏幕采样 100% 命中游戏窗口、窗口级 WGC 抓启动器只剩黑帧 →
-        # OCR 防护拒绝识别 → 登录页确认白等 60s 跳过、ESC×12 全盲。游戏启动确认这一
-        # 步必须把锚切到游戏本体窗口；切过去后每轮 _refresh_flow_window 还会按标题+
-        # 面积纠偏。WuwaLauncher 只到「进入游戏」为止，那一步仍是 false，不在此断言。
-        startup = next((s for s in steps if s.get("action") == "wait_process"
-                        and s.get("process_name") == "Wuthering Waves.exe"), None)
+        # 2026-12-07 三连败 + 2026-12-08 四连败：启动器点完「进入游戏」把画面让给
+        # 全屏客户端，锚却还停在启动器窗口 → 屏幕采样 100% 命中游戏窗口、窗口级
+        # WGC 抓启动器只剩黑帧 → OCR 防护拒绝识别 → 登录页确认白等 60s 跳过、
+        # ESC×12 全盲。12-07 曾把切锚目标写成 Wuthering Waves.exe，但那是 487KB
+        # 启动壳、从不持有窗口；真正承载游戏窗口的是 Client-Win64-Shipping.exe。
+        startup = next((s for s in steps if s.get("action") == "wait_process"), None)
+        check(f"{name}: 游戏启动确认等真正持有窗口的 UE 客户端（不是 Wuthering Waves.exe 启动壳）",
+              bool(startup) and startup.get("process_name") == "Client-Win64-Shipping.exe",
+              startup.get("process_name") if startup else None)
         check(f"{name}: 游戏启动确认把窗口锚切到游戏本体（否则后续步骤对着启动器空转）",
               bool(startup) and startup.get("switch_window_to_process") is True,
               startup.get("switch_window_to_process") if startup else None)
+        check(f"{name}: 切锚窗口等待放宽到 ≥120s（客户端首次启动窗口出现慢，旧硬上限 45s 不够）",
+              bool(startup) and int(startup.get("switch_window_timeout_sec") or 0) >= 120,
+              startup.get("switch_window_timeout_sec") if startup else None)
+        for follow_name in ("登录页确认（点击连接）", "主世界就绪（ESC 唤出终端）"):
+            follow = next((s for s in steps if s.get("name") == follow_name), {})
+            check(f"{name}: {follow_name} 补 Client-Win64-Shipping.exe 出现即切锚（第 4 步超时兜底）",
+                  follow.get("switch_window_to_process_on_appear") == "Client-Win64-Shipping.exe",
+                  follow.get("switch_window_to_process_on_appear"))
 
         # ── #685 登录页确认：点完「进入游戏」客户端可能停在登录页「点击连接」，
         # 旧流程第 5 步 12 轮 ESC 全空判失败。该步必须 optional（登录态留存时按钮
@@ -296,8 +308,27 @@ def test_delegation():
           captured.get("app_key") == "WutheringWaves", captured)
 
 
+def test_switch_window_wait():
+    print("[6] 切锚窗口等待：默认 45s / 可放宽 / 不超步骤超时")
+    from game_auto.runtime.foreground_flow_runner import _switch_window_wait_sec
+
+    check("未配 switch_window_timeout_sec → 45s（旧行为不变）",
+          _switch_window_wait_sec({}, 600) == 45, _switch_window_wait_sec({}, 600))
+    check("配 180s → 180s（客户端窗口晚出现）",
+          _switch_window_wait_sec({"switch_window_timeout_sec": 180}, 600) == 180,
+          _switch_window_wait_sec({"switch_window_timeout_sec": 180}, 600))
+    check("步骤 timeout 更短时以步骤为准 → 120s",
+          _switch_window_wait_sec({"switch_window_timeout_sec": 180}, 120) == 120,
+          _switch_window_wait_sec({"switch_window_timeout_sec": 180}, 120))
+    check("配置过小也至少等 5s",
+          _switch_window_wait_sec({"switch_window_timeout_sec": 1}, 600) == 5,
+          _switch_window_wait_sec({"switch_window_timeout_sec": 1}, 600))
+    check("步骤 timeout 过小也至少 5s",
+          _switch_window_wait_sec({}, 1) == 5, _switch_window_wait_sec({}, 1))
+
+
 def test_wiring():
-    print("[6] 调度接线静态锁")
+    print("[7] 调度接线静态锁")
     check("注册表：WutheringWaves → WUWA_VERSION_SHOP",
           tbr._EXTRA_VERSION_CYCLE_FLOWS.get("WutheringWaves")
           == (("WUWA_VERSION_SHOP", "鸣潮海市兑换"),),
@@ -323,6 +354,7 @@ def main():
     test_calendar_key_generic()
     test_runner_end_to_end()
     test_delegation()
+    test_switch_window_wait()
     test_wiring()
     print("-" * 60)
     if FAILURES:

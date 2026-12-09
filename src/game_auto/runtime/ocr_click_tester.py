@@ -177,10 +177,21 @@ def grab_screen(region=None):
             else:
                 rgb = buf
             img = Image.fromarray(rgb)
-            if region is not None:
-                left, top, width, height = region
-                img = img.crop((left, top, left + width, top + height))
-            return img
+            if region is None:
+                return img
+            left, top, width, height = region
+            fw, fh = img.size
+            # 帧必须完整覆盖 region：WGC 帧分辨率与目标屏不一致（显示器切换/
+            # 缩放变化瞬间帧未更新）时，crop 会在右/下侧补黑边，OCR 拿到的
+            # 是「半屏窗口」，坐标换算整体错位（2026-12-09 RACCOON「领取积分」
+            # 点击 Y 偏 153px 的成因之一）。容不下就告警并回退 GDI 截图。
+            if left + width <= fw and top + height <= fh:
+                return img.crop((left, top, left + width, top + height))
+            logging.getLogger("GameAutomation").warning(
+                "[WGC] 帧 %dx%d 容不下区域 (%d, %d, %d, %d)，回退 GDI 截图（防黑边坐标错位）",
+                fw, fh, int(left), int(top), int(width), int(height),
+            )
+            return pyautogui.screenshot(region=region)
         except Exception as e:
             logging.getLogger("GameAutomation").warning(f"[WGC] 帧转换失败，回退 pyautogui: {e}")
     if region is not None:

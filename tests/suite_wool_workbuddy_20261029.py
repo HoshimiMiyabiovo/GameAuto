@@ -44,7 +44,7 @@ def _load(name):
 
 
 def test_config():
-    print("[1] 流程配置：纯 OCR 导航 + 不关闭软件")
+    print("[1] 流程配置：头像等待 + 菜单气泡点击 + 日志核验、不关闭软件")
     for name in ("flow_configs.example.json", "flow_configs.json"):
         path = PROJECT_ROOT / name
         if not path.is_file():
@@ -52,30 +52,43 @@ def test_config():
         cfg = _load(name)
         wb = cfg.get("WORKBUDDY") or {}
         steps = wb.get("steps") or []
-        check(f"{name} WORKBUDDY 8 步", len(steps) == 8, len(steps))
-        for idx, label in ((0, "步骤1"), (4, "步骤5")):
-            s = steps[idx]
-            check(f"{name} {label} 使用固定头像坐标", s.get("action") == "click_fixed", s.get("action"))
-            check(f"{name} {label} 不再依赖头像模板", not s.get("template"), s.get("template"))
-            try:
-                point = (round(1920 * float(s["x_frac"])), round(1035 * float(s["y_frac"])))
-            except (KeyError, TypeError, ValueError):
-                point = None
-            check(f"{name} {label} 坐标锚定 (43,1006)", point == (43, 1006), point)
-        for idx, label in ((1, "步骤2"), (5, "步骤6")):
-            s = steps[idx]
-            check(f"{name} {label} 不再用模板", not s.get("template"), s.get("template"))
-            check(f"{name} {label} OCR 定位 Buddy加油站", s.get("target_text") == "Buddy加油站")
-            check(f"{name} {label} 启用 OCR", s.get("enable_ocr_fallback") is True)
-            check(f"{name} {label} 失败回退上一步", s.get("on_fail") == "retry_prev")
-        s_arrive = steps[6]
-        check(f"{name} 步骤7 到达确认步（等待页特征）",
-              s_arrive.get("action") == "wait_template" and not s_arrive.get("template"),
-              (s_arrive.get("action"), s_arrive.get("template")))
-        check(f"{name} 步骤7 到达信号=每日可领/今日已领取",
-              s_arrive.get("target_text") == ["每日可领", "今日已领取"], s_arrive.get("target_text"))
-        check(f"{name} 步骤7 未到回退重新导航", s_arrive.get("on_fail") == "retry_prev")
-        check(f"{name} 步骤7 逐帧留证", s_arrive.get("ocr_debug_snapshot") is True)
+        check(f"{name} WORKBUDDY 5 步", len(steps) == 5, len(steps))
+        if len(steps) != 5:
+            continue
+        s_ready, s_avatar, s_auto, s_bubble, s_verify = steps
+        check(f"{name} 步骤1 先等 App 签到状态就绪（日志 pattern，可选）",
+              s_ready.get("action") == "wait_for_log" and bool(s_ready.get("pattern"))
+              and s_ready.get("optional_if_missing") is True,
+              (s_ready.get("action"), s_ready.get("pattern"), s_ready.get("optional_if_missing")))
+        check(f"{name} 步骤2 使用固定头像坐标", s_avatar.get("action") == "click_fixed",
+              s_avatar.get("action"))
+        check(f"{name} 步骤2 不再依赖头像模板", not s_avatar.get("template"), s_avatar.get("template"))
+        try:
+            point = (round(1920 * float(s_avatar["x_frac"])), round(1035 * float(s_avatar["y_frac"])))
+        except (KeyError, TypeError, ValueError):
+            point = None
+        check(f"{name} 步骤2 坐标锚定 (43,1006)", point == (43, 1006), point)
+        check(f"{name} 步骤2 点前等 App 状态回填", float(s_avatar.get("focus_settle_sec") or 0) >= 1.0,
+              s_avatar.get("focus_settle_sec"))
+        check(f"{name} 步骤3 以 App 日志确认自动领取",
+              s_auto.get("action") == "wait_for_log" and s_auto.get("source") == "WORKBUDDY",
+              (s_auto.get("action"), s_auto.get("source")))
+        check(f"{name} 步骤3 未领到先重新点头像", s_auto.get("on_fail") == "retry_prev",
+              s_auto.get("on_fail"))
+        check(f"{name} 步骤4 点菜单气泡的立即领取", s_bubble.get("action") == "click_template",
+              s_bubble.get("action"))
+        check(f"{name} 步骤4 限定头像菜单区域",
+              s_bubble.get("ocr_region_frac") == [0.0, 0.38, 0.42, 0.8],
+              s_bubble.get("ocr_region_frac"))
+        check(f"{name} 步骤4 点击前复核目标仍在", s_bubble.get("click_guard_missing_texts") == ["立即领取"],
+              s_bubble.get("click_guard_missing_texts"))
+        check(f"{name} 步骤4 可选（App 自领成功即跳过）", s_bubble.get("optional_if_missing") is True)
+        check(f"{name} 步骤5 非 optional 日志验证步",
+              s_verify.get("action") == "wait_for_log" and not s_verify.get("optional_if_missing"),
+              (s_verify.get("action"), s_verify.get("optional_if_missing")))
+        check(f"{name} 步骤5 只看气泡点击之后的日志",
+              s_verify.get("since_step") == "点击菜单Buddy加油站气泡的立即领取",
+              s_verify.get("since_step"))
         qoder = cfg.get("QODER") or {}
         if name.endswith("example.json"):
             # 共享示例保持安全默认；本地配置由用户自己勾选，不强制

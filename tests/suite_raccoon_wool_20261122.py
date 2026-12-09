@@ -10,11 +10,16 @@
 收尾策略）会把宿主一起杀掉，所以这条流程走内建动作 `wool_open_close_app`，
 按 pid 精确关闭 + 三道安全闸。
 
+2026-12-09 变更：积分不再随打开自动入账，必须点左下角「领取积分」并过阿里云
+滑块验证。流程改成三步（等主界面 → 内建动作 raccoon_claim_daily → 打开即关闭），
+领取逻辑与其回归在 `tests/suite_raccoon_claim_20261209.py`；本套件继续锁配置契约、
+三道安全闸、接线与 .lnk 解析。
+
 本套件锁：
 [1] 配置契约：双份 flow_configs 的 RACCOON 存在/启用/窗口关键词/进程名/
-    单步内建动作/停留与年龄参数；**close_process_on_finish/fail 在 example
-    必须为 false**（否则收尾按进程名开杀）；本机 flow_configs.json 的 GUI
-    个人开关只报告不判红（口径见 tests/wool_config_contract.py）。
+    三步动作序列/卡片等待与人工验证窗口参数/收尾停留与年龄参数；
+    **close_process_on_finish/fail 在 example 必须为 false**（否则收尾按进程名开杀）；
+    本机 flow_configs.json 的 GUI 个人开关只报告不判红（口径见 tests/wool_config_contract.py）。
 [2] 安全闸行为（真函数 + 桩）：
     - 复用既有实例 → 不关闭、直接成功（今天已打开过）；
     - 目标 PID 是自身祖先进程 → 不关闭；
@@ -48,7 +53,14 @@ from wool_config_contract import personal_switch_checks, report_personal_switche
 
 FAILURES = []
 
-STEP_NAMES = ["打开即关闭"]
+# 2026-12-09：积分改为每日手动领取（阿里云滑块验证），流程从单步「打开即关闭」
+# 变成「等主界面 → 领积分（含安全验证交接）→ 打开即关闭」三步。
+STEP_NAMES = [
+    "等待主界面（侧栏可读）",
+    "领取每日积分（含安全验证交接）",
+    "打开即关闭（复用实例时只记账）",
+];
+STEP_ACTIONS = ["wait_template", "raccoon_claim_daily", "wool_open_close_app"]
 
 
 def check(label, ok, detail=None):
@@ -100,17 +112,26 @@ def test_flow_configs():
                   flow.get("close_process_on_fail") is False,
                   flow.get("close_process_on_fail"))
         # 本机文件的两个 close 开关是 GUI 个人偏好，已随上面的个人开关一并报告
-        check(f"{name}: 单步且名称锁定",
-              [s.get("name") for s in (flow.get("steps") or [])] == STEP_NAMES,
-              [s.get("name") for s in (flow.get("steps") or [])])
-        step = (flow.get("steps") or [{}])[0]
-        check(f"{name}: 步骤动作=wool_open_close_app",
-              step.get("action") == "wool_open_close_app", step.get("action"))
+        steps = flow.get("steps") or []
+        check(f"{name}: 三步且名称锁定（等主界面→领积分→打开即关闭）",
+              [s.get("name") for s in steps] == STEP_NAMES,
+              [s.get("name") for s in steps])
+        check(f"{name}: 步骤动作序列=wait_template/raccoon_claim_daily/wool_open_close_app",
+              [s.get("action") for s in steps] == STEP_ACTIONS,
+              [s.get("action") for s in steps])
+        claim_step = steps[1] if len(steps) > 1 else {}
+        check(f"{name}: 领积分步骤配了卡片等待与人工验证窗口",
+              float(claim_step.get("card_wait_sec") or 0) > 0
+              and "manual_verify_wait_sec" in claim_step,
+              claim_step)
+        check(f"{name}: 领积分步骤不给模板（全 OCR 卡片识别）",
+              not claim_step.get("template"), claim_step.get("template"))
+        step = steps[-1] if steps else {}
         check(f"{name}: hold_sec 为正（窗口起来后还要停留一会儿才关）",
               float(step.get("hold_sec") or 0) > 0, step.get("hold_sec"))
         check(f"{name}: max_process_age_sec 已配（既有实例不关的年龄闸）",
               float(step.get("max_process_age_sec") or 0) > 0, step.get("max_process_age_sec"))
-        check(f"{name}: 步骤没有硬编码模板/OCR（零点击流程）",
+        check(f"{name}: 收尾步骤没有硬编码模板/OCR（零点击关闭）",
               not step.get("template") and not step.get("target_text"), step)
 
 
@@ -205,14 +226,15 @@ def test_wiring():
           and btr.WOOL_FLOW_KEYS.index("RACCOON") < btr.WOOL_FLOW_KEYS.index("DOUBAOWORK"),
           btr.WOOL_FLOW_KEYS)
     from game_auto.ui.bridge_views.automation import AutomationView
-    check("GUI _WOOL_FLOW_META 含 RACCOON",
-          AutomationView._WOOL_FLOW_META.get("RACCOON") == "商汤小浣熊 每日打开",
+    check("GUI _WOOL_FLOW_META 含 RACCOON（2026-12-09 起叫「每日积分」）",
+          AutomationView._WOOL_FLOW_META.get("RACCOON") == "商汤小浣熊 每日积分",
           AutomationView._WOOL_FLOW_META.get("RACCOON"))
     webui_src = (PROJECT_ROOT / "src/game_auto/ui/webui/api/wool.py").read_text(encoding="utf-8")
     check("WebUI meta 含 RACCOON", '"RACCOON"' in webui_src)
     note = str(catalog.STANDALONE_TASK_APPS.get("WoolFlow", {}).get("friendly_note") or "")
     check("WoolFlow friendly_note 提及商汤小浣熊", "商汤小浣熊" in note, note)
     check("内建动作已登记", "wool_open_close_app" in ffr._BUILTIN_ACTIONS)
+    check("领积分内建动作已登记", "raccoon_claim_daily" in ffr._BUILTIN_ACTIONS)
     check("GUI 路径配置页有 RACCOON 行",
           "flow_exe.RACCOON" in (PROJECT_ROOT / "src/game_auto/ui/bridge_views/setup.py").read_text(encoding="utf-8"))
 

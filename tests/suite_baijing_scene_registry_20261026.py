@@ -37,10 +37,14 @@
 16. 2026-12-03 #603/#604、#636/#637：角色试玩编队页（「作战开始」+
     「编队队长」双证据，点左上「返回」）——该版式没有拟合编队页的
     队伍/载入队列标记，试玩等 15s 判 unknown、日常恢复也只能靠连按 ESC
-17. 2026-12-05 #664/#665（12-04 #646/#647 同因）：角色技能介绍浮层
-    （「异核技能」+ 主动/自动技能双证据，点右上 X）——试玩点「作战开始」
-    加载完先弹这层，不认它就判 unknown 失败；同时锁两个次生 bug：活动公告
-    规则不许被 OCR「显示」反向包含命中，设置面板确认框不许点正文「确定…吗？」
+ 17. 2026-12-05 #664/#665（12-04 #646/#647 同因）：角色技能介绍浮层
+     （「异核技能」+ 主动/自动技能双证据，点右上 X）——试玩点「作战开始」
+     加载完先弹这层，不认它就判 unknown 失败；同时锁两个次生 bug：活动公告
+     规则不许被 OCR「显示」反向包含命中，设置面板确认框不许点正文「确定…吗？」
+ 18. 2026-12-08 #704：角色特性介绍弹窗（技能浮层的姊妹弹窗：职业名+特性
+      机制词双证据 + 排除词互斥，右上 X 与技能浮层同位 0.806,0.323——
+      #704 目测的左半屏 0.404 系误判，12-09 #729 实锤修正）——试玩链与
+      每日流程场景恢复同帧双双不认（试玩 20s 超时、恢复落假失败）
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_baijing_scene_registry_20261026.py
 """
@@ -80,6 +84,7 @@ CANCEL_XY = (751, 860)         # 快速战斗设置弹窗「取消」（#535 当
 DEPLOY_ESC_XY = (90, 125)      # 战斗布阵页左上屏显「Esc」（#561 当帧 OCR 位置）
 LEAVE_XY = (1050, 886)         # 战斗内设置面板「离开战斗」（#582/#583 当帧 OCR 位置）
 SKILL_CLOSE_XY = (1548, 348)   # 技能介绍浮层右上 X（#665 当帧关闭模板命中点）
+TRAIT_CLOSE_XY = (1548, 348)   # 特性介绍弹窗右上 X（#729/#704 两帧模板匹配实测，与技能浮层同位）
 
 
 # 2026-11-21 19:41:36 #456 生产当帧（19 个文本区域，原样抄录；坐标按 1919x1079）：
@@ -287,6 +292,17 @@ class Screen:
                     "自动技能可造成雷元素范围伤害，并在目标周围生成「不规则星芒": (1163, 639),
                     "异核技能可拦截范围内的投射物，并摧毁范围内的所有敌方屏障": (1146, 687),
                     "303-51-20046": (1792, 1068)}
+        elif self.state == "trait_intro":
+            # 2026-12-08 10:16:23 #704 生产当帧（9 个文本区域，原样抄录）：
+            # 试玩点「作战开始」加载完弹出的特性介绍弹窗（左半屏面板 + 右上
+            # 图标 X）。帧里没有「异核技能」，#664 技能浮层判据落空。
+            data = {"司旸": (390, 330), "游徒": (390, 400),
+                    "输出·爆发·元素区域": (620, 400),
+                    "每隔一段时间可施放「雷之界域」，视为雷元素区域可触发元素反应": (430, 470),
+                    "主动技能连击时可获得护盾，并回复异核充能": (430, 520),
+                    "异核可降低目标雷元素抗性，并提高自身伤害": (430, 570),
+                    "触发元素反应时可获得护盾，拥有护盾时提高额外攻击力": (430, 620),
+                    "24919904": (1660, 1068), "305-33-20008": (1792, 1068)}
         elif self.state == "panel":
             # 任务列表里也有「午后茶憩」任务行文字，绝不能被当成休息室特征
             data = {"累计活跃度": ACTIVITY_XY, "午后茶憩": TEA_ROW_XY}
@@ -370,6 +386,9 @@ class Screen:
         elif self.state == "skill_intro" and _near((x, y), SKILL_CLOSE_XY):
             # 关掉技能介绍浮层 → 进布阵页；本套件桩里直接用 main 表示"已经不在浮层"
             self.state = "main"
+        elif self.state == "trait_intro" and _near((x, y), TRAIT_CLOSE_XY):
+            # 关掉特性介绍弹窗（同族姊妹弹窗）；桩里用 main 表示"已不在弹窗"
+            self.state = "main"
         elif self.state == "friend" and _near((x, y), BACK_XY):
             # 好友入口在主界面左上图标行，返回即到家
             self.state = "main"
@@ -424,12 +443,14 @@ class Screen:
                    lambda logger, hwnd, budget_sec=2.0: (self.state == "main", "fake"))
         self._mset("_record_step_failure", self.record_failure)
         self._mset("_focus_game_window", lambda logger, hwnd: None)
-        # 模板匹配打桩：浮层退出走「关闭」模板，命中点固定 SKILL_CLOSE_XY；
-        # 其余状态回 None（避免测试真的抓桌面截图，也避免误点宿主面板 X）。
+        # 模板匹配打桩：浮层退出走「关闭」模板，命中点固定 SKILL_CLOSE_XY
+        # （技能浮层）/ TRAIT_CLOSE_XY（特性弹窗）；其余状态回 None（避免测试
+        # 真的抓桌面截图，也避免误点宿主面板 X）。
         self._mset(
             "_template_center",
             lambda logger, hwnd, path, frac_region=None, threshold=0.85: (
-                SKILL_CLOSE_XY if self.state == "skill_intro" else None
+                SKILL_CLOSE_XY if self.state == "skill_intro"
+                else (TRAIT_CLOSE_XY if self.state == "trait_intro" else None)
             ),
         )
         self._mset("pyautogui", FakePyAuto())
@@ -1111,6 +1132,67 @@ def test_skill_intro_20261205():
     check("确认框变体零 ESC", scr2.esc == 0, scr2.esc)
 
 
+# ── 4.15 2026-12-08 #704：角色特性介绍弹窗（技能浮层姊妹弹窗）─────
+def test_trait_intro_20261208():
+    print("[4.15] 12-08 #704：特性介绍弹窗（职业名+机制词双证据，X 与技能浮层同位右上）")
+    # 生产当帧（#704 的 9 个文本区域，原样抄录）：试玩链与每日场景恢复同帧双双不认
+    real = [
+        {"text": "司旸", "confidence": 1.0, "center": (390, 330)},
+        {"text": "游徒", "confidence": 1.0, "center": (390, 400)},
+        {"text": "输出·爆发·元素区域", "confidence": 0.93, "center": (620, 400)},
+        {"text": "每隔一段时间可施放「雷之界域」，视为雷元素区域可触发元素反应",
+         "confidence": 0.95, "center": (430, 470)},
+        {"text": "主动技能连击时可获得护盾，并回复异核充能", "confidence": 0.97, "center": (430, 520)},
+        {"text": "异核可降低目标雷元素抗性，并提高自身伤害", "confidence": 0.98, "center": (430, 570)},
+        {"text": "触发元素反应时可获得护盾，拥有护盾时提高额外攻击力", "confidence": 0.96, "center": (430, 620)},
+        {"text": "24919904", "confidence": 1.0, "center": (1660, 1068)},
+        {"text": "305-33-20008", "confidence": 1.0, "center": (1792, 1068)},
+    ]
+    rule, _hit = bd._match_scene_rule(LOG, 1, real)
+    check("真帧命中「角色特性介绍弹窗」",
+          rule is not None and rule["name"] == "角色特性介绍弹窗",
+          rule["name"] if rule else None)
+
+    # 铁律双证据：职业名/机制词单词不许认领（任务行「异核技能」/其它页职业名）
+    only_job = [{"text": "游徒", "confidence": 1.0, "center": (390, 400)},
+                {"text": "游徒可切换形态", "confidence": 1.0, "center": (390, 430)}]
+    check("只有「游徒」不判特性弹窗", bd._trait_intro_hit(LOG, 1, only_job) is None,
+          bd._trait_intro_hit(LOG, 1, only_job))
+    only_core = [{"text": "异核可降低目标雷元素抗性", "confidence": 1.0, "center": (430, 570)}]
+    check("只有「异核」不判特性弹窗（编队页/任务行同词）",
+          bd._trait_intro_hit(LOG, 1, only_core) is None,
+          bd._trait_intro_hit(LOG, 1, only_core))
+
+    # 排除词互斥：编队页/试玩页/技能浮层帧不许被特性弹窗判据认领
+    team_like = [{"text": "作战开始", "confidence": 1.0, "center": (1700, 990)},
+                 {"text": "编队队长", "confidence": 0.93, "center": (193, 50)},
+                 {"text": "游徒", "confidence": 1.0, "center": (390, 400)},
+                 {"text": "异核可提升属性", "confidence": 1.0, "center": (430, 570)}]
+    check("编队页带「游徒+异核」不判特性弹窗（排除词）",
+          bd._trait_intro_hit(LOG, 1, team_like) is None,
+          bd._trait_intro_hit(LOG, 1, team_like))
+    trial_like = [{"text": "开始试玩", "confidence": 1.0, "center": (1600, 850)},
+                  {"text": "体验角色完成关卡领取奖励", "confidence": 1.0, "center": (700, 600)},
+                  {"text": "游徒", "confidence": 1.0, "center": (1400, 540)},
+                  {"text": "异核可降低目标雷元素抗性", "confidence": 1.0, "center": (430, 570)}]
+    check("试玩页带「游徒+异核」不判特性弹窗（排除词）",
+          bd._trait_intro_hit(LOG, 1, trial_like) is None,
+          bd._trait_intro_hit(LOG, 1, trial_like))
+    skill_like = [{"text": "异核技能可拦截范围内的投射物", "confidence": 1.0, "center": (1146, 687)},
+                  {"text": "主动技能「呜呜风暴」带有牵引效果", "confidence": 1.0, "center": (989, 542)}]
+    check("技能浮层帧不判特性弹窗（异核技能排除词，两族互斥）",
+          bd._trait_intro_hit(LOG, 1, skill_like) is None,
+          bd._trait_intro_hit(LOG, 1, skill_like))
+
+    # 退出：模板命中右上 X（#729 实测同位 (1548,348)），零 ESC，关掉后不再挡路
+    scr = Screen(state="trait_intro")
+    state, acted = scr.run(lambda: bd.recover_scene(LOG, 1, context="t-trait-intro"))
+    check("弹窗点右上 X 关闭", scr.clicks == [TRAIT_CLOSE_XY], scr.clicks)
+    check("弹窗零 ESC", scr.esc == 0, scr.esc)
+    check("弹窗做过动作", acted is True, acted)
+    check("关闭弹窗后回到主界面", state == "main", state)
+
+
 # ── 8. 登记表顺序 ─────────────────────────────────────────────────
 def test_rule_order():
     print("[8] 登记表顺序：面板特征优先，绝不在任务面板上点「返回」")
@@ -1119,6 +1201,7 @@ def test_rule_order():
                                                               "战斗布阵页",
                                                               "角色试玩编队页",
                                                               "角色技能介绍浮层",
+                                                              "角色特性介绍弹窗",
                                                               "快速战斗设置", "关卡页",
                                                               "计划等级提升", "定巡之礼", "茶憩摘要", "关注特写",
                                                               "休息室", "烙痕详情", "烙痕列表", "茶憩房间",
@@ -1260,6 +1343,7 @@ def main():
     test_battle_settings_20261201()
     test_trial_team_page_20261203()
     test_skill_intro_20261205()
+    test_trait_intro_20261208()
     test_event_announce_20261107()
     test_single_ocr_per_round()
     test_unknown_scene_evidence()

@@ -274,7 +274,7 @@ class AutomationView:
         "CODEARTS": "码道Agent Space 每日领取",
         "ASTUDIO": "AStudio 每日福利领取",
         "DUMATE": "DuMate 每日福利",
-        "RACCOON": "商汤小浣熊 每日打开",
+        "RACCOON": "商汤小浣熊 每日积分",
         "DOUBAOWORK": "豆包工作 每日打开",
         "LINGXI": "灵犀AI助手 每日算力豆",
     }

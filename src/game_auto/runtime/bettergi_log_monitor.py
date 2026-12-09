@@ -2,12 +2,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import re
 import threading
 import time
 from pathlib import Path
 from typing import Iterable, List, Optional
 
 from ..services.utils import read_file_with_timeout, safe_mtime_key
+
+
+# 一条龙启用的任务总数：写死在文案里必然过期（2026-10-26 那版是 6 个，
+# 2026-12-09 实测只剩 5 个：领取邮件 / 每日地脉花 / 领取每日奖励 /
+# 领取尘歌壶奖励 / 狗粮，其中没有「做每日委托」的任务）。改成从日志里抓：
+# BetterGI 每次启动都会打「启用一条龙任务的数量: N」，跑任务时打
+# 「一条龙任务执行: 1/N」。
+_ONEDRAGON_TOTAL_PATTERNS = (
+    re.compile(r"一条龙任务的数量[:：]\s*(\d+)"),
+    re.compile(r"一条龙任务执行[:：]\s*\d+\s*/\s*(\d+)"),
+)
 
 
 @dataclass
@@ -25,6 +37,9 @@ class BetterGIDailyRewardSummary:
     # 失败/传送失败）。不带进判定文案，失败原因就只能被读成"委托没做"。
     error_count: int = 0
     error_samples: List[str] = None  # type: ignore[assignment]
+    # 当日一条龙启用的任务总数（从日志抓，抓不到留 None）。2026-12-09 用户指出
+    # 失败文案里写死的「一条龙 6 个任务」已经过时（当天只有 5 个）。
+    onedragon_task_count: Optional[int] = None
 
     def __post_init__(self) -> None:
         if self.error_samples is None:
@@ -58,9 +73,15 @@ class BetterGIDailyRewardSummary:
         reasons: List[str] = []
         for item in missing:
             if item == "委托奖励" and self.commission_incomplete_seen:
+                # 任务数优先用日志里抓到的真实值；抓不到就不写数字，
+                # 绝不再写死（2026-12-09：#725 文案里的「6 个任务」已过期）。
+                scope = (
+                    f"一条龙 {self.onedragon_task_count} 个任务里只有「领取每日奖励」"
+                    if self.onedragon_task_count
+                    else "一条龙任务里只有「领取每日奖励」"
+                )
                 reasons.append(
-                    "委托奖励：BetterGI 判定「未完成」并跳过领取"
-                    "（一条龙 6 个任务里只有「领取每日奖励」，没有做每日委托的任务）"
+                    f"委托奖励：BetterGI 判定「未完成」并跳过领取（{scope}，没有做每日委托的任务）"
                 )
             elif item == "探索派遣" and self.expedition_incomplete_seen:
                 reasons.append("探索派遣：BetterGI 判定「未探索完成或已领取」并跳过")
@@ -118,6 +139,8 @@ class BetterGILogMonitor:
         self.error_count = 0
         self.error_samples: List[str] = []
         self._pending_error = False
+        # 一条龙任务总数：从日志抓（抓不到为 None），失败文案据此写实际数量。
+        self.onedragon_task_count: Optional[int] = None
 
         # 卡主界面停滞检测（2026-12-03 #629 事故：等待主界面后 89 分钟零日志被
         # 超时杀，一条龙 5 个任务一个没跑）。waiting_main_ui 由特征行置位、
@@ -156,6 +179,7 @@ class BetterGILogMonitor:
             last_expedition_line=self.last_expedition_line,
             error_count=self.error_count,
             error_samples=list(self.error_samples),
+            onedragon_task_count=self.onedragon_task_count,
         )
 
     def poll_stall(self) -> Optional[str]:
@@ -218,6 +242,15 @@ class BetterGILogMonitor:
         if "当前不在游戏主界面" in line and "等待进入主界面" in line:
             self.waiting_main_ui = True
             return
+
+        # 一条龙任务总数：必须在下面「进流行」return 之前解析，
+        # 否则「一条龙任务执行: 1/5」这行会被吞掉，数量永远抓不到。
+        if "一条龙" in line and ("数量" in line or "任务执行" in line):
+            for pattern in _ONEDRAGON_TOTAL_PATTERNS:
+                match = pattern.search(line)
+                if match:
+                    self.onedragon_task_count = int(match.group(1))
+                    break
 
         # 进流行：一条龙开始跑任务（正文行 `→ "任务启动！"` /
         # `一条龙任务执行: 1/5`），等待主界面阶段结束，停滞检测解除武装。
