@@ -2,7 +2,7 @@
 
 背景：#219/#220——OneDragon 异常收尾后画面停在功能菜单，后勤商店/恶名狩猎的
 「点击进入游戏→等待主界面」进入段假设冷启动登录态全面失效；月商店失败杀游戏
-69ms 后周常又冷启动。用户拍板：两个任务都从大世界启动、中间不关游戏、像白荆
+69ms 后周常又冷启动。定案：两个任务都从大世界启动、中间不关游戏、像白荆
 那样加场景登记表智能调度。
 
 覆盖：
@@ -19,7 +19,6 @@
 """
 
 import io
-import json
 import sys
 from pathlib import Path
 from unittest import mock
@@ -179,34 +178,12 @@ def test_unknown_fails_with_evidence():
 
 
 def test_configs_and_wiring():
-    print("[6] 配置与接线")
+    print("[6] 静态接线")
     runner_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "foreground_flow_runner.py").read_text(
         encoding="utf-8")
     check("action 已注册", '"zzz_enter_main"' in runner_src)
     check("dispatch 分支存在", "from .zzz_scene import enter_main_interface" in runner_src)
     check("月卡词不在菜单判据", "今日到账" not in repr(zs.MENU_MARKERS))
-
-    for path in ("flow_configs.json", "flow_configs.example.json"):
-        with open(PROJECT_ROOT / path, encoding="utf-8") as f:
-            cfg = json.load(f)
-        lg = cfg["ZZZ_LOGISTICS_MONTHLY"]
-        nt = cfg["ZZZ_NOTORIOUS_HUNT"]
-        check(f"[{path}] LOGISTICS 游戏留给周常（finish/fail 都不关）",
-              lg.get("close_process_on_finish") is False and lg.get("close_process_on_fail") is False)
-        check(f"[{path}] LOGISTICS 复用运行中窗口", lg.get("reuse_existing_window") is True)
-        check(f"[{path}] LOGISTICS 第一步是场景校正",
-              lg["steps"][0]["action"] == "zzz_enter_main", lg["steps"][0]["name"])
-        check(f"[{path}] LOGISTICS 不再经过丽都城募（按 · 开手机直进）",
-              not any(s.get("target_text") == "丽都城募" for s in lg["steps"])
-              and lg["steps"][1].get("key") == "oem3",
-              [s.get("name") for s in lg["steps"]])
-        check(f"[{path}] LOGISTICS 删了 start_from_main", "start_from_main" not in lg)
-        check(f"[{path}] NOTORIOUS 跑完关游戏",
-              nt.get("close_process_on_finish") is True and nt.get("close_process_on_fail") is True)
-        check(f"[{path}] NOTORIOUS 复用窗口 + 场景校正第一步",
-              nt.get("reuse_existing_window") is True
-              and nt["steps"][0]["action"] == "zzz_enter_main")
-        check(f"[{path}] NOTORIOUS 删了 start_from_main", "start_from_main" not in nt)
 
 
 def main():

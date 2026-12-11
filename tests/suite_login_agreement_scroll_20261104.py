@@ -25,7 +25,6 @@
 跑法：.venv\\Scripts\\python.exe tests\\suite_login_agreement_scroll_20261104.py
 """
 
-import json
 import logging
 import sys
 from pathlib import Path
@@ -329,18 +328,7 @@ def test_scroll_to_bottom_first():
 
 
 def test_config_and_statics():
-    print("[8] 配置同步、按钮比例与实机一致、滚动条常量已登记")
-    a = json.loads((PROJECT_ROOT / "flow_configs.json").read_text(encoding="utf-8"))
-    b = json.loads((PROJECT_ROOT / "flow_configs.example.json").read_text(encoding="utf-8"))
-    s = a["HSR_MONTHLY"]["steps"][2]
-    s2 = b["HSR_MONTHLY"]["steps"][2]
-    check("两份配置步骤 3 一致", s == s2)
-    grid = s.get("item_grid_frac") or {}
-    check("item_grid_frac 已登记", all(k in grid for k in
-                                      ("x_start", "x_end", "y_start", "y_end", "cols", "rows")), grid)
-    # 1920x1080 参考图模板自匹配 (666,847)+(873//2,47//2)=(1102,870)
-    check("craft_button_point_frac 与模板实测 (0.574,0.8056) 一致",
-          s["craft_button_point_frac"] == [0.574, 0.806], s["craft_button_point_frac"])
+    print("[8] 滚动条常量与实现接线")
     src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "monthly_exchange.py").read_text(
         encoding="utf-8")
     check("滚动条拖动与文字签名已接线",

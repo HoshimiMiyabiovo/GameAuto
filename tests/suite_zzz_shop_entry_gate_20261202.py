@@ -141,16 +141,6 @@ def test_config_wiring():
           'step.get("template_require_near")' in runner_src)
     check("门控容差已透传给定位函数",
           "require_template_near_frac=step_template_require_near" in runner_src)
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        cfg = json.loads((PROJECT_ROOT / name).read_text(encoding="utf-8"))
-        steps = cfg["ZZZ_LOGISTICS_MONTHLY"]["steps"]
-        step = next((s for s in steps if s.get("name") == "点击后勤商店"), {})
-        near = step.get("template_require_near")
-        check(f"{name} 点击后勤商店配了 near", isinstance(near, float) and 0.0 < near < 1.0, near)
-        check(f"{name} near 与页面特征同时配置",
-              bool(step.get("template_require_texts")), step.get("template_require_texts"))
-        check(f"{name} 点击后仍用页签模板确认",
-              step.get("confirm_type") == "template_match", step.get("confirm_type"))
 
 
 def test_template_recrop_matrix():

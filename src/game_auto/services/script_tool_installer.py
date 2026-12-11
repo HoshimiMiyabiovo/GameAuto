@@ -15,7 +15,7 @@
   script_process_name / game.process_name / cleanup_cmd_patterns 三路查进程
   （pyappify 引擎按名杀不到，必须查命令行，同 cleanup 的坑）。
 - 自动安装只管理托管目录（install_root/<tool_key> 或 overrides 指定的目录）；
-  当前配置路径指向别处的已有安装一律拒绝改动（2026-11-03 用户确认：
+  当前配置路径指向别处的已有安装一律拒绝改动（2026-11-03 定案：
   已检测到安装的工具不受影响）。
 - 更新 = 旧目录改名 .old → staging 就位 → 删 .old（best-effort）；中途崩溃
   可从 .old 手工恢复，日志会写明。

@@ -17,8 +17,10 @@ Item {
     // 池卡最小宽度：低于它就换行而不是继续压缩（1630px 宽的窗口约一行 7 张）。
     // 再窄的话「当前 X / Y 抽」和右侧「N 抽 · 出金 M」会互相挤到省略号。
     readonly property int padMinCell: 200
-    // 最近获得卡片最小宽度：比池卡宽一档，卡片里要放头像 + 池名 + 时间
-    readonly property int recentMinCell: 240
+    // 最近获得卡片按内容自适应宽度（不拉伸填满整行）：
+    // 下限保证头像 + 名称/垫数/时间三行不被挤扁，上限防止超长池名把单张卡拉成一条长条。
+    readonly property int recentMinW: 168
+    readonly property int recentMaxW: 268
 
     // 统计表列宽：表头与数据行必须用同一套算法。之前只有池名列 fillWidth、
     // 数字列写死宽度，两边分配规则不同，表头和数据对不齐，中间还空一大片。
@@ -1082,20 +1084,17 @@ Item {
                         font.pixelSize: root.fsPx(13)
                         color: "#52525b"
                     }
-                    GridLayout {
-                        id: recentGrid
+                    Flow {
+                        id: recentFlow
                         Layout.fillWidth: true
-                        columnSpacing: 10
-                        rowSpacing: 10
-                        columns: Math.max(1, Math.min(root.recent.length,
-                                    Math.floor((recentGrid.width + recentGrid.columnSpacing)
-                                               / (root.recentMinCell + recentGrid.columnSpacing))))
+                        spacing: 6
                         Repeater {
                             model: root.recent
                             delegate: Rectangle {
                                 required property var modelData
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 78
+                                width: Math.max(root.recentMinW,
+                                                Math.min(root.recentMaxW, recentRow.implicitWidth + 16))
+                                height: 78
                                 radius: 8
                                 color: recentMouse.containsMouse ? "#fffdf5" : "#ffffff"
                                 border.color: recentMouse.containsMouse ? "#d4a017" : "#e4e4e7"
@@ -1110,9 +1109,10 @@ Item {
                                 }
 
                                 RowLayout {
+                                    id: recentRow
                                     anchors.fill: parent
-                                    anchors.margins: 10
-                                    spacing: 10
+                                    anchors.margins: 8
+                                    spacing: 8
                                     Rectangle {
                                         width: 54; height: 54; radius: 27
                                         color: root.categoryColor(modelData.category)

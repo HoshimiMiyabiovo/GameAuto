@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """异环（NTE）每月迷迭兑换回归（2026-11-01）。
 
-用户给的链路：主界面 ESC → 二级菜单「商城」→ 左侧「集市兑换」→ 顶部「迷迭兑换」→
+定案链路：主界面 ESC → 二级菜单「商城」→ 左侧「集市兑换」→ 顶部「迷迭兑换」→
 买 质感骰子×5 / 捏造骰子×5 / 三重钥匙×20（50%off，本月库存买满）。
 
 为什么这套配置特殊（别照抄到别的游戏）：
@@ -41,63 +41,11 @@ def check(name, cond, detail=""):
 
 
 def main():
-    print("[1] NTE_MONTHLY 流程可加载")
-    cfg = ffr._load_flow_config("NTE_MONTHLY")
-    check("流程存在", bool(cfg), cfg)
-    if not cfg:
-        print("FAILED: 配置没加载出来")
-        return 1
-    steps = cfg.get("steps") or []
-    check("7 步（6 步进游戏 + 1 步兑换）", len(steps) == 7, len(steps))
-    check("最后一步是 monthly_exchange", steps[-1].get("action") == "monthly_exchange", steps[-1].get("name"))
-    check("前六步复用了 NTE 进游戏链路",
-          [s.get("action") for s in steps[:6]] ==
-          ["click_template", "wait_template", "click_template", "click_template", "wait_process", "click_template"],
-          [s.get("action") for s in steps[:6]])
-
-    print("[2] 模板就位")
+    print("[1] 模板就位")
     for rel in ("assets/templates/异环-商城入口.png", "assets/templates/异环-购买确认.png"):
         check(f"{rel} 存在", (PROJECT_ROOT / rel).is_file(), rel)
 
-    print("[3] 兑换清单与坐标")
-    step = steps[-1]
-    items = step.get("items") or []
-    names = [it.get("name") for it in items]
-    counts = {it.get("name"): it.get("count") for it in items}
-    # 2026-11-01 16:06 用户确认：捏造骰子不换，只买质感骰子 + 三重钥匙
-    check("两件商品（捏造骰子不换）", names == ["质感骰子", "三重钥匙"], names)
-    check("数量 5/20", counts == {"质感骰子": 5, "三重钥匙": 20}, counts)
-    check("两件都开彩色匹配（红/蓝骰子灰度分不开）",
-          all(it.get("color_match") is True for it in items), [it.get("color_match") for it in items])
-    check("两件都有彩色模板",
-          all((PROJECT_ROOT / str(it.get("template", "")).replace("\\", "/")).is_file() for it in items),
-          [it.get("template") for it in items])
-    # 2026-11-08 反转：item point_frac 盲点购买废除（11-07 事故——月初布局变化后
-    # 旧坐标落到第一格捏造骰子上，5 连击买光、报告假成功「质感骰子 5/5」）。
-    # 商品必须带 OCR 商品名做第二道定位，且不允许再配置 point_frac。
-    check("商品禁止盲点坐标（point_frac 已废除）",
-          all("point_frac" not in it for it in items),
-          [it.get("point_frac") for it in items])
-    check("两件都有 OCR 商品名兜底",
-          all(str(it.get("ocr_text") or "").strip() for it in items),
-          [it.get("ocr_text") for it in items])
-    check("翻页找商品开启（11-07 起商品不在首屏）",
-          step.get("item_scroll_search") is True, step.get("item_scroll_search"))
-    check("购买证据签名接「本月库存」",
-          (step.get("purchase_verify") or {}).get("labels") == ["本月库存"],
-          step.get("purchase_verify"))
-    check("不再包含捏造骰子", "捏造骰子" not in names, names)
-
-    print("[4] 页签与内容校验")
-    check("页签按坐标点", isinstance(step.get("tab_point_frac"), list) and len(step["tab_point_frac"]) == 2,
-          step.get("tab_point_frac"))
-    check("不依赖页签模板（OCR 会认错）", not (step.get("tab_template") or "").strip(), step.get("tab_template"))
-    markers = step.get("tab_content_markers") or []
-    check("含四种养成材料做页面特征",
-          set(markers) >= {"资深猎人攻略", "无彩染剂", "并肩达人", "茫昧絮语"}, markers)
-    check("左侧导航限制在左 18%", step.get("nav_region_frac") == [0.0, 0.15, 0.18, 0.95], step.get("nav_region_frac"))
-
-    print("[5] 比例坐标换算")
+    print("[2] 比例坐标换算")
     with patch.object(ffr, "_window_rect", return_value=(100, 50, 1920, 1080)):
         pt = shop._frac_point(1, [0.5, 0.5])
         check("窗口中心", pt == (960, 540), pt)
@@ -109,12 +57,12 @@ def main():
     with patch.object(ffr, "_window_rect", return_value=(0, 0, 1920, 1080)):
         check("非法比例返回 None", shop._frac_point(1, [1.2, 0.5]) is None)
 
-    print("[6] 月度调度接线")
+    print("[3] 月度调度接线")
     entry = tbr._MONTHLY_FLOW_BY_APP.get("NevernessToEverness")
     check("异环映射到 NTE_MONTHLY", entry is not None and entry[0] == "NTE_MONTHLY", entry)
     check("执行入口存在", "NTE_MONTHLY" in tbr._MONTHLY_RUNNERS, sorted(tbr._MONTHLY_RUNNERS))
 
-    print("[7] confirm 模板分离度（弹窗 vs 商品页）")
+    print("[4] confirm 模板分离度（弹窗 vs 商品页）")
     _shots = Path.home() / ".workbuddy" / "clipboard-images"
     ref_dialog = _shots / "clipboard-2026-11-01T07-38-05-578Z-8ca4364f.jpg"
     try:
@@ -137,7 +85,7 @@ def main():
     except ImportError:
         print("  SKIP 无 cv2")
 
-    print("[8] 彩色匹配：商品撤架后不会误命中")
+    print("[5] 彩色匹配：商品撤架后不会误命中")
     ref_list = _shots / "clipboard-2026-11-01T07-38-05-576Z-089c1775.jpg"
     if ref_list.is_file():
         from PIL import Image as _Image
@@ -161,12 +109,8 @@ def main():
     else:
         print("  SKIP 缺少商品列表截图")
 
-    print("[9] 游戏自启切锚（2026-12-03）：点「开始更新」后游戏本体自启全屏盖住启动器，")
+    print("[6] 游戏自启切锚（2026-12-03）：点「开始更新」后游戏本体自启全屏盖住启动器，")
     print("    步骤2 等待期间探测到 HTGame.exe 即把窗口锚切到游戏窗口，不再 20min×3 盲等")
-    wait_step = next((s for s in steps if s.get("name") == "等待开始游戏"), {})
-    follow = wait_step.get("switch_window_to_process_on_appear")
-    check("步骤2 配置 switch_window_to_process_on_appear=HTGame.exe", follow == "HTGame.exe", follow)
-    check("双份配置同步（flow_configs.json 与 example 一致）", _both_configs_have_follow_key(), None)
 
     class _FakeProc:
         pid = 4321
@@ -191,7 +135,7 @@ def main():
         got = ffr._follow_process_window(ffr._LOGGER, "NTE_MONTHLY", "HTGame.exe", 111222)
     check("进程在但窗口未就绪 → 返回 None（下轮再探）", got is None, got)
 
-    print("[10] 登录奖励浮层清理 + 最后一轮补搜（2026-12-04 实锤）")
+    print("[7] 登录奖励浮层清理 + 最后一轮补搜（2026-12-04 实锤）")
     print("    进城时「获得物品（点击空白区域关闭）」浮层挡住入口搜索；循环最后一次")
     print("    ESC 可能刚把主菜单打开，旧代码 ESC 后不再搜索就判失败（取证图里商城清晰可见）")
 
@@ -275,38 +219,12 @@ def main():
           ok2 is False and msg2 == "未找到主菜单「商城」入口", msg2)
     check("失败前不点任何入口", click_mock2.call_count == 0, click_mock2.call_count)
 
-    # 10d NTE 实配没有 shop_entry_point_frac：补搜纯靠模板/OCR（宁缺毋滥不配盲点）
-    real_step = next((s for s in steps if s.get("action") == "monthly_exchange"), {})
-    check("NTE 步骤7 未配置 shop_entry_point_frac（不盲点）",
-          "shop_entry_point_frac" not in real_step, real_step.get("shop_entry_point_frac"))
-
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} 项 → {FAILURES}")
         return 1
     print("ALL PASS")
     return 0
-
-
-def _both_configs_have_follow_key():
-    """双份配置的 NTE_MONTHLY 步骤2 都要带 switch_window_to_process_on_appear。"""
-    import json
-
-    ok = True
-    for rel in ("flow_configs.json", "flow_configs.example.json"):
-        path = PROJECT_ROOT / rel
-        if not path.is_file():
-            ok = False
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            steps = (data.get("NTE_MONTHLY") or {}).get("steps") or []
-            ws = next((s for s in steps if s.get("name") == "等待开始游戏"), {})
-            if ws.get("switch_window_to_process_on_appear") != "HTGame.exe":
-                ok = False
-        except Exception:
-            ok = False
-    return ok
 
 
 if __name__ == "__main__":

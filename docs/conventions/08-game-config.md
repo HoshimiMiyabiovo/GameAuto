@@ -30,7 +30,7 @@
 - **回归**：`artifacts/test_stamina_configs_20261028.py`（5 个真实配置临时副本读写、
   备份、非法值/未知字段拒绝、运行中拒绝、bridge 槽接线、Main/QML 接线）；
   `StaminaConfigView.qml` 已用 offscreen + stub bridge 实例化验证。
-- **QML 列表角色坑（2026-10-28 用户截图实锤）**：`fieldModel` 不能只用动态
+- **QML 列表角色坑（2026-10-28 实机截图实锤）**：`fieldModel` 不能只用动态
   `value` 角色——第一行是 bool 时 ListModel 会把后续 int/string 全部强转成 bool，
   界面出现「地脉花次数 = false」「BOSS 队伍 = false」。必须显式 `valueText`(string)
   + `boolValue`(bool) 两个角色，保存时按 kind 取对应角色。
@@ -42,7 +42,7 @@
   + `Qt.callLater(syncSelection)` 同步 currentIndex。文件里的值本身没坏，是纯回显坑。
 - **字段布局**：字段区用 `GridLayout` 双列（窗口 <1000px 自动单列），布尔开关与
   标签同一行、非布尔字段标签在控件上方，避免整行横跨导致“串行”观感。
-- **快照 / 双副本坑（2026-10-28 用户截图）**：页面只在打开或点「刷新」时读文件，
+- **快照 / 双副本坑（2026-10-28 截图实测）**：页面只在打开或点「刷新」时读文件，
   脚本自己的 UI 改配置后不会自动同步；保存只提交 `dirty` 字段，未触碰字段不会
   被旧快照覆盖；卡片显示「有 N 项未保存」。whimbox 有两份安装/配置
   （`whimbox_app` 与 `whimbox_launcher`），**配置路径只跟 `app_config` 里
@@ -57,7 +57,7 @@
   `app_config.apps.NexusAnima.module_mode` 启用并填机器路径（不入库）：
   `runtime_root=ok-hna 根`、`python_exe=ok-hna/.venv/Scripts/python.exe`、
   `task=DailyActivityTask`、`timeout=2400`、`stall_log_sec=720`、
-  `close_game=true`、`humanize_config=""`。
+  `close_game=true`。
 - **为什么走 module 模式**：`DailyActivityTask` 自带「启动→日常活跃→消耗精力
   作战→福利领取」一条龙；GameAuto 只需用 ok-hna 的 venv 起
   `tools/okww_module/runner.py`，按 runner 的 task 结果判定。旧链路裸启动游戏
@@ -66,9 +66,11 @@
 - **runner 泛化**：同一份 runner 现支持 ok-ww 的 `main.py` 与 ok-hna 的
   `config.py` 入口；`--runtime-name` 区分工程（成功标记
   `Successfully Executed Task...` 只给 ok-ww 写）；`stall_log_sec /
-  focus_retry_sec / idle_exit_sec` 由 `module_mode` 透传环境变量；
-  `humanize_config` 为空时 ok-ww 仍用默认路径、ok-hna 直接不用，别让 ok-hna
-  误加载 ok-ww 的点击节奏。
+  focus_retry_sec / idle_exit_sec` 由 `module_mode` 透传环境变量。
+  输入层默认零改动（2026-12-10 删除 humanize 节流插件）；鸣潮可选
+  `persona_config`（`tools/okww_module/persona.py`，默认关闭）：只在**普攻填充**
+  上做零均值抖动 + 相位债务，状态门控循环不碰、总时长不漂，细节见
+  `鸣潮自动战斗脚本编写流程.md` 13.2。ok-hna 不加载该插件。
 - **不会等到死**：controller 侧 `module_mode.timeout=2400s` 是硬上限，runner
   侧同值任务超时会先报；任务运行期间 ok-hna 日志 720s 无新增 → runner 熔断
   停任务（LauncherTask 最长 600s 静默等待，720s 留余量）；用户停止/看门狗
@@ -310,7 +312,7 @@
   okwwcharcode 作兜底；③ 精简镜像落 `configs/workshop_mirror/`（由
   `data/artifacts/_okww_build_minimirror_20261115.py` 从 11-04 全仓镜像裁剪，
   仅现役两队 `Aemeath_Chisa_Denia` / `Hsin_Shorekeeper_Suoming` 各 3 版共 6 轴，
-  用户拍板"很多代码冲突不能全用"）。
+  定案："很多代码冲突不能全用"）。
 - **现役轴迁移**：D 盘 working 的 `configs/custom_teams` 两队原样拷入
   （CustomCharLoader.py v3.7.13↔v3.8.3 逐字节相同，格式零迁移成本）。
 - **验证**：离线探针 `data/artifacts/_okww_verify_patch_20261115.py` 四项全过
@@ -347,13 +349,13 @@
   启动日志确认从 working/main.py 起跑且 custom_tabs 生效。唯一报错是
   UpdateCard 版本列表查询失败（手工 repo/ 无壳期望的 git 元数据）——
   **预期且有益**：MANUAL_UPDATE 下自更新链路本来就应瘫痪，防补丁被冲。
-  **实跑验收通过（2026-11-15 晚用户确认）**：一条龙经新安装正常跑完
+  **实跑验收通过（2026-11-15 晚实测确认）**：一条龙经新安装正常跑完
   鸣潮日常，working/logs/ok-script.log 有任务完成标记，监控路径切换生效。
 - **运维注意**：壳与引擎随 app.json `admin:true` 提权运行，非管理员
   shell 杀不动，收尾用 `taskkill //F //IM ok-ww.exe`（Git Bash 双斜杠防
   路径转换）；一条龙监控进程名仍是 ok-ww.exe，pythonw 补刀模式靠
   cmdline 含 `ok-ww`——新安装目录名刻意带 `ok-ww` 保命中。
-- **壳交互两坑（2026-11-15 晚，用户实机反馈）**：①壳界面「自动启动」开关
+- **壳交互两坑（2026-11-15 晚实机反馈）**：①壳界面「自动启动」开关
   是**开机自启**（Windows 计划任务 \OK-WW），不是"开壳自动拉起引擎"——
   双击 ok-ww.exe 永远进管理器、要点「启动应用」，与"检测不到更新"无关
   （那只是更新卡片文案）。②管理器模式壳会自我提权（admin:true）→
@@ -362,13 +364,13 @@
   拉引擎（cd working → ..\python\pythonw.exe main.py），非提权、无弹窗、
   已实测出窗可杀；bat 内容必须纯 ASCII（cmd 按 GBK 读，UTF-8 中文注释
   会变乱码命令）。一条龙 `-t 1 -e` 任务模式不走管理器，不受影响。
-- **窗口标题改名 python（2026-11-19 用户要求）**：working 树两处本地补丁——
+- **窗口标题改名 python（2026-11-19 定案）**：working 树两处本地补丁——
   `config.py` 的 `gui_title` 改 `python`（同日志/托盘/通知的应用名），
   `ok/ui/qt/MainWindow.py` 的 `setWindowTitle` 只传 title（版本/档案仍显示在
   标题栏徽章）。改前备份 `config.py.bak_20261119`、`MainWindow.py.bak_20261119`；
   原生窗口标题实测为纯 `python`。**重装/换血会冲掉，按此重打**；不影响进程名
   （任务管理器仍是 pythonw.exe）与一条龙监控。
-- **战斗边界与宏脱战探针（2026-11-21，用户实机反馈驱动）**：ok-ww 自带判定只有
+- **战斗边界与宏脱战探针（2026-11-21，实机反馈驱动）**：ok-ww 自带判定只有
   "在战斗 / 不在战斗"两态，而配队脚本（自定义角色代码）一整轮 30-60 秒、期间把
   `skip_combat_check` 打开，框架看不见这一场什么时候结束——于是下一场从上一轮中段
   接着跑、启动轴永远轮不到。working 树四处补丁（改前备份 `*.bak_20261121`）：

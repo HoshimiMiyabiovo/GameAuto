@@ -1,10 +1,10 @@
-"""蓝色星原每月流程必须经官方启动器启动（2026-12-03 用户口径）。
+"""蓝色星原每月流程必须经官方启动器启动（2026-12-03 定案口径）。
 
 背景：`AZUR_MONTHLY` 旧配置是 `exe_from_game: AzurPromilia` → 直拉游戏本体
 `AzurPromilia_Game/AzurPromilia.exe`。2026-12-03 实跑（21:05 PID=31208）与 11:41
 那次一样，游戏只跑到 renderer 初始化就 `MJUnionSDK: game quitting`（Player.log
 全长 393 行、从未进登录页），`azur_enter_main` 当场判「游戏进程已退出」，月商店
-失败。用户明确要求：**必须用官方启动器启动，不能直接拉游戏本体**。
+失败。定案：**必须用官方启动器启动，不能直接拉游戏本体**。
 
 本套件锁住三件事：
 1) `_resolve_exe_path` 的 `exe_from_official_launcher` 取值口径（优先
@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -94,55 +93,6 @@ def test_missing_official_launcher_warns_and_falls_through():
           any("official_launcher" in m and "路径配置" in m for m in logs), logs)
 
 
-def _load_example(key):
-    with open(PROJECT_ROOT / "flow_configs.example.json", encoding="utf-8") as fh:
-        return json.load(fh).get(key) or {}
-
-
-def test_flow_config_uses_official_launcher():
-    print("[4] 两份 flow_configs 都走官方启动器")
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        path = PROJECT_ROOT / name
-        if not path.is_file():
-            check(f"{name} 存在", False)
-            continue
-        with open(path, encoding="utf-8") as fh:
-            cfg = (json.load(fh) or {}).get("AZUR_MONTHLY") or {}
-        check(f"{name} 声明 exe_from_official_launcher",
-              cfg.get("exe_from_official_launcher") == "AzurPromilia", cfg.get("exe_from_official_launcher"))
-        check(f"{name} 不再直拉游戏本体",
-              not cfg.get("exe_from_game") and not cfg.get("exe_path") and not cfg.get("exe_glob"),
-              {"exe_from_game": cfg.get("exe_from_game"), "exe_path": cfg.get("exe_path"),
-               "exe_glob": cfg.get("exe_glob")})
-        steps = cfg.get("steps") or []
-        check(f"{name} 四步链路",
-              [s.get("action") for s in steps]
-              == ["click_template", "wait_process", "azur_enter_main", "monthly_exchange"],
-              [s.get("action") for s in steps])
-        if len(steps) >= 2:
-            check(f"{name} 先点「启动游戏」",
-                  "启动游戏" in (steps[0].get("target_text") or []), steps[0].get("target_text"))
-            check(f"{name} 启动器按钮可缺席（已登录直接进游戏）",
-                  steps[0].get("optional_if_missing") is True)
-            check(f"{name} 等游戏本体进程并切窗口",
-                  steps[1].get("process_name") == "AzurPromilia.exe"
-                  and steps[1].get("switch_window_to_process") is True)
-        # launcher.exe 是通用启动器进程名，**禁止**进 window_process_names：
-        # close_flow_processes 会按名兜底清理，把本机其他游戏的启动器一起杀掉
-        # （2026-12-03 探针实锤误杀 5 个）。启动器窗口靠启动 PID 快路径定位。
-        check(f"{name} window_process_names 不含通用 launcher.exe",
-              "launcher.exe" not in (cfg.get("window_process_names") or []),
-              cfg.get("window_process_names"))
-        check(f"{name} 仍能接管游戏本体窗口",
-              "AzurPromilia.exe" in (cfg.get("window_process_names") or []),
-              cfg.get("window_process_names"))
-        check(f"{name} 关闭时不按名兜底清理（防误杀别家启动器）",
-              cfg.get("close_process_on_fail") is False
-              and cfg.get("close_process_on_finish") is False,
-              {"fail": cfg.get("close_process_on_fail"),
-               "finish": cfg.get("close_process_on_finish")})
-
-
 def test_launcher_window_needs_title_ownership():
     print("[5] launcher.exe 是通用名，必须靠标题认领")
     check("launcher.exe 在通用启动器名单", "launcher.exe" in ffr.GENERIC_LAUNCHER_PROCESS_NAMES)
@@ -153,32 +103,13 @@ def test_launcher_window_needs_title_ownership():
         check("游戏专属进程名不要求标题", ffr._is_window_owned(1, False, ["蓝色星原"]) is True)
 
 
-def test_example_has_no_machine_paths():
-    print("[6] example 配置不带本机绝对路径")
-    cfg = _load_example("AZUR_MONTHLY")
-    hits = []
-
-    def walk(node):
-        if isinstance(node, dict):
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                walk(value)
-        elif isinstance(node, str) and (":\\" in node or ":/" in node) and "assets/" not in node:
-            hits.append(node)
-
-    walk(cfg)
-    check("无盘符路径", not hits, hits)
 
 
 def main():
     test_resolve_official_launcher()
     test_official_launcher_beats_game_exe()
     test_missing_official_launcher_warns_and_falls_through()
-    test_flow_config_uses_official_launcher()
     test_launcher_window_needs_title_ownership()
-    test_example_has_no_machine_paths()
     print("-" * 60)
     if FAILED:
         print(f"FAILED {len(FAILED)}: {FAILED}")

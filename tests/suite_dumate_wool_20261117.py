@@ -2,13 +2,12 @@
 """DuMate 每日签到回归（2026-11-17 接入，2026-11-26 改为真实签到）。
 
 覆盖：
-[1] 双份 flow_configs：等待主界面 + dumate_claim_daily，复用窗口、默认不关
-    （example 锁默认安全值；本机 flow_configs.json 的 GUI 个人开关只报告不判红，
-    口径见 tests/wool_config_contract.py）；
-[2] 接线：WOOL_FLOW_KEYS / GUI/WebUI 显示名 / friendly_note / exe 路径 / 内建动作；
-[3] 纯函数：独立按钮识别、已签到优先、积分入口并块、积分页特征、礼盒坐标；
-[4] 打桩流程：旧版首页直点、新版礼盒→积分页、已签到幂等、入口缺失/点击被拦/
+[1] 接线：WOOL_FLOW_KEYS / GUI/WebUI 显示名 / friendly_note / exe 路径 / 内建动作；
+[2] 纯函数：独立按钮识别、已签到优先、积分入口并块、积分页特征、礼盒坐标；
+[3] 打桩流程：旧版首页直点、新版礼盒→积分页、已签到幂等、入口缺失/点击被拦/
     点后无已签到证据均失败。测试绝不调用真实 OCR 或鼠标。
+
+（配置内容断言已按 2026-12-10 口径移除：flow_configs 属运行时可改数据。）
 """
 
 import io
@@ -27,7 +26,6 @@ import game_auto.runtime.dumate_claim as dclaim  # noqa: E402
 import game_auto.runtime.tray_activation as tray_activation  # noqa: E402
 import game_auto.services.launch_task_catalog as catalog  # noqa: E402
 from game_auto.runtime.foreground_flow_runner import _BUILTIN_ACTIONS  # noqa: E402
-from wool_config_contract import personal_switch_checks, report_personal_switches  # noqa: E402
 from wool_config_contract import setup_wizard_flow_exe_checks  # noqa: E402
 
 FAILURES = []
@@ -42,52 +40,6 @@ def check(label, ok, detail=None):
         FAILURES.append(label)
 
 
-def test_flow_configs():
-    print("[1] flow_configs 双份配置")
-    for name, required in (("flow_configs.example.json", True), ("flow_configs.json", False)):
-        path = PROJECT_ROOT / name
-        if not required and not path.exists():
-            check(f"{name} 不存在则跳过", True)
-            continue
-        flow = json.loads(path.read_text(encoding="utf-8")).get("DUMATE")
-        check(f"{name}: DUMATE 存在", flow is not None)
-        if flow is None:
-            continue
-        if required:
-            # example = 仓库契约（默认安全值，严格锁）；本机 flow_configs.json 是
-            # GUI「薅羊毛」页写个人开关的地方，用户随时可改，套件不锁本机值
-            # （口径见 tests/wool_config_contract.py；同 CODEARTS 2026-11-18）。
-            check(f"{name}: enabled=true（example 默认启用）", flow.get("enabled") is True)
-            check(f"{name}: 默认不关闭用户客户端（example 安全默认）",
-                  flow.get("close_process_on_finish") is False
-                  and flow.get("close_process_on_fail") is False)
-        else:
-            for text, ok in personal_switch_checks(name, flow):
-                check(text, ok)
-            report_personal_switches(
-                name, flow,
-                close_consequence="DuMate 是用户日常在用的搭子，关掉会打断正在开的窗口")
-        check(
-            f"{name}: 标题关键词兼容百度搭子/DuMate",
-            "百度搭子" in (flow.get("window_title_keywords") or [])
-            and "DuMate" in (flow.get("window_title_keywords") or []),
-            flow.get("window_title_keywords"),
-        )
-        check(f"{name}: 进程名 DuMate.exe", "DuMate.exe" in (flow.get("window_process_names") or []))
-        check(f"{name}: 复用已开窗口", flow.get("reuse_existing_window") is True)
-        check(f"{name}: 配置托盘图标恢复", flow.get("tray_icon_name") == "百度搭子")
-        steps = flow.get("steps") or []
-        check(f"{name}: 两步顺序", [s.get("name") for s in steps] == STEP_NAMES,
-              [s.get("name") for s in steps])
-        check(f"{name}: 动作序列", [s.get("action") for s in steps] == STEP_ACTIONS,
-              [s.get("action") for s in steps])
-        if len(steps) >= 2:
-            check(f"{name}: 主界面等待非 optional", steps[0].get("optional_if_missing") is not True)
-            check(f"{name}: 主界面特征含搭子帮你/新任务",
-                  "搭子帮你" in (steps[0].get("target_text") or [])
-                  and "新任务" in (steps[0].get("target_text") or []))
-            check(f"{name}: 签到动作可重试", steps[1].get("on_fail") == "retry_step"
-                  and (steps[1].get("max_attempts") or 0) >= 2)
 
 
 def test_wiring():
@@ -297,7 +249,6 @@ def test_tray_activation():
 
 
 def main():
-    test_flow_configs()
     test_wiring()
     test_pure_functions()
     test_flows()

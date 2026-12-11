@@ -534,7 +534,7 @@ def test_new_scenes_20261027():
           "漫巡属性" in bd.MEMORY_DETAIL_MARKERS and "烙痕唤醒" in bd.MEMORY_DETAIL_MARKERS,
           bd.MEMORY_DETAIL_MARKERS)
 
-    # 2026-10-30 用户实拍弹窗定标 docs/refs/baijing_memory_enhance_20261030.png：
+    # 2026-10-30 截图实测弹窗定标 docs/refs/baijing_memory_enhance_20261030.png：
     # 「指定等级」行 [重置][Lv][+][最大]，重置 (1189,669)、+ 约 (1424,669)。
     # 有重置锚点时直接推算 +，不再依赖第二次 OCR。
     orig_region, orig_ocr = bhandlers._window_region, bhandlers._ocr_best_match
@@ -700,7 +700,7 @@ def test_loading_and_claim_20261107():
 
 # ── 4.7 2026-11-07：活动公告横幅点空白关闭 ────────────────────────
 def test_event_announce_20261107():
-    print("[4.7] 活动公告：点空白关闭（用户拍板「他只是个活动公告」）")
+    print("[4.7] 活动公告：点空白关闭（定案「他只是个活动公告」）")
     scr = Screen(state="event_announce")
     state, acted = scr.run(lambda: bd.recover_scene(LOG, 1, context="t-announce"))
     check("event_announce → 状态 main", state == "main", state)

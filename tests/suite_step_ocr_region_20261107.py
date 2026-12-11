@@ -2,7 +2,7 @@
 """步骤级 OCR 区域（ocr_region_frac）回归（2026-11-07）。
 
 背景：XM「等待数据加载完毕」的目标字打在脚本右下 10px 小日志面板里，全窗
-扫描必漏（33 区域轮询 0 命中）；用户原生截图实测——窗口相对紧裁剪一次命中
+扫描必漏（33 区域轮询 0 命中）；原生截图实测——窗口相对紧裁剪一次命中
 （数据加载完毕！）。新增 `ocr_region_frac`（窗口相对 [x0,y0,x1,y1]，每轮按
 当前窗口 rect 实时换算，窗口移动/换屏自动跟随）。
 
@@ -16,7 +16,6 @@
 """
 
 import io
-import json
 import logging
 import os
 import sys
@@ -32,7 +31,7 @@ import game_auto.runtime.foreground_flow_runner as ff  # noqa: E402
 
 FAILURES = []
 REF = PROJECT_ROOT / "data" / "artifacts" / "ref_xm_window_20261107.png"
-WINDOW = (508, 240, 901, 610)          # XM 窗口 rect（今晨实机 + 用户截图一致）
+WINDOW = (508, 240, 901, 610)          # XM 窗口 rect（今晨实机 + 截图一致）
 FRAC = [0.7125, 0.5049, 0.9656, 0.623]  # 小日志面板紧贴边界（排除时间戳列）
 
 
@@ -101,16 +100,7 @@ def test_end_to_end_on_real_screenshot():
 
 
 def test_configs_and_wiring():
-    print("[3][4] 配置与静态接线")
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        cfg = json.loads((PROJECT_ROOT / name).read_text(encoding="utf-8"))
-        s = cfg["XM"]["steps"][3]
-        check(f"{name} XM 步骤3 = ocr_precision（onnxocr v6）",
-              s.get("ocr_precision") is True, s.get("ocr_precision"))
-        check(f"{name} XM 步骤3 已去掉脆弱的区域标定",
-              "ocr_region_frac" not in s, s.get("ocr_region_frac"))
-        check(f"{name} XM 步骤3 仍是 optional（引擎不可用时兜底）",
-              s.get("optional_if_missing") is True, s.get("optional_if_missing"))
+    print("[3][4] 静态接线")
     src = Path(ff.__file__).read_text(encoding="utf-8")
     check("runner 定义 _step_ocr_region（通用能力保留）", "def _step_ocr_region(" in src, None)
     check("步骤循环读取 ocr_precision", 'step.get("ocr_precision")' in src, None)

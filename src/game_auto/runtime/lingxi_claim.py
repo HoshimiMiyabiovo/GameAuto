@@ -1,6 +1,6 @@
 """灵犀AI助手 每日算力豆领取（2026-12-08 接入薅羊毛集合）。
 
-页面模型（用户截图 + 2026-12-08 提权实机截图/OCR 实锤，1500×959 窗口）：
+页面模型（实机截图 + 2026-12-08 提权实机截图/OCR 实锤，1500×959 窗口）：
 灵犀AI助手（中国移动，Tauri + WebView2，`<ProgramFiles>\\移动灵犀\\灵犀AI助手\\lingxi-assistant.exe`，
 进程 `lingxi-assistant.exe`，窗口标题「灵犀AI助手」）主界面 = 左侧栏（灵犀 AI 助手 /
 新建对话 / 技能 / 定时任务 / 智能体 / 最近对话）+ 中央「我是灵犀，有什么可以帮你吗？」
@@ -11,7 +11,7 @@
   「领取成功」+ 活动名称 AI每日畅想计划 + 发放算力豆 200个 + 有效期 31天 + [关闭]。
 关闭弹窗后卡片按钮就地变为「已领取，去查看」（标题/副标题不变）。
 
-用户需求口径：把「AI每日畅想计划 200算力豆免费领」并入薅羊毛集合，每天点一下领取。
+定案口径：把「AI每日畅想计划 200算力豆免费领」并入薅羊毛集合，每天点一下领取。
 
 成败核验（fail-closed，无本地领取日志）：
   - 点击后必须看到居中弹窗「领取成功」+「发放算力豆」（OCR 双词），或卡片出现
@@ -32,6 +32,14 @@ from __future__ import annotations
 import logging
 import time
 from typing import List, Optional, Sequence, Tuple
+
+from .window_ops import (
+    click_window_local as _click,
+    ensure_visible as _ensure_visible,
+    ocr_window as _ocr,
+    to_local as _to_local,
+    window_rect as _window_rect,
+)
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -213,52 +221,7 @@ def close_button_block(blocks: Sequence[dict]) -> Optional[dict]:
 
 
 # ── 真机交互层（pytest 全部打桩，绝不真动鼠标）────────────────────────
-
-
-def _window_rect(hwnd: int):
-    from .foreground_flow_runner import _window_rect as impl
-
-    return impl(hwnd)
-
-
-def _click(hwnd: int, lx: int, ly: int) -> None:
-    from .foreground_flow_runner import _click_window_local
-
-    _click_window_local(hwnd, int(lx), int(ly))
-
-
-def _ocr(logger: logging.Logger, hwnd: int) -> List[dict]:
-    from .ocr_click_tester import ocr_window_content
-
-    return ocr_window_content(logger, hwnd=hwnd) or []
-
-
-def _ensure_visible(hwnd: int) -> Tuple[bool, str]:
-    """前台化 + 遮挡检查（≥30% 拒绝执行，Qoder 2026-10-24 假阳性同款防线）。"""
-    from .foreground_flow_runner import _focus_window
-    from .ocr_click_tester import _window_obscured_ratio
-
-    _focus_window(hwnd)
-    time.sleep(0.8)
-    try:
-        ratio = _window_obscured_ratio(hwnd)
-    except Exception:
-        ratio = None
-    if ratio is not None and ratio >= 0.3:
-        _focus_window(hwnd)
-        time.sleep(0.8)
-        try:
-            ratio = _window_obscured_ratio(hwnd)
-        except Exception:
-            ratio = None
-    if ratio is not None and ratio >= 0.3:
-        return False, f"窗口被其他窗口遮挡约 {ratio:.0%}"
-    return True, ""
-
-
-def _to_local(rect, screen_xy) -> Tuple[int, int]:
-    left, top, _w, _h = rect
-    return int(screen_xy[0]) - left, int(screen_xy[1]) - top
+# 窗口矩形 / 点击 / OCR / 前台化统一走 window_ops（别名导入，保持模块级打桩点）。
 
 
 def _wait_for(

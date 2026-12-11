@@ -29,7 +29,7 @@ import logging
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from .utils import load_app_config_json_cached, read_text_tail
+from .utils import load_app_config_json_cached, read_text_tail, today_key
 
 LOGGER = logging.getLogger("GameAutomation")
 RESET_HOUR = 4
@@ -52,7 +52,7 @@ TASK_MARKERS: List[Dict[str, Any]] = [
      "success": ["邮件奖励已领取"], "failed": []},
 ]
 
-# 月度任务（2026-12-01 用户要求接入日报："知道跑没跑"）。三月七每天一条龙都会
+# 月度任务（2026-12-01 定案接入日报："知道跑没跑"）。三月七每天一条龙都会
 # 尝试：当月首跑执行并打成功行，之后每天打「尚未刷新」。
 # - 余烬兑换 30/30 天都有标志行（11-01~12-01 实锤）→ 无标志行 = 任务被禁用/
 #   没跑到，走通用「未执行 → failed」补判；
@@ -125,11 +125,7 @@ def _parse_monthly_task(lines: List[str], task_def: Dict[str, Any]) -> Optional[
 
 def _today_key() -> str:
     """今天的日期键（按 RESET_HOUR=4 分界，凌晨 4 点前算前一天）。"""
-    from datetime import datetime, timedelta
-    now = datetime.now()
-    if now.hour < RESET_HOUR:
-        now = now - timedelta(days=1)
-    return now.strftime("%Y-%m-%d")
+    return today_key(RESET_HOUR)
 
 
 def _starrail_log_dir() -> Optional[Path]:

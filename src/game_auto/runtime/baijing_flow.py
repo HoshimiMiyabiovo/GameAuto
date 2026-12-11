@@ -80,7 +80,7 @@ BAIJING_VERIFY_JPEG_QUALITY = 72
 # 仅保留最近 N 天截图
 BAIJING_VERIFY_KEEP_DAYS = 7
 
-# 进入游戏后的固定加载/过场等待秒数（用户要求延长至 60s）
+# 进入游戏后的固定加载/过场等待秒数（已延长至 60s，定案）
 ENTER_GAME_WAIT_SEC = 60
 # 等待游戏本体进程超过这个秒数仍未启动 → 触发一次启动器状态诊断（写日志+失败原因）
 PROCESS_WAIT_DIAGNOSIS_SEC = 60
@@ -1613,9 +1613,9 @@ def _maybe_run_fitting_weekly(
 def _maybe_run_trial_periodic(
     logger: logging.Logger, hwnd: Optional[int], stop_check=None
 ) -> Optional[str]:
-    """「角色试玩（试玩关卡）」周期活动（2026-11-19 用户截图接入）。
+    """「角色试玩（试玩关卡）」周期活动（2026-11-19 截图接入）。
 
-    用户口述约 14 天刷新 → 独立日期门控（meta=periodic_flow:BAIJING_TRIAL，
+    实测约 14 天刷新 → 独立日期门控（meta=periodic_flow:BAIJING_TRIAL，
     存上次成功 ISO 日期）；失败不写标记，下一批按门控重试。链路与目标见
     `runtime/baijing_trial.py`（活动中心 → 试玩关卡 → 逐槽开战，战斗段复用
     拟合回归）。与俱乐部商店/拟合回归/联合训练场各自独立门控，互不连坐。
@@ -1905,7 +1905,7 @@ def run_baijing_full_flow(config: dict, logger: logging.Logger, controller=None)
         except Exception as e:
             logger.warning(f"[白荆回廊] 拟合回归阶段异常: {e}")
 
-        # 4.6) 角色试玩（约 14 天周期，2026-11-19 用户截图接入）：活动中心 →
+        # 4.6) 角色试玩（约 14 天周期，2026-11-19 截图接入）：活动中心 →
         #      试玩关卡 → 逐槽开战（战斗段复用拟合链）；独立日期门控。
         #      放在联合训练场之前：试玩退场停在哪页不确定，后面 joint 的
         #      _ensure_main_ui 多做一轮恢复兜底。

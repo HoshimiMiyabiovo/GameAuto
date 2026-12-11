@@ -1,6 +1,6 @@
 """绝区零「恶名狩猎」每周三次自动挑战（2026-11-01）。
 
-用户给的实机路径（9 张截图逐步确认）：
+实机确认路径（9 张截图逐步确认）：
 
     主界面 F2 → 快捷手册「训练」页签 → 左侧「恶名狩猎」→ 「库萨里库」行「前往」
     → 「是否立即传送？」确认 → 详情页「下一步」→ 配队页「出战」（配队不改）
@@ -11,7 +11,7 @@
 自动战斗本体在 ``runtime/zzz_battle_assist.py``（从 OneDragon 移植）。
 本模块只负责导航、节奏（每周三次）和领奖。
 
-定位策略：**比例坐标点击 + OCR 校验**。每个坐标都来自用户截图，换分辨率按窗口
+定位策略：**比例坐标点击 + OCR 校验**。每个坐标都来自实机截图，换分辨率按窗口
 比例跟随；点完必须看到预期文字才算这一步成立，绝不"点一下就当成功"往下走。
 """
 
@@ -32,7 +32,7 @@ LOGGER = logging.getLogger("GameAutomation")
 LABEL = "恶名狩猎"
 
 # ---------------------------------------------------------------------------
-# 步骤坐标（窗口相对比例，来自 2026-11-01 用户截图）
+# 步骤坐标（窗口相对比例，来自 2026-11-01 截图）
 # ---------------------------------------------------------------------------
 P_TRAINING_TAB = (0.589, 0.163)     # 快捷手册顶部「训练」页签
 P_HUNT_ENTRY = (0.172, 0.685)       # 训练页左侧「恶名狩猎」
@@ -44,7 +44,7 @@ P_REWARD_ENTRY = (0.063, 0.935)     # 恶名狩猎列表左下「奖励入口」
 P_CLAIM_ALL = (0.709, 0.333)        # 周期挑战弹窗「全部领取」
 P_RESULT_FINISH = (0.870, 0.950)    # 结算页「完成」兜底坐标
 
-# 右上角战斗计时器（00:12.34）。用户口径：看到它开始跳才是真正进战斗，这时才走 W。
+# 右上角战斗计时器（00:12.34）。口径：看到它开始跳才是真正进战斗，这时才走 W。
 TIMER_REGION_FRAC = (0.84, 0.03, 0.97, 0.11)
 TIMER_RE = re.compile(r"\d{1,2}[:：]\d{2}")
 
@@ -56,7 +56,7 @@ MENU_WAIT_SEC = 6
 TAB_WAIT_SEC = 6
 PAGE_WAIT_SEC = 15
 BATTLE_ENTER_SEC = 90        # 出战到进战斗（含加载动画）
-MOVE_W_SEC = 2.0             # 用户口径：向前 W 走两秒
+MOVE_W_SEC = 2.0             # 口径：向前 W 走两秒
 BATTLE_TIMEOUT_SEC = 300     # 单场战斗上限
 RESULT_WAIT_SEC = 25         # 战斗结束到结算页
 CLAIM_WAIT_SEC = 8
@@ -270,7 +270,7 @@ def _enter_battle(logger: logging.Logger, hwnd: int, step: Dict,
         return False, "没看到库萨里库详情页（下一步）"
     _click_frac(hwnd, step.get("next_frac") or P_NEXT, logger, "「下一步」")
 
-    # 配队页 → 出战（用户：配队不用改）
+    # 配队页 → 出战（定案：配队不用改）
     if not _wait_text(logger, hwnd, ("出战", "预备编队", "战斗设置"), PAGE_WAIT_SEC, stop_check):
         return False, "没看到配队页（出战）"
     _click_frac(hwnd, step.get("start_frac") or P_START, logger, "「出战」")
@@ -429,7 +429,7 @@ def run_notorious_hunt(
             logger.warning(f"[{label}] {fail_reason}")
             break
 
-        # 用户口径：计时开始后向前 W 走两秒，再交给自动战斗
+        # 口径：计时开始后向前 W 走两秒，再交给自动战斗
         _hold_key(hwnd, "w", move_sec)
         logger.info(f"[{label}] 已向前走 {move_sec:.1f}s，开始自动战斗")
 

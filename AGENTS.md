@@ -23,7 +23,7 @@
 
 新增游戏只需在 `src/game_auto/games/` 下加一个模块：构造 `GameProfile` 并 `register()`。
 身份、默认配置、日常日志解析/合并、月商店、更新窗口、专项视图 key 都由
-[games/registry.py](file:///e:/GithubProject/game_auto/src/game_auto/games/registry.py) 自动发现，
+[games/registry.py](src/game_auto/games/registry.py) 自动发现，
 settings / bridge / 批处理 / 更新日历无需再改映射表。
 
 ## Git 推送代理坑
@@ -60,6 +60,11 @@ venv 3.13 / 内置 3.12 双解释器、.temp / data/cache / 系统 temp 三处�
 或 `.temp/`（已 gitignore），收尾时删除本任务产生的临时文件——不等用户提醒。
 详见 [01-workflow.md](docs/conventions/01-workflow.md) 的「工作区卫生」节。
 （2026-11-17 用户拍板，起因：根目录又堆了一堆与项目无关的临时文件。）
+
+**入库文件禁止本机绝对路径**（2026-12-13 起）：`docs/`、`tests/`、本文件与 README 里
+不写 `E:\...`、`C:/Users/...`、`file:///...` 这类本机路径，改用 `Path(__file__)` 推导、
+环境变量或 `<数据盘>` / `%ProgramFiles%` 占位符。详见
+[01-workflow.md](docs/conventions/01-workflow.md) 的「入库文件禁止本机绝对路径」节。
 
 ## 变更记录
 

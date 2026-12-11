@@ -4,7 +4,7 @@
 事故：2026-11-07 异环迷迭兑换月初布局变化——质感骰子旧坐标 (0.256,0.371) 落到
 第一格捏造骰子上，5 连击买光捏造骰子（0/5）+ 缀缀棉花 3 个，报告却写
 「质感骰子: 5/5」假成功；三重钥匙 0 次命中被写成「3/20 按已购买处理」。
-迷迭是抽卡兑换来的货币（用户 11-07 拍板「这 tm 不能盲点啊」）。
+迷迭是抽卡兑换来的货币（11-07 拍板「这 tm 不能盲点啊」）。
 
 修法：
   1. `_locate_item` 废除 point_frac 盲点购买——只有模板（彩色）/OCR 商品名
@@ -19,7 +19,8 @@
   [2] 模板命中 → 用模板坐标（正路径不回归）
   [3] 模板未命中 + OCR 命中商品名 → 用 OCR 坐标
   [4] monthly_exchange._buy_items：bought==0 判失败 / bought>0 后消失按已购买
-  [5] flow_configs.example.json 异环段镜像断言（本地份由 suite_nte_monthly_20261101 锁）
+
+（配置内容断言已按 2026-12-10 口径移除：flow_configs 属运行时可改数据。）
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_shop_no_blind_buy_20261108.py
 """
@@ -122,19 +123,6 @@ def test_buy_items_missing_semantics():
           any("3/5" in s and "按已购买处理" in s for s in summaries), summaries)
 
 
-def test_example_config_mirrors_local():
-    print("[5] flow_configs.example.json 异环段与本地同口径")
-    cfg = json.loads((PROJECT_ROOT / "flow_configs.example.json").read_text(encoding="utf-8"))
-    step = next(s for s in cfg["NTE_MONTHLY"]["steps"]
-                if "monthly_exchange" in str(s.get("action", "")))
-    items = step.get("items") or []
-    check("商品无 point_frac", all("point_frac" not in it for it in items),
-          [it.get("point_frac") for it in items])
-    check("商品有 ocr_text", all(str(it.get("ocr_text") or "").strip() for it in items),
-          [it.get("ocr_text") for it in items])
-    check("翻页开启", step.get("item_scroll_search") is True, step.get("item_scroll_search"))
-    check("清单不含捏造骰子", "捏造骰子" not in [it.get("name") for it in items],
-          [it.get("name") for it in items])
 
 
 def main():
@@ -142,7 +130,6 @@ def main():
     test_template_hit_still_works()
     test_ocr_fallback_after_template_miss()
     test_buy_items_missing_semantics()
-    test_example_config_mirrors_local()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

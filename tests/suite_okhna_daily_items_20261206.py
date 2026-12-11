@@ -10,6 +10,7 @@
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_okhna_daily_items_20261206.py
 """
+import os
 import sqlite3
 import sys
 import tempfile
@@ -119,9 +120,17 @@ def main():
     runner_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "task_batch_runner.py").read_text(encoding="utf-8")
     check("批次层读 last_module_task_info 落库", "last_module_task_info" in runner_src
           and "_record_module_daily_items" in runner_src)
-    okhna_src = Path(r"E:\GithubProject\autoGame\ok-hna\tasks\daily.py").read_text(encoding="utf-8")
-    check("ok-hna 写 DailyItems", "self.info['DailyItems'] = []" in okhna_src)
-    check("ok-hna 精力作战幂等兜底", "_record_stamina_item" in okhna_src)
+    # ok-hna 是仓库外的兄弟脚本项目，换机后位置不同：路径走环境变量 OK_HNA_ROOT，
+    # 缺省按 <项目上级>/autoGame/ok-hna 找；找不到就跳过这两条外部源码断言，避免
+    # 套件只能跑在作者本机（此前写死本机绝对路径，路径本身也随仓库公开了）。
+    okhna_daily = Path(os.environ.get(
+        "OK_HNA_ROOT", PROJECT_ROOT.parent / "autoGame" / "ok-hna")) / "tasks" / "daily.py"
+    if okhna_daily.is_file():
+        okhna_src = okhna_daily.read_text(encoding="utf-8")
+        check("ok-hna 写 DailyItems", "self.info['DailyItems'] = []" in okhna_src)
+        check("ok-hna 精力作战幂等兜底", "_record_stamina_item" in okhna_src)
+    else:
+        print(f"  SKIP 未找到 ok-hna 脚本源码（{okhna_daily}），跳过外部源码断言")
 
     failed = [name for name, ok, _ in CHECKS if not ok]
     print(f"\n结果：{len(CHECKS) - len(failed)}/{len(CHECKS)} 通过")

@@ -1,6 +1,6 @@
 """崩铁月度任务（余烬兑换/自塑尘脂合成）日志判定接入回归（2026-12-01）。
 
-用户要求：HSR_MONTHLY 在本程序配置 enabled=false 交给三月七（March7th
+定案：HSR_MONTHLY 在本程序配置 enabled=false 交给三月七（March7th
 Assistant）后，日报看不到余烬兑换/每月合成的采购结果——把三月七日志的
 月度判定接入解析器，"知道跑没跑"。
 

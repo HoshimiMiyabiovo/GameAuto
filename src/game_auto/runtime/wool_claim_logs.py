@@ -476,9 +476,26 @@ def _trae_claim_request(text: str) -> Optional[str]:
     return None
 
 
+def _trae_claim_response(text: str) -> Optional[str]:
+    """签到请求对应的 ``ttnet fetch response`` 行（只认 claim 这条 URL）。
+
+    2026-12-11 #768 复盘：旧实现只看整份日志里有没有任意 ``ttnet fetch
+    response`` 行，当天 20:18 的旧会话里有一条无关 response，就把
+    ``saw_response_line`` 置真 —— 明明 21:38 的 claim 请求已经发出，失败
+    文案却报「未找到 checkin_credits/claim 200 OK」，把排查方向带偏。
+    这里只认 URL 里带 ``checkin_credits/claim`` 的响应行。
+    """
+    for line in text.splitlines():
+        if "checkin_credits/claim" in line and "ttnet fetch response" in line:
+            return line[:240]
+    return None
+
+
 # 签到成功后的 UI 文案（2026-12-04 #653 失败截图 OCR 实测：账号面板里
-# 「已签到」conf 1.00 与悬浮提示「本账号今日已签到，明日再来」conf 1.00 同时在场）
-_TRAE_SIGNED_TEXTS = ("今日已签到", "已签到", "明日再来")
+# 「已签到」conf 1.00 与悬浮提示「本账号今日已签到，明日再来」conf 1.00 同时在场；
+# 2026-12-11 #768 实测 5.x 的「每日签到」卡片在领取成功后按钮文案是「已领取」，
+# 既不是「已签到」也不是「明日再来」，漏了它就会把成功判成失败）
+_TRAE_SIGNED_TEXTS = ("今日已签到", "已签到", "明日再来", "已领取")
 
 
 def _trae_ui_signed(
@@ -534,12 +551,12 @@ def verify_trae(
     today = datetime.now().strftime("%Y%m%d")
     end = time.time() + max(1, int(timeout_sec))
     saw_request = False
-    saw_response_line = False
+    saw_claim_response = False
     last_ui_check = 0.0
     ui_hit: Optional[str] = None
     while time.time() < end:
         saw_request = False
-        saw_response_line = False
+        saw_claim_response = False
         for root in trae_log_roots():
             if not root.is_dir():
                 continue
@@ -557,10 +574,10 @@ def verify_trae(
                     return True, "TRAE 签到接口成功（日志）"
                 if _trae_claim_request(text):
                     saw_request = True
-                if "ttnet fetch response" in text:
-                    saw_response_line = True
+                if _trae_claim_response(text):
+                    saw_claim_response = True
         # UI 兜底：每 3 秒最多扫一次，别把 30s 核验窗口全耗在 OCR 上
-        if hwnd and (saw_request or not saw_response_line):
+        if hwnd and (saw_request or not saw_claim_response):
             if time.time() - last_ui_check >= 3.0:
                 last_ui_check = time.time()
                 ui_hit = _trae_ui_signed(logger, hwnd, ui_texts)
@@ -571,12 +588,13 @@ def verify_trae(
                 logger.info("[TRAE] 无 claim 请求，UI 显示今日已签到: %s", ui_hit)
                 return True, f"TRAE 今日稍早已签到（UI 显示「{ui_hit}」）"
         time.sleep(1.0)
-    if saw_request and not saw_response_line:
+    if saw_request and not saw_claim_response:
         return False, (
-            "TRAE 日志只有 checkin_credits/claim 请求、没有任何 ttnet fetch response 行"
-            "（2026-12-04 build 2.3.110868 起客户端不再落该日志），UI 也没看到已签到文案"
+            "TRAE 日志只有 checkin_credits/claim 请求、没有该请求的 ttnet fetch response 行"
+            "（2026-12-04 build 2.3.110868 起客户端不再落该日志），"
+            "UI 也没看到「已签到/已领取/明日再来」文案"
         )
-    return False, "TRAE 今日日志未找到 checkin_credits/claim 200 OK"
+    return False, "TRAE 今日日志未找到 checkin_credits/claim 请求或 200 OK"
 
 
 # ── WorkBuddy 签到日志 ─────────────────────────────────────────────────────

@@ -75,23 +75,6 @@ def test_helpers():
     check("窗口四元组也能吃", sc.screen((0, 0, 3840, 2160), 100, 100) == (200, 200))
 
 
-def test_config_is_ratio():
-    print("[3] 实机命中点以窗口比例写进两份 flow_configs")
-    cfgs = {}
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        cfgs[name] = json.loads((PROJECT_ROOT / name).read_text(encoding="utf-8"))
-    a, b = cfgs["flow_configs.json"], cfgs["flow_configs.example.json"]
-    check("两份 ZZZ_MONTHLY 完全一致", a["ZZZ_MONTHLY"] == b["ZZZ_MONTHLY"])
-    frac = a["ZZZ_MONTHLY"]["steps"][2]["shop_entry_point_frac"]
-    check("比例都在 (0,1) 区间", all(0 < v < 1 for v in frac), frac)
-    check("换算回 1920x1080 = 实机命中点 (1348,950)",
-          abs(frac[0] * 1920 - 1348) < 3 and abs(frac[1] * 1080 - 950) < 3,
-          (frac[0] * 1920, frac[1] * 1080))
-    check("不再使用 11-05 点偏的 (1376,970)",
-          abs(frac[0] * 1920 - 1376) >= 3, frac)
-    # ui_coords 与该比例换算结果一致
-    got = sc.screen({"rect": (0, 0, 1920, 1080)}, frac[0] * 1920, frac[1] * 1080)
-    check("配置比例 → screen() 一致", abs(got[0] - 1348) < 3 and abs(got[1] - 950) < 3, got)
 
 
 def test_nikki_exchange_icon():
@@ -152,7 +135,6 @@ def test_probes_route_through_scaling():
 def main():
     test_screen_scaling()
     test_helpers()
-    test_config_is_ratio()
     test_nikki_exchange_icon()
     test_probes_route_through_scaling()
 

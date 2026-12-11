@@ -35,6 +35,7 @@ flow_configs.json
 /data/okww/
 /data/okhna/
 /data/reference/
+/data/research/
 /data/*.sqlite3
 /data/*.sqlite3.*
 /data/*.bak*
@@ -117,9 +118,10 @@ storage/cache/
 /_tmp_*
 
 # 一次性任务临时区与会件临时目录兜底（2026-11-17 用户拍板：根目录禁止堆临时产物，
-# 用完即删；.temp 允许存在但永不入库，套件临时目录前缀 ga_* 同样不入库）
+# 用完即删；.temp 允许存在但永不入库，套件临时目录前缀 ga_* / wb_* 同样不入库）
 /.temp/
 /ga_*/
+/wb_*/
 
 # 会话自动备份快照（*.py.bak_YYYYMMDD_* / *.md.bak_* 等；2026-12-10 批次提交前
 # 兜底：备份文件是编辑会话留的恢复点，不是项目产物，历来不入库）

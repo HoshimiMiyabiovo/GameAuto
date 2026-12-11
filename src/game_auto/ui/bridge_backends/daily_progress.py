@@ -592,7 +592,8 @@ def _inject_external_log_progress(bridge, games_data: List[Dict[str, Any]]):
             continue
         try:
             data = profile.latest_daily_log()
-            if data is None:
+            placeholder = data is None
+            if placeholder:
                 # 异环今天没执行 ok-nte 时仍保留「游戏内每日」占位；
                 # 没有 empty_daily 的游戏直接跳过（保持原有 API 数据）。
                 data = profile.build_empty_daily()
@@ -606,6 +607,10 @@ def _inject_external_log_progress(bridge, games_data: List[Dict[str, Any]]):
                 replaced = True
                 break
             if not replaced:
+                if placeholder:
+                    # 今天压根没跑过：卡片只为「还有哪些没做」可见，不能和
+                    # 真实记录混在一起被 UI 判成「未完成」（2026-12-11）。
+                    data["not_started"] = True
                 games_data.append(data)
                 logger.info("[Bridge] 已注入 %s %s 进度: success=%s",
                             profile.daily_tool, profile.game_key, data.get("is_all_success"))
@@ -630,6 +635,7 @@ def _ensure_baijing_placeholder(bridge, games_data: List[Dict[str, Any]]):
             data = profile.build_empty_daily()
             if not data:
                 continue
+            data["not_started"] = True
             games_data.append(data)
             logger.info("[Bridge] 已注入 %s 占位进度（今日无记录）", profile.display_name)
     except Exception as exc:

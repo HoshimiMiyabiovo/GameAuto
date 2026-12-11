@@ -130,32 +130,11 @@ def test_exact_mode_skips_modal_title():
           title_item and title_item["status"])
 
 
-def test_flow_configs_wired():
-    print("[3] 两份 flow_configs 的 WuwaLauncher 步骤 1 接线")
-    found = 0
-    for name in ("flow_configs.example.json", "flow_configs.json"):
-        path = PROJECT_ROOT / name
-        if not path.exists():
-            print(f"  SKIP {name} 不存在（干净 clone / CI 隐藏本机配置）")
-            continue
-        found += 1
-        cfg = json.loads(path.read_text(encoding="utf-8"))
-        steps = cfg["WuwaLauncher"]["steps"]
-        step = next((s for s in steps if s.get("name") == "游戏更新"), None)
-        check(f"{name}: 存在「游戏更新」步骤", step is not None)
-        if not step:
-            continue
-        check(f"{name}: ocr_match_mode=exact", step.get("ocr_match_mode") == "exact",
-              step.get("ocr_match_mode"))
-        check(f"{name}: target_text 仍为「更新」", step.get("target_text") == "更新",
-              step.get("target_text"))
-    check("至少校验到一份配置", found >= 1, found)
 
 
 def main():
     test_obscure_ratio_same_pid_modal()
     test_exact_mode_skips_modal_title()
-    test_flow_configs_wired()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

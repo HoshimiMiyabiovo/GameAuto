@@ -10,6 +10,7 @@ mode=0700 建目录 → 受保护 DACL，受限令牌写不进自己建的目录
   [3] TemporaryDirectory：上下文内可写、退出自动清理
   [4] 文件类 API 不受影响（mkstemp / NamedTemporaryFile）
   [5] 接线：conftest 与全部用 tempfile 的套件都装了垫片
+  [6] 临时根回退 cwd 时改钉可写目录（2026-12-10）
 
 跑法：.venv\\Scripts\\python.exe tests/suite_sandbox_temp_shim_20261122.py
 """
@@ -106,6 +107,30 @@ def test_file_apis_untouched():
         os.unlink(np)
 
 
+def test_cwd_fallback_pinned():
+    print("[6] 临时根回退 cwd 时改钉可写目录")
+    before = tempfile.tempdir
+    fake_cwd = str(PROJECT)
+    try:
+        chosen = sandbox_temp._pin_away_from_cwd(
+            gettempdir=lambda: fake_cwd, cwd=lambda: fake_cwd)
+        check("回退 cwd 时改钉到别处",
+              chosen is not None and Path(chosen).resolve() != Path(fake_cwd).resolve(),
+              str(chosen))
+        if chosen:
+            d = tempfile.mkdtemp(prefix="shim_reg_pin_")
+            try:
+                check("新临时根可写", os.path.isdir(d) and os.access(d, os.W_OK), d)
+            finally:
+                import shutil
+                shutil.rmtree(d, ignore_errors=True)
+        untouched = sandbox_temp._pin_away_from_cwd(
+            gettempdir=lambda: str(chosen or tempfile.gettempdir()), cwd=lambda: fake_cwd)
+        check("未回退时不动临时根", untouched is None, str(untouched))
+    finally:
+        tempfile.tempdir = before
+
+
 def test_wiring():
     print("[5] 接线：conftest + 所有用 tempfile 的套件")
     conftest = (PROJECT / "tests" / "conftest.py").read_text(encoding="utf-8")
@@ -124,7 +149,8 @@ def test_wiring():
 
 def main():
     for t in (test_install_idempotent, test_mkdtemp_writable,
-              test_temporary_directory, test_file_apis_untouched, test_wiring):
+              test_temporary_directory, test_file_apis_untouched,
+              test_cwd_fallback_pinned, test_wiring):
         t()
     print()
     if FAILURES:

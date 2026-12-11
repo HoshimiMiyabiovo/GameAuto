@@ -204,15 +204,26 @@ $("#btnFailLoad").onclick = loadFailures;
 $("#failDays").onchange = loadFailures;
 
 // Wool
+const WOOL_STATUS_TEXT = {ok:"今日已成功", failed:"今日失败", skipped:"更新中跳过", stopped:"已停止"};
 async function loadWool(){
-  const j = await api("/api/wool/flows");
+  const [j, st] = await Promise.all([api("/api/wool/flows"), api("/api/wool/state").catch(()=>({flows:{},pending:[]}))]);
+  const flows = (st && st.flows) || {};
   const c = $("#woolList");
-  c.innerHTML = (j.flows||[]).map(f=>`
+  c.innerHTML = (j.flows||[]).map(f=>{
+    const s = flows[f.key] && flows[f.key].status;
+    const badge = s ? ` · ${esc(WOOL_STATUS_TEXT[s]||s)}` : "";
+    return `
     <div class="item">
-      <div><b>${esc(f.name)}</b> <small class="muted">${esc(f.key)}</small> ${f.exe_ready?"✅":"⚠ 路径未就绪"}</div>
+      <div><b>${esc(f.name)}</b> <small class="muted">${esc(f.key)}${badge}</small> ${f.exe_ready?"✅":"⚠ 路径未就绪"}</div>
       <label class="chk"><input type="checkbox" ${f.enabled?"checked":""} data-wool="${esc(f.key)}"/> 启用</label>
-    </div>
-  `).join("");
+    </div>`;
+  }).join("");
+  const pending = (st && st.pending) || [];
+  const btnRetry = $("#btnWoolRetry");
+  if (btnRetry){
+    btnRetry.disabled = pending.length === 0;
+    btnRetry.textContent = pending.length ? `只重跑未完成（${pending.length}）` : "只重跑未完成";
+  }
   c.querySelectorAll("input[data-wool]").forEach(ch=>{
     ch.addEventListener("change", async ()=>{
       await api(`/api/wool/flows/${encodeURIComponent(ch.dataset.wool)}/toggle`,{method:"POST",body:JSON.stringify({enabled:ch.checked, field:"enabled"})});
@@ -221,6 +232,13 @@ async function loadWool(){
 }
 $("#btnWoolRun").onclick = async ()=>{
   const r = await api("/api/wool/run",{method:"POST"});
+  if(!r.ok) alert(r.error||"已有任务运行中");
+};
+$("#btnWoolRetry").onclick = async ()=>{
+  const st = await api("/api/wool/state");
+  const pending = (st && st.pending) || [];
+  if(!pending.length){ alert("今天没有要重跑的项"); return; }
+  const r = await api("/api/wool/run",{method:"POST",body:JSON.stringify({keys:pending})});
   if(!r.ok) alert(r.error||"已有任务运行中");
 };
 

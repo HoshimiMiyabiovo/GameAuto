@@ -1,6 +1,6 @@
 """2026-11-04 统一入口：所有流程优先从主世界/主界面开始。
 
-用户要求（参照白荆那套）：流程不能假设自己从启动器/登录页/某个子页面开始，
+定案（参照白荆那套）：流程不能假设自己从启动器/登录页/某个子页面开始，
 先在主界面就直接跳过进入步骤，游戏进程已在运行就不再走启动器。
 
 覆盖：
@@ -79,25 +79,6 @@ def test_guard_logic():
     check("进程不匹配不跳步骤", skips == set(), skips)
 
 
-def test_flow_configs():
-    print("[2] 流程配置")
-    tpl = PROJECT_ROOT / "assets/templates/绝区零-主界面-电台.png"
-    check("绝区零主界面模板存在", tpl.is_file(), tpl)
-
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        path = PROJECT_ROOT / name
-        d = json.loads(path.read_text(encoding="utf-8"))
-        zzz = d["ZZZ_MONTHLY"]
-        guard = zzz.get("start_from_main") or {}
-        check(f"{name}: ZZZ 配了 start_from_main",
-              guard.get("skip_to_step") == 3 and "电台" in str(guard.get("template")), guard)
-        nte = d["NTE_MONTHLY"]
-        skip = nte.get("skip_steps_if_process") or {}
-        check(f"{name}: NTE 配了 skip_steps_if_process",
-              skip.get("process_name") == "HTGame.exe" and skip.get("steps") == [1, 2, 3, 4], skip)
-        step6 = next((s for s in nte.get("steps") or [] if s.get("name") == "进入游戏"), {})
-        check(f"{name}: 异环「进入游戏」可选（已在主世界时跳过）",
-              step6.get("optional_if_missing") is True, step6.get("optional_if_missing"))
 
 
 def test_flow_wiring():
@@ -114,7 +95,6 @@ def test_flow_wiring():
 
 def main():
     test_guard_logic()
-    test_flow_configs()
     test_flow_wiring()
     print("-" * 60)
     if FAILURES:

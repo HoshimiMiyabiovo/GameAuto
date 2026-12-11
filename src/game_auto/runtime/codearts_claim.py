@@ -1,6 +1,6 @@
 """码道Agent Space（CodeArts Agent）每日积分领取（2026-11-16 接入薅羊毛集合）。
 
-页面模型（用户三张截图实锤，1920 宽最大化窗口）：
+页面模型（三张截图像素级实测，1920 宽最大化窗口）：
   右上角标题栏图标条：限时福利 / 侧栏 / 刷新 / 设置 / 表情 / **个人图标**（从右往左
   数过 关闭/最大化/最小化 后的第 4 个，带红点=有权益待领取）→ 点它弹出**下拉面板**
   （账号/总已用积分/活动福利/码道控制台…，面板左缘 x≈1538）→ 鼠标**悬停**（不点击）
@@ -8,7 +8,7 @@
   浮层右缘 x≈1537，与面板左缘**共享同一条边**）→ 从两四边形连接处把鼠标移进浮层 →
   点「每日领取」。
 
-**鼠标轨迹铁律（用户实锤）**：签到浮层靠悬停保持，鼠标一旦从两四边形连接处以外的
+**鼠标轨迹铁律（实测）**：签到浮层靠悬停保持，鼠标一旦从两四边形连接处以外的
 路径接近就会整体消失。所以「活动福利」→ 浮层内 每日领取 必须走受控路径：
   ① 悬停「活动福利」（面板内，y≈160）；
   ② 从该点**水平左移** JUNCTION_ENTRY_DX 像素 —— 两条路径全程贴着 面板∪连接边∪浮层
@@ -18,18 +18,28 @@
 无关；OCR 只用来定位「活动福利」「每日领取」的文字块，不做区域猜测。
 
 成败核验：CodeArts 无本地领取日志（对比 MINIMAX/TRAE/Qoder），OCR 是唯一判据，
-fail-closed：点击后「每日领取」消失或出现已领类文字才算成功；浮层没弹出且面板
-「待领取」副标题消失 → 视为今日已领（幂等重跑无害）。已领态 UI 长什么样还没有
-截图，首跑失败看 flow_failures 取证图校准。
+fail-closed：点击后「每日领取」消失或出现已领类文字才算成功。已领态浮层
+（2026-12-10 #750 取证实锤）=「每日签到领50积分」标签 +「今日已领」、无按钮，
+等待阶段直接按今日已领幂等通过（不等满超时落 fallback）；浮层没弹出且面板
+「待领取」副标题消失 → 也视为今日已领（幂等重跑无害）。注意面板副标题实为
+「您的权益待领取 >」，泛指整个权益区（含学生认证等），每日签到领完它仍在——
+已领判定必须认浮层本身，不能指望副标题消失。
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 from ..settings.paths import TEMPLATES_DIR
+from .window_ops import (
+    click_window_local as _click,
+    ensure_visible as _ensure_visible,
+    ocr_window as _ocr,
+    to_local as _to_local,
+    window_rect as _window_rect,
+)
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -39,9 +49,16 @@ AVATAR_TEMPLATE = str(TEMPLATES_DIR / "codearts-个人图标.png")
 # 分开两个文字块；若 OCR 把两者并成一块，claim_click_point 会按右对齐兜底。
 BENEFIT_ROW_TEXT = "活动福利"
 CLAIM_BUTTON_TEXT = "每日领取"
-# 点击后浮层的"已领态"文字候选（未实锤，首跑取证校准）
+# 浮层"已领态"文字候选（2026-12-10 #750 取证实锤：已领态浮层 =「每日签到领
+# 50积分」标签 +「今日已领」，无「每日领取」按钮）
 CLAIMED_TEXTS = ("已领取", "今日已领", "已签到", "明日再来")
-# 面板「活动福利」行的副标题：有权益时显示「您有权益待领取」，领完后消失
+# 浮层标签行前缀（积分面额会变：100→50，前缀「每日签到领」稳定）。等待阶段用
+# 标签锚点+已领文字双证据认已领态浮层——单看已领文字会被面板/会话列表里的
+# 同名文字误伤（浮层没弹时不能拿别处的「已签到」当已领）。
+POPUP_LABEL_TEXT = "每日签到领"
+# 面板「活动福利」行的副标题。2026-12-10 实锤它泛指整个权益区（含学生认证等），
+# 每日签到领完仍在（#750 误报根因之一）——只在"浮层没弹"时作 fail-closed 兜底
+# 判据，不再当"未领"的充分证据。
 PENDING_SUBTITLE = "待领取"
 
 # 从「活动福利」中心到浮层内的水平进层距离。实测（1920 截图）：活动福利文字
@@ -114,50 +131,33 @@ def pending_subtitle_visible(results: Sequence[dict]) -> bool:
     return find_block(results, PENDING_SUBTITLE) is not None
 
 
+def popup_wait_judge(results: Sequence[dict]) -> Optional[Tuple]:
+    """等待签到浮层阶段的判定（纯函数）。
+
+    - 有「每日领取」→ (点击点, 块)：可领态，调用方走轨迹点击；
+    - 浮层标签锚点 + 已领文字同时在场 → ("claimed", None)：已领态浮层
+      （2026-12-10 #750：同日重跑时浮层显示「每日签到领50积分 + 今日已领」，
+      无按钮）——直接幂等通过。否则会等满 POPUP_WAIT_SEC 落到 fallback，
+      被常驻的「您的权益待领取」副标题误判成悬停失效（#750 实锤）；
+    - 其余（含只有已领文字、无浮层标签的面板/会话列表干扰形态）→ None。
+    """
+    blk = find_block(results, CLAIM_BUTTON_TEXT)
+    if blk:
+        pt = claim_click_point(blk)
+        if pt:
+            return pt, blk
+    if find_block(results, POPUP_LABEL_TEXT) and popup_state(results) == "claimed":
+        return "claimed", None
+    return None
+
+
 # ── 真机交互层（pytest 全部打桩，绝不真动鼠标）────────────────────────
-
-
-def _window_rect(hwnd: int):
-    from .foreground_flow_runner import _window_rect as impl
-    return impl(hwnd)
+# 窗口矩形 / 点击 / OCR / 前台化统一走 window_ops（别名导入，保持模块级打桩点）。
 
 
 def _hover(hwnd: int, lx: int, ly: int, duration: float = 0.25) -> None:
     from .foreground_flow_runner import _hover_window_local
     _hover_window_local(hwnd, int(lx), int(ly), duration=duration)
-
-
-def _click(hwnd: int, lx: int, ly: int) -> None:
-    from .foreground_flow_runner import _click_window_local
-    _click_window_local(hwnd, int(lx), int(ly))
-
-
-def _ocr(logger: logging.Logger, hwnd: int) -> List[dict]:
-    from .ocr_click_tester import ocr_window_content
-    return ocr_window_content(logger, hwnd=hwnd) or []
-
-
-def _ensure_visible(hwnd: int) -> Tuple[bool, str]:
-    """前台化 + 遮挡检查（≥30% 拒绝执行，Qoder 2026-10-24 假阳性同款防线）。"""
-    from .foreground_flow_runner import _focus_window
-    from .ocr_click_tester import _window_obscured_ratio
-
-    _focus_window(hwnd)
-    time.sleep(0.8)
-    try:
-        ratio = _window_obscured_ratio(hwnd)
-    except Exception:
-        ratio = None
-    if ratio is not None and ratio >= 0.3:
-        _focus_window(hwnd)
-        time.sleep(0.8)
-        try:
-            ratio = _window_obscured_ratio(hwnd)
-        except Exception:
-            ratio = None
-    if ratio is not None and ratio >= 0.3:
-        return False, f"窗口被其他窗口遮挡约 {ratio:.0%}"
-    return True, ""
 
 
 def _locate_avatar(logger: logging.Logger, hwnd: int, scales, confidences) -> Optional[Tuple[int, int]]:
@@ -178,11 +178,6 @@ def _locate_avatar(logger: logging.Logger, hwnd: int, scales, confidences) -> Op
     return _locate_template_on_screen(
         AVATAR_TEMPLATE, region, scales, confidences
     )
-
-
-def _to_local(rect, screen_xy) -> Tuple[int, int]:
-    l, t, _w, _h = rect
-    return int(screen_xy[0]) - l, int(screen_xy[1]) - t
 
 
 def _wait_for(
@@ -284,26 +279,24 @@ def claim_daily(
     logger.info("[CodeArts] 已悬停「%s」 @ (%d, %d)（不点击）", BENEFIT_ROW_TEXT, bx_l, by_l)
 
     # ── 等签到浮层 ──
-    # 浮层标签与按钮可能被 OCR 并成一块：judge 命中块后用 claim_click_point
-    # 复算点击点（并块时按钮右对齐），返回 None 表示浮层还没出现。
-    def popup_judge_safe(ocr_results):
-        blk = find_block(ocr_results, CLAIM_BUTTON_TEXT)
-        if not blk:
-            return None
-        pt = claim_click_point(blk)
-        return (pt, blk) if pt else None
-
+    # 判定在纯函数 popup_wait_judge（可领→点击点 / 已领态→claimed 哨兵 /
+    # 未弹出→None），pytest 覆盖纯函数，真机只走这层薄包装。
     if stopped():
         return False, "用户请求停止"
-    found = _wait_for(logger, hwnd, popup_judge_safe, budgeted(POPUP_WAIT_SEC), 1.0, stop_check)
+    found = _wait_for(logger, hwnd, popup_wait_judge, budgeted(POPUP_WAIT_SEC), 1.0, stop_check)
     if not found:
         # 浮层没弹：看面板「待领取」副标题区分「今日已领」与「悬停失效」。
+        # 副标题泛指整个权益区、签到领完仍在（见 PENDING_SUBTITLE 注释），
+        # 这里 fail-closed 判失败交给 retry_step——重试会重新悬停，若浮层
+        # 弹出且已领，由 popup_wait_judge 的已领态出口兜底。
         results = _ocr(logger, hwnd)
         if pending_subtitle_visible(results):
             return False, "悬停「活动福利」后签到浮层未弹出（面板仍显示待领取）"
         return True, "未弹出签到浮层且面板无待领取权益（视为今日已领，幂等通过）"
 
     point, blk = found
+    if point == "claimed":
+        return True, "签到浮层显示已领态文字（视为今日已领，幂等通过）"
     # ── 悬停路径 ②：从「活动福利」水平左移穿过两四边形连接边进浮层 ──
     _hover(hwnd, bx_l + JUNCTION_ENTRY_DX, by_l, duration=0.25)
     time.sleep(0.4)

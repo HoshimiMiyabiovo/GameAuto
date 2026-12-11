@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""崩铁每月事项交接给三月七小助手的回归（2026-11-04 用户拍板）。
+"""崩铁每月事项交接给三月七小助手的回归（2026-11-04 定案）。
 
 背景：三月七 `tasks/daily/{synthesis,ember_exchange}.py` 已有自塑尘脂与
 余烬兑换（专票/通票/命运的足迹）的完整实现，本机 11-01 前三项已成功，
 「命运的足迹」只是 `asset_ember_tracks_of_destiny_enable` 开关关着。
-本项目 `HSR_MONTHLY` 属重复实现且 11-04 全天假失败，用户决定整体交给三月七。
+本项目 `HSR_MONTHLY` 属重复实现且 11-04 全天假失败，定案：整体交给三月七。
 
 覆盖：
   [1] 三月七本机配置：足迹开关已打开（文件不存在则 SKIP）
@@ -18,6 +18,7 @@
 import datetime
 import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -29,7 +30,10 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 import game_auto.runtime.task_batch_runner as tbr  # noqa: E402
 
 FAILURES = []
-M7A_CONFIG = Path(r"D:\Games\March7thAssistant_v2.2.0.3_full\config.yaml")
+# 三月七小助手安装位置因机而异：优先环境变量 M7A_CONFIG，
+# 缺省按 <项目上级>/March7thAssistant/config.yaml 找；找不到时 [1] 段自带 SKIP。
+M7A_CONFIG = Path(os.environ.get(
+    "M7A_CONFIG", str(PROJECT_ROOT.parent / "March7thAssistant" / "config.yaml")))
 
 
 def check(name, cond, detail=""):
@@ -77,19 +81,6 @@ def test_m7a_switch():
     check("timestamp 为 0（待补买）或本月已消费（三月七跑过）", valid, ts)
 
 
-def test_flow_configs():
-    print("[2] 本项目配置：只停 HSR_MONTHLY")
-    cfgs = [
-        json.loads((PROJECT_ROOT / name).read_text(encoding="utf-8"))
-        for name in ("flow_configs.json", "flow_configs.example.json")
-    ]
-    for i, cfg in enumerate(cfgs):
-        check(f"配置{i + 1}: HSR_MONTHLY.enabled=false",
-              cfg["HSR_MONTHLY"]["enabled"] is False)
-    for key in ("ZZZ_MONTHLY", "GENSHIN_MONTHLY", "NTE_MONTHLY"):
-        check(f"{key} 仍启用（没被误伤）", all(c[key]["enabled"] is True for c in cfgs))
-    check("步骤定义保留，随时可改回",
-          all(len(c["HSR_MONTHLY"]["steps"]) >= 3 for c in cfgs))
 
 
 def test_disabled_flow_skips_quietly():
@@ -138,7 +129,6 @@ def test_enabled_flow_still_runs():
 
 def main():
     test_m7a_switch()
-    test_flow_configs()
     test_disabled_flow_skips_quietly()
     test_enabled_flow_still_runs()
     print("-" * 60)

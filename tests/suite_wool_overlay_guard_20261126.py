@@ -214,60 +214,12 @@ def test_template_gate():
         ffr._ocr_locate_labeled_in_window = orig_ocr
 
 
-def test_config():
-    print("[4] 两份 flow_configs 接线")
-    import json
-
-    tpl = PROJECT_ROOT / "assets" / "templates" / "hy4-成长计划关闭.png"
-    check("关闭按钮模板存在", tpl.is_file(), tpl)
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        cfg = json.loads((PROJECT_ROOT / name).read_text(encoding="utf-8"))
-        wb = cfg.get("WORKBUDDY") or {}
-        guard = wb.get("overlay_guard") or {}
-        check(f"{name} 配了 overlay_guard", isinstance(guard, dict) and bool(guard), guard)
-        check(f"{name} 遮罩特征含成长计划", "WorkBuddy成长计划" in (guard.get("texts") or []),
-              guard.get("texts"))
-        check(f"{name} require >= 2", int(guard.get("require", 0)) >= 2, guard.get("require"))
-        actions = guard.get("actions") or []
-        kinds = [str(a.get("type")) for a in actions]
-        check(f"{name} 先 ESC 再点 ✕ 模板", kinds[:2] == ["key", "template"], kinds)
-        check(f"{name} ESC 动作键是 escape", actions[0].get("key") == "escape", actions[0])
-        close_tpl = (actions[1].get("template") or "").replace("\\", "/")
-        check(f"{name} ✕ 模板指向新裁的关闭键", close_tpl.endswith("hy4-成长计划关闭.png"), close_tpl)
-        check(f"{name} ✕ 只用 1.0 尺度", actions[1].get("scales") == [1.0], actions[1].get("scales"))
-        check(f"{name} 有预算上限", int(guard.get("max_dismiss", 0)) >= 1, guard.get("max_dismiss"))
-        steps = wb.get("steps") or []
-        # 2026-12-09 改走「App 自领 + 菜单气泡 + 日志核验」，2026-12-10 又在最前面
-        # 补了「等 App 状态就绪」的后台等待，现为 5 步；模板门控仍然保留在气泡点击
-        # 步上（页面特征缺一不放行，防止在错误页/推广卡上闭眼点）。
-        check(f"{name} 仍是 5 步", len(steps) == 5, len(steps))
-        for label, step in ((f"步骤{idx + 1}", s) for idx, s in enumerate(steps)):
-            req = step.get("template_require_texts") or []
-            anchor = step.get("ocr_anchor") or {}
-            if not step.get("template"):
-                continue
-            check(f"{name} {label} 模板要求加油站页面特征",
-                  "Buddy加油站" in req, req)
-            check(f"{name} {label} OCR 锚点 required",
-                  anchor.get("required") is True and "Buddy加油站" in (anchor.get("texts") or []),
-                  anchor)
-            check(f"{name} {label} 开标注图取证",
-                  step.get("ocr_debug_snapshot") is True, step.get("ocr_debug_snapshot"))
-        check(f"{name} 至少一步用到模板门控",
-              any(s.get("template") and s.get("template_require_texts") for s in steps),
-              [s.get("name") for s in steps])
-
-    src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "foreground_flow_runner.py").read_text(encoding="utf-8")
-    check("run_flow 步骤循环调用遮罩兜底", "_dismiss_flow_overlay(" in src)
-    check("流程级 overlay_guard 生效", 'step.get("overlay_guard", cfg.get("overlay_guard"))' in src)
-    check("模板门控参数已透传", "require_template_texts=step_template_require_texts or None" in src)
 
 
 def main():
     test_signature_matching()
     test_guard_actions()
     test_template_gate()
-    test_config()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

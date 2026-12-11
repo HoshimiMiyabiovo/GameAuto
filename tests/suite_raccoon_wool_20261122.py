@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """商汤小浣熊「每日打开即关闭」薅羊毛回归（2026-11-22）。
 
-背景：用户要求把开始菜单快捷方式
-`C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\商汤小浣熊.lnk`
+背景：把开始菜单快捷方式
+`%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\商汤小浣熊.lnk`
 加进薅羊毛集合，「每天打开一次再关闭就行了」。奖励口径是**打开过**，
 不需要点任何按钮——和 DUMATE（启动五秒后退出）同族，但风险完全不同：
 小浣熊桌面端可能正被用户使用，甚至**本自动化本身就跑在它里面**（当前会话的
@@ -16,20 +16,18 @@
 三道安全闸、接线与 .lnk 解析。
 
 本套件锁：
-[1] 配置契约：双份 flow_configs 的 RACCOON 存在/启用/窗口关键词/进程名/
-    三步动作序列/卡片等待与人工验证窗口参数/收尾停留与年龄参数；
-    **close_process_on_finish/fail 在 example 必须为 false**（否则收尾按进程名开杀）；
-    本机 flow_configs.json 的 GUI 个人开关只报告不判红（口径见 tests/wool_config_contract.py）。
-[2] 安全闸行为（真函数 + 桩）：
+[1] 安全闸行为（真函数 + 桩）：
     - 复用既有实例 → 不关闭、直接成功（今天已打开过）；
     - 目标 PID 是自身祖先进程 → 不关闭；
     - PID 存活超过 max_process_age_sec → 不关闭；
     - 正常路径 → 先 WM_CLOSE，超时后按 pid 强制结束；
     - 停留期间目标自行退出 → 成功且不再关闭；
     - 没有 pid → 失败（fail-closed，不假装成功）。
-[3] 接线锁：WOOL_FLOW_KEYS 含 RACCOON 且排末位、GUI/WebUI 显示名 meta、
+[2] 接线锁：WOOL_FLOW_KEYS 含 RACCOON 且排末位、GUI/WebUI 显示名 meta、
     friendly_note、.lnk 解析、内建动作已登记。
-[4] 本机路径映射（app_config.json 存在才查）：RACCOON 指向的 .lnk/exe 存在。
+[3] 本机路径映射（app_config.json 存在才查）：RACCOON 指向的 .lnk/exe 存在。
+
+（配置内容断言已按 2026-12-10 口径移除：flow_configs 属运行时可改数据。）
 
 跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_raccoon_wool_20261122.py -q
 """
@@ -49,7 +47,7 @@ import game_auto.runtime.background_template_runner as btr  # noqa: E402
 import game_auto.runtime.foreground_flow_runner as ffr  # noqa: E402
 import game_auto.runtime.wool_app_session as was  # noqa: E402
 import game_auto.services.launch_task_catalog as catalog  # noqa: E402
-from wool_config_contract import personal_switch_checks, report_personal_switches  # noqa: E402
+from wool_config_contract import setup_wizard_flow_exe_checks  # noqa: E402
 
 FAILURES = []
 
@@ -70,69 +68,6 @@ def check(label, ok, detail=None):
         FAILURES.append(label)
 
 
-def test_flow_configs():
-    print("[1] flow_configs 双份配置静态断言")
-    for name, required in (("flow_configs.example.json", True), ("flow_configs.json", False)):
-        p = PROJECT_ROOT / name
-        if not required and not p.exists():
-            check(f"{name} 不存在则跳过（本机文件）", True)
-            continue
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-        flow = cfg.get("RACCOON")
-        check(f"{name}: flow key 存在", flow is not None)
-        if flow is None:
-            continue
-        if required:
-            # example = 仓库契约（默认安全值，严格锁）；本机 flow_configs.json 是
-            # GUI「薅羊毛」页写个人开关的地方，用户随时可改，套件不锁本机值
-            # （口径见 tests/wool_config_contract.py；同 CODEARTS 2026-11-18）。
-            check(f"{name}: enabled=true（example 默认启用）", flow.get("enabled") is True)
-        else:
-            for text, ok in personal_switch_checks(name, flow):
-                check(text, ok)
-            report_personal_switches(
-                name, flow,
-                close_consequence="小浣熊桌面端用户日常在用，关掉会打断正在开的窗口")
-        check(f"{name}: 窗口标题关键词 商汤小浣熊",
-              (flow.get("window_title_keywords") or []) == ["商汤小浣熊"],
-              flow.get("window_title_keywords"))
-        check(f"{name}: 进程名 商汤小浣熊.exe",
-              "商汤小浣熊.exe" in (flow.get("window_process_names") or []),
-              flow.get("window_process_names"))
-        check(f"{name}: reuse_existing_window=true（已在跑=今天已打开过，不重拉）",
-              flow.get("reuse_existing_window") is True)
-        # 核心安全约束（example 锁默认）：集合收尾是按进程名批量清理的，置 true
-        # 会连宿主/用户正在用的其它实例一起杀。本机文件里这两个是 GUI 可改的
-        # 个人开关，只报告不判红（同 CODEARTS 2026-11-18）。
-        if required:
-            check(f"{name}: close_process_on_finish=false（关闭由内建动作按 pid 精确做）",
-                  flow.get("close_process_on_finish") is False,
-                  flow.get("close_process_on_finish"))
-            check(f"{name}: close_process_on_fail=false（失败也不按名清理宿主）",
-                  flow.get("close_process_on_fail") is False,
-                  flow.get("close_process_on_fail"))
-        # 本机文件的两个 close 开关是 GUI 个人偏好，已随上面的个人开关一并报告
-        steps = flow.get("steps") or []
-        check(f"{name}: 三步且名称锁定（等主界面→领积分→打开即关闭）",
-              [s.get("name") for s in steps] == STEP_NAMES,
-              [s.get("name") for s in steps])
-        check(f"{name}: 步骤动作序列=wait_template/raccoon_claim_daily/wool_open_close_app",
-              [s.get("action") for s in steps] == STEP_ACTIONS,
-              [s.get("action") for s in steps])
-        claim_step = steps[1] if len(steps) > 1 else {}
-        check(f"{name}: 领积分步骤配了卡片等待与人工验证窗口",
-              float(claim_step.get("card_wait_sec") or 0) > 0
-              and "manual_verify_wait_sec" in claim_step,
-              claim_step)
-        check(f"{name}: 领积分步骤不给模板（全 OCR 卡片识别）",
-              not claim_step.get("template"), claim_step.get("template"))
-        step = steps[-1] if steps else {}
-        check(f"{name}: hold_sec 为正（窗口起来后还要停留一会儿才关）",
-              float(step.get("hold_sec") or 0) > 0, step.get("hold_sec"))
-        check(f"{name}: max_process_age_sec 已配（既有实例不关的年龄闸）",
-              float(step.get("max_process_age_sec") or 0) > 0, step.get("max_process_age_sec"))
-        check(f"{name}: 收尾步骤没有硬编码模板/OCR（零点击关闭）",
-              not step.get("template") and not step.get("target_text"), step)
 
 
 def _run_once(**kwargs):
@@ -269,7 +204,6 @@ def test_local_path():
 
 
 def main():
-    test_flow_configs()
     test_safety_gates()
     test_wiring()
     test_local_path()

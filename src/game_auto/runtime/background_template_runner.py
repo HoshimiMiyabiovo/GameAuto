@@ -81,10 +81,20 @@ def _flow_time_allowed(cfg, now_hm: Optional[str] = None) -> bool:
     return (now_hm or time.strftime("%H:%M")) >= not_before
 
 
-def run_wool_flow_background(logger: logging.Logger, flow_keys: List[str]) -> Tuple[bool, str]:
+def run_wool_flow_background(
+    logger: logging.Logger,
+    flow_keys: List[str],
+    stop_check: Optional[Callable[[], bool]] = None,
+    skip_done_today: bool = False,
+) -> Tuple[bool, str]:
     """按给定子流程顺序执行；支持 not_before 时间门槛（如 Qoder 10:00 刷新）。
 
-    返回 (all_ok, 汇总消息)。三个状态要分清（2026-12-07）：
+    `skip_done_today=True` 时，当日账本里已经 ✅ 的子流程直接跳过（2026-12-12
+    定案：一个流程挂了不该把已经签到的十来个再跑一遍）。账本见
+    `runtime/wool_progress.py`，只有真成功才算完成——`⏭ 客户端更新中` 与
+    `❌` 都留在待补跑集合里，下一轮照样执行。
+
+    返回 (all_ok, 汇总消息)。四个状态要分清（2026-12-07，12-11 增补停止）：
 
     - 成功 → `KEY ✅`
     - 更新中跳过 → `KEY ⏭ <原因>`，**不算失败**（`all_ok` 保持 True）：
@@ -93,18 +103,25 @@ def run_wool_flow_background(logger: logging.Logger, flow_keys: List[str]) -> Tu
       上层凭 `is_updating_skip` 把整条结果判成 skipped：不计失败统计、
       不进统一重试、不落失败取证。
     - 真失败 → `KEY ❌`，`all_ok=False`，照旧走重试与取证。
+    - 用户停止 → `KEY ⏹ 未执行（用户停止）`，`all_ok=False`：集合层每轮
+      子流程前检查 stop_check，命中后不再启动后续任何子流程；stop_check
+      同时透传给 run_flow，子流程内部的启动等待/窗口等待/步骤搜索循环
+      也能被中断。历史事故：停止标志只写在 controller 上，集合层从不
+      传递也不检查，点停止后 MINIMAX/WORKBUDDY/TRAE 一直跑到集合末尾。
 
     为什么跳过也要写进消息：日报里「⏭ 客户端更新中」能让人一眼看出
     "今天这类任务是外部原因没跑"，而不是被静默吞掉以为跑过了。
     """
-    from .foreground_flow_runner import _load_flow_config
+    from .foreground_flow_runner import _load_flow_config, _stop_requested
     from .skip_signals import updating_skip_reason
+    from . import wool_progress
 
     _start_ocr_warmup(logger)
 
     messages = []
     all_ok = True
     ran_any = False
+    done_skipped = 0
     for flow_key in flow_keys:
         cfg = _load_flow_config(flow_key)
         if cfg is not None and not cfg.get("enabled", True):
@@ -114,34 +131,105 @@ def run_wool_flow_background(logger: logging.Logger, flow_keys: List[str]) -> Tu
         if not_before and not _flow_time_allowed(cfg):
             messages.append(f"{flow_key} ⏭ 未到 {not_before}")
             continue
+        # 今日已成功的不再重跑：重跑入口（GUI/WebUI/批次统一重试）默认带这个开关，
+        # 只有失败/更新跳过/未执行的项才需要再走一遍。
+        if skip_done_today and wool_progress.is_done(flow_key):
+            done_skipped += 1
+            messages.append(f"{flow_key} ✅ 今日已完成（跳过重跑）")
+            logger.info("[薅羊毛] %s 今日已成功，跳过重跑", flow_key)
+            continue
+        # 集合层每轮子流程前响应停止请求：已跑完的结果保留，未启动的不再启动。
+        if _stop_requested(stop_check):
+            logger.warning(
+                "[薅羊毛] 用户已请求停止，剩余子流程不再执行（断点：%s，已跑完 %d 项）",
+                flow_key,
+                len(messages),
+            )
+            messages.append(f"{flow_key} ⏹ 未执行（用户停止）")
+            # 当场落账（而不是等集合末尾统一写）：停止/异常提前返回时，
+            # 前面几项已经跑成的结论必须留在账本里，不然下轮又会全跑一遍。
+            wool_progress.record(
+                {flow_key: wool_progress.STATUS_STOPPED},
+                messages={flow_key: "用户停止，未执行"},
+            )
+            return False, " ".join(messages)
         ran_any = True
-        ok, msg = run_flow(logger, flow_key)
+        ok, msg = run_flow(logger, flow_key, stop_check=stop_check)
         _close_wool_flow(logger, flow_key, cfg, ok)
         # 每日进度仅需精简状态，详细 msg 已在日志中，避免卡片文字过长
         if ok:
             messages.append(f"{flow_key} ✅")
+            wool_progress.record({flow_key: wool_progress.STATUS_OK})
             continue
         skip_reason = updating_skip_reason(msg)
         if skip_reason:
             # 跳过不记 ❌：外部更新不是任务失败（保持 all_ok=True）。
             # 语缀沿用标准标记，上层 is_updating_skip 才能整批判成 skipped。
             messages.append(f"{flow_key} ⏭ {skip_reason}")
+            wool_progress.record(
+                {flow_key: wool_progress.STATUS_SKIPPED},
+                messages={flow_key: skip_reason},
+            )
             logger.warning("[%s] %s（不计失败，交由上层排队补跑）", flow_key, skip_reason)
             continue
         messages.append(f"{flow_key} ❌")
+        wool_progress.record(
+            {flow_key: wool_progress.STATUS_FAILED},
+            messages={flow_key: str(msg or "")[:300]},
+        )
         all_ok = False
     if not ran_any:
+        if done_skipped:
+            return True, f"已跳过（{done_skipped} 项今日已完成）"
         return True, "已跳过（全部禁用或未到刷新时间）"
     return all_ok, " ".join(messages)
 
 
-def run_wool_background(logger: logging.Logger) -> Tuple[bool, str]:
+def pending_wool_keys(flow_keys: Optional[List[str]] = None) -> List[str]:
+    """今日还没跑成、且「现在真能跑」的子流程清单（重跑入口的唯一挑项口径）。
+
+    账本之外再过两道闸：
+    - `enabled=false` 的项不算待补跑——否则「只重跑未完成（1）」永远点不掉
+      （集合会把它当禁用项跳过，账本里那条 ❌ 一直留着）；
+    - `not_before` 还没到的项（如 QODER 10:00 前）也不算——现在点了只会被集合跳过。
+    没有这两道过滤，UI 上的数字会骗人。
+    """
+    from .foreground_flow_runner import _load_flow_config
+    from . import wool_progress
+
+    keys = flow_keys if flow_keys is not None else WOOL_FLOW_KEYS
+    out: List[str] = []
+    for key in wool_progress.pending_keys(keys):
+        cfg = _load_flow_config(key)
+        if cfg is not None and not cfg.get("enabled", True):
+            continue
+        not_before = str((cfg or {}).get("not_before") or "").strip()
+        if not_before and not _flow_time_allowed(cfg):
+            continue
+        out.append(key)
+    return out
+
+
+def run_wool_background(
+    logger: logging.Logger,
+    stop_check: Optional[Callable[[], bool]] = None,
+    skip_done_today: bool = False,
+) -> Tuple[bool, str]:
     """薅羊毛集合：依次执行各羊毛流程，全部成功才算成功。
 
     flow_configs.json 中 enabled=false 的流程自动跳过（GUI 薅羊毛页可切换）。
     每个子流程结束后强制关闭对应软件（含子进程），失败也不例外。
+    stop_check：GUI/WebUI 的停止标志回调，集合层与子流程内都响应（见
+    run_wool_flow_background docstring 的停止语义）。
+    skip_done_today：当日已成功的项不再重跑（批次统一重试、GUI/WebUI 二次运行
+    都走这个口径——一个项挂了不该把十来个已签到的一起重跑）。
     """
-    return run_wool_flow_background(logger, WOOL_FLOW_KEYS)
+    return run_wool_flow_background(
+        logger,
+        WOOL_FLOW_KEYS,
+        stop_check=stop_check,
+        skip_done_today=skip_done_today,
+    )
 
 
 def monthly_flow_meta_key(flow_key: str) -> str:
@@ -268,7 +356,7 @@ def run_zzz_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
 def run_zzz_logistics_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
     """绝区零后勤商店：与「信号残响」互相独立的第二条月流程。
 
-    2026-11-06 用户拍板：两个商店都是每月刷新，不该串在一条 run_flow 里共用
+    2026-11-06 定案：两个商店都是每月刷新，不该串在一条 run_flow 里共用
     一个 `monthly_flow:ZZZ_MONTHLY` 标记 —— 信号残响失败会直接 return False，
     后勤商店连跑都跑不到。拆开后各自一个标记、各自成败、各自重试。
     """
@@ -278,7 +366,7 @@ def run_zzz_logistics_monthly_background(logger: logging.Logger) -> Tuple[bool, 
 def run_zzz_bangboo_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
     """绝区零邦布币商店（信源清单→邦布币，买满邦布券）：第三条独立月流程。
 
-    2026-11-15 用户拍板：邦布券买满后卡片整卡消失（同母带口径），若与信号残响
+    2026-11-15 实测复盘：邦布券买满后卡片整卡消失（同母带口径），若与信号残响
     共用一条流程一个标记，任一步失败后的重跑会因先跑的那步商品消失而永久失败、
     后一步永远轮不到。独立 flow_key / 独立 `monthly_flow:ZZZ_BANGBOO_MONTHLY`
     门控，与主流程、后勤流程互不阻断。
@@ -301,7 +389,7 @@ def run_azur_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
 # 门控会漏掉"一个月两个版本更新"的场景，ISO 周门控则一天到晚重跑，都不对口径。
 # 门控键 `version_cycle:<KEY>` = "<版本号>|<YYYY-MM-DD>"（成功才写）。
 
-VERSION_CYCLE_CD_DAYS = 42   # 用户口径：每 42 天更新、注意 CD（日历不可用时的兜底）
+VERSION_CYCLE_CD_DAYS = 42   # 口径：每 42 天更新、注意 CD（日历不可用时的兜底）
 
 
 def version_cycle_meta_key(flow_key: str) -> str:
@@ -464,7 +552,7 @@ def run_hsr_version_shop_background(logger: logging.Logger) -> Tuple[bool, str]:
 def run_wuwa_version_shop_background(logger: logging.Logger) -> Tuple[bool, str]:
     """鸣潮「海市兑换 → 残振珊瑚」随版本买满折扣抽卡道具（2026-12-06）。
 
-    口径（用户截图 + 口述定标）：残振珊瑚页里 -46% 的三件中，只买两件**金色限定**
+    口径（实机截图 + 实测定标）：残振珊瑚页里 -46% 的三件中，只买两件**金色限定**
     浮金波纹（角色活动唤取）+ 铸潮波纹（武器活动唤取），各限购 7 个、单价 70（原价
     128），买满一轮花 980 珊瑚；第三件唤声涡纹是常驻唤取道具，不买。
 

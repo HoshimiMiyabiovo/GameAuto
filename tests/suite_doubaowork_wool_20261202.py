@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """DoubaoWork「每日打开 5s 后关闭」薅羊毛回归（2026-12-02）。
 
-背景：用户把 `F:\\Program Files\\DoubaoWork\\DoubaoWork.exe`（豆包工作）加进薅羊毛集合，
+背景：把 `%ProgramFiles%\\DoubaoWork\\DoubaoWork.exe`（豆包工作）加进薅羊毛集合，
 口径「每天打开 5s 关闭即可」——奖励只认当天打开过客户端，零点击。它和 RACCOON
 同族（内建动作 `wool_open_close_app`），但风险更高：**DoubaoWork 就是本 Agent 的
 宿主应用**（本机实测 pwsh 的父进程链即 DoubaoWork.exe），任何"按进程名批量清理"
@@ -52,57 +52,6 @@ def check(label, ok, detail=None):
         FAILURES.append(label)
 
 
-def test_flow_configs():
-    print("[1] flow_configs 双份配置静态断言")
-    for name, required in (("flow_configs.example.json", True), ("flow_configs.json", False)):
-        p = PROJECT_ROOT / name
-        if not required and not p.exists():
-            check(f"{name} 不存在则跳过（本机文件）", True)
-            continue
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-        flow = cfg.get("DOUBAOWORK")
-        check(f"{name}: flow key 存在", flow is not None)
-        if flow is None:
-            continue
-        if required:
-            check(f"{name}: enabled=true（example 默认启用）", flow.get("enabled") is True)
-        else:
-            # 本机 enabled 是 GUI 个人偏好，不锁值；close_process_on_* 例外——
-            # 豆包工作是本 Agent 宿主，置 true 会让收尾按进程名把宿主一起杀，
-            # 那是安全闸不是偏好，下面两条继续对本机值严格断言。
-            check(f"{name}: enabled 标志存在（本机为用户 GUI 偏好，不锁值）",
-                  "enabled" in flow)
-        check(f"{name}: 窗口标题关键词 豆包工作",
-              (flow.get("window_title_keywords") or []) == ["豆包工作"],
-              flow.get("window_title_keywords"))
-        check(f"{name}: 进程名 DoubaoWork.exe",
-              "DoubaoWork.exe" in (flow.get("window_process_names") or []),
-              flow.get("window_process_names"))
-        check(f"{name}: reuse_existing_window=true（已在跑=今天已打开过，不重拉也不关）",
-              flow.get("reuse_existing_window") is True)
-        # 核心安全约束：DoubaoWork 是本 Agent 宿主，集合收尾按进程名批量清理会连宿主一起杀。
-        check(f"{name}: close_process_on_finish=false（关闭只由内建动作按 pid 精确做）",
-              flow.get("close_process_on_finish") is False,
-              flow.get("close_process_on_finish"))
-        check(f"{name}: close_process_on_fail=false（失败也不按名清理宿主）",
-              flow.get("close_process_on_fail") is False,
-              flow.get("close_process_on_fail"))
-        check(f"{name}: 单步且名称锁定",
-              [s.get("name") for s in (flow.get("steps") or [])] == STEP_NAMES,
-              [s.get("name") for s in (flow.get("steps") or [])])
-        step = (flow.get("steps") or [{}])[0]
-        check(f"{name}: 步骤动作=wool_open_close_app",
-              step.get("action") == "wool_open_close_app", step.get("action"))
-        check(f"{name}: hold_sec=5（用户口径「打开 5s 关闭即可」）",
-              float(step.get("hold_sec") or 0) == 5.0, step.get("hold_sec"))
-        check(f"{name}: max_process_age_sec 已配（既有实例不关的年龄闸）",
-              float(step.get("max_process_age_sec") or 0) > 0, step.get("max_process_age_sec"))
-        check(f"{name}: 步骤没有硬编码模板/OCR（零点击流程）",
-              not step.get("template") and not step.get("target_text"), step)
-        # 键顺序：后接入的排在 RACCOON 之后，不打断既有羊毛顺序
-        keys = list(cfg.keys())
-        check(f"{name}: DOUBAOWORK 紧跟在 RACCOON 之后",
-              keys.index("RACCOON") + 1 == keys.index("DOUBAOWORK"), keys)
 
 
 def _logger():
@@ -275,7 +224,6 @@ def test_local_path():
 
 
 def main():
-    test_flow_configs()
     test_safety_gates()
     test_dispatch_passes_launch_ts()
     test_wiring()

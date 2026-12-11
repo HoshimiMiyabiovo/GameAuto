@@ -62,7 +62,6 @@ PROFILE = GameProfile(
             "require_admin": True,
             "runtime_root": "",
             "python_exe": "",
-            "humanize_config": "",
         },
     },
 )

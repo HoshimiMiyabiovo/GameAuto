@@ -17,7 +17,7 @@ if str(_SRC_DIR) not in sys.path:
 
 
 def _pin_real_tempdir() -> None:
-    """Git Bash 给子进程传 TEMP=/tmp，Windows Python 找不到 E:\tmp 时 tempfile
+    """Git Bash 给子进程传 TEMP=/tmp，Windows Python 找不到该路径（如 <盘符>:\tmp）时 tempfile
     一路回退到 cwd——pytest 主进程与所有套件子进程的 mkdtemp/tmp_path 全建进
     项目根（2026-11-16 实锤：一轮全量漏一个 tmp*/dump.log，17 个文件夹）。
     检测到回退就把 TEMP/TMP 钉回真实用户临时目录；套件子进程经 os.environ

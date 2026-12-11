@@ -206,44 +206,6 @@ def test_dispatch_layer():
             check("runner 异常 → ❌ 行", one4 is not None and one4[1] is False and "❌" in one4[0], one4)
 
 
-def test_flow_configs():
-    print("[6] flow_configs 双份配置静态断言")
-    for name, required in (("flow_configs.example.json", True), ("flow_configs.json", False)):
-        p = PROJECT_ROOT / name
-        if not required and not p.exists():
-            check(f"{name} 不存在则跳过（本机文件）", True)
-            continue
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-        flow = cfg.get("HSR_VERSION_SHOP")
-        check(f"{name}: flow key 存在", flow is not None)
-        if flow is None:
-            continue
-        check(f"{name}: enabled=true", flow.get("enabled") is True)
-        check(f"{name}: exe_from_app", flow.get("exe_from_app") == "HonkaiStarRail")
-        check(f"{name}: 进程名 StarRail.exe", "StarRail.exe" in (flow.get("window_process_names") or []))
-        check(f"{name}: 跑完关游戏", flow.get("close_process_on_finish") is True)
-        steps = flow.get("steps") or []
-        check(f"{name}: 两步（进主界面+兑换）",
-              [s.get("action") for s in steps] == ["starrail_enter_main", "monthly_exchange"],
-              [s.get("action") for s in steps])
-        if len(steps) >= 2:
-            step = steps[1]
-            check(f"{name}: 页签文字", step.get("tab_text") == "戏言成真")
-            check(f"{name}: 内容标记含自塑尘脂/孤星明尘",
-                  set(step.get("tab_content_markers") or []) >= {"自塑尘脂", "孤星明尘"})
-            check(f"{name}: 不配选中态模板（协议约束）",
-                  not step.get("tab_template"), step.get("tab_template"))
-            check(f"{name}: forbidden 五星光锥 ≥5",
-                  len(step.get("forbidden_texts") or []) >= 5)
-            check(f"{name}: 确认模板指向存在文件",
-                  (PROJECT_ROOT / str(step.get("confirm_template", "x"))).is_file(),
-                  step.get("confirm_template"))
-            check(f"{name}: 退出标记指向存在文件",
-                  (PROJECT_ROOT / str(step.get("exit_marker_template", "x"))).is_file())
-            items = {i.get("name"): i.get("count") for i in (step.get("items") or [])}
-            check(f"{name}: 金三件清单", items == {"自塑尘脂": 1, "遗器残骸": 2, "孤星明尘": 2}, items)
-        hsr_monthly = (cfg.get("HSR_MONTHLY") or {})
-        check(f"{name}: HSR_MONTHLY 保持停用不动", hsr_monthly.get("enabled") is False)
 
 
 def test_wiring_static():
@@ -294,7 +256,6 @@ def main():
     test_version_shop_open()
     test_runner_end_to_end()
     test_dispatch_layer()
-    test_flow_configs()
     test_wiring_static()
     test_fetch_update_info_key()
     print("-" * 60)

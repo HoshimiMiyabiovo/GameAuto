@@ -22,7 +22,7 @@ from .skip_signals import is_updating_skip
 from ..settings.paths import BASE_DIR, CACHE_DIR, ensure_flow_config_path
 from ..services.task_heartbeat_watchdog import beat_thread_heartbeat
 
-# ── pyautogui fail-safe 全局关闭（2026-11-10 用户拍板）─────────────────────
+# ── pyautogui fail-safe 全局关闭（2026-11-10 定案）─────────────────────
 # pyautogui 的 FAILSAFE 把"鼠标顶到左上角 (0,0)"当紧急停止，但它的触发条件
 # 是 `position() in FAILSAFE_POINTS`——只要鼠标**恰好**停在四角（被杀脚本停放、
 # 用户点完启动按钮随手放角落、最大化窗口边框溢出把坐标 clamp 到 0）就误触发，
@@ -264,7 +264,7 @@ def _read_flow_exe_override(flow_key: str) -> str:
 def _resolve_shortcut_target(path: str) -> str:
     """把 .lnk 快捷方式解析成真实 exe 路径；解析不了返回原路径。
 
-    2026-11-22 用户给的第一个入口是开始菜单快捷方式（商汤小浣熊.lnk）：
+    2026-11-22 定案第一个入口是开始菜单快捷方式（商汤小浣熊.lnk）：
     `subprocess.Popen` 对 .lnk 直接抛 WinError 193（不是合法 Win32 程序），
     而且窗口/进程过滤要的是真实进程名，光留着 .lnk 名字对不上。解析成目标
     exe 后，启动、`window_process_names` 匹配、版本日志三处一次对齐。
@@ -1160,7 +1160,7 @@ _SCANCODE_VK_ALIASES = {
     "esc": 27, "escape": 27, "enter": 13, "return": 13, "tab": 9,
     "space": 32, "backspace": 8,
     # 数字 1 左边的 ·/`/~ 物理键（VK_OEM_3）：绝区零大世界用它打开「手机」，
-    # 后勤商店入口就在手机菜单里（用户 2026-11-09 拍板纠错，原先误走 ESC 功能菜单
+    # 后勤商店入口就在手机菜单里（2026-11-09 拍板纠错，原先误走 ESC 功能菜单
     # →「丽都城募」活动页）。中文输入法下该键显示为「·」，别名都收进来方便配置改写。
     "oem3": 0xC0, "grave": 0xC0, "tilde": 0xC0,
     "~": 0xC0, "`": 0xC0, "·": 0xC0,
@@ -1326,8 +1326,15 @@ def _locate_template_in_window(
     scales,
     confidences,
     use_color: bool = False,
+    local_region: Optional[Tuple[float, float, float, float]] = None,
 ) -> Optional[Tuple[int, int]]:
     """窗口内模板定位（返回窗口局部坐标）。
+
+    local_region：可选的窗口比例框 (x0,y0,x1,y1)，只在该子区域内匹配。
+    为什么需要（2026-12-10 TRAE #745/#749）：× 这类十几像素的小图标全窗
+    搜索会撞上同形图标（顶栏关闭钮、别的弹窗的 ×），必须用区域限定把
+    「识别范围」和「出现范围」绑死。比例框与 overlay_guard.band 同口径，
+    浮窗/弹窗在不同窗口尺寸下仍在同一角落。
 
     **刻意留在 runner**：它要调 runner 全局名的 `_window_rect` 与
     `_locate_template_on_screen`，`mock.patch.object(ffr, ...)` 打桩才生效。
@@ -1339,6 +1346,22 @@ def _locate_template_in_window(
         return None
     l, t, w, h = rect
     region = (l, t, w, h)
+    if local_region:
+        try:
+            x0, y0, x1, y1 = (float(v) for v in local_region)
+        except (TypeError, ValueError):
+            local_region = None
+        else:
+            if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+                local_region = None
+    if local_region:
+        x0, y0, x1, y1 = local_region
+        l2 = l + int(w * x0)
+        t2 = t + int(h * y0)
+        w2 = min(int(w * (x1 - x0)), l + w - l2)
+        h2 = min(int(h * (y1 - y0)), t + h - t2)
+        region = (l2, t2, max(8, w2), max(8, h2))
+    ox, oy = region[0] - l, region[1] - t
 
     # 先直接在屏幕区域中匹配，避免局部截图与后续点击坐标换算产生偏差。
     try:
@@ -1368,7 +1391,7 @@ def _locate_template_in_window(
             tpl = tpl0.resize((nw, nh))
         pt = _match_template_cv2_once(screenshot, tpl, confidences, use_color=use_color)
         if pt:
-            return pt
+            return pt[0] + ox, pt[1] + oy
         if use_color:
             continue   # pyautogui.locate 只认灰度，彩色模式别用它兜底
         for conf in confidences:
@@ -1381,7 +1404,10 @@ def _locate_template_in_window(
                 except Exception:
                     box = None
             if box:
-                return int(box.left + box.width / 2), int(box.top + box.height / 2)
+                return (
+                    int(box.left + box.width / 2) + ox,
+                    int(box.top + box.height / 2) + oy,
+                )
     return None
 
 
@@ -1746,7 +1772,16 @@ def _foreground_click_block_reason(hwnd: int, sx: int, sy: int) -> str:
 
 
 def _fixed_click_point(hwnd: int, step: dict) -> Optional[Tuple[int, int]]:
-    """把步骤的窗口比例坐标换算为本地像素；配置缺失或越界时拒绝点击。"""
+    """把步骤的窗口比例坐标换算为本地像素；配置缺失或越界时拒绝点击。
+
+    ``_window_rect`` 的返回约定是 **(left, top, width, height)**，不是
+    (left, top, right, bottom)。2026-12-11 实锤：这里曾按 (l,t,r,b) 取
+    ``rect[2]-rect[0]`` / ``rect[3]-rect[1]``，等于拿「宽-窗口左边」当宽、
+    「高-窗口上边」当高——只有窗口贴在屏幕 (0,0) 才对；WorkBuddy 窗口在
+    (360,116)，算出 840×684（真实 1200×800），头像比例点被换算成 (19,665)
+    而不是 (27,778)，整整高了 113px，一次都没点中头像（12-05~12-11 六天
+    零 handleClaim 的直接原因）。
+    """
     rect = _window_rect(hwnd)
     if not rect:
         return None
@@ -1757,8 +1792,8 @@ def _fixed_click_point(hwnd: int, step: dict) -> Optional[Tuple[int, int]]:
         return None
     if not (0.0 <= fx <= 1.0 and 0.0 <= fy <= 1.0):
         return None
-    width = max(1, int(rect[2]) - int(rect[0]))
-    height = max(1, int(rect[3]) - int(rect[1]))
+    width = max(1, int(rect[2]))
+    height = max(1, int(rect[3]))
     return int(round(width * fx)), int(round(height * fy))
 
 
@@ -2427,6 +2462,75 @@ _BUILTIN_ACTIONS = (
 )
 
 
+def _retry_prev_should_backoff(
+    step: dict,
+    step_index: int,
+    retry_used: int,
+    max_attempts: int,
+) -> bool:
+    """内建动作 dispatch 失败时是否按 on_fail=retry_prev 回退到上一步。
+
+    为什么需要（2026-12-10 WorkBuddy #744/#748 实锤）：wait_for_log 等内建
+    动作的失败走 dispatch 出口，此前 on_fail=retry_prev 只接在「模板/OCR 未
+    匹配」与「确认策略失败」两条路径上，dispatch 出口直接 return——配置的
+    「回退上一步重试」从未执行过，两轮失败都只有一次点头像的机会。
+
+    语义与确认失败路径对齐（失败时计数、计数 > max_attempts 才终止）：
+    max_attempts=2 时第 1/2 次失败回退重试、第 3 次失败不再回退走取证失败
+    出口，防止配置错误（如回退到的上一步永远失败）时无限回退。
+    未显式配置 on_fail=retry_prev 的步骤保持原有的「dispatch 失败立即终止」
+    行为，其他流程零变化。
+    """
+    if str(step.get("on_fail") or "").strip().lower() != "retry_prev":
+        return False
+    if step_index <= 0:
+        return False
+    try:
+        limit = max(1, int(max_attempts))
+    except (TypeError, ValueError):
+        limit = 2
+    return retry_used < limit
+
+
+def _run_retry_prev_recover(
+    logger: logging.Logger,
+    flow_key: str,
+    hwnd: Optional[int],
+    step: dict,
+) -> None:
+    """retry_prev 回退前的清场动作（配置驱动，未配置 = 零行为变化）。
+
+    WorkBuddy 是 close_process_on_fail=false + reuse_existing_window=true 的
+    组合：失败后进程保留、头像菜单残留展开态，下一次流程的「点击左下角头像」
+    固定坐标会把残留菜单 toggle 关掉（#748：第二轮失败截图菜单收起、App 侧
+    零 Checkin 日志），之后永远等不到领取证据。配置
+    `retry_prev_recover: ["escape"]` 的步骤在回退前先发 ESC 收掉残留弹层，
+    让重试的点击从干净状态开始。
+
+    清场失败只记 debug 不抛：回退重试本身是主路径，清场是尽力而为的辅助。
+    """
+    recover = step.get("retry_prev_recover")
+    if not recover:
+        return
+    items = recover if isinstance(recover, list) else [recover]
+    for item in items:
+        kind = str(item or "").strip().lower()
+        if kind != "escape":
+            # 配置拼错时显式告警而不是静默忽略，避免「以为配了清场其实没生效」
+            logger.warning(
+                f"[{flow_key}] retry_prev_recover 未知动作 {item!r}，跳过"
+            )
+            continue
+        try:
+            if hwnd:
+                _focus_window(hwnd)
+            press_key_scancode("escape")
+            logger.info(f"[{flow_key}] 回退重试前已发 ESC 收残留弹层")
+        except Exception as exc:  # noqa: BLE001 - 清场失败不应阻断回退本身
+            logger.debug(f"[{flow_key}] 回退前发 ESC 失败（忽略）: {exc}")
+        time.sleep(1.0)  # 留给菜单收起动画，避免下一次点击又落在弹层上
+
+
 def _dispatch_step_action(
     *,
     logger: logging.Logger,
@@ -2577,7 +2681,7 @@ def _dispatch_step_action(
         logger.info(f"[{flow_key}] 步骤{step_no}领取状态确认: {claim_msg}")
     elif action == "codearts_claim_daily":
         # 码道Agent Space：点头像 → 悬停「活动福利」→ 从两四边形连接处进浮层
-        # → 点「每日领取」。轨迹要求（用户实锤）见 codearts_claim 模块注释。
+        # → 点「每日领取」。轨迹要求（实测）见 codearts_claim 模块注释。
         from .codearts_claim import claim_daily
 
         claim_ok, claim_msg = claim_daily(
@@ -2685,7 +2789,7 @@ def _dispatch_step_action(
         logger.info(f"[{flow_key}] 步骤{step_no}打开即关完成: {session_msg}")
     elif action == "wool_dismiss_update":
         # MiniMax：关掉「更新已来」公告弹窗。
-        # 2026-11-02 实锤：公告只在**更新后第一次启动**弹（用户 17:05 重开后就没再弹，
+        # 2026-11-02 实锤：公告只在**更新后第一次启动**弹（17:05 复盘重开后就没再弹，
         # 只剩左上角一个「更新」角标），但那一次恰好把自动化点「签到得」的点击吞了
         # —— api 日志有 signin/config+status、零个 signin/claim，同一按钮手动点却成功。
         # 所以在签到流程**第一步**就先把它关掉，别等末步日志核验失败才救火。
@@ -2974,7 +3078,7 @@ def _resolve_start_guard(
     steps_len: int,
     logger,
 ) -> Tuple[int, set]:
-    """统一入口守卫：优先从主界面开始（2026-11-04 用户要求，参照白荆）。
+    """统一入口守卫：优先从主界面开始（2026-11-04 定案，参照白荆）。
 
     - `start_from_main`: {"template": 主界面模板, "skip_to_step": N}
       模板命中 → 从第 N 步开始，不再做进入操作。
@@ -3080,7 +3184,7 @@ def _log_script_version(flow_key: str, exe_path: str, logger: logging.Logger) ->
 def _script_ver_tuple(version: str) -> Tuple[int, ...]:
     """XM 系脚本版本按位比较：末段一位数补零成两位（2.6.5 → 2.6.50）。
 
-    作者口径（用户 2026-11-07 说明）：2.6.5 实际是 2.6.50，小修 bug 出
+    作者口径（2026-11-07 复盘说明）：2.6.5 实际是 2.6.50，小修 bug 出
     2.6.51，大改动加功能才进 2.6.6。直接按数值比 5 < 41 会把新版本判旧；
     末段补零后 50 > 41，与实测更新序列（2.6.11→2.6.2→2.6.21→2.6.41→2.6.5）
     完全单调。解析失败返回空元组。
@@ -3219,7 +3323,7 @@ def _wait_script_update_exe(
 def _delete_old_script_exe(
     old_exe_path: str, *, new_exe_path: str, logger: logging.Logger, flow_key: str
 ) -> None:
-    """更新换血后删除旧版本 exe（用户口径：同目录新旧并存，删旧用新）。"""
+    """更新换血后删除旧版本 exe（口径：同目录新旧并存，删旧用新）。"""
     if not old_exe_path or os.path.abspath(old_exe_path) == os.path.abspath(new_exe_path):
         return
     try:
@@ -3374,6 +3478,121 @@ def _run_anchor_click(
     return clicked is not False
 
 
+# UIA 关闭动作默认排除词：促销浮窗上的 CTA（立即升级/免费领取…）Name 里
+# 常含这些词，uia_close 绝不能把 CTA 当关闭钮点下去（开通会员=真实扣费）。
+DEFAULT_UIA_EXCLUDE_WORDS = ("升级", "立即", "获取", "领取", "购买", "支付", "订阅", "开通")
+
+
+def _run_uia_close(
+    logger: logging.Logger,
+    flow_key: str,
+    hwnd: int,
+    action: Dict,
+) -> bool:
+    """用 UIA 控件树找浮窗/弹窗的「关闭」按钮并点击（语义级兜底动作）。
+
+    为什么需要（2026-12-10 TRAE #745/#749）：促销浮窗随运营物料换版，
+    OCR 锚点偏移 / 小图标模板都可能失配（两次实测：#733 量的 × 偏了
+    106px、视觉模型报的 × 是幻觉）；但 Electron 应用的 web 内容经
+    Chromium UIA 桥暴露控件树，关闭按钮的 Name（aria-label，通常
+    「关闭」/「Close」）跨版式稳定——文案、布局、图标怎么换，语义不变。
+
+    安全边界（先于一切）：
+    - 只点 Name 匹配的 Button；Name 含排除词（升级/立即/获取/领取…）
+      的一律跳过，绝不碰「立即升级」这类 CTA（点了就是开通会员扣费）；
+    - region（窗口比例框）限定按钮中心必须落在浮窗区，把顶栏关闭钮、
+      页面上其他「关闭」都排除在外；
+    - 依赖缺失 / 树不可用 / 找不到按钮一律 return False，由链上后续
+      动作兜底，绝不抛异常打断流程。
+    """
+    if str((action or {}).get("type") or "").strip().lower() != "uia_close":
+        return False
+    names = [
+        str(n).strip()
+        for n in (action.get("names") or ("关闭", "Close"))
+        if str(n or "").strip()
+    ]
+    if not names:
+        logger.warning(f"[{flow_key}] 遮罩兜底：uia_close 未配置 names")
+        return False
+    excludes = [
+        str(w).strip()
+        for w in (action.get("exclude_names") or DEFAULT_UIA_EXCLUDE_WORDS)
+        if str(w or "").strip()
+    ]
+    try:
+        import comtypes
+        import comtypes.client
+    except ImportError as exc:
+        logger.debug(f"[{flow_key}] 遮罩兜底：uia_close 缺 comtypes 依赖，跳过: {exc}")
+        return False
+    try:
+        comtypes.CoInitialize()
+    except Exception:  # noqa: BLE001 - 已初始化/初始化失败都让后续调用自己暴露
+        pass
+    try:
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        import comtypes.gen.UIAutomationClient as UIAC
+
+        uia = comtypes.client.CreateObject(
+            UIAC.CUIAutomation, interface=UIAC.IUIAutomation
+        )
+        root = uia.ElementFromHandle(int(hwnd))
+        cond = uia.CreatePropertyCondition(
+            UIAC.UIA_ControlTypePropertyId, UIAC.UIA_ButtonControlTypeId
+        )
+        found = root.FindAll(UIAC.TreeScope_Descendants, cond)
+    except Exception as exc:  # noqa: BLE001 - 句柄失效/树不可用都按没找到处理
+        logger.debug(f"[{flow_key}] 遮罩兜底：uia_close 控件树不可用: {exc}")
+        return False
+
+    rect = _window_rect(hwnd)
+    region = action.get("region")
+    count = int(getattr(found, "Length", 0) or 0)
+    for i in range(count):
+        try:
+            el = found.Element(i)
+            name = str(el.CurrentName or "")
+        except Exception:  # noqa: BLE001 - 单个元素异常不影响其余
+            continue
+        if not name:
+            continue
+        if not any(n.lower() in name.lower() for n in names):
+            continue
+        if any(w in name for w in excludes):
+            continue
+        try:
+            r = el.CurrentBoundingRectangle
+        except Exception:  # noqa: BLE001
+            continue
+        cx = int((r.left + r.right) / 2)
+        cy = int((r.top + r.bottom) / 2)
+        if rect and region:
+            try:
+                x0, y0, x1, y1 = (float(v) for v in region)
+            except (TypeError, ValueError):
+                pass
+            else:
+                l, t, w, h = rect
+                fx = (cx - l) / max(1, w)
+                fy = (cy - t) / max(1, h)
+                if not (x0 <= fx <= x1 and y0 <= fy <= y1):
+                    continue
+        if rect is None:
+            logger.debug(f"[{flow_key}] 遮罩兜底：uia_close 窗口 rect 不可用，跳过点击")
+            return False
+        lx, ly = cx - rect[0], cy - rect[1]
+        clicked = _click_window_local(hwnd, lx, ly, clicks=1, background=False)
+        logger.info(
+            f"[{flow_key}] 遮罩兜底：uia_close 按钮「{name}」@ 局部({lx},{ly}) -> {clicked}"
+        )
+        return clicked is not False
+    logger.info(
+        f"[{flow_key}] 遮罩兜底：uia_close 遍历 {count} 个按钮，无 Name 匹配 {names} 的目标"
+    )
+    return False
+
+
 def _run_overlay_action(
     logger: logging.Logger,
     flow_key: str,
@@ -3399,6 +3618,8 @@ def _run_overlay_action(
         return True
     if kind == "anchor_click":
         return _run_anchor_click(logger, flow_key, hwnd, action)
+    if kind == "uia_close":
+        return _run_uia_close(logger, flow_key, hwnd, action)
     if kind == "template":
         path = _resolve_overlay_template(str(action.get("template") or ""))
         if not path:
@@ -3411,6 +3632,7 @@ def _run_overlay_action(
             path,
             action.get("scales") or scales,
             action.get("confidences") or confidences,
+            local_region=action.get("region"),
         )
         if not center:
             logger.info(
@@ -3418,8 +3640,9 @@ def _run_overlay_action(
             )
             return False
         clicked = _click_window_local(hwnd, center[0], center[1], clicks=1, background=False)
+        region_tag = f" [region={action.get('region')}]" if action.get("region") else ""
         logger.info(
-            f"[{flow_key}] 遮罩兜底：点击 {os.path.basename(path)} @ {center} -> {clicked}"
+            f"[{flow_key}] 遮罩兜底：点击 {os.path.basename(path)} @ {center}{region_tag} -> {clicked}"
         )
         return clicked is not False
     if kind == "click_frac":
@@ -4456,6 +4679,25 @@ def run_flow(
                             f"[{flow_key}] 步骤{step_no}因更新跳过: {name} ({dispatch_msg})"
                         )
                         return False, dispatch_msg
+                    # 2026-12-10 WorkBuddy #744/#748：wait_for_log 等内建动作的
+                    # 失败此前在此直接 return，on_fail=retry_prev 从未生效
+                    # （它只接在「模板/OCR 未匹配」与「确认策略失败」两条路径）。
+                    # 两轮失败都是一次点头像 + 15s 等待就终止：#744 点击早于聚焦
+                    # 刷新回填（45ms 之差，!shouldShow 静默跳过自动领取）、#748
+                    # 失败保留进程 + 复用窗口，残留展开菜单被第二次点击 toggle
+                    # 关闭。这里接通回退：未超 max_attempts 时先执行配置的清场
+                    # 动作（收残留弹层）再回退上一步，两类形态都能自愈。
+                    if _retry_prev_should_backoff(
+                        step, i, step_attempts.get(i, 0), max_attempts
+                    ):
+                        step_attempts[i] = step_attempts.get(i, 0) + 1
+                        _run_retry_prev_recover(logger, flow_key, hwnd, step)
+                        logger.warning(
+                            f"[{flow_key}] 步骤{step_no}执行失败({dispatch_msg})，"
+                            f"回退到上一步重试 ({step_attempts[i]}/{max_attempts})"
+                        )
+                        i -= 1
+                        continue
                     # 2026-11-03 实锤（崩铁自塑尘脂）：action 分支失败以前三层都不打日志，
                     # 只留日报一行 ❌，连 flow_failures 都没记录。这里补日志 + 统一取证
                     # （截图 + 当帧 OCR 写库），下次首跑失败能直接看图定位。

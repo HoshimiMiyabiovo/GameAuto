@@ -1,6 +1,6 @@
 """无限暖暖「奇想日历领奖 + 晶石兑换/共鸣商店」回归（2026-11-01）。
 
-背景：用户 2026-11-01 要求进入主界面后补一条游戏内流程——
+背景：2026-11-01 定案进入主界面后补一条游戏内流程——
 L 打开奇想日历 → 奇迹之冠 → 奇迹之冠搭配赛 → 领取奖励（如有，奖励页按
 「空白区域继续」收尾）→ 晶石兑换（每月刷新，换抽卡道具 共鸣水晶/启示水晶）。
 
@@ -22,7 +22,6 @@ L 打开奇想日历 → 奇迹之冠 → 奇迹之冠搭配赛 → 领取奖励
 跑法：.venv\\Scripts\\python.exe tests\\suite_nikki_calendar_20261101.py
 """
 
-import json
 import sys
 from pathlib import Path
 
@@ -313,7 +312,7 @@ class Harness:
         if s == "calendar" and _points_near((x, y), (971, 600)):
             self.state = "hub"
         elif s == "hub":
-            # 真实界面：文字本身点不动（2026-11-02 用户实锤），
+            # 真实界面：文字本身点不动（2026-11-02 实机实测），
             # 要点文字左上方那块多边形玻璃碎片（亮白区约 x 450-650 / y 520-630）
             if 450 <= x <= 650 and 520 <= y <= 630:
                 self.state = "stage_claim" if self.claim != "none" else "stage"
@@ -768,7 +767,7 @@ def test_full_flow():
     ok, msg = _run_flow(h, stop_check=lambda: True)
     check("用户停止 → 返回失败", ok is False and "用户请求停止" in msg, (ok, msg))
 
-    # 交接规则（2026-11-01 用户叮嘱）：保证不了主界面就关游戏，让 whimbox 重新进
+    # 交接规则（2026-11-01 定案）：保证不了主界面就关游戏，让 whimbox 重新进
     h = Harness(fail_esc=True)
     ok, msg = _run_flow(h, plan={"enabled": True, "items": []}, with_resonance=True)
     check("交接回不到主界面 → 关闭游戏交给 whimbox",
@@ -830,10 +829,6 @@ def test_wiring():
     check("内建动作包含 nikki_calendar", "nikki_calendar" in ffr._BUILTIN_ACTIONS, ffr._BUILTIN_ACTIONS)
     src = Path(ffr.__file__).read_text(encoding="utf-8")
     check("dispatch 分支调用 run_nikki_calendar_flow", "run_nikki_calendar_flow" in src)
-
-    cfg = json.loads((PROJECT_ROOT / "flow_configs.example.json").read_text(encoding="utf-8"))
-    actions = [s.get("action") for s in cfg["NikkiLauncher"]["steps"]]
-    check("NikkiLauncher 第二步是 nikki_calendar", actions == ["nikki_enter_game", "nikki_calendar"], actions)
 
     items = defaults.DEFAULT_NIKKI_CRYSTAL_EXCHANGE.get("items") or []
     check("默认清单只有两张抽卡道具",

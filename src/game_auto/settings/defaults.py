@@ -45,16 +45,16 @@ DEFAULT_QBITTORRENT: Dict[str, str] = {
 # 第三方脚本自动安装配置（services/script_tool_installer.py 消费）：
 # install_root 空 = 用 paths.SCRIPT_TOOLS_DEFAULT_DIR（<项目>/data/script_tools）；
 # overrides 按 ScriptToolSpec.tool_key 覆盖单个工具的安装目录
-# （2026-11-03 用户确认：默认跟项目走、全局根可改、每工具可单独自定义）。
+# （2026-11-03 定案：默认跟项目走、全局根可改、每工具可单独自定义）。
 DEFAULT_SCRIPT_TOOLS: Dict = {
     "install_root": "",
     "overrides": {},
 }
 
 
-# 白荆回廊「有猫零售 · 有猫兑换 · 小猫礼品」每月购买（2026-11-01 用户确认清单）
-# 用户 2026-11-01 明确：只换两张抽卡券（同调线索 / 一刹闪回）+ 心迹，别的都不换。
-# 两张券每月库存各 5（单价 40），按用户选择「买满库存」逐件购买（qty=5）；
+# 白荆回廊「有猫零售 · 有猫兑换 · 小猫礼品」每月购买（2026-11-01 定案清单）
+# 定案：只换两张抽卡券（同调线索 / 一刹闪回）+ 心迹，别的都不换。
+# 两张券每月库存各 5（单价 40），按定案「买满库存」逐件购买（qty=5）；
 # 心迹库存 1（单价 160）。items 每项支持两种写法：
 #   "心迹"                                             → 只写商品名（买 1 件）
 #   {"name": "同调线索", "qty": 5, "tab": "小猫礼品"}   → 带数量与页签
@@ -72,8 +72,8 @@ DEFAULT_BAIJING_CAT_EXCHANGE: Dict = {
 }
 
 
-# 无限暖暖「晶石兑换」每月兑换抽卡道具（2026-11-01 用户确认）
-# 共鸣水晶 / 启示水晶各本月限购 3 个（单价 120 晶石），按用户习惯买满库存。
+# 无限暖暖「晶石兑换」每月兑换抽卡道具（2026-11-01 定案）
+# 共鸣水晶 / 启示水晶各本月限购 3 个（单价 120 晶石），按既定习惯买满库存。
 # 由 NikkiLauncher 的 action=nikki_calendar 在进主界面后执行；按月门控
 # （meta 键 monthly_sequence:nikki_crystal_exchange），逐件购买并以「本月限购」递减到账。
 DEFAULT_NIKKI_CRYSTAL_EXCHANGE: Dict = {
@@ -85,7 +85,7 @@ DEFAULT_NIKKI_CRYSTAL_EXCHANGE: Dict = {
 }
 
 
-# 无限暖暖「商城 → 共鸣商店 → 静谧水滴兑换」每月兑换（2026-11-01 用户确认）
+# 无限暖暖「商城 → 共鸣商店 → 静谧水滴兑换」每月兑换（2026-11-01 定案）
 # 必须切到「静谧水滴兑换」页签（用万象星实/棱镜等专属商品校验），只换两张抽卡道具：
 # 启示水晶 / 共鸣水晶，各买满本月限购 5 个（单价 40）。按月门控
 # monthly_sequence:nikki_resonance_shop；**澎湃浪花兑换页不碰**。

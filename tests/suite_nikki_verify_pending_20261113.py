@@ -1,6 +1,6 @@
 """2026-11-13：无限暖暖「朝夕心愿 pending=假成功」回归。
 
-背景：用户拍板口径（2026-10-06）暖暖复核以朝夕心愿为关键判定，但
+背景：定案口径（2026-10-06）暖暖复核以朝夕心愿为关键判定，但
 GameDailyRecord.completion_state() 只裁决 success/failed 二态，pending 会
 掉到计数口径返回 "pending"；_verify_script_log_result 又只在 == "failed" 时
 改判，导致 11-13 朝夕心愿 100/500（游戏更新弹窗打断、whimbox 无汇总块）被

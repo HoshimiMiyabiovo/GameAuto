@@ -189,9 +189,10 @@ def main() -> int:
     print(f"  configs : {runtime_root / 'configs'} -> {install_configs}")
     print()
     print("[setup] next:")
-    print("  1. copy tools/okww_module/humanize.example.json to data/okww/humanize.json")
-    print("  2. run tests/suite_okww_module_20261104.py")
-    print("  3. set app_config.json apps.WutheringWaves.module_mode.enabled=true")
+    print("  1. run tests/suite_okww_module_20261104.py")
+    print("  2. set app_config.json apps.WutheringWaves.module_mode.enabled=true")
+    print("  3. optional: copy tools/okww_module/persona.example.json to "
+          "data/okww/persona.json and set enabled=true (axis-transparent jitter, default off)")
     return 0
 
 

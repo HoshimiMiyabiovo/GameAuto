@@ -345,21 +345,6 @@ def case_dispatch():
     check("失败信息带步骤名与原因", "自塑尘脂每月合成" in msg and "未能打开背包" in msg, msg)
 
 
-def case_config():
-    print("[13] 配置与模板")
-    path = PROJECT_ROOT / "flow_configs.example.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
-    steps = data["HSR_MONTHLY"]["steps"]
-    hit = [s for s in steps if s.get("action") == "hsr_resin_craft"]
-    check("HSR_MONTHLY 含该步骤", len(hit) == 1, [s.get("name") for s in steps])
-    if hit:
-        step = hit[0]
-        for key in ("tab_point_frac", "item_point_frac", "source_point_frac", "craft_button_point_frac"):
-            check(f"{key} 是 [fx, fy]", isinstance(step.get(key), list) and len(step[key]) == 2, step.get(key))
-        for key in ("limit_template", "exit_marker_template"):
-            tpl = PROJECT_ROOT / step[key]
-            check(f"{key} 文件存在", tpl.is_file(), tpl)
-        check("max_rounds 有上限", isinstance(step.get("max_rounds"), int) and step["max_rounds"] <= 100, step.get("max_rounds"))
 
 
 def case_template_self_match():
@@ -402,7 +387,6 @@ def main():
     case_fail_returns_to_main()
     case_fail_exit_unconfirmed()
     case_dispatch()
-    case_config()
     case_template_self_match()
     print("-" * 60)
     if FAILURES:

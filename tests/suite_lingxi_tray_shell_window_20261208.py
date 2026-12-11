@@ -2,8 +2,8 @@
 """灵犀托盘壳窗劫持回归（2026-12-08）。
 
 背景：薅羊毛 LINGXI 步骤 1「等待灵犀主界面」11:37 / 12:30 两连败，失败取证图
-``20261208_113757_LINGXI_等待灵犀主界面.jpg`` 只有 **321 字节 / 16×16 像素**（用户
-原话「这是什么鬼」）。实机枚举该进程窗口：
+``20261208_113757_LINGXI_等待灵犀主界面.jpg`` 只有 **321 字节 / 16×16 像素**（复盘质询
+「这是什么鬼」）。实机枚举该进程窗口：
 
     hwnd=67400  title='灵犀AI助手'                    class='Tauri Window' visible=False 1650x919
     hwnd=67498  title='LingxiAssistantMlcoreDeviceChangeWindow'                visible=False 136x39

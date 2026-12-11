@@ -23,9 +23,17 @@ import os
 import time
 from typing import Callable, Optional, Tuple
 
-import psutil
-
 from ..settings.paths import TEMPLATES_DIR
+from .window_ops import (
+    click_screen_center as _click,
+    focus_window as _focus,
+    hwnd_pid as _hwnd_pid,
+    ocr_window_safe,
+    pick_text as _pick,
+    process_name as _process_name,
+    window_alive as _window_alive,
+    window_rect as _window_rect,
+)
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -59,76 +67,9 @@ def _stop(stop_check: Optional[Callable[[], bool]]) -> bool:
     return bool(stop_check and stop_check())
 
 
-def _window_rect(hwnd: int):
-    from .foreground_flow_runner import _window_rect as impl
-    return impl(hwnd)
-
-
-def _focus(hwnd: int) -> None:
-    from .foreground_flow_runner import _focus_window
-    _focus_window(hwnd)
-
-
-def _hwnd_pid(hwnd: int) -> int:
-    import win32process
-    try:
-        return int(win32process.GetWindowThreadProcessId(hwnd)[1])
-    except Exception:
-        return 0
-
-
-def _process_name(pid: int) -> str:
-    try:
-        return (psutil.Process(pid).name() or "").lower()
-    except Exception:
-        return ""
-
-
-def _window_alive(hwnd: int) -> bool:
-    import win32gui
-    try:
-        return bool(hwnd) and bool(win32gui.IsWindow(hwnd))
-    except Exception:
-        return False
-
-
 def _ocr(logger, hwnd: int, region=None):
-    from .ocr_click_tester import ocr_window_content
-    try:
-        return ocr_window_content(logger, hwnd=hwnd, region=region) or []
-    except Exception:
-        logger.warning("[原神] OCR 失败", exc_info=True)
-        return []
-
-
-def _pick(items, texts, min_conf: float = 0.4, region=None):
-    best = None
-    for item in items:
-        text = str(item.get("text") or "")
-        if not text:
-            continue
-        try:
-            conf = float(item.get("confidence") or 0)
-        except (TypeError, ValueError):
-            conf = 0.0
-        if conf < min_conf:
-            continue
-        if region:
-            x, y = item.get("center", (0, 0))
-            left, top, width, height = region
-            if not (left <= x <= left + width and top <= y <= top + height):
-                continue
-        for cand in texts:
-            if cand in text:
-                if best is None or conf > best[0]:
-                    best = (conf, cand, item)
-                break
-    return best
-
-
-def _click(center) -> None:
-    from .foreground_flow_runner import _click_screen
-    _click_screen(int(center[0]), int(center[1]))
+    """OCR 失败按空帧处理（启动器等待循环要能继续轮询）。"""
+    return ocr_window_safe(logger, hwnd, region=region, tag="原神")
 
 
 def _subregion(rect, fx, fy, fw, fh):

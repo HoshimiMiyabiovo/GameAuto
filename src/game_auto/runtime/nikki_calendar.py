@@ -5,7 +5,7 @@
 →「空白区域继续」收尾 → 晶石兑换（每月一次）→ 回主界面 → 按 H 打开商城 →
 左列滚动找「共鸣商店」→ 静谧水滴兑换（每月一次）→ ESC 回主界面。
 
-几何定标（2026-11-01 用户截图实跑 RapidOCR，参考图 data/artifacts/ref_nikki_*_20261101.png，
+几何定标（2026-11-01 截图实跑 RapidOCR，参考图 data/artifacts/ref_nikki_*_20261101.png，
 1919x1079）：
   - 奇想日历标题 (0.094,0.047)；日历页「奇迹之冠」区块 (0.506,0.556)，
     页面特征：每日灵感 / 幻境挑战 / 奇迹之冠 / 星光的追寻（命中 ≥2 个）
@@ -16,11 +16,11 @@
     「本月限购 N/M」在商品名上方、中心右移约 0.026 窗宽（N 是剩余次数）。
     价格 OCR 会被图标污染（120 常识别成 4120），所以**购买只用「本月限购」N 递减作到账证据**，
     不解析价格。
-  - 兑换确认弹窗（用户 2026-11-01 截图）：标题「兑换」(0.501,0.209)、数量默认 1、
+  - 兑换确认弹窗（2026-11-01 截图）：标题「兑换」(0.501,0.209)、数量默认 1、
     底部按钮「确认」(0.500,0.751)、「本月限购 3/3」(0.622,0.538)、「合计」(0.580,0.651)。
     **标题也叫「兑换」且 conf 常高于按钮（0.66 vs 0.64）**：确认词表必须去掉「兑换」，
     按「确认」找按钮，否则会点标题、弹窗不动却被当成已确认。
-  - 商城 → 共鸣商店（用户 2026-11-01 截图）：主界面 H 进商城（商城 (0.077,0.047) /
+  - 商城 → 共鸣商店（2026-11-01 截图）：主界面 H 进商城（商城 (0.077,0.047) /
     购物车 (0.168,0.046)）；左列「美鸭梨优选」初始 (0.115,0.830)，滚轮向下后
     (0.115,0.287)，「共鸣商店」出现在 (0.105,0.787)。共鸣商店页两页签
     （2026-12-01 版本改版为左上纵向排列，11 月版是顶部水平并排）：
@@ -36,7 +36,7 @@
 - 晶石兑换 / 共鸣商店都按月门控（WorkflowDB meta `monthly_sequence:nikki_crystal_exchange`
   / `monthly_sequence:nikki_resonance_shop`），逐件购买（点商品 → 确认 → 空白区域继续），
   库存不足/没点到就如实记 shortfall/failed。
-- **交接规则（2026-11-01 用户叮嘱）**：后续接 whimbox 前必须保证游戏在主界面；确认不了
+- **交接规则（2026-11-01 定案）**：后续接 whimbox 前必须保证游戏在主界面；确认不了
   就调用 `_close_game_for_whimbox_restart` 关闭 `X6Game-Win64-Shipping.exe`，让 whimbox
   自己重新启动进入。**不要**「日历没跑成但把游戏留在菜单里」直接交出去。
 - 「空白区域继续」是暖暖奖励界面的通用收尾：识别到就点屏幕下方空白处，
@@ -52,6 +52,12 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from ..settings.paths import WORKFLOW_DB_PATH
+from .window_ops import (
+    click_screen_center as _click,
+    focus_window as _focus,
+    ocr_window_safe,
+    window_rect as _window_rect,
+)
 
 # ── 页面文字特征 ────────────────────────────────────────────────────
 CALENDAR_TITLE = "奇想日历"
@@ -68,7 +74,7 @@ LIMIT_KEYWORD = "本月限购"
 CONFIRM_TEXTS = ("确认兑换", "确认", "确定", "购买")
 CANCEL_TEXTS = ("取消",)
 
-# ── 顶栏图标点击：已停用，勿再接回主世界入口（2026-11-05 23:28 用户拍板）────
+# ── 顶栏图标点击：已停用，勿再接回主世界入口（2026-11-05 23:28 定案）────
 # 主世界鼠标被 UE5 锁在屏幕中心、按 Alt 才有光标；而顶栏每个图标都有官方
 # 快捷键（商城 H / 奇想日历 L，见 nikki_topbar_ref_20261105.png）。
 # `_open_calendar` / `_open_shop` 现在只按 L / H 三次，焦点由
@@ -94,7 +100,7 @@ BLANK_CONTINUE_POINT = (0.50, 0.82)
 CROWN_BACK_POINT = (0.031, 0.045)
 # 点「奇迹之冠搭配赛」的点击重试次数（2026-11-02：点一次没进去）
 CROWN_PAIR_CLICK_ATTEMPTS = 3
-# 「奇迹之冠搭配赛」文字本身不是按钮（2026-11-02 用户实锤：点文字没反应），
+# 「奇迹之冠搭配赛」文字本身不是按钮（2026-11-02 实测：点文字没反应），
 # 真正可点的是文字**左上方**的多边形玻璃碎片。ref_nikki_crown_hub_20261101.png
 # 实测文字框 (369,645)-(695,690)，亮白碎片重心 (541,569)（像素 247,247,250），
 # 即文字中心上方约 2 个字高、x 几乎不变。
@@ -117,7 +123,7 @@ LIMIT_BAND_DX = 0.10
 LIMIT_DY_MIN = -0.26
 LIMIT_DY_MAX = -0.10
 
-# ── 商城 → 共鸣商店（2026-11-01 用户截图定标，1919x1079）────────────
+# ── 商城 → 共鸣商店（2026-11-01 截图定标，1919x1079）────────────
 # 商城左列：初始「美鸭梨优选」(0.115,0.830)，滚动后 (0.115,0.287)；
 # 「共鸣商店」滚动后 (0.105,0.787)。页面标志用 商城+购物车（主界面只有商城，没有购物车）。
 SHOP_MARKERS = ("商城", "购物车")
@@ -125,7 +131,7 @@ SHOP_MENU_ITEM = "美鸭梨优选"
 RESONANCE_ENTRY = "共鸣商店"
 RESONANCE_TABS = ("澎湃浪花兑换", "静谧水滴兑换")
 RESONANCE_TAB_TARGET = "静谧水滴兑换"
-# 两个页签的**商品指纹**（2026-11-06 用户提出，对齐绝区零/崩铁/原神的
+# 两个页签的**商品指纹**（2026-11-06 定案，对齐绝区零/崩铁/原神的
 # tab_content_markers + forbidden_texts 双向闸）。两页都卖「启示水晶/共鸣水晶/
 # 无敌碎星闪粉」，只是单价不同（澎湃 20 / 静谧 40），**这三个不能当指纹**；
 # 必须靠各自独占的商品。参考图 ref_nikki_resonance_{surge,serene}_20261101.png。
@@ -170,37 +176,14 @@ def _norm(text: str) -> str:
 
 
 def _ocr_full(logger: logging.Logger, hwnd: int, region=None) -> List[Dict]:
-    try:
-        from .ocr_click_tester import ocr_window_content
-
-        return ocr_window_content(logger, hwnd=hwnd, region=region) or []
-    except Exception:  # noqa: BLE001 - OCR 失败按空帧处理，由等待逻辑重试
-        logger.warning("[无限暖暖·奇想日历] OCR 失败", exc_info=True)
-        return []
-
-
-def _window_rect(hwnd: int):
-    from .foreground_flow_runner import _window_rect as impl
-
-    return impl(hwnd)
-
-
-def _focus(hwnd: int) -> None:
-    from .foreground_flow_runner import _focus_window
-
-    _focus_window(hwnd)
-
-
-def _click(center) -> None:
-    from .foreground_flow_runner import _click_screen
-
-    _click_screen(int(center[0]), int(center[1]))
+    """OCR 失败按空帧处理（等待逻辑会重试）；日志标签保留「奇想日历」。"""
+    return ocr_window_safe(logger, hwnd, region=region, tag="无限暖暖·奇想日历")
 
 
 def _click_with_alt(point) -> None:
     """主世界顶栏点击：先按住 Alt 呼出被 UE5 锁定的鼠标，点完松开。
 
-    用户 2026-11-05 指出：暖暖正常游玩时鼠标被锁在屏幕正中，**按 Alt 才有
+    2026-11-05 实机反馈：暖暖正常游玩时鼠标被锁在屏幕正中，**按 Alt 才有
     可自由移动的光标**。项目里 `_click_screen` 是 `pyautogui.moveTo(x,y)` +
     按住点击，光标被游戏拉回中心时点击就落在世界里，顶栏图标收不到
     （11-05 08:32 点「奇想日历」图标、11-04 点「商城」都没反应）。
@@ -261,7 +244,7 @@ def _foreground_snapshot() -> Dict:
 
     `record_failure` 的 `window_title` 记的是**目标**窗口，不是前台窗口；
     截图又是按目标 hwnd 矩形裁剪的全屏画面。所以历史失败记录能证明
-    「游戏画面没变」，却回答不了「按键发给了谁」（用户 23:50 追问）。
+    「游戏画面没变」，却回答不了「按键发给了谁」（23:50 复盘追问）。
     这里专门把前台窗口本身查出来，随日志/快照一起留证。
     """
     import win32gui
@@ -326,7 +309,7 @@ def _ensure_game_foreground(logger: logging.Logger, hwnd: int) -> bool:
     三次失败另有全屏快照（见 `_record_key_no_response`）。
 
     不用 `_focus_window`：它会发一次 Alt 短按绕过 Windows 前台锁，而 Alt 正是
-    暖暖「呼出鼠标」的切换键，会顺手把游戏状态切走（用户 23:11 指出）。
+    暖暖「呼出鼠标」的切换键，会顺手把游戏状态切走（23:11 实机反馈）。
     这里改用 `AttachThreadInput` 正经抢前台，finally 保证一定 detach。
     """
     import win32api
@@ -1463,7 +1446,7 @@ def _return_to_main(logger: logging.Logger, hwnd: int, scales, confidences, stop
 def _close_game_for_whimbox_restart(logger: logging.Logger) -> None:
     """交接兜底：关闭游戏，让 whimbox 重新启动并进入主界面。
 
-    用户 2026-11-01 叮嘱：后续接奇想盒时必须保证游戏在主界面；保证不了就关掉游戏，
+    2026-11-01 定案：后续接奇想盒时必须保证游戏在主界面；保证不了就关掉游戏，
     让奇想盒按自己的启动流程重新进。只关游戏本体，不动启动器。
     """
     try:

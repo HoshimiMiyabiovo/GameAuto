@@ -13,6 +13,12 @@ import numpy as np
 from PIL import Image
 
 from ..settings.paths import TEMPLATES_DIR
+from .window_ops import (
+    focus_window as _focus,
+    hwnd_pid as _hwnd_pid,
+    process_name as _process_name,
+    window_alive as _window_alive,
+)
 
 LOGGER = logging.getLogger("GameAutomation")
 LOG_TAG = "[蓝色星原]"
@@ -124,35 +130,12 @@ def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]]) -> bool:
     return _sleep_interruptible(max(0.0, float(seconds)), stop_check=stop_check)
 
 
-def _hwnd_pid(hwnd: int) -> int:
-    try:
-        import win32process
-
-        return int(win32process.GetWindowThreadProcessId(hwnd)[1])
-    except Exception:
-        return 0
-
-
-def _process_name(pid: int) -> str:
-    try:
-        import psutil
-
-        return (psutil.Process(pid).name() or "").lower()
-    except Exception:
-        return ""
-
-
-def _window_alive(hwnd: int) -> bool:
-    try:
-        import win32gui
-
-        return bool(hwnd) and bool(win32gui.IsWindow(hwnd))
-    except Exception:
-        return False
+# 进程探测（_hwnd_pid / _process_name / _window_alive）与前台化统一走 window_ops；
+# 点击仍用本模块的窗口相对换算 _click（带 _window_region 校验）。
 
 
 def _game_process_running() -> bool:
-    """游戏进程是否存在——与窗口是否存在分开判（2026-12-02 用户口径）。"""
+    """游戏进程是否存在——与窗口是否存在分开判（2026-12-02 定案）。"""
     try:
         import psutil
 
@@ -267,12 +250,6 @@ def _window_region(hwnd: int):
     from .ocr_click_tester import _ensure_window_region
 
     return _ensure_window_region(hwnd)
-
-
-def _focus(hwnd: int) -> None:
-    from .foreground_flow_runner import _focus_window
-
-    _focus_window(hwnd)
 
 
 def _click(hwnd: int, center) -> bool:

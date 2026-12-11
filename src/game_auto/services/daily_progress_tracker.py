@@ -47,6 +47,7 @@ from typing import Any, Dict, List, Optional
 from ..settings.paths import is_production_data_path, is_test_process
 
 from ..storage.workflow_db import WorkflowDB
+from .utils import today_key
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -61,7 +62,7 @@ RESET_HOUR = 4
 # 按状态判定，不走计数口径。
 KEY_STATUS_TASKS: Dict[str, tuple] = {
     "nte": ("日常领取",),
-    # 无限暖暖：重试/复核的关键判定任务（whimbox 日志口径，用户拍板 2026-10-06）：
+    # 无限暖暖：重试/复核的关键判定任务（whimbox 日志口径，2026-10-06 定案）：
     # 朝夕心愿成功即当日完成，美鸭梨挖掘/星海拾光等边角失败不触发整轮重试
     "nikki": ("朝夕心愿",),
     # 绝区零：OneDragon 日志口径的「活跃度奖励」是**纯状态型**任务
@@ -82,7 +83,7 @@ KEY_PROGRESS_TASKS: Dict[str, tuple] = {
     # 绝区零：OneDragon 日志实际产出的任务名是「活跃度奖励」（2026-10-07 实测确认），
     # 写"活跃度"精确匹配不上，会退回 is_all_success 口径
     "zzz": ("活跃度奖励", "活跃度"),
-    # 无限暖暖：whimbox 日志里的心愿任务叫"朝夕心愿"（用户拍板 2026-10-06，
+    # 无限暖暖：whimbox 日志里的心愿任务叫"朝夕心愿"（2026-10-06 定案，
     # 优先取 whimbox 计数）；Pearpal API 侧叫"每日心愿"（满值 500，常年 0/500 不刷新），
     # Pearpal 落库已于 2026-10-24 停用（假进度任务删除），名字保留仅为兼容历史记录
     "nikki": ("朝夕心愿", "每日心愿"),
@@ -94,13 +95,7 @@ KEY_PROGRESS_TASKS: Dict[str, tuple] = {
 
 def _today_key() -> str:
     """获取今天的日期键（按 4:00 分界）。"""
-    tm = time.localtime()
-    hour = tm.tm_hour
-    if hour < RESET_HOUR:
-        # 4 点前算昨天
-        tm_yesterday = time.localtime(time.time() - 86400)
-        return time.strftime("%Y-%m-%d", tm_yesterday)
-    return time.strftime("%Y-%m-%d", tm)
+    return today_key(RESET_HOUR)
 
 
 def _is_same_day(ts: float) -> bool:

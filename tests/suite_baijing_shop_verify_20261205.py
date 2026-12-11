@@ -8,8 +8,9 @@
 跑法：.venv/Scripts/python.exe tests/suite_baijing_shop_verify_20261205.py
 """
 import sys
+from pathlib import Path
 
-sys.path.insert(0, "E:/GithubProject/game_auto/src")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from game_auto.runtime import baijing_shop as shop
 

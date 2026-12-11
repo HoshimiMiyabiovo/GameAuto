@@ -12,9 +12,10 @@ from __future__ import annotations
 import logging
 import os
 import re
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from .utils import today_key
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -24,11 +25,7 @@ RESET_HOUR = 4
 
 def _today_key() -> str:
     """今天的日期键（按 RESET_HOUR=4 分界，凌晨 4 点前算前一天）。"""
-    tm = time.localtime()
-    if tm.tm_hour < RESET_HOUR:
-        tm_yesterday = time.localtime(time.time() - 86400)
-        return time.strftime("%Y-%m-%d", tm_yesterday)
-    return time.strftime("%Y-%m-%d", tm)
+    return today_key(RESET_HOUR)
 
 
 def _ok_ef_report_dirs() -> list[Path]:

@@ -15,7 +15,6 @@
 
 跑法：.venv\\Scripts\\python.exe artifacts\\test_minimax_sign_20261026.py
 """
-import json
 import logging
 import sys
 from pathlib import Path
@@ -36,32 +35,6 @@ def check(name, cond, detail=""):
     else:
         print(f"  FAIL {name} {detail}")
         FAILURES.append(name)
-
-
-def test_config():
-    print("[1] flow_configs.json MINIMAX 配置")
-    cfg = json.loads((PROJECT_ROOT / "flow_configs.json").read_text(encoding="utf-8"))
-    flow = cfg.get("MINIMAX") or {}
-    steps = flow.get("steps") or []
-    by_name = {s.get("name"): s for s in steps}
-
-    step4 = by_name.get("点击签到得按钮")
-    check("步骤4 存在", step4 is not None, list(by_name))
-    if step4:
-        targets = step4.get("target_text")
-        target_list = targets if isinstance(targets, list) else [targets]
-        check("步骤4 目标文案包含 签到得", "签到得" in target_list, targets)
-        check("步骤4 走 OCR 兜底", step4.get("enable_ocr_fallback") is True)
-        check("步骤4 仍可选（已签到时跳过）", step4.get("optional_if_missing") is True)
-
-    step5 = by_name.get("日志确认签到")
-    check("步骤5 存在", step5 is not None)
-    if step5:
-        check("步骤5 用 ui_text=今日已签到", step5.get("ui_text") == "今日已签到", step5.get("ui_text"))
-        check("步骤5 不再引用 ui_template", not step5.get("ui_template"), step5.get("ui_template"))
-
-    old = [s for s in steps if s.get("target_text") == "立即签到"]
-    check("没有残留的「立即签到」目标文案", not old, old)
 
 
 FAKE_LOG_PATH = PROJECT_ROOT / "data" / "cache" / "_minimax_fake_api.log"
@@ -129,7 +102,6 @@ def test_verify_no_ocr_no_log():
 
 
 def main():
-    test_config()
     test_verify_log_hit()
     test_verify_ui_signed()
     test_verify_unsigned_not_false_positive()

@@ -40,7 +40,7 @@ def test_up_levels_and_inside():
     print("[1] 上溯推导与包含关系")
     from game_auto.services.disk_usage import _is_inside, _up_levels
 
-    p = Path(r"E:\Game\Star Rail\Game\StarRail.exe").parent
+    p = Path(r"X:\labs\Star Rail\Game\StarRail.exe").parent
     check("上溯 0 层 = exe 目录", str(_up_levels(p, 0)) == str(p))
     check("上溯 1 层 = 安装根", _up_levels(p, 1).name == "Star Rail")
     check("越过盘符根不再上溯", _up_levels(Path(r"E:\a"), 5).drive == "E:")

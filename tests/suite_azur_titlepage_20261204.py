@@ -210,15 +210,6 @@ def test_frame_unchanged_unit():
     assert azur._frame_unchanged(a, None) is False
 
 
-def test_azur_monthly_entry_step_timeout_shortened_and_synced():
-    """步骤 3 的 900s → 240s，本地与 example 两份配置必须一致。"""
-    local = json.loads((PROJECT_ROOT / "flow_configs.json").read_text(encoding="utf-8"))
-    example = json.loads((PROJECT_ROOT / "flow_configs.example.json").read_text(encoding="utf-8"))
-    local_step = local["AZUR_MONTHLY"]["steps"][2]
-    example_step = example["AZUR_MONTHLY"]["steps"][2]
-    assert local_step["action"] == "azur_enter_main"
-    assert local_step["timeout_sec"] == 240, local_step["timeout_sec"]
-    assert local_step == example_step
 
 
 def test_title_texts_and_stall_constants_are_wired():

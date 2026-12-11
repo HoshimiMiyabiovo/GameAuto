@@ -2,15 +2,15 @@
 
 任务事实
 --------
-用户口径（2026-11-22）原本是「每天打开一次再关闭就行了」——奖励只认当天打开过
-客户端，零点击。**2026-12-09 用户反馈「小浣熊的积分现在需要手动领取了」**，
+2026-11-22 口径原本是「每天打开一次再关闭就行了」——奖励只认当天打开过
+客户端，零点击。**2026-12-09 版本规则变更：积分改为需手动领取**，
 并从客户端安装包（`F:\\Program Files\\商汤\\@raccoonoffice-desktop\\resources\\app.asar`）取证到
 新的每日积分规则：
 
 - 资源文案 `dailyClaimRule`：「每日积分需当天领取，领取后到账，有效期为 7 天。」
   `dailyGrantRule`：「每日积分每天 00:00 发放，默认当日 24:00 清零，当天登录后
   有效期延长至 7 天。」——打开客户端只是让积分**可领**，不再自动到账。
-- 侧栏左下角卡片（用户截图实锤）：小浣熊头像 + 「今日积分待领取」+「**300**」+
+- 侧栏左下角卡片（实机截图实锤）：小浣熊头像 + 「今日积分待领取」+「**300**」+
   「今日 24:00 前领取 · 领取后可用 7 天」+ 胶囊按钮「**领取积分**」+ 右上角 ×。
   卡片只在 `daily_point_claim.enabled && status==="claimable"` 时渲染
   （`sidebar` 自动展开；用户点 × 会把当天 `business_date_timestamp` 写进
@@ -66,6 +66,14 @@ import logging
 import time
 from typing import List, Optional, Sequence, Tuple
 
+from .window_ops import (
+    click_window_local as _click,
+    ensure_visible as _ensure_visible,
+    ocr_window as _ocr,
+    to_local as _to_local,
+    window_rect as _window_rect,
+)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 # 卡片锚点：确认左下角这块是每日积分卡片，而不是别处的「领取」字样。
@@ -100,7 +108,7 @@ ERROR_TEXTS = (
 )
 
 # 卡片搜索区：窗口左下角（x ≤ 0.40w、y ≥ 0.55h）。
-# 用户截图实锤（1920×1032 窗口）：卡片 x 0.016-0.130、y 0.72-0.98，
+# 实机截图实锤（1920×1032 窗口）：卡片 x 0.016-0.130、y 0.72-0.98，
 # 按钮中心大约 (0.087, 0.94)；同一区域上方的轮播广告卡不含「领取积分」，
 # 靠锚点词与按钮文字双重门控排除。
 CARD_REGION_X_MAX_FRAC = 0.40
@@ -303,52 +311,7 @@ def success_ack_block(blocks: Sequence[dict]) -> Optional[dict]:
 
 
 # ── 真机交互层（pytest 全部打桩，绝不真动鼠标）────────────────────────
-
-
-def _window_rect(hwnd: int):
-    from .foreground_flow_runner import _window_rect as impl
-
-    return impl(hwnd)
-
-
-def _click(hwnd: int, lx: int, ly: int) -> None:
-    from .foreground_flow_runner import _click_window_local
-
-    _click_window_local(hwnd, int(lx), int(ly))
-
-
-def _ocr(logger: logging.Logger, hwnd: int) -> List[dict]:
-    from .ocr_click_tester import ocr_window_content
-
-    return ocr_window_content(logger, hwnd=hwnd) or []
-
-
-def _ensure_visible(hwnd: int) -> Tuple[bool, str]:
-    """前台化 + 遮挡检查（≥30% 拒绝执行，Qoder 2026-10-24 假阳性同款防线）。"""
-    from .foreground_flow_runner import _focus_window
-    from .ocr_click_tester import _window_obscured_ratio
-
-    _focus_window(hwnd)
-    time.sleep(0.8)
-    try:
-        ratio = _window_obscured_ratio(hwnd)
-    except Exception:
-        ratio = None
-    if ratio is not None and ratio >= 0.3:
-        _focus_window(hwnd)
-        time.sleep(0.8)
-        try:
-            ratio = _window_obscured_ratio(hwnd)
-        except Exception:
-            ratio = None
-    if ratio is not None and ratio >= 0.3:
-        return False, f"窗口被其他窗口遮挡约 {ratio:.0%}"
-    return True, ""
-
-
-def _to_local(rect, screen_xy) -> Tuple[int, int]:
-    left, top, _w, _h = rect
-    return int(screen_xy[0]) - left, int(screen_xy[1]) - top
+# 窗口矩形 / 点击 / OCR / 前台化统一走 window_ops（别名导入，保持模块级打桩点）。
 
 
 def _snapshot_texts(results: Sequence[dict], limit: int = 24) -> str:

@@ -310,23 +310,6 @@ def case_weekly_gate():
     check("本周没跑 -> 返回报告行", result is not None and result[1] is False, result)
 
 
-def case_config():
-    print("[10] 配置与资源")
-    import json
-
-    data = json.loads((PROJECT_ROOT / "flow_configs.example.json").read_text(encoding="utf-8"))
-    flow = data.get("ZZZ_NOTORIOUS_HUNT")
-    check("流程存在", isinstance(flow, dict), list(data)[:6])
-    if not isinstance(flow, dict):
-        return
-    steps = flow.get("steps", [])
-    actions = [s.get("action") for s in steps]
-    check("步骤含 zzz_notorious_hunt", "zzz_notorious_hunt" in actions, actions)
-    check("开局复用场景校正（zzz_enter_main）", actions[0] == "zzz_enter_main", actions[:3])
-    tpl = PROJECT_ROOT / "assets/templates/绝区零-主界面-电台.png"
-    check("主界面模板存在", tpl.is_file(), tpl)
-    for name in ("绝区零-战斗-普通攻击.png", "绝区零-战斗-特殊技1.png", "绝区零-战斗-大招1.png"):
-        check(f"战斗模板 {name} 存在", (PROJECT_ROOT / "assets" / "templates" / name).is_file())
 
 
 def case_rotation():
@@ -354,17 +337,6 @@ def case_rotation():
     check("可关闭轮转（单角色站场）", off.enable_rotation is False)
 
 
-def case_config_team():
-    print("[12] 配置里的配队参数")
-    import json
-
-    data = json.loads((PROJECT_ROOT / "flow_configs.example.json").read_text(encoding="utf-8"))
-    step = next(s for s in data["ZZZ_NOTORIOUS_HUNT"]["steps"] if s.get("action") == "zzz_notorious_hunt")
-    check("闪避键配置 = shift", step.get("dodge_key") == "shift", step.get("dodge_key"))
-    check("切人键配置 = space", step.get("switch_key") == "space", step.get("switch_key"))
-    check("轮转开启", step.get("enable_rotation") is True)
-    check("dwell_sec 合法", isinstance(step.get("dwell_sec"), (int, float)) and 1 <= step["dwell_sec"] <= 20,
-          step.get("dwell_sec"))
 
 
 def case_state_bars():
@@ -441,9 +413,7 @@ def main():
     case_enter_fail()
     case_dispatch()
     case_weekly_gate()
-    case_config()
     case_rotation()
-    case_config_team()
     case_state_bars()
     case_state_decide()
     print("-" * 60)

@@ -41,94 +41,6 @@ def load_cfg(path):
     return data.get("AZUR_MONTHLY")
 
 
-def test_config():
-    print("[1] AZUR_MONTHLY 配置")
-    profile = {p.app_key: p for p in iter_profiles()}.get("AzurPromilia")
-    check("档案存在", profile is not None)
-    check("monthly_flow=AZUR_MONTHLY", getattr(profile, "monthly_flow", "") == "AZUR_MONTHLY")
-    check("monthly_label 非空", bool(getattr(profile, "monthly_label", "")))
-
-    for path in ("flow_configs.json", "flow_configs.example.json"):
-        cfg = load_cfg(path)
-        check(f"{path} 有 AZUR_MONTHLY", cfg is not None)
-        if not cfg:
-            continue
-        steps = cfg.get("steps") or []
-        # 2026-12-03 用户口径：必须经官方启动器启动，禁止直拉 AzurPromilia.exe。
-        # 步骤链变成 启动游戏 → 等游戏进程 → 进主世界 → 月商店。
-        check(f"{path} 四步：启动器 click → wait_process → azur_enter_main → monthly_exchange",
-              [s.get("action") for s in steps]
-              == ["click_template", "wait_process", "azur_enter_main", "monthly_exchange"],
-              [s.get("action") for s in steps])
-        check(f"{path} 走官方启动器（exe_from_official_launcher）",
-              cfg.get("exe_from_official_launcher") == "AzurPromilia"
-              and not cfg.get("exe_from_game")
-              and not cfg.get("exe_path"),
-              {"exe_from_official_launcher": cfg.get("exe_from_official_launcher"),
-               "exe_from_game": cfg.get("exe_from_game"), "exe_path": cfg.get("exe_path")})
-        if steps:
-            launch = steps[0]
-            check(f"{path} 启动器按钮文案",
-                  "启动游戏" in (launch.get("target_text") or []),
-                  launch.get("target_text"))
-            check(f"{path} 启动器不点就跳过（已登录直接进游戏）",
-                  launch.get("optional_if_missing") is True)
-            wait_step = steps[1]
-            check(f"{path} 等的是游戏本体进程",
-                  wait_step.get("process_name") == "AzurPromilia.exe"
-                  and wait_step.get("switch_window_to_process") is True)
-            # launcher.exe 是通用启动器名，禁止进 window_process_names
-            # （close_flow_processes 按名兜底会误杀别家启动器，2026-12-03 探针实锤）。
-            check(f"{path} 窗口只认游戏本体进程",
-                  cfg.get("window_process_names") == ["AzurPromilia.exe"],
-                  cfg.get("window_process_names"))
-            check(f"{path} 关闭时不按名兜底清理",
-                  cfg.get("close_process_on_fail") is False
-                  and cfg.get("close_process_on_finish") is False,
-                  {"fail": cfg.get("close_process_on_fail"),
-                   "finish": cfg.get("close_process_on_finish")})
-        step = steps[-1]
-        check(f"{path} 买满模式", step.get("buy_mode") == "max")
-        check(f"{path} 底部导航拖动", isinstance(step.get("nav_drag"), dict))
-        check(f"{path} 页签内容校验", step.get("tab_content_markers"))
-        check(f"{path} 两件忆痕（纯粹忆痕不买，2026-11-29 拍板）",
-              [it.get("name") for it in step.get("items") or []]
-              == ["璀璨忆痕", "析光忆痕"],
-              step.get("items"))
-        check(f"{path} 购买证据标签", (step.get("purchase_verify") or {}).get("labels") == ["本月限购"])
-        mx_point = [float(v) for v in (step.get("quantity_max_point_frac") or [])]
-        check(
-            f"{path} MAX 比例坐标按实测圆心（0.746/0.578，12-06 实锤旧值 0.736 点在圆外）",
-            len(mx_point) == 2 and abs(mx_point[0] - 0.746) < 0.002 and abs(mx_point[1] - 0.578) < 0.002,
-            step.get("quantity_max_point_frac"),
-        )
-        check(
-            f"{path} MAX 模板限定区域（避开同形的 MIN）",
-            isinstance(step.get("quantity_max_region_frac"), list)
-            and len(step.get("quantity_max_region_frac")) == 4,
-            step.get("quantity_max_region_frac"),
-        )
-        check(f"{path} 成交判据走数字", step.get("confirm_verify_numbers") is True)
-        gate = step.get("afford_gate") or {}
-        check(
-            f"{path} 买不起门控（星轨余额/价格红字）",
-            isinstance(gate, dict) and gate.get("currency_label") == "星轨"
-            and gate.get("currency_slot") == 1,
-            gate,
-        )
-        check(
-            f"{path} 详情面板标记（每件处理后关面板）",
-            step.get("item_panel_markers") == ["拥有数量"],
-            step.get("item_panel_markers"),
-        )
-        check(f"{path} 确认词表含兑换", step.get("confirm_texts") == ["兑换"])
-        for key in ("shop_entry_template", "confirm_template", "exit_marker_template",
-                    "quantity_max_template"):
-            rel = step.get(key)
-            check(f"{path} {key} 存在", bool(rel) and (PROJECT_ROOT / rel).is_file(), rel)
-        for it in step.get("items") or []:
-            rel = it.get("template")
-            check(f"{path} 商品模板 {it.get('name')}", bool(rel) and (PROJECT_ROOT / rel).is_file(), rel)
 
 
 def test_nav_drag():
@@ -397,7 +309,6 @@ def test_max_template_region():
 
 
 def main():
-    test_config()
     test_nav_drag()
     test_buy_items_max()
     test_buy_once_max_and_confirm_texts()

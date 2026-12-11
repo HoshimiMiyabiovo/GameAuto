@@ -23,7 +23,7 @@ import logging
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from .utils import load_app_config_json_cached, read_text_tail
+from .utils import load_app_config_json_cached, read_text_tail, today_key
 
 LOGGER = logging.getLogger("GameAutomation")
 RESET_HOUR = 4
@@ -58,12 +58,7 @@ CANNOT_RE = re.compile(r"DailyTask:can not (.+), maybe ended")
 
 def _today_key() -> str:
     """今天的日期键（按 RESET_HOUR=4 分界，凌晨 4 点前算前一天）。"""
-    from datetime import datetime
-    now = datetime.now()
-    if now.hour < RESET_HOUR:
-        from datetime import timedelta
-        now = now - timedelta(days=1)
-    return now.strftime("%Y-%m-%d")
+    return today_key(RESET_HOUR)
 
 
 def _ok_ww_log_dir() -> Optional[Path]:

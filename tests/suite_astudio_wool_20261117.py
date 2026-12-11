@@ -2,7 +2,7 @@
 """AStudio 每日福利领取回归（2026-11-17）。
 
 背景：AStudio（AI 工作台，Electron）左下角有「限时每日福利」卡片（今日可领
-100积分 + 黑底 [领取] 按钮）。用户口径「启动后直接领」——全羊毛集合里唯一
+100积分 + 黑底 [领取] 按钮）。口径「启动后直接领」——全羊毛集合里唯一
 零导航流程（对比 QODER/CODEARTS 要点头像/悬停轨迹）。实现镜像 codearts_claim
 先例：内建动作 astudio_claim_daily，全 OCR 零模板，OCR 三态 fail-closed 核验。
 
@@ -53,46 +53,6 @@ def check(label, ok, detail=None):
         FAILURES.append(label)
 
 
-def test_flow_configs():
-    print("[1] flow_configs 双份配置静态断言")
-    for name, required in (("flow_configs.example.json", True), ("flow_configs.json", False)):
-        p = PROJECT_ROOT / name
-        if not required and not p.exists():
-            check(f"{name} 不存在则跳过（本机文件）", True)
-            continue
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-        flow = cfg.get("ASTUDIO")
-        check(f"{name}: flow key 存在", flow is not None)
-        if flow is None:
-            continue
-        check(f"{name}: enabled=true", flow.get("enabled") is True)
-        check(f"{name}: 窗口标题关键词 AStudio",
-              (flow.get("window_title_keywords") or []) == ["AStudio"],
-              flow.get("window_title_keywords"))
-        check(f"{name}: 进程名 AStudio.exe",
-              "AStudio.exe" in (flow.get("window_process_names") or []),
-              flow.get("window_process_names"))
-        check(f"{name}: close 默认 true（TELEAGENT 同款：跑完关防残留窗口挡下一个羊毛任务）",
-              flow.get("close_process_on_finish") is True
-              and flow.get("close_process_on_fail") is True)
-        steps = flow.get("steps") or []
-        check(f"{name}: 两步且顺序锁定", [s.get("name") for s in steps] == STEP_NAMES,
-              [s.get("name") for s in steps])
-        check(f"{name}: 动作序列 等→内建动作", [s.get("action") for s in steps] == STEP_ACTIONS,
-              [s.get("action") for s in steps])
-        by_name = {s.get("name"): s for s in steps}
-        wait_main = by_name.get("等待主界面") or {}
-        check(f"{name}: 等主界面容忍冷启动（timeout≥60）", (wait_main.get("timeout_sec") or 0) >= 60)
-        check(f"{name}: 主界面特征含 AStudio / 把任务交给我 双候选",
-              "AStudio" in (wait_main.get("target_text") or [])
-              and "把任务交给我" in (wait_main.get("target_text") or []),
-              wait_main.get("target_text"))
-        check(f"{name}: 主界面等不到即失败（on_fail=fail）", wait_main.get("on_fail") == "fail")
-        claim_step = by_name.get("点击领取限时每日福利") or {}
-        check(f"{name}: 第 2 步内建动作 astudio_claim_daily",
-              claim_step.get("action") == "astudio_claim_daily")
-        check(f"{name}: 内建动作失败可重试（retry_step）",
-              claim_step.get("on_fail") == "retry_step" and (claim_step.get("max_attempts") or 0) >= 2)
 
 
 def test_wiring():
@@ -155,7 +115,7 @@ def test_pure_functions():
     check("按钮块: 空结果 → None", btn([]) is None and btn(None) is None)
 
     pt = aclaim.claim_click_point
-    # 精确块：中心即按钮（用户截图实测 1358×843 窗口按钮中心 ≈(211,737)）
+    # 精确块：中心即按钮（实机截图实测 1358×843 窗口按钮中心 ≈(211,737)）
     exact = {"text": "领取", "center": (211, 737), "box": (186, 710, 237, 765)}
     check("精确块点击点 = 块中心", pt(exact) == (211, 737), pt(exact))
     # 并块（OCR 把副标题+按钮并成一块的兜底形态）：box 为截图局部坐标、center 为
@@ -197,7 +157,6 @@ def test_constants():
 
 
 def main():
-    test_flow_configs()
     test_wiring()
     test_pure_functions()
     test_constants()

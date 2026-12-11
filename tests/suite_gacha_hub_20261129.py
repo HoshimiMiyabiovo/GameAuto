@@ -771,7 +771,7 @@ def test_qml_load():
         check("出金行已实例化", len(gold_rows) == 2, len(gold_rows))
 
         # 垫数条颜色必须随档位单调：欧=绿、非=红。旧实现直接复用标签文字色，
-        # 「欧皇」是褐色、比「偏欧」的绿更接近「非」的红（2026-12-08 用户指出）。
+        # 「欧皇」是褐色、比「偏欧」的绿更接近「非」的红（2026-12-08 实测）。
         bars = find_visual("gachaPityBar", scene)
         bar_colors = sorted(bar.property("color").name() for bar in bars)
         check("垫数条按三档取色", bar_colors == ["#16a34a", "#dc2626"], bar_colors)

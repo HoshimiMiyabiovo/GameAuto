@@ -1,6 +1,6 @@
 """AStudio 每日福利领取（2026-11-17 接入薅羊毛集合）。
 
-页面模型（用户截图实锤，1358×843 窗口）：AStudio（AI 工作台，Electron）启动后
+页面模型（实机截图实锤，1358×843 窗口）：AStudio（AI 工作台，Electron）启动后
 主界面 = 左侧栏（新建任务/搜索/插件/任务）+ 中央大 logo「AStudio 工作再多变
 工具不用变」+ 输入框占位「把任务交给我」；**左下角**悬浮福利卡片：
   「限时每日福利」标题 + 「今日可领100积分」副标题 + 黑底白字 [领取] 按钮
@@ -8,7 +8,7 @@
 卡片钉在窗口左下角（与窗口大小/是否最大化无关，只随左下角走），所以区域
 判定全部用**窗口相对比例**（x ≤ 0.40w、y ≥ 0.55h），OCR 只负责认字。
 
-用户需求口径：「启动后直接领」——不做任何入口导航，主界面出来就点卡片按钮。
+需求定案口径：「启动后直接领」——不做任何入口导航，主界面出来就点卡片按钮。
 （对比 QODER/CODEARTS 需要点头像/悬停轨迹，这里是唯一零导航的羊毛流程。）
 
 成败核验：AStudio 无本地领取日志可核验（对比 MINIMAX/TRAE/Qoder），OCR 是
@@ -20,7 +20,7 @@
 
 幂等口径（重跑无害）：卡片等 POPUP_WAIT_SEC 仍不出现 → 视为今日已领或今日
 无福利，按成功返回（对比 CODEARTS 用面板「待领取」副标题佐证，这里没有
-佐证物，是**有依据的假设**：卡片可领时随主界面稳定出现——用户截图即启动
+佐证物，是**有依据的假设**：卡片可领时随主界面稳定出现——实机截图即启动
 当刻。若首跑日志频繁走这条出口却没到账，先补一张已领态卡片截图再改判定）。
 
 风险与未实机验证项（首跑按 ocr_debug_snapshot / flow_failures 取证校准）：
@@ -36,6 +36,14 @@ from __future__ import annotations
 import logging
 import time
 from typing import List, Optional, Sequence, Tuple
+
+from .window_ops import (
+    click_window_local as _click,
+    ensure_visible as _ensure_visible,
+    ocr_window as _ocr,
+    to_local as _to_local,
+    window_rect as _window_rect,
+)
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -162,52 +170,8 @@ def has_card_anchor(results: Sequence[dict]) -> bool:
 
 
 # ── 真机交互层（pytest 全部打桩，绝不真动鼠标）────────────────────────
-
-
-def _window_rect(hwnd: int):
-    from .foreground_flow_runner import _window_rect as impl
-
-    return impl(hwnd)
-
-
-def _click(hwnd: int, lx: int, ly: int) -> None:
-    from .foreground_flow_runner import _click_window_local
-
-    _click_window_local(hwnd, int(lx), int(ly))
-
-
-def _ocr(logger: logging.Logger, hwnd: int) -> List[dict]:
-    from .ocr_click_tester import ocr_window_content
-
-    return ocr_window_content(logger, hwnd=hwnd) or []
-
-
-def _ensure_visible(hwnd: int) -> Tuple[bool, str]:
-    """前台化 + 遮挡检查（≥30% 拒绝执行，Qoder 2026-10-24 假阳性同款防线）。"""
-    from .foreground_flow_runner import _focus_window
-    from .ocr_click_tester import _window_obscured_ratio
-
-    _focus_window(hwnd)
-    time.sleep(0.8)
-    try:
-        ratio = _window_obscured_ratio(hwnd)
-    except Exception:
-        ratio = None
-    if ratio is not None and ratio >= 0.3:
-        _focus_window(hwnd)
-        time.sleep(0.8)
-        try:
-            ratio = _window_obscured_ratio(hwnd)
-        except Exception:
-            ratio = None
-    if ratio is not None and ratio >= 0.3:
-        return False, f"窗口被其他窗口遮挡约 {ratio:.0%}"
-    return True, ""
-
-
-def _to_local(rect, screen_xy) -> Tuple[int, int]:
-    left, top, _w, _h = rect
-    return int(screen_xy[0]) - left, int(screen_xy[1]) - top
+# 窗口矩形 / 点击 / OCR / 前台化统一走 window_ops（别名导入，保持模块级打桩点）；
+# 遮挡 30% 闸门与阈值说明见该模块。
 
 
 def _wait_for(

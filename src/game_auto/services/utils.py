@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -21,6 +22,19 @@ def format_duration(seconds: int) -> str:
     minutes = seconds // 60
     seconds = seconds % 60
     return f"{minutes}分{seconds}秒"
+
+
+def today_key(reset_hour: int = 4) -> str:
+    """按 reset_hour 分界返回今天的日期键（YYYY-MM-DD）。
+
+    凌晨 reset_hour 点前算前一天。各日报解析器/进度库原先各复制一份
+    _today_key（10 处），口径一致但改一处漏九处的风险随游戏增长，统一到此。
+    调用方保留自己的 RESET_HOUR 常量并显式传入，避免分界值分叉。
+    """
+    tm = time.localtime()
+    if tm.tm_hour < reset_hour:
+        tm = time.localtime(time.time() - 86400)
+    return time.strftime("%Y-%m-%d", tm)
 
 
 def _load_launch_preferences() -> Dict[str, Dict]:

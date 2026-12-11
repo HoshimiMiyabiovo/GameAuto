@@ -43,7 +43,8 @@ def test_project_src_stripped_various_forms():
     assert _strip(src + os.pathsep + r"D:\libs") == r"D:\libs"
     assert _strip(r"D:\libs" + os.pathsep + src + os.pathsep + r"C:\x") == r"D:\libs" + os.pathsep + r"C:\x"
     # 正斜杠也要认
-    assert _strip("E:/GithubProject/game_auto/src;D:/libs") == "D:/libs"
+    src_posix = Path(src).as_posix()
+    assert _strip(src_posix + os.pathsep + "D:/libs") == "D:/libs"
 
 
 def test_start_method_strips_pythonpath():

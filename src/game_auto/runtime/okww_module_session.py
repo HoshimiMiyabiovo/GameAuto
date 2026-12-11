@@ -35,7 +35,7 @@ class ModuleTaskResult:
     duration: float = 0.0
     saw_running: bool = False
     info: Dict[str, Any] = field(default_factory=dict)
-    humanize: Dict[str, Any] = field(default_factory=dict)
+    persona: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -43,7 +43,7 @@ class OkwwModulePaths:
     python_exe: Path
     runtime_root: Path
     runner_path: Path
-    humanize_config: Optional[Path]
+    persona_config: Optional[Path]
     log_path: Path
     ready_path: Path
     runtime_name: str = "ok-ww"
@@ -115,16 +115,14 @@ def _resolve_paths(app_config: Dict[str, Any], module_cfg: Dict[str, Any]) -> Ok
     runtime_name = str(
         module_cfg.get("runtime_name") or app_config.get("script_name") or "ok-ww"
     )
-    # humanize 是 ok-ww 的拟人化点击插件；历史配置里 humanize_config 为空表示
-    # 「用默认路径」，ok-ww 继续保留这个兼容。ok-hna 等其它工程空串表示不用，
-    # 不能回退到 ok-ww 的配置，否则点击节奏会被意外改写。
-    if "humanize_config" in module_cfg:
-        raw_humanize = str(module_cfg.get("humanize_config") or "").strip()
-        if not raw_humanize and runtime_name == "ok-ww":
-            raw_humanize = str(DATA_DIR / "okww" / "humanize.json")
-    else:
-        raw_humanize = str(DATA_DIR / "okww" / "humanize.json")
-    humanize_config = Path(raw_humanize).resolve() if raw_humanize else None
+    # 轴透明拟人化插件（零均值抖动）默认关闭：只有显式配了路径，或 ok-ww 下
+    # 存在 data/okww/persona.json 时才挂载；ok-hna 等其它工程绝不默认加载。
+    raw_persona = str(module_cfg.get("persona_config") or "").strip()
+    if not raw_persona and runtime_name == "ok-ww":
+        default_persona = DATA_DIR / "okww" / "persona.json"
+        if default_persona.is_file():
+            raw_persona = str(default_persona)
+    persona_config = Path(raw_persona).resolve() if raw_persona else None
     log_path = Path(
         str(module_cfg.get("log_path") or LOG_DIR / "okww_module_runner.log")
     ).resolve()
@@ -147,7 +145,7 @@ def _resolve_paths(app_config: Dict[str, Any], module_cfg: Dict[str, Any]) -> Ok
         python_exe=python_exe,
         runtime_root=runtime_root,
         runner_path=runner_path,
-        humanize_config=humanize_config,
+        persona_config=persona_config,
         log_path=log_path,
         ready_path=ready_path,
         runtime_name=runtime_name,
@@ -239,8 +237,8 @@ class OkwwModuleSession:
             "--log",
             str(self.paths.log_path),
         ]
-        if self.paths.humanize_config is not None:
-            command.extend(["--humanize-config", str(self.paths.humanize_config)])
+        if self.paths.persona_config is not None:
+            command.extend(["--persona-config", str(self.paths.persona_config)])
         env = os.environ.copy()
         # 剥掉继承来的项目 src/ 路径：GUI 由 start_gui_admin.bat 启动时把
         # <项目>/src 塞进 PYTHONPATH，runner 用 ok-ww 内嵌 python 跑，一旦继承
@@ -493,7 +491,7 @@ class OkwwModuleSession:
             duration=float(result.get("duration") or 0.0),
             saw_running=bool(result.get("saw_running")),
             info=result.get("info") if isinstance(result.get("info"), dict) else {},
-            humanize=result.get("humanize") if isinstance(result.get("humanize"), dict) else {},
+            persona=result.get("persona") if isinstance(result.get("persona"), dict) else {},
         )
 
     def status(self) -> Dict[str, Any]:

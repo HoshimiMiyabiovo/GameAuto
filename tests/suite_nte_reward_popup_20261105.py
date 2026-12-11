@@ -25,7 +25,6 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 import game_auto.runtime.foreground_flow_runner as ff  # noqa: E402
 import game_auto.runtime.monthly_exchange as me  # noqa: E402
 import game_auto.runtime.zzz_monthly_shop as zs  # noqa: E402
-from flow_config_contract import strip_machine_paths  # noqa: E402
 
 FAILURES = []
 
@@ -121,30 +120,6 @@ def test_close_and_config():
           "close_on_exit and reused_window and not cfg.get(\"close_reused_window\", False)" in src_ff)
     check("保护分支只是保留，不调 close_flow_processes",
           "复用已运行窗口，保留游戏进程" in src_ff)
-
-    cfgs = {
-        name: json.loads((PROJECT_ROOT / name).read_text(encoding="utf-8"))
-        for name in ("flow_configs.json", "flow_configs.example.json")
-    }
-    a, b = cfgs["flow_configs.json"], cfgs["flow_configs.example.json"]
-    # 2026-12-05：忽略 exe_path（模板占位 / 本机真实绝对路径），只比运行时契约。
-    # 整字典比对会结构性必红，口径见 tests/flow_config_contract.py。
-    check("两份 NTE_MONTHLY 一致（忽略本机路径字段）",
-          strip_machine_paths(a["NTE_MONTHLY"]) == strip_machine_paths(b["NTE_MONTHLY"]))
-    check("close_process_on_finish=true", a["NTE_MONTHLY"]["close_process_on_finish"] is True)
-    # 非月度流程（XM/MINIMAX/WORKBUDDY/TRAE/QODER）本来就是 true，不是本次改动；
-    # 只检查其它「月度」流程没被一起打开。
-    # 2026-11-06 例外：绝区零两条月流程拆分后都显式设 close_process_on_finish=true，
-    # 目的是各自启动/关闭、避免上一条失败把游戏停在商城页影响下一条。
-    # 2026-11-15 例外：邦布币商店 ZZZ_BANGBOO_MONTHLY 加入同一机制（ZZZ 月流程槽
-    # 最后一个任务，跑完关游戏，reused_window 不误杀）。
-    zzz_split = ("ZZZ_MONTHLY", "ZZZ_LOGISTICS_MONTHLY", "ZZZ_BANGBOO_MONTHLY")
-    others = [
-        k for k, v in a.items()
-        if k.endswith("_MONTHLY") and k != "NTE_MONTHLY" and k not in zzz_split
-        and isinstance(v, dict) and v.get("close_process_on_finish") is True
-    ]
-    check("其它月度流程收尾配置未被改动（ZZZ 拆分例外）", others == [], others)
 
 
 def test_evidence():

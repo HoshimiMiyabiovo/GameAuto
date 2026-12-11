@@ -310,10 +310,10 @@ def _buy_one_target(logger: logging.Logger, hwnd, target: Dict, stop_check=None)
         _dismiss_overlay(logger, hwnd)
         return "no_dialog"
     # 弹窗已出现 → 先把购买数量设为「最大」（+ 号右侧蓝色双箭头图标，无文字可 OCR，
-    # 按弹窗固定比例点）。不点这一步每次都只买 1 件（2026-10-20 用户反馈）。
+    # 按弹窗固定比例点）。不点这一步每次都只买 1 件（2026-10-20 实测）。
     # 这是本模块唯一保留的无文字比例点击：它在**已用页面特征确认过的弹窗**里，
     # 且点完立刻比对「合计」金额验证是否真生效——没生效就写进日志与 detail，
-    # 让"只买 1 件"变成可见事实而不是运气（2026-12-02 用户口径：盲点必须可证伪）。
+    # 让"只买 1 件"变成可见事实而不是运气（2026-12-02 口径：盲点必须可证伪）。
     total_before = read_dialog_total(logger, hwnd)
     _click_ratio(logger, hwnd, SHOP_MAX_QTY_FALLBACK, "「最大」数量按钮")
     time.sleep(0.4)
@@ -391,7 +391,7 @@ def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
         return result
     is_main, evidence = detect_baijing_main_ui(logger, hwnd, budget_sec=3.0)
     if not is_main and not _stopped(stop_check):
-        # 用户叮嘱：不知道页面到哪了先 ESC 退一层再判
+        # 口径：不知道页面到哪了先 ESC 退一层再判
         _focus_game_window(logger, hwnd)
         pyautogui.press("escape")
         time.sleep(1.5)

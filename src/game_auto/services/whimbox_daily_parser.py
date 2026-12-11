@@ -32,10 +32,9 @@ from __future__ import annotations
 import json
 import logging
 import re
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from .utils import load_app_config_json_cached, read_text_tail
+from .utils import load_app_config_json_cached, read_text_tail, today_key
 
 LOGGER = logging.getLogger("GameAutomation")
 RESET_HOUR = 4
@@ -63,7 +62,7 @@ UNSUPPORTED_PATTERN = re.compile(r"[❌✖]\s*暂不支持任务[\"“]?(.+?)[\"
 END_SIGNAL_KEYWORDS = ("一条龙结束", "奇想之旅结束", "任务结束", "全部完成")
 
 # ────────────────────────────────────────────────────────────────────
-# 2026-12-02：3.0 更新后 whimbox 的「完成度 X/500」OCR 漂移——用户实拍
+# 2026-12-02：3.0 更新后 whimbox 的「完成度 X/500」OCR 漂移——截图实测
 # 奇想日历确认朝夕心愿/星海拾光卡片已打勾（= 当日 500 灵感领满），但脚本
 # 读成 100/500、0/500 并打「❌ 未完成」。这两个任务只要「领取奖励 + 退出」
 # 两条都出现，就说明脚本把当天心愿流程走完并领了奖，按完成处理；脚本的
@@ -156,11 +155,7 @@ WHIMBOX_KEY_TASK_GROUPS: List[Dict[str, Any]] = [
 
 def _today_key() -> str:
     """今天的日期键（按 RESET_HOUR=4 分界，凌晨 4 点前算前一天）。"""
-    tm = time.localtime()
-    if tm.tm_hour < RESET_HOUR:
-        tm_yesterday = time.localtime(time.time() - 86400)
-        return time.strftime("%Y-%m-%d", tm_yesterday)
-    return time.strftime("%Y-%m-%d", tm)
+    return today_key(RESET_HOUR)
 
 
 def _whimbox_log_dir() -> Optional[Path]:

@@ -11,7 +11,7 @@ tools/tesseract 为空，二进制从未入库。文档按「作者本机目录�
 本套件锁住：文档说实话、安装脚本给出提示、自检步骤存在、以及
 「缺 Tesseract 不阻断启动」这条兜底不被误改成硬失败。
 
-2026-11-07 二轮复核（用户问「我们的文字 OCR 不是 Rapid 吗」）：主引擎确实是
+2026-11-07 二轮复核（复盘质询「我们的文字 OCR 不是 Rapid 吗」）：主引擎确实是
 RapidOCR，但代码里三处把它写反了 ——
   1. `foreground_flow_runner.HAS_OCR = bool(pytesseract)` 卡住整个文字定位函数，
      可下游 `ocr_find_any_text` → `_ocr_scan` 走的是 RapidOCR，等于没装这个
@@ -115,8 +115,6 @@ def test_repo_contract():
     check("assets/templates 有入库模板",
           len(list((PROJECT_ROOT / "assets" / "templates").glob("*.png"))) > 50)
     check("requirements.lock 入库", (PROJECT_ROOT / "requirements.lock").exists())
-    check("flow_configs.example.json 入库", (PROJECT_ROOT / "flow_configs.example.json").exists())
-    check("app_config.example.json 入库", (PROJECT_ROOT / "app_config.example.json").exists())
 
 
 def test_missing_tesseract_is_soft():

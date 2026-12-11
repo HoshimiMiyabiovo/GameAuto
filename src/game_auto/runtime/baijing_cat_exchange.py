@@ -1,11 +1,11 @@
 """白荆回廊 · 有猫零售「有猫兑换」每月购买（2026-10-25 新增）。
 
-背景：用户 2026-10-25 指出「有猫零售 → 有猫兑换」页每月刷新，可以每月买点小东西；
+背景：2026-10-25 实测发现「有猫零售 → 有猫兑换」页每月刷新，可以每月买点小东西；
 但**具体买什么当月还没定**，所以购买清单走配置
 （app_config.json → `baijing.cat_exchange.items`），清单为空时本流程只报「待配置」，
 绝不乱买东西、绝不报假成功（对齐 AGENTS「optional/跳过不得报成功」铁律）。
 
-几何定标（2026-10-25 用户截图实跑 OCR，参考图
+几何定标（2026-10-25 截图实跑 OCR，参考图
 artifacts/ref_baijing_cat_exchange_20261025.png，1919x1079）：
   - 左列入口**按文字定位**，不写死坐标（2026-12-02 改，见
     `baijing_common._resolve_column_entry`）：命中「有猫兑换」即点它自己，漏识才按
@@ -595,7 +595,7 @@ def run_cat_exchange_monthly(logger: logging.Logger, hwnd=None, stop_check=None)
 
     is_main, evidence = detect_baijing_main_ui(logger, hwnd, budget_sec=3.0)
     if not is_main and not _stopped(stop_check):
-        # 用户叮嘱：不知道页面到哪了先 ESC 退一层再判
+        # 口径：不知道页面到哪了先 ESC 退一层再判
         _focus_game_window(logger, hwnd)
         pyautogui.press("escape")
         time.sleep(1.5)

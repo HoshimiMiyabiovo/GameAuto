@@ -10,9 +10,10 @@ import logging
 import os
 import re
 import tempfile
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from .utils import today_key
 
 LOGGER = logging.getLogger("GameAutomation")
 RESET_HOUR = 4
@@ -23,10 +24,8 @@ _STATUS_PRIORITY = {"skipped": 1, "success": 2, "failed": 3}
 
 
 def _today_key() -> str:
-    tm = time.localtime()
-    if tm.tm_hour < RESET_HOUR:
-        tm = time.localtime(time.time() - 86400)
-    return time.strftime("%Y-%m-%d", tm)
+    """今天的日期键（按 RESET_HOUR=4 分界，凌晨 4 点前算前一天）。"""
+    return today_key(RESET_HOUR)
 
 
 def _report_dir(base_dir: str | Path | None = None) -> Path:

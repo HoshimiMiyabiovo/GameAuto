@@ -7,10 +7,10 @@
   1. _detect_script_version 解析两种命名形态（【2.8.7】 / ver 2.6.41）
   2. _find_newer_script_exe 同目录按基础名找更高版本（无关 exe 不误报；
      候选必须是完整 PE——下载中途的半成品不算新版本，2026-11-15 XM 截断事故）
-  3. flow_configs.example.json：XM/CJ 前置 检查更新（optional_if_missing）+
-     更新换血（self_update_swap + require_step_hit）
-  4. 静态断言：换血分支的跳过/成功路径都显式 i += 1（步骤循环是手动索引制，
+  3. 静态断言：换血分支的跳过/成功路径都显式 i += 1（步骤循环是手动索引制，
      裸 continue 会死循环——2026-11-07 实测刷了 77MB 日志）
+
+（配置内容断言已按 2026-12-10 口径移除：flow_configs 属运行时可改数据。）
 
 跑法：.venv\\Scripts\\python.exe -m pytest tests/suite_cj_script_update_20261107.py -q
 """
@@ -106,28 +106,6 @@ def test_find_newer_script_exe():
               ffr._find_newer_script_exe(str(anon_old)) == "")
 
 
-def test_flow_configs():
-    print("[3] 流程配置断言")
-    example = json.loads(
-        (Path(__file__).resolve().parent.parent / "flow_configs.example.json")
-        .read_text(encoding="utf-8"))
-    for key in ("XM", "CJ"):
-        steps = example[key]["steps"]
-        first, second = steps[0], steps[1]
-        check(f"{key} 步骤0 = 检查更新（optional_if_missing）",
-              first.get("name") == "检查更新" and first.get("optional_if_missing") is True)
-        check(f"{key} 步骤1 = 更新换血（self_update_swap + require_step_hit=检查更新）",
-              second.get("name") == "更新换血" and second.get("action") == "self_update_swap"
-              and second.get("require_step_hit") == "检查更新")
-        login = next((s for s in steps if s.get("name") in ("登录", "登录1")), {})
-        check(f"{key} 登录超时 >= 240（覆盖更新下载）",
-              int(login.get("timeout_sec") or 0) >= 240, login.get("timeout_sec"))
-    # XM 的更新按钮是「本地下载」——宽泛的「更新」会误点「更新公告」标题（0.75 实测）
-    xm_first = example["XM"]["steps"][0]
-    check("XM 候选词 = 本地下载（防误点更新公告）",
-          xm_first.get("target_text") == ["本地下载"], xm_first.get("target_text"))
-    cj_first = example["CJ"]["steps"][0]
-    check("CJ 候选词含 立即更新", "立即更新" in (cj_first.get("target_text") or []))
 
 
 def test_swap_index_advances():
@@ -165,21 +143,6 @@ def test_checklist_state_and_config():
             check("其它键互不干扰", scl._load_seen("cj:限时活动") is None)
             check("状态文件带 BOM/编码可读", state_file.exists())
 
-    example = json.loads(
-        (Path(__file__).resolve().parent.parent / "flow_configs.example.json")
-        .read_text(encoding="utf-8"))
-    steps = example["XM"]["steps"]
-    names = [s.get("name") for s in steps]
-    sync_step = next((s for s in steps if s.get("name") == "同步限时活动勾选"), {})
-    check("XM 有 同步限时活动勾选（script_checklist_sync）",
-          sync_step.get("action") == "script_checklist_sync", sync_step)
-    check("同步步骤参数：Unity 标签 + 限时活动前缀",
-          sync_step.get("checklist_tab") == "Unity" and sync_step.get("row_prefix") == "限时活动")
-    check("登录 → 同步 → 开始 的顺序",
-          names.index("登录") < names.index("同步限时活动勾选") < names.index("开始"))
-    check("没有冗余的 OCR 点开始步骤（模板「开始」步骤已存在）",
-          not any(s.get("action") == "click_template" and s.get("target_text") == "开始"
-                  and s.get("name") == "点击开始" for s in steps))
     src = inspect.getsource(scl.sync_checklist)
     check("引导轮语义在实现中（bootstrap 不点击）", "bootstrap" in src and "record-only" not in src)
     check("同步动作已注册进 _BUILTIN_ACTIONS",
@@ -451,15 +414,6 @@ def test_checklist_tab_verify_and_ready():
         check("切标签失败不写已见基线",
               json.loads(state_file.read_text(encoding="utf-8"))["XM:限时活动"] == [])
 
-    for cfg_name in ("flow_configs.json", "flow_configs.example.json"):
-        cfg = json.loads(
-            (Path(__file__).resolve().parent.parent / cfg_name)
-            .read_text(encoding="utf-8"))
-        sync_step = next(
-            (s for s in cfg["XM"]["steps"] if s.get("name") == "同步限时活动勾选"), {})
-        check(f"{cfg_name} 同步步骤配 pre_click_wait_sec=12",
-              sync_step.get("pre_click_wait_sec") == 12, sync_step)
-
     src_sync = inspect.getsource(scl.sync_checklist)
     check("sync_checklist 实现就绪等待", "pre_click_wait_sec" in src_sync)
     check("sync_checklist 前台化失败打告警", "前台化窗口" in src_sync)
@@ -477,7 +431,6 @@ def test_checklist_tab_verify_and_ready():
 def main():
     test_detect_script_version()
     test_find_newer_script_exe()
-    test_flow_configs()
     test_swap_index_advances()
     test_checklist_state_and_config()
     test_checklist_sync_guards()

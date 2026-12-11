@@ -89,7 +89,11 @@
     <div class="card">
       <h3>薅羊毛集合</h3>
       <div id="woolList"></div>
-      <button id="btnWoolRun" class="btn primary">执行薅羊毛</button>
+      <div class="row gap">
+        <button id="btnWoolRun" class="btn primary">执行薅羊毛</button>
+        <button id="btnWoolRetry" class="btn">只重跑未完成</button>
+      </div>
+      <p class="muted">今日已成功的子流程重跑时会自动跳过；「只重跑未完成」只补失败/更新跳过/被停止的那几项。</p>
     </div>
   </section>
 

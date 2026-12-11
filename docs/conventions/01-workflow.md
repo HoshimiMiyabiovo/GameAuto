@@ -71,18 +71,14 @@
     `flow_diagnostics.record_failure`（不截图不写库）、`DailyProgressTracker.record_task`
     （假进度：`wuwa/script_script` 就是这么进日报的）、`WorkflowDB.set_task_meta`
     （月度/周常门控）。起因：白荆套件往生产库写了 138 条 hwnd 假的"没有截图的
-    失败"，用户对着 GUI「最近失败记录」问「这是什么情况，也不留证据」。
-  - **配置双份比对口径（2026-12-05 起）**：`flow_configs.json`（本机、gitignore，
-    路径必须写真实绝对路径才起得来游戏）与 `flow_configs.example.json`（入库模板，
-    路径写 `<ProgramFiles>` 占位）**永远不可能整字典相等**——529cee0 把模板路径换成
-    占位后，三处「两份配置完全一致」断言结构性必红（confirm_button_guard /
-    failure_evidence_cookie / nte_reward_popup），不是配置有错。口径统一走
-    `tests/flow_config_contract.py`：比运行时契约先用 `strip_machine_paths()` 剔除
-    `exe_path` / `working_dir` 再比整字典；「模板必须占位、本机必须绝对路径」用
-    `example_placeholder_problems()` / `local_path_problems()` 单独校验（CI 由
-    regression.yml 把 example 复制成 flow_configs.json，本机字段全是占位 → 放行）。
-    **新增「两份配置一致」断言一律走这个 helper，禁写整字典相等**；新增机器相关
-    字段时只需在 helper 的 `MACHINE_PATH_KEYS` 里登记。
+    失败"，复盘对着 GUI「最近失败记录」质询「这是什么情况，也不留证据」。
+  - **配置内容不参与回归断言（2026-12-10 定案，取代 2026-12-05 的双份比对口径）**：
+    `flow_configs.json` / `flow_configs.example.json` 属**运行时可改数据**——用户随时
+    会改步骤、键值、开关。套件不得把「两份不一致 / 某键不存在 / 步骤名或顺序变了 /
+    某步骤没配某字段」判 FAIL；要验证行为就在套件内**构造配置字典**，不要读仓库里的
+    配置文件做断言。2026-12-10 已清空全部 52 个读配置的套件（纯配置断言函数删除，
+    混合测试改为内联固定样例），并删除 `tests/flow_config_contract.py` 与
+    `suite_zzz_monthly_main_screen_20261021.py`。新增套件再写配置内容断言视为违规。
   - **沙箱临时目录垫片（2026-11-22 起）**：DSH workspace-write 沙箱下
     `tempfile.mkdtemp/TemporaryDirectory` 的 mode=0700 会建出受保护 DACL，
     受限令牌写不进自己建的目录（WinError 5，约 40 套件假红；默认权限
@@ -112,7 +108,9 @@
     结论以本矩阵为准）。
   - **默认快回归（2026-11-16 起）**：`.venv\Scripts\python.exe -m pytest tests -q`
     跑 `GAMEAUTO_TEST_TIER=fast`，即 ci 清单减去 `LOCAL_HEAVY_SUITES`（真机 OCR /
-    >30s / 依赖会被改写的本机文件），约 2 分钟；结尾打印最慢 10 个套件耗时。
+    >30s / 依赖会被改写的本机文件）；结尾打印最慢 10 个套件耗时。
+    **耗时不要在文档里写死**：2026-11-16 实测是 99 套件 ~180s，清单现已 211 条，
+    真实耗时以每轮结尾打印的排行为准。
   - 需要完整验证时显式 `GAMEAUTO_TEST_TIER=full ...`（含真机套件，可能十几分钟）；
     CI 用 `GAMEAUTO_TEST_TIER=ci ...`（跑清单全部 include）。被跳过的套件在 pytest
     结果里以 skip + 原因呈现，不计为通过。
@@ -175,7 +173,7 @@
   `workflow.sqlite3` 一律按新的 `data/` 路径理解。`storage/` 目录现在只放
   SQLite 访问层代码，不再存缓存。
 
-## 工作区卫生（2026-11-17 起，用户拍板）
+## 工作区卫生（2026-11-17 起定案）
 
 **根目录禁止堆临时产物，用完即删。** 适用于所有 AI 会话（Claude Code / Trae /
 Kilo / Qoder / WorkBuddy / 星辰等）与人工操作：
@@ -189,13 +187,46 @@ Kilo / Qoder / WorkBuddy / 星辰等）与人工操作：
   已在 changelog 里宣告收尾的会话遗留物可清。
 - 有保留价值的产物进正式目录：截图/工件 `data/artifacts/`，脚本入 `tools/`，
   套件入 `tests/`——**不放根目录**。
-- `app_config.json.bak*` 是程序自动备份，不属于垃圾，不要顺手清。
+- `app_config.json.bak`（`_BACKUP_SUFFIX` 只有这一个）是程序自动备份 + 主文件损坏时的恢复契约，**必须留在原地**，不属于垃圾；带日期/标签后缀的 `*.bak_*`（如 `app_config.json.bak_20261205_pre_nshm`、`flow_configs.json.bak_20261204_azur_titlepage`）是编辑会话留的恢复点，可归档到 `data/backups/`。
 - **套件/脚本自建临时目录必须显式 `dir=` 钉到 `data/cache/`**（gitignored）：
   本机 Git Bash 的 `TEMP=/tmp` 不存在，绕过 pytest 直跑 python/套件时
   tempfile 一路回退 **cwd（仓库根）**——11-16 conftest 修过 pytest 侧，
   2026-11-18 又在四个直跑套件复发
   （根目录 ga_git_ver_×15 + tmp×9）。sqlite 的 `order by` 排序临时文件
   同理报 unable to open，连接上 `PRAGMA temp_store = MEMORY`。
+- 兜底（2026-12-10）：`tests/sandbox_temp.py` 的 `install()` 检测 `tempfile.gettempdir()`
+  是否已回退 cwd，回退就钉到可写目录（TEMP / `%LOCALAPPDATA%\Temp` /
+  `%SYSTEMROOT%\Temp` 优先，兜底仓库 `.temp`），没回退不动平台设置；直跑套件
+  也覆盖，不用每条路径自己判断。当天根目录扫出 69 个 tmp* + 40 个 ga_*/wb_* 目录。
+
+## 入库文件禁止本机绝对路径（2026-12-13 起）
+
+入库文件（`docs/`、`tests/`、`AGENTS.md`、`README.md`）**一律不写本机绝对路径**。
+起因：2026-12-13 全仓扫描，`docs/` 与 `tests/` 里有 20 余处「盘符 + 仓库 / 游戏 / 数据
+目录」形式的绝对路径、`%USERPROFILE%` 下的真实用户目录，以及 `file:///` 本机 URI；既把开发机
+盘符与目录布局带进公开仓库，也把套件钉死在作者本机（换机 clone 直接 ImportError
+或断言必红）。`tests/ci_suites.txt` 当时已有一条 `!suite_okhna_daily_items…` 就是
+为绕开这类写死路径而退出 CI 的。
+
+- **仓库内路径从 `__file__` 推导**：`PROJECT_ROOT = Path(__file__).resolve().parents[1]`，
+  `sys.path.insert(0, str(PROJECT_ROOT / "src"))`。禁止
+  `sys.path.insert(0, "<盘符>:/…/src")` 这种写死仓库路径的写法——同一仓库换个目录就
+  import 不到。
+- **仓库外路径走环境变量，缺省值用 `Path.home()` / `PROJECT_ROOT.parent` 拼，找不到
+  SKIP 而不是 FAIL**：如 `OK_HNA_ROOT`（ok-hna 脚本源码）、`M7A_CONFIG`（三月七配置）。
+  外部工具/游戏装在哪是用户的选择，不是回归契约。
+- **固定系统位置写环境变量形式**：`%ProgramFiles%\…`、`%ProgramData%\…`、
+  `%LOCALAPPDATA%\…`、`%USERPROFILE%\…`；文档里的示例路径用占位符
+  `<数据盘>:\data\…`、`<ProgramFiles>\Game\…`、`<ProjectsRoot>\autoGame\…`
+  （`04-game-flows` / `overview-2026-11` 早就是这个写法，照它抄）。
+- **测试夹具必须是一眼可辨的假值**：`X:\labs\…`、`E:\a\b`、`C:\tools`、`D:\libs`、
+  `C:/fake/game.exe` 这类；不要照抄本机真实安装位置或真实用户目录（Star Rail /
+  DoubaoWork / 小浣熊快捷方式这类真实路径第一版就是照抄事故现场留下的）。
+- **文档链接禁止 `file:///` 本机 URI**，用仓库相对路径（`src/game_auto/games/registry.py`）。
+- 复核办法（提交前顺手跑一遍，再人工分辨合成值）：
+  `Get-ChildItem docs,tests -Recurse -Include *.md,*.py,*.txt | Select-String '[A-Za-z]:[\\/]'`
+  命中项只允许占位符、环境变量、`qrc:/` 与上面那类假路径。`*.bak_*` 备份已被
+  `.gitignore` 挡住，不算入库内容。
 
 ## 变更记录约定
 

@@ -863,7 +863,7 @@ def check_tajiduo_daily(
       本性像素/都市活力——2026-10-24 接入，判定口径 dayvalue >= 100 → 当日完成；
     - 游戏签到状态：awapi 的 signin 接口。
 
-    2026-10-24 用户拍板：社区任务（点赞/浏览/分享）不再查询与落库
+    2026-10-24 定案：社区任务（点赞/浏览/分享）不再查询与落库
     （恒 pending 无信息量）；getUserTasks 仍供签到流程内部使用。
     """
     try:
@@ -1458,7 +1458,7 @@ def check_games_progress(
             "nte", "未配置塔吉多 token / deviceid，无法查询异环每日任务"))
 
     # --- 无限暖暖 ---
-    # 2026-10-24 用户拍板：Pearpal notebook 的 5 项任务（每日心愿/周常奖励/
+    # 2026-10-24 定案：Pearpal notebook 的 5 项任务（每日心愿/周常奖励/
     # 能量体力/派遣/登录天数）常年 0 占位、没有有效进度，停止查询与落库；
     # 暖暖的真实进度只来自 whimbox 日志（朝夕心愿等，含计数）。
     if tracker is not None:

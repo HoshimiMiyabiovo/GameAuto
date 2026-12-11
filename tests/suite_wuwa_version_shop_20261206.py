@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """鸣潮「海市兑换 → 残振珊瑚」随版本买满折扣抽卡道具（2026-12-06）。
 
-背景（用户 2026-12-06 截图 + 口述）：海市兑换的残振珊瑚页有三件 -46% 抽卡道具，
+背景（2026-12-06 截图 + 定案）：海市兑换的残振珊瑚页有三件 -46% 抽卡道具，
 只买两件**金色限定**——浮金波纹（角色活动唤取）+ 铸潮波纹（武器活动唤取），
 单价 70（原价 128）、每件限购 7，买满共 980 珊瑚；唤声涡纹是常驻唤取道具不买。
 
@@ -11,17 +11,11 @@
 日历版本号变化才跑、未开服顺延、日历不可用 42 天 CD 兜底）。
 
 本套件锁：
-[1] flow_configs 双份静态断言（example 必查 / 本地文件存在才镜像）：导航链
-    ESC→商城→海市兑换→残振珊瑚、页签内容强校验（不能用两个页签都有的商品名）、
-    清单与买满参数、确认词表、模板文件存在、进程名不含通用 launcher.exe；
-    #685 登录页确认步骤（optional + disappear 确认 + exact OCR 兜底）与其位置；
-    游戏启动确认等 Client-Win64-Shipping.exe（真正持有窗口的 UE 客户端）并放宽
-    切锚等待，第 5/6 步补出现即切锚兜底（2026-12-08 四连败实锤）；
-[2] 「限购：x/7」剩余数解析：新增 pattern 命中，且「不限购」不会误命中；
-[3] 日历读取按 app_key 通用化：鸣潮传 WutheringWaves（在日历映射表里），
+[1] 「限购：x/7」剩余数解析：新增 pattern 命中，且「不限购」不会误命中；
+[2] 日历读取按 app_key 通用化：鸣潮传 WutheringWaves（在日历映射表里），
     崩铁旧入口 _fetch_hsr_update_info 仍走 HonkaiStarRail；
-[4] runner 端到端（临时库）：版本变化→跑→写 version_cycle 标记；同版本→跳过；
-[5] 接线：WutheringWaves → WUWA_VERSION_SHOP 注册表与 runner 映射，
+[3] runner 端到端（临时库）：版本变化→跑→写 version_cycle 标记；同版本→跳过；
+[4] 接线：WutheringWaves → WUWA_VERSION_SHOP 注册表与 runner 映射，
     且 run_wuwa_version_shop_background 把 app_key 透传给版本周期门控。
 
 跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_wuwa_version_shop_20261206.py -q
@@ -29,9 +23,7 @@
 """
 
 import io
-import json
 import logging
-import re
 import sys
 import tempfile
 import unittest.mock as mock
@@ -64,149 +56,6 @@ def check(label, ok, detail=None):
         FAILURES.append(label)
 
 
-def _flow_configs():
-    """(path, flow|None)，只返回存在且有该 flow 的配置。"""
-    out = []
-    for name, required in (("flow_configs.example.json", True), ("flow_configs.json", False)):
-        p = PROJECT_ROOT / name
-        if not p.exists():
-            if required:
-                check(f"{name} 必须存在（入库模板）", False)
-            continue
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-        out.append((name, cfg.get("WUWA_VERSION_SHOP")))
-    return out
-
-
-def test_flow_configs():
-    print("[1] flow_configs 双份配置静态断言")
-    for name, flow in _flow_configs():
-        check(f"{name}: flow key 存在", flow is not None)
-        if flow is None:
-            continue
-        check(f"{name}: enabled=true", flow.get("enabled") is True)
-        check(f"{name}: 进程名含游戏本体",
-              "Wuthering Waves.exe" in (flow.get("window_process_names") or []))
-        check(f"{name}: 进程名不含通用 launcher.exe（按名兜底会误杀别的启动器）",
-              "launcher.exe" not in (flow.get("window_process_names") or []))
-        check(f"{name}: 跑完关游戏", flow.get("close_process_on_finish") is True)
-        exe = str(flow.get("exe_path") or "")
-        if name == "flow_configs.example.json":
-            check(f"{name}: exe_path 写占位（不入库真实路径）", exe.startswith("<"), exe)
-        else:
-            check(f"{name}: exe_path 是绝对路径", bool(re.match(r"^[A-Za-z]:[\\/]", exe)), exe)
-
-        steps = flow.get("steps") or []
-        actions = [s.get("action") for s in steps]
-        check(f"{name}: 进入链 + 兑换（末步 monthly_exchange）",
-              actions[:4] == ["click_template", "wait_template", "click_template", "wait_process"]
-              and actions[-1] == "monthly_exchange", actions)
-        check(f"{name}: 中间有 press_key 唤出终端（加载期不能只按一次 ESC）",
-              "press_key" in actions, actions)
-        press = next((s for s in steps if s.get("action") == "press_key"), {})
-        check(f"{name}: press_key 用 verify_texts 等终端",
-              {"商城", "终端"} <= set(press.get("verify_texts") or []) and
-              int(press.get("max_attempts") or 0) >= 6, press.get("verify_texts"))
-
-        # 2026-12-07 三连败 + 2026-12-08 四连败：启动器点完「进入游戏」把画面让给
-        # 全屏客户端，锚却还停在启动器窗口 → 屏幕采样 100% 命中游戏窗口、窗口级
-        # WGC 抓启动器只剩黑帧 → OCR 防护拒绝识别 → 登录页确认白等 60s 跳过、
-        # ESC×12 全盲。12-07 曾把切锚目标写成 Wuthering Waves.exe，但那是 487KB
-        # 启动壳、从不持有窗口；真正承载游戏窗口的是 Client-Win64-Shipping.exe。
-        startup = next((s for s in steps if s.get("action") == "wait_process"), None)
-        check(f"{name}: 游戏启动确认等真正持有窗口的 UE 客户端（不是 Wuthering Waves.exe 启动壳）",
-              bool(startup) and startup.get("process_name") == "Client-Win64-Shipping.exe",
-              startup.get("process_name") if startup else None)
-        check(f"{name}: 游戏启动确认把窗口锚切到游戏本体（否则后续步骤对着启动器空转）",
-              bool(startup) and startup.get("switch_window_to_process") is True,
-              startup.get("switch_window_to_process") if startup else None)
-        check(f"{name}: 切锚窗口等待放宽到 ≥120s（客户端首次启动窗口出现慢，旧硬上限 45s 不够）",
-              bool(startup) and int(startup.get("switch_window_timeout_sec") or 0) >= 120,
-              startup.get("switch_window_timeout_sec") if startup else None)
-        for follow_name in ("登录页确认（点击连接）", "主世界就绪（ESC 唤出终端）"):
-            follow = next((s for s in steps if s.get("name") == follow_name), {})
-            check(f"{name}: {follow_name} 补 Client-Win64-Shipping.exe 出现即切锚（第 4 步超时兜底）",
-                  follow.get("switch_window_to_process_on_appear") == "Client-Win64-Shipping.exe",
-                  follow.get("switch_window_to_process_on_appear"))
-
-        # ── #685 登录页确认：点完「进入游戏」客户端可能停在登录页「点击连接」，
-        # 旧流程第 5 步 12 轮 ESC 全空判失败。该步必须 optional（登录态留存时按钮
-        # 不存在，等 60s 就跳过）且 disappear 确认（点空重试，不假装进了游戏）。
-        login = next((s for s in steps if s.get("name") == "登录页确认（点击连接）"), None)
-        check(f"{name}: 登录页确认步骤存在（#685）", login is not None,
-              [s.get("name") for s in steps])
-        if login is not None:
-            li = steps.index(login)
-            check(f"{name}: 登录页确认位于 游戏启动确认 之后、主世界就绪 之前（顺序即语义）",
-                  actions[li - 1] == "wait_process" and actions[li + 1] == "press_key",
-                  actions[max(0, li - 1):li + 2])
-            check(f"{name}: 登录页确认 OCR 词=点击连接 + exact（启动器也含类似文案，不能模糊）",
-                  login.get("target_text") == "点击连接" and
-                  login.get("ocr_match_mode") == "exact",
-                  (login.get("target_text"), login.get("ocr_match_mode")))
-            check(f"{name}: 登录页确认 optional（登录态留存时按钮不存在必须跳过）",
-                  login.get("optional_if_missing") is True)
-            check(f"{name}: 登录页确认 disappear 确认（点空会重试而不是假装进游戏）",
-                  login.get("confirm_type") == "disappear" and
-                  int(login.get("confirm_timeout_sec") or 0) >= 8,
-                  (login.get("confirm_type"), login.get("confirm_timeout_sec")))
-            check(f"{name}: 登录页确认 失败走 retry_step 且有重试上限（耗尽后诚实失败落取证）",
-                  login.get("on_fail") == "retry_step" and
-                  int(login.get("max_attempts") or 0) >= 2,
-                  (login.get("on_fail"), login.get("max_attempts")))
-            check(f"{name}: 登录页确认不给过短等待（点完进世界加载要 >5s）",
-                  float(login.get("post_delay_sec") or 0) >= 5.0, login.get("post_delay_sec"))
-
-        step = next((s for s in steps if s.get("action") == "monthly_exchange"), {})
-        if not step:
-            check(f"{name}: 找到 monthly_exchange 步骤", False)
-            continue
-        check(f"{name}: 入口文字 商城", step.get("shop_entry_text") == "商城")
-        check(f"{name}: 导航 海市兑换", step.get("nav_text") == "海市兑换")
-        nav_region = step.get("nav_region_frac") or []
-        check(f"{name}: 导航区排除左上角同名标题（y 下限≥0.3）",
-              len(nav_region) == 4 and float(nav_region[1]) >= 0.3, nav_region)
-        check(f"{name}: 页签 残振珊瑚", step.get("tab_text") == "残振珊瑚")
-        check(f"{name}: 相邻页签名（OCR 认错时中点兜底）",
-              set(step.get("tab_between_texts") or []) == {"余波珊瑚", "聆听星声"})
-        check(f"{name}: 不配 tab_template（截图只有选中态，违反引擎协议）",
-              not step.get("tab_template"), step.get("tab_template"))
-        tp = step.get("tab_point_frac") or []
-        check(f"{name}: 页签比例坐标在窗口内",
-              len(tp) == 2 and 0 < float(tp[0]) < 1 and 0 < float(tp[1]) < 1, tp)
-        markers = set(step.get("tab_content_markers") or [])
-        check(f"{name}: 内容标记非空且不含两页都有的商品名",
-              bool(markers) and not ({"浮金波纹", "铸潮波纹", "唤声涡纹"} & markers), markers)
-        check(f"{name}: forbidden 拦错页签（回音频段）",
-              "回音频段" in (step.get("forbidden_texts") or []))
-        check(f"{name}: 买满模式", step.get("buy_mode") == "max")
-        mx = step.get("quantity_max_point_frac") or []
-        check(f"{name}: MAX 比例坐标", len(mx) == 2 and 0 < float(mx[0]) < 1 and 0 < float(mx[1]) < 1, mx)
-        check(f"{name}: 确认词表只认「确认」", step.get("confirm_texts") == ["确认"])
-        check(f"{name}: 确认按钮 y 闸 ≥0.6（挡标题）",
-              float(step.get("confirm_min_y_ratio") or 0) >= 0.6)
-        check(f"{name}: 购买证据标签 限购",
-              (step.get("purchase_verify") or {}).get("labels") == ["限购"])
-        check(f"{name}: 确认模板文件存在",
-              (PROJECT_ROOT / str(step.get("confirm_template") or "x")).is_file(),
-              step.get("confirm_template"))
-        items = {str(i.get("name")): i for i in (step.get("items") or [])}
-        check(f"{name}: 清单只有两件金色限定",
-              sorted(items) == ["浮金波纹", "铸潮波纹"], sorted(items))
-        check(f"{name}: 两件各 count=7（限购 7）",
-              all(int(i.get("count") or 0) == 7 for i in items.values()),
-              {k: v.get("count") for k, v in items.items()})
-        for nm, item in items.items():
-            tpl = PROJECT_ROOT / str(item.get("template") or "x")
-            check(f"{name}: {nm} 模板文件存在", tpl.is_file(), tpl)
-            check(f"{name}: {nm} 配彩色模板 + OCR 双路", bool(item.get("color_match")) and
-                  bool(item.get("ocr_text")), item)
-        for step_item in steps:
-            tpl = str(step_item.get("template") or "")
-            if tpl:
-                check(f"{name}: {step_item.get('name')} 模板存在",
-                      (PROJECT_ROOT / tpl).is_file(), tpl)
-
 
 def _remain(text):
     from game_auto.runtime.zzz_monthly_shop import _REMAIN_PATTERNS
@@ -219,7 +68,7 @@ def _remain(text):
 
 
 def test_limit_pattern():
-    print("[2] 「限购：x/7」剩余数解析（新增 pattern）")
+    print("[1] 「限购：x/7」剩余数解析（新增 pattern）")
     check("限购：7/7 → 7", _remain("限购：7/7") == 7, _remain("限购：7/7"))
     check("限购: 0/7 → 0", _remain("限购: 0/7") == 0, _remain("限购: 0/7"))
     check("限购 3/7（OCR 掉冒号）→ 3", _remain("限购 3/7") == 3, _remain("限购 3/7"))
@@ -229,7 +78,7 @@ def test_limit_pattern():
 
 
 def test_calendar_key_generic():
-    print("[3] 日历读取按 app_key 通用化")
+    print("[2] 日历读取按 app_key 通用化")
     seen = []
 
     def fake_get_update_info(app_key, **kwargs):
@@ -275,7 +124,7 @@ def _run_flow_env(tmp: Path, run_flow_result, update_info):
 
 
 def test_runner_end_to_end():
-    print("[4] runner 端到端（临时库）：版本变化跑/同版本跳过/失败不写标记")
+    print("[3] runner 端到端（临时库）：版本变化跑/同版本跳过/失败不写标记")
     info = {"version": "4.0", "open_at": OPEN_PAST}
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
@@ -292,7 +141,7 @@ def test_runner_end_to_end():
 
 
 def test_delegation():
-    print("[5] run_wuwa_version_shop_background 门控参数透传")
+    print("[4] run_wuwa_version_shop_background 门控参数透传")
     captured = {}
 
     def fake_cycle(logger, flow_key, label, **kwargs):
@@ -309,7 +158,7 @@ def test_delegation():
 
 
 def test_switch_window_wait():
-    print("[6] 切锚窗口等待：默认 45s / 可放宽 / 不超步骤超时")
+    print("[5] 切锚窗口等待：默认 45s / 可放宽 / 不超步骤超时")
     from game_auto.runtime.foreground_flow_runner import _switch_window_wait_sec
 
     check("未配 switch_window_timeout_sec → 45s（旧行为不变）",
@@ -328,7 +177,7 @@ def test_switch_window_wait():
 
 
 def test_wiring():
-    print("[7] 调度接线静态锁")
+    print("[6] 调度接线静态锁")
     check("注册表：WutheringWaves → WUWA_VERSION_SHOP",
           tbr._EXTRA_VERSION_CYCLE_FLOWS.get("WutheringWaves")
           == (("WUWA_VERSION_SHOP", "鸣潮海市兑换"),),
@@ -349,7 +198,6 @@ def test_wiring():
 
 
 def main():
-    test_flow_configs()
     test_limit_pattern()
     test_calendar_key_generic()
     test_runner_end_to_end()

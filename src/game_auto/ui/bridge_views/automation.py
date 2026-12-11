@@ -340,11 +340,74 @@ class AutomationView:
     def runWoolCollection(self):
         """运行薅羊毛集合（后台线程，仅执行启用的子流程）。
 
+        当日已经 ✅ 的子流程不再重跑（2026-12-12）：一个项挂了，二次运行只补
+        没跑成的那些，不用把十来个已签到的再走一遍。
+
         审计 P1-4 同款修复：旧实现「无锁查 _is_running → spawn 线程 → 线程内
         才置位」，双击（或与正式批次）都能穿过检查；finally 又无条件清
         isRunning，wool 先结束会把正在跑的批次"关掉"。现在锁内进入即占位 +
         代际号持有者校验，只有自己仍是最新一轮时才复位。
         """
+        self._start_wool_run(None, "薅羊毛集合")
+
+    @Slot()
+    def runWoolFailedOnly(self):
+        """只重跑今天没跑成的项（真失败 / 客户端更新跳过 / 被停止）。
+
+        清单来自当日账本 `runtime/wool_progress.py`；今天没有欠账就只弹一条
+        提示，不空跑一遍集合。
+        """
+        from ...runtime.background_template_runner import pending_wool_keys
+
+        try:
+            keys = pending_wool_keys()
+        except Exception as exc:  # noqa: BLE001 - 账本读失败按"无欠账"提示，不误启动
+            logger.warning("[Bridge] 读薅羊毛待补跑项失败: %s", exc)
+            keys = []
+        if not keys:
+            self.emit_event("toast", message="今天没有要重跑的项（都已成功或已禁用）", color="#2f7d4a")
+            return
+        self._start_wool_run(keys, f"重跑未完成项（{len(keys)} 项）")
+
+    @Slot(str)
+    def runWoolSingle(self, flow_key: str):
+        """单跑一个薅羊毛子流程（手工点某一项失败/想验一项时用）。"""
+        from ...runtime.background_template_runner import WOOL_FLOW_KEYS
+
+        key = str(flow_key or "").strip().upper()
+        if key not in WOOL_FLOW_KEYS:
+            self.emit_event("toast", message=f"未知流程: {flow_key}", color="#b04b44")
+            return
+        self._start_wool_run([key], f"单跑 {key}")
+
+    @Slot(result=str)
+    def getWoolDailyState(self) -> str:
+        """今日各子流程结论（JSON）：{date, flows:{KEY:{status,ts,message}}, pending:[KEY]}。"""
+        from ...runtime import wool_progress
+        from ...runtime.background_template_runner import pending_wool_keys
+
+        try:
+            state = wool_progress.load_state()
+            flows = state.get("flows") or {}
+            try:
+                pending = pending_wool_keys()
+            except Exception as exc:  # noqa: BLE001 - 挑项失败就只少个数字，不挡显示
+                logger.debug("[Bridge] 挑薅羊毛待补跑项失败: %s", exc)
+                pending = []
+            return json.dumps(
+                {
+                    "date": state.get("date") or "",
+                    "flows": flows,
+                    "pending": pending,
+                },
+                ensure_ascii=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - UI 显示用，读不到就当没有账本
+            logger.debug("[Bridge] 读薅羊毛当日账本失败: %s", exc)
+            return '{"date":"","flows":{},"pending":[]}'
+
+    def _start_wool_run(self, flow_keys, title: str):
+        """锁内占位 + 起后台线程（代际号持有者校验见 _run_wool_backend）。"""
         with self._run_lock:
             if self._is_running:
                 self.emit_event("toast", message="有任务正在运行，请先等待完成", color="#b66f1f")
@@ -355,13 +418,13 @@ class AutomationView:
         self.isRunningChanged.emit(True)
         threading.Thread(
             target=self._run_wool_backend,
-            args=(wool_generation,),
+            args=(wool_generation, flow_keys, title),
             daemon=True,
         ).start()
 
-    def _run_wool_backend(self, wool_generation: int):
+    def _run_wool_backend(self, wool_generation: int, flow_keys=None, title: str = "薅羊毛集合"):
         try:
-            self.emit_event("status", title="正在运行", body="薅羊毛集合执行中", tone=TONE_RUNNING)
+            self.emit_event("status", title="正在运行", body=f"{title}执行中", tone=TONE_RUNNING)
             # isRunning 属性与 _is_running 同源：runWoolCollection 已在锁内置位并
             # 发过 isRunningChanged，这里不再重复置位（双击竞态的根因就是置位太晚）
             try:
@@ -370,20 +433,37 @@ class AutomationView:
                 _ws_logger_w.info("[WebUI][运行] GUI 发起薅羊毛")
             except Exception as exc:
                 logger.debug("[Bridge] 同步 WebUI 薅羊毛启动状态失败: %s", exc)
-            from ...runtime.background_template_runner import run_wool_background
-            ok, msg = run_wool_background(logger)
+            from ...runtime.background_template_runner import (
+                run_wool_background,
+                run_wool_flow_background,
+            )
+            # 停止链路（2026-12-11 事故）：wool 集合此前不传 stop_check，点停止
+            # 后集合与子流程都感知不到，一直跑到集合末尾。这里读主 controller 的
+            # 停止标志——stopAutomation 写的就是它，同进程直接可读。
+            stop_check = lambda: bool(getattr(self._controller, "stop_current_task", False))  # noqa: E731
+            if flow_keys:
+                # 显式给了子流程清单（只重跑未完成项 / 单跑一项）：按清单执行，
+                # 不套 skip_done_today——用户点名要跑的项即使今天成功过也要跑。
+                ok, msg = run_wool_flow_background(
+                    logger, list(flow_keys), stop_check=stop_check
+                )
+            else:
+                # 整集合：当日已成功的不再重跑，只补没跑成的项（2026-12-12）。
+                ok, msg = run_wool_background(
+                    logger, stop_check=stop_check, skip_done_today=True
+                )
             for line in msg.split("；"):
                 if line.strip():
                     self.emit_event("log", message=line)
             self.emit_event(
                 "status",
                 title="运行结束",
-                body="薅羊毛集合完成" if ok else "薅羊毛集合有失败项",
+                body=f"{title}完成" if ok else f"{title}有失败项",
                 tone=TONE_SUCCESS if ok else TONE_DANGER,
             )
             self.emit_event(
                 "toast",
-                message="薅羊毛集合全部成功" if ok else "薅羊毛集合有失败项，详见日志",
+                message=f"{title}全部成功" if ok else f"{title}有失败项，详见日志",
                 color="#2f7d4a" if ok else "#b04b44",
             )
             try:

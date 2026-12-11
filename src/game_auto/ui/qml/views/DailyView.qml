@@ -99,10 +99,13 @@ Item {
         // 计数口径与卡片徽标一致：只认 completion_state（关键指标口径），
         // 禁止 is_all_success/has_failed——绝区零"活跃度已满"但 5 个边角任务
         // 失败，旧口径把它计进"失败"不计"完成"；终末地日活跃 100/100 也因
-        // "体力 pending"不计完成（2026-10-19 用户拍板：活跃度是唯一准绳，
+        // "体力 pending"不计完成（2026-10-19 定案：活跃度是唯一准绳，
         // 细枝末节不拖结论）。字段缺失的老数据才回退旧逻辑。
-        var done = 0, failed = 0, pending = 0, unknown = 0
+        var done = 0, failed = 0, pending = 0, unknown = 0, notStarted = 0
         for (var i = 0; i < games.length; i++) {
+            // 占位卡片（今日没有任何记录，只为提示"还有哪些没做"）单独计，
+            // 不能混进「未完成」——没跑过 ≠ 跑了没做完（2026-12-11）。
+            if (games[i].not_started === true) { notStarted++; continue }
             var st = games[i].completion_state
             if (st === "completed") done++
             else if (st === "failed") failed++
@@ -113,9 +116,12 @@ Item {
             else pending++
         }
         var dateKey = root.progressData.date_key || "今日"
-        var txt = dateKey + " 记录：" + games.length + " 款游戏，" + done + " 完成，" + failed + " 失败"
+        var recorded = games.length - notStarted
+        if (recorded === 0) return dateKey + " 暂无记录：" + notStarted + " 款游戏待执行"
+        var txt = dateKey + " 记录：" + recorded + " 款游戏，" + done + " 完成，" + failed + " 失败"
         if (pending > 0) txt += "，" + pending + " 未完成"
         if (unknown > 0) txt += "，" + unknown + " 未刷新"
+        if (notStarted > 0) txt += "，" + notStarted + " 未开始"
         return txt
     }
 
@@ -139,6 +145,35 @@ Item {
             if (list[i] && list[i].verify_image_url) return list[i].verify_image_url
         }
         return ""
+    }
+
+    // 聚合消息（薅羊毛集合的 `KEY ✅` / `KEY ❌` / `KEY ⏭ <原因>` 串）拆成小标签。
+    // 格式见 runtime/background_template_runner.run_wool_flow_background：每项「名称在前、
+    // 标记在后」，原因跟在标记后、下一项名称之前。整条消息原本会被渲染成一行超长文本，
+    // 把任务名挤成 0 宽并冲出卡片右边框（2026-12-11）。
+    // 守门：首项必须从消息开头起、且消息里的标记数等于解析出的项数，否则说明这不是
+    // 聚合串（普通消息里也可能有 ✅/❌），返回空数组让调用方退回整行文本。
+    function parseSummaryChips(msg) {
+        var text = String(msg || "")
+        var re = /(\S+)\s+(✅|❌|⏭)/g
+        var m = re.exec(text)
+        if (!m || m.index !== 0) return []
+        var items = [{ name: m[1], icon: m[2], note: "" }]
+        var prevEnd = re.lastIndex
+        while ((m = re.exec(text)) !== null) {
+            var gap = text.slice(prevEnd, m.index).trim()
+            if (gap) items[items.length - 1].note = gap
+            items.push({ name: m[1], icon: m[2], note: "" })
+            prevEnd = re.lastIndex
+        }
+        var tail = text.slice(prevEnd).trim()
+        if (tail) items[items.length - 1].note = tail
+        var marks = 0
+        for (var i = 0; i < text.length; i++) {
+            var ch = text.charAt(i)
+            if (ch === "✅" || ch === "❌" || ch === "⏭") marks++
+        }
+        return marks === items.length ? items : []
     }
 
     function collectSelectedGames() {
@@ -294,7 +329,7 @@ Item {
                             // 完成=绿、关键指标失败=红、活跃度未满/未刷新=米白。
                             // 俱乐部每日任务失败等细枝末节不染红、不漂绿
                             // （白荆 15/100+俱乐部失败曾被染成红底"有失败"，
-                            // 2026-10-19 用户拍板：结论只认活跃度）。
+                            // 2026-10-19 定案：结论只认活跃度）。
                             // 字段缺失的老数据才回退旧逻辑。
                             color: {
                                 var st = modelData.completion_state
@@ -330,8 +365,9 @@ Item {
                                         // 如白荆只看活跃度、绝区零只看活跃度奖励）：
                                         // 活跃度满→全部完成，未满→未完成；俱乐部每日任务
                                         // 失败等细枝末节只留在任务明细，不拖卡片结论
-                                        // （2026-10-19 用户拍板）。字段缺失的老数据才回退旧逻辑。
+                                        // （2026-10-19 定案）。字段缺失的老数据才回退旧逻辑。
                                         text: {
+                                            if (modelData.not_started === true) return "未开始"
                                             var st = modelData.completion_state
                                             if (st === "completed") return "全部完成"
                                             if (st === "failed") return "有失败"
@@ -340,6 +376,7 @@ Item {
                                             return modelData.is_all_success ? "全部完成" : (modelData.has_failed ? "有失败" : "进行中")
                                         }
                                         tagState: {
+                                            if (modelData.not_started === true) return HusTag.State_Default
                                             var st = modelData.completion_state
                                             if (st === "completed") return HusTag.State_Success
                                             if (st === "failed") return HusTag.State_Error
@@ -353,7 +390,7 @@ Item {
                                         // 头部右侧数字跟卡片结论分工：
                                         // 已完成→只显示完成度。边角失败不翻旧账——绝区零
                                         // 活跃度已满但 5 个边角任务失败，头顶"失败 5 项"
-                                        // 会自己打脸（2026-10-19 用户拍板：细枝末节
+                                        // 会自己打脸（2026-10-19 定案：细枝末节
                                         // 只在任务明细里看）。
                                         // 失败→失败计数（如"失败 3 项"），替代会误导的
                                         // "脚本 0%"（薅羊毛集合事故）。
@@ -362,6 +399,7 @@ Item {
                                         // （如白荆活跃度 15/100）时是游玩进度，
                                         // 否则是脚本子任务完成比例，加 "脚本" 前缀避免误读。
                                         text: {
+                                            if (modelData.not_started === true) return "待执行"
                                             var st = modelData.completion_state
                                             var failed = root.failedTaskCount(modelData)
                                             var p = modelData.progress_percent || 0
@@ -401,8 +439,11 @@ Item {
                                     model: modelData.tasks || []
 
                                     ColumnLayout {
+                                        id: taskCol
                                         Layout.fillWidth: true
                                         spacing: 3
+                                        // 聚合消息拆出的小标签；空数组表示按整行文本显示
+                                        property var summaryChips: root.parseSummaryChips(modelData.message || "")
                                         // 签到任务走附属样式：左侧加边条 + 任务名前加 📬
                                         Rectangle {
                                             visible: modelData.is_sign_task === true
@@ -450,6 +491,8 @@ Item {
                                                 Layout.fillWidth: true
                                             }
                                             HusText {
+                                                // 拆成小标签后不再重复整行消息（那条串本来就是子流程汇总）
+                                                visible: taskCol.summaryChips.length === 0
                                                 text: {
                                                     var msg = modelData.message || ""
                                                     var cur = modelData.current
@@ -475,6 +518,55 @@ Item {
                                                 }
                                                 font.pixelSize: Math.round(12 * root.fs)
                                                 color: modelData.status === "failed" ? "#dc2626" : "#71717a"
+                                            }
+                                        }
+
+                                        // 聚合消息平铺成小标签：放不下自动换行，失败子项染红一眼可见，
+                                        // 不再靠一行超长文本撑爆卡片（2026-12-11）。
+                                        Flow {
+                                            visible: taskCol.summaryChips.length > 0
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Repeater {
+                                                model: taskCol.summaryChips
+
+                                                Rectangle {
+                                                    width: chipRow.implicitWidth + 16
+                                                    height: chipRow.implicitHeight + 8
+                                                    radius: 6
+                                                    color: modelData.icon === "❌" ? "#fef2f2" :
+                                                           (modelData.icon === "✅" ? "#ecfdf5" : "#f4f4f5")
+                                                    border.color: modelData.icon === "❌" ? "#fecaca" :
+                                                                  (modelData.icon === "✅" ? "#bbf7d0" : "#e4e4e7")
+                                                    border.width: 1
+
+                                                    RowLayout {
+                                                        id: chipRow
+                                                        anchors.centerIn: parent
+                                                        spacing: 4
+
+                                                        HusText {
+                                                            text: modelData.icon
+                                                            font.pixelSize: Math.round(12 * root.fs)
+                                                            Layout.alignment: Qt.AlignVCenter
+                                                        }
+                                                        HusText {
+                                                            text: modelData.name
+                                                            font.pixelSize: Math.round(12 * root.fs)
+                                                            font.bold: modelData.icon === "❌"
+                                                            color: modelData.icon === "❌" ? "#dc2626" : "#18181b"
+                                                            Layout.alignment: Qt.AlignVCenter
+                                                        }
+                                                        HusText {
+                                                            visible: modelData.note !== ""
+                                                            text: modelData.note
+                                                            font.pixelSize: Math.round(11 * root.fs)
+                                                            color: "#71717a"
+                                                            Layout.alignment: Qt.AlignVCenter
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -988,8 +1080,8 @@ Item {
                                 }
 
                                 // 无截图时先把原因写清楚：以前这里只给一个「打开证据目录」按钮，
-                                // 目录里根本没有这张图，看起来像取证丢了（2026-11-22 用户反馈
-                                // 「也不留证据」）。真正原因是失败当刻拿不到窗口画面——
+                                // 目录里根本没有这张图，看起来像取证丢了（2026-11-22 复盘：
+                                // 不留证据图）。真正原因是失败当刻拿不到窗口画面——
                                 // hwnd 无效（测试桩/窗口已关）或窗口最小化。
                                 RowLayout {
                                     visible: !modelData.image_url

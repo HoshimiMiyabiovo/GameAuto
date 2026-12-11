@@ -15,7 +15,6 @@
 """
 
 import inspect
-import json
 import logging
 import sys
 from unittest.mock import patch
@@ -221,17 +220,6 @@ def test_wait_main():
 
 def test_wiring():
     print("[8] 流程与 app 配置接线")
-    cfg = json.load(open("flow_configs.json", encoding="utf-8"))
-    flow = cfg.get("NikkiLauncher") or {}
-    step = (flow.get("steps") or [{}])[0]
-    check("流程存在且启用", bool(flow) and flow.get("enabled") is True)
-    check("动作是 nikki_enter_game", step.get("action") == "nikki_enter_game", step)
-    steps = flow.get("steps") or []
-    check(
-        "第二步是 nikki_calendar（2026-11-01 奇想日历/晶石兑换）",
-        len(steps) >= 2 and steps[1].get("action") == "nikki_calendar",
-        steps,
-    )
     check(
         "InfinityNikki 默认接线 NikkiLauncher（2026-11-01 起）",
         (APPS.get("InfinityNikki") or {}).get("prelaunch_flow") == "NikkiLauncher",
@@ -240,7 +228,6 @@ def test_wiring():
     src = inspect.getsource(foreground_flow_runner.run_flow)
     src += inspect.getsource(foreground_flow_runner._dispatch_step_action)
     check("执行器分发 nikki_enter_game", "nikki_enter_game" in src)
-    check("关闭进程开关为 false", not flow.get("close_process_on_finish") and not flow.get("close_process_on_fail"))
 
 
 def main():

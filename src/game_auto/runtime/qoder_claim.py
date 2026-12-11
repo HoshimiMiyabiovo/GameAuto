@@ -19,6 +19,11 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from ..settings.paths import TEMPLATES_DIR
+from .window_ops import (
+    click_screen_center as _click,
+    ensure_visible,
+    window_rect as _window_rect,
+)
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -95,16 +100,6 @@ def parse_state(text: str) -> Tuple[Optional[bool], str]:
     return None, "Qoder 日志活动状态无法解析"
 
 
-def _window_rect(hwnd: int):
-    from .foreground_flow_runner import _window_rect as impl
-    return impl(hwnd)
-
-
-def _click(center) -> None:
-    from .foreground_flow_runner import _click_screen
-    _click_screen(int(center[0]), int(center[1]))
-
-
 def _claim_button_visible(hwnd: int, scales, confidences) -> bool:
     from .foreground_flow_runner import _locate_template_in_window
     return bool(
@@ -169,25 +164,8 @@ def _dismiss_load_fail_and_reload(hwnd: int, logger: Optional[logging.Logger] = 
 
 
 def _ensure_visible(hwnd: int) -> Tuple[bool, str]:
-    from .foreground_flow_runner import _focus_window
-    from .ocr_click_tester import _window_obscured_ratio
-
-    _focus_window(hwnd)
-    time.sleep(0.8)
-    try:
-        ratio = _window_obscured_ratio(hwnd)
-    except Exception:
-        ratio = None
-    if ratio is not None and ratio >= 0.3:
-        _focus_window(hwnd)
-        time.sleep(0.8)
-        try:
-            ratio = _window_obscured_ratio(hwnd)
-        except Exception:
-            ratio = None
-    if ratio is not None and ratio >= 0.3:
-        return False, f"Qoder 窗口被其他窗口遮挡约 {ratio:.0%}"
-    return True, ""
+    """前台化 + 遮挡复核；文案保留「Qoder 窗口」标识（日志里按窗口名分辨）。"""
+    return ensure_visible(hwnd, label="Qoder 窗口")
 
 
 def open_campaign(logger: Optional[logging.Logger] = None, hwnd: int = 0,

@@ -12,7 +12,6 @@
 跑法：.venv\\Scripts\\python.exe tests\\suite_minimax_ocr_exclude_20261031.py
 """
 
-import json
 import logging
 import sys
 from pathlib import Path
@@ -69,19 +68,7 @@ def main():
     finally:
         oct._ocr_scan = original
 
-    print("[2] 配置与接线")
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        cfg = json.loads((PROJECT_ROOT / name).read_text(encoding="utf-8"))
-        step = next((s for s in (cfg.get("MINIMAX") or {}).get("steps") or []
-                     if s.get("name") == "点击签到得按钮"), None)
-        check(f"{name} 步骤4存在", step is not None)
-        if step:
-            check(f"{name} 排除「更多积分」", "更多积分" in (step.get("ocr_exclude_texts") or []),
-                  step.get("ocr_exclude_texts"))
-            targets = step.get("target_text")
-            check(f"{name} 目标含按钮文案",
-                  isinstance(targets, list) and "签到得" in targets, targets)
-
+    print("[2] 接线")
     source = Path(ffr.__file__).read_text(encoding="utf-8")
     check("流程读取 ocr_exclude_texts", "step.get(\"ocr_exclude_texts\")" in source)
     check("流程把排除词传给 OCR", "exclude_texts=step_exclude_texts" in source)

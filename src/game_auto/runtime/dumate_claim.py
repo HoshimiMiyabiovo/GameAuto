@@ -25,9 +25,16 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 from .skip_signals import CLIENT_UPDATING_SKIP
+from .window_ops import (
+    click_window_local as _click,
+    ensure_visible,
+    ocr_window as _ocr,
+    to_local as _to_local,
+    window_rect as _window_rect,
+)
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -235,49 +242,13 @@ def gift_local_point(rect) -> Optional[Tuple[int, int]]:
     return GIFT_X_LOCAL, max(1, int(height) - GIFT_BOTTOM_INSET)
 
 
-def _window_rect(hwnd: int):
-    from .foreground_flow_runner import _window_rect as impl
-
-    return impl(hwnd)
-
-
-def _click(hwnd: int, lx: int, ly: int) -> bool:
-    from .foreground_flow_runner import _click_window_local
-
-    return bool(_click_window_local(hwnd, int(lx), int(ly)))
-
-
-def _ocr(logger: logging.Logger, hwnd: int) -> List[dict]:
-    from .ocr_click_tester import ocr_window_content
-
-    return ocr_window_content(logger, hwnd=hwnd) or []
+# ── 真机交互层（pytest 全部打桩，绝不真动鼠标）────────────────────────
+# 窗口矩形 / 点击 / OCR 统一走 window_ops（别名导入，保持模块级打桩点）。
 
 
 def _ensure_visible(hwnd: int) -> Tuple[bool, str]:
-    from .foreground_flow_runner import _focus_window
-    from .ocr_click_tester import _window_obscured_ratio
-
-    _focus_window(hwnd)
-    time.sleep(0.8)
-    try:
-        ratio = _window_obscured_ratio(hwnd)
-    except Exception:
-        ratio = None
-    if ratio is not None and ratio >= 0.3:
-        _focus_window(hwnd)
-        time.sleep(0.8)
-        try:
-            ratio = _window_obscured_ratio(hwnd)
-        except Exception:
-            ratio = None
-    if ratio is not None and ratio >= 0.3:
-        return False, f"搭子窗口被其他窗口遮挡约 {ratio:.0%}"
-    return True, ""
-
-
-def _to_local(rect, screen_xy) -> Tuple[int, int]:
-    left, top, _width, _height = rect
-    return int(screen_xy[0]) - left, int(screen_xy[1]) - top
+    """前台化 + 遮挡复核；label 保留「搭子窗口」，便于按窗口名在日志里分辨。"""
+    return ensure_visible(hwnd, label="搭子窗口")
 
 
 def _dismiss_announce_popup(logger, hwnd, rect, results) -> bool:

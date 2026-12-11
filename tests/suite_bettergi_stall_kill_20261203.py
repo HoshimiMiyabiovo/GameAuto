@@ -2,7 +2,7 @@
 
 事故：2026-12-03 #629，BetterGI 打出「当前不在游戏主界面，等待进入主界面后
 执行任务」后 89 分钟零日志空转，一条龙 5 个任务一个没跑，直到 90 分钟监控
-超时才被杀。用户拍板：该形态几乎不可能自动恢复，检测到就提前强杀脚本和
+超时才被杀。定案：该形态几乎不可能自动恢复，检测到就提前强杀脚本和
 游戏重试（失败进统一重试，无需新增重试代码）。
 
 判定口径：特征行置位 + 日志停滞超 stall_threshold_sec（默认 300s）才判死。
@@ -25,6 +25,7 @@
 """
 
 import logging
+import os
 import sys
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
@@ -157,9 +158,11 @@ def test_real_incident_log_replay():
     """回放 2026-12-03 真实事故日志：特征行被抓到、停滞可判定、一条龙确实没跑。"""
     print("[7] 真实事故日志回放（better-genshin-impact20261203.log）")
     from pathlib import Path
-    path = Path(r"D:/Program Files/genshin ai/BetterGI/BetterGI/log/better-genshin-impact20261203.log")
-    if not path.exists():
-        print("  SKIP 找不到 12-03 事故日志（CI 机器无 D 盘）")
+    # BetterGI 装在哪台机器上不同：日志目录走 BETTERGI_LOG_DIR，未配置或文件缺失就 SKIP。
+    log_dir = os.environ.get("BETTERGI_LOG_DIR", "")
+    path = Path(log_dir) / "better-genshin-impact20261203.log" if log_dir else None
+    if path is None or not path.exists():
+        print("  SKIP 未配置 BETTERGI_LOG_DIR 或找不到 12-03 事故日志")
         return
     m = _fresh_monitor()
     m._parse_file_from_offset(path, 0)

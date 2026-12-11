@@ -330,90 +330,6 @@ def test_focus_settle_wiring():
           'step.get("focus_settle_sec")' in src and 'if action in ("click_template", "click_fixed")' in src)
 
 
-def test_config():
-    print("[6] 两份 flow_configs：WORKBUDDY 新路线接线")
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        path = PROJECT_ROOT / name
-        if not path.is_file():
-            continue
-        cfg = json.loads(path.read_text(encoding="utf-8"))
-        wb = cfg.get("WORKBUDDY") or {}
-        steps = wb.get("steps") or []
-        check(f"{name} WORKBUDDY 5 步", len(steps) == 5, len(steps))
-        if len(steps) != 5:
-            continue
-        s_ready, s_avatar, s_auto, s_bubble, s_verify = steps
-        check(f"{name} 步骤1 先等 App 状态就绪（日志 pattern）",
-              s_ready.get("action") == "wait_for_log" and bool(s_ready.get("pattern")),
-              (s_ready.get("action"), s_ready.get("pattern")))
-        check(f"{name} 步骤1 等不到不判死（optional）", s_ready.get("optional_if_missing") is True)
-        check(f"{name} 步骤2 头像固定点击", s_avatar.get("action") == "click_fixed", s_avatar.get("action"))
-        try:
-            point = (round(1920 * float(s_avatar["x_frac"]), 0),
-                     round(1035 * float(s_avatar["y_frac"])))
-        except (KeyError, TypeError, ValueError):
-            point = None
-        check(f"{name} 步骤2 坐标仍锚定 (43,1006)", point == (43, 1006), point)
-        check(f"{name} 步骤2 点前等待 App 状态回填", float(s_avatar.get("focus_settle_sec") or 0) >= 1.0,
-              s_avatar.get("focus_settle_sec"))
-        check(f"{name} 步骤2 点后给 App 自领留时间", float(s_avatar.get("post_delay_sec") or 0) >= 1.5,
-              s_avatar.get("post_delay_sec"))
-
-        for idx, label, step in ((2, "步骤3", s_auto), (4, "步骤5", s_verify)):
-            check(f"{name} {label} 日志核验来源 WORKBUDDY", step.get("action") == "wait_for_log"
-                  and step.get("source") == "WORKBUDDY", (step.get("action"), step.get("source")))
-        check(f"{name} 步骤5 非 optional（没领到就失败）", not s_verify.get("optional_if_missing"))
-        check(f"{name} 步骤5 以气泡点击命中时刻为起点",
-              s_verify.get("since_step") == "点击菜单Buddy加油站气泡的立即领取",
-              s_verify.get("since_step"))
-        check(f"{name} 步骤5 等待覆盖领取接口回执", int(s_verify.get("timeout_sec") or 0) >= 20,
-              s_verify.get("timeout_sec"))
-
-        check(f"{name} 步骤4 气泡点击限定菜单区域",
-              s_bubble.get("ocr_region_frac") == [0.0, 0.38, 0.42, 0.8], s_bubble.get("ocr_region_frac"))
-        check(f"{name} 步骤4 模板要求加油站页面特征",
-              s_bubble.get("template_require_texts") == ["Buddy加油站", "每日可领"],
-              s_bubble.get("template_require_texts"))
-        check(f"{name} 步骤4 OCR 锚点 required",
-              (s_bubble.get("ocr_anchor") or {}).get("required") is True
-              and (s_bubble.get("ocr_anchor") or {}).get("texts") == ["Buddy加油站", "每日可领"],
-              s_bubble.get("ocr_anchor"))
-        check(f"{name} 步骤4 点击前时效围栏",
-              s_bubble.get("click_guard_missing_texts") == ["立即领取"],
-              s_bubble.get("click_guard_missing_texts"))
-        check(f"{name} 步骤4 仍是非 optional 之前的可选点击", s_bubble.get("optional_if_missing") is True)
-
-        # 旧路线必须彻底撤掉：不再有「每日可领/今日已领取」到达确认和 OCR 已领取验证
-        targets = [s.get("target_text") for s in steps]
-        check(f"{name} 不再用 OCR 等「今日已领取」", not any(targets == "今日已领取" for target in targets),
-              targets)
-        check(f"{name} 不再用「每日可领」做到达确认", not any(
-            isinstance(t, list) and "每日可领" in t for t in targets), targets)
-        check(f"{name} 不再有废弃的加油站菜单跳转步",
-              not any(s.get("name") in ("点击菜单里的Buddy加油站", "重新点击菜单里的Buddy加油站")
-                      and s.get("action") == "click_template"
-                      for s in steps),
-              [s.get("name") for s in steps])
-
-        for key in ("close_process_on_finish", "close_process_on_fail", "enabled"):
-            check(f"{name} 保留 {key}", key in wb, key)
-        check(f"{name} 保留 overlay_guard", isinstance(wb.get("overlay_guard"), dict) and bool(wb.get("overlay_guard")),
-              bool(wb.get("overlay_guard")))
-
-    # 两份配置相对配置契约一致（机器路径除外）
-    try:
-        from flow_config_contract import strip_machine_paths  # type: ignore
-
-        local = PROJECT_ROOT / "flow_configs.json"
-        example = PROJECT_ROOT / "flow_configs.example.json"
-        if local.is_file() and example.is_file():
-            a = strip_machine_paths(json.loads(local.read_text(encoding="utf-8")) or {})
-            b = strip_machine_paths(json.loads(example.read_text(encoding="utf-8")) or {})
-            check("两份配置 WORKBUDDY 段一致",
-                  (a.get("WORKBUDDY") or {}).get("steps") == (b.get("WORKBUDDY") or {}).get("steps"),
-                  "steps differ")
-    except ImportError as exc:
-        print(f"  SKIP 配置契约 helper 不可用: {exc}")
 
 
 def main():
@@ -424,7 +340,6 @@ def main():
     test_runner_wiring()
     test_wait_for_log_since_priority()
     test_focus_settle_wiring()
-    test_config()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

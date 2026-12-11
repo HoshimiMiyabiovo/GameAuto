@@ -1608,14 +1608,19 @@ class AutomationController:
             self.logger.error("[%s] 模块任务异常: %s", game_display, exc)
         self._module_task_result = result
         if result.success:
-            metrics = result.humanize if isinstance(result.humanize, dict) else {}
+            metrics = result.persona if isinstance(result.persona, dict) else {}
+            extra = ""
+            if metrics.get("jittered"):
+                extra = (
+                    f", 拟人抖动 {metrics.get('jittered', 0)} 次"
+                    f"（峰值相位 {metrics.get('peak_debt_ms', 0)}ms）"
+                )
             self.logger.info(
-                "[%s] 模块任务成功: %s (%.1fs, clicks=%s, target_cps=%s)",
+                "[%s] 模块任务成功: %s (%.1fs%s)",
                 game_display,
                 result.task,
                 result.duration,
-                metrics.get("clicks", 0),
-                metrics.get("target_cps", 0),
+                extra,
             )
         else:
             self.logger.warning(

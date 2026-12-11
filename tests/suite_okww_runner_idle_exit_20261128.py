@@ -32,7 +32,6 @@ def _make(module):
         token="",
         ready_file=str(PROJECT_ROOT / ".temp" / "ready.json"),
         log_file=str(PROJECT_ROOT / ".temp" / "runner.log"),
-        humanize_config="",
     )
 
 

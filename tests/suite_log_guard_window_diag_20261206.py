@@ -58,20 +58,6 @@ def check(label, ok, detail=None):
         FAILURES.append(label)
 
 
-def test_flow_configs():
-    print("[1] 双份 WORKBUDDY 配置：进程名必须兼容新旧双进程结构")
-    for name, required in (("flow_configs.example.json", True), ("flow_configs.json", False)):
-        p = PROJECT_ROOT / name
-        if not required and not p.exists():
-            check(f"{name} 不存在则跳过（本机文件）", True)
-            continue
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-        flow = cfg.get("WORKBUDDY") or {}
-        names = [str(n) for n in (flow.get("window_process_names") or [])]
-        check(f"{name}: WORKBUDDY.window_process_names 含 WorkBuddy.exe",
-              "WorkBuddy.exe" in names, names)
-        check(f"{name}: WORKBUDDY.window_process_names 含 WorkBuddy-app.exe（12-06 失配修复）",
-              "WorkBuddy-app.exe" in names, names)
 
 
 def _cleanup_logger(logger):
@@ -236,7 +222,6 @@ def test_run_flow_window_wait_failure():
 
 
 def main():
-    test_flow_configs()
     test_rebuild_atomicity()
     test_listener_alive()
     test_window_wait_diagnostics()

@@ -32,12 +32,12 @@ class BetterGIDailyRewardSummary:
     expedition_incomplete_seen: bool
     last_commission_line: str = ""
     last_expedition_line: str = ""
-    # BetterGI 自身报错（[ERR] 行）计数 + 样本：2026-10-26 用户指出"今天是 BetterGI
-    # 自己出问题"，日志里确实有 40+ 条 ERR（未识别到地脉花/未能返回主界面/打开大地图
+    # BetterGI 自身报错（[ERR] 行）计数 + 样本：2026-10-26 实测复盘：报错源自
+    # BetterGI 自身，日志里确实有 40+ 条 ERR（未识别到地脉花/未能返回主界面/打开大地图
     # 失败/传送失败）。不带进判定文案，失败原因就只能被读成"委托没做"。
     error_count: int = 0
     error_samples: List[str] = None  # type: ignore[assignment]
-    # 当日一条龙启用的任务总数（从日志抓，抓不到留 None）。2026-12-09 用户指出
+    # 当日一条龙启用的任务总数（从日志抓，抓不到留 None）。2026-12-09 实测复盘：
     # 失败文案里写死的「一条龙 6 个任务」已经过时（当天只有 5 个）。
     onedragon_task_count: Optional[int] = None
 

@@ -5,7 +5,7 @@
 失败记录 #537）。ok-hna 是独立 ok-script 3.0.13 工程，自带
 LauncherTask/DailyActivityTask（启动→日常活跃→福利），这里锁住：
 档案默认值、module 模式判定、ok-script 路径解析（无 main.py 的 config.py 根）、
-ok-ww 的 humanize 兼容不被 ok-hna 配置污染，以及超时/停滞护栏参数。
+ok-ww/ok-hna 共用 runner 的运行时名透传，以及超时/停滞护栏参数。
 """
 
 import importlib.util
@@ -59,7 +59,6 @@ def _app_config(probe_root: Path, **module_overrides):
         "python_exe": str(python_exe),
         "script_exe": str(python_exe),
         "runner_path": str(PROJECT_ROOT / "tools" / "okww_module" / "runner.py"),
-        "humanize_config": "",
         "log_path": str(probe_root / "runner.log"),
         "ready_path": str(probe_root / "ready.json"),
     }
@@ -101,19 +100,17 @@ def test_okhna_paths(probe_root: Path):
     paths = _resolve_paths(app, _as_module_config(app))
     check("runtime_root 命中 config.py 根", paths.runtime_root == probe_root.resolve(), paths.runtime_root)
     check("runtime_name=ok-hna", paths.runtime_name == "ok-hna", paths.runtime_name)
-    check("humanize 关闭（None）", paths.humanize_config is None, paths.humanize_config)
     check("停滞阈值透传", paths.extra_env.get("GAMEAUTO_OKWW_STALL_LOG_SEC") == "720", paths.extra_env)
     check("runner 仍是同一份 headless runner", paths.runner_path.name == "runner.py", paths.runner_path)
 
 
 def test_okww_compat(probe_root: Path):
-    print("[4] ok-ww humanize 兼容不回退")
+    print("[4] ok-ww / ok-hna 共用 runner，运行时名按配置透传")
     (probe_root / "config.py").write_text("# stub\n", encoding="utf-8")
     (probe_root / "configs").mkdir(parents=True, exist_ok=True)
-    app = _app_config(probe_root, runtime_name="ok-ww", humanize_config="")
+    app = _app_config(probe_root, runtime_name="ok-ww")
     app["script_name"] = "ok-ww"
     paths = _resolve_paths(app, _as_module_config(app))
-    check("ok-ww 空串仍用默认 humanize", paths.humanize_config is not None, paths.humanize_config)
     check("ok-ww runtime_name", paths.runtime_name == "ok-ww", paths.runtime_name)
 
 
@@ -163,7 +160,7 @@ def test_module_prelaunch_guard():
         check("无 launcher 且游戏未运行 -> 快速失败",
               controller._ensure_game_running_for_module(cfg, "因缘精灵") is False)
         check("快速失败不尝试拉启动器", calls["launch"] == [], calls["launch"])
-        cfg_launcher = dict(cfg, launcher=r"H:\Game\NexusAnima.exe")
+        cfg_launcher = dict(cfg, launcher=r"X:\labs\NexusAnima.exe")
         check("配了 launcher 会先拉起游戏",
               controller._ensure_game_running_for_module(cfg_launcher, "因缘精灵") is True)
         check("拉起后等窗口就绪", calls["window"] == 1, calls["window"])
@@ -199,7 +196,9 @@ def test_static_wiring():
     check("runner 接受 config.py 根", 'self.root / "config.py"' in runner_src)
     check("runner 暴露 --runtime-name", '"--runtime-name"' in runner_src)
     check("runner 成功标记只给 ok-ww", 'self.runtime_name == "ok-ww"' in runner_src)
-    check("runner humanize 缺文件跳过", "not Path(path).is_file()" in runner_src)
+    # 2026-12-10：拟人化节流（humanize）整块删除，runner/session 不得再挂插件
+    check("runner 不再挂 humanize 插件", "humanize" not in runner_src.lower())
+    check("session 不再传 humanize 配置", "humanize" not in session_src.lower())
     check("session 透传 --runtime-name", '"--runtime-name"' in session_src)
     check("session 透传停滞阈值", '"GAMEAUTO_OKWW_STALL_LOG_SEC"' in session_src)
     check(

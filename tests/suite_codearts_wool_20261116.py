@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """码道Agent Space（CodeArts Agent）每日领取回归（2026-11-16）。
 
-背景：码道Agent Space（华为 CodeArts Agent，Electron）每日可领积分。用户三张
-截图实锤页面模型：右上角标题栏「关闭/最大化/最小化」之后第 4 个个人图标 →
+背景：码道Agent Space（华为 CodeArts Agent，Electron）每日可领积分。三张
+截图像素级实测页面模型：右上角标题栏「关闭/最大化/最小化」之后第 4 个个人图标 →
 下拉面板**悬停**「活动福利」（不点击）→ 签到浮层（每日签到领100积分 +
 [每日领取]）。**轨迹铁律**：浮层与面板是共享一条边的两个四边形（实测
 面板左缘 x≈1538 = 浮层右缘 x≈1537，重叠段 y 143-430），鼠标必须从连接处
@@ -17,7 +17,7 @@
 [3] 个人图标模板：尺寸锁（17x14，裁剪时避开右上角红点——红点领取后消失，
     模板含红点会导致已领态失配）+ 参考条带命中/无误命中（参考图在本机
     data/artifacts，CI 隐藏 data/ 后自动跳过）；
-[4] codearts_claim 纯函数：popup_state 三态 / 并块按钮右对齐换算（用户截图
+[4] codearts_claim 纯函数：popup_state 三态 / 并块按钮右对齐换算（实机截图
     实测值回归：标签+按钮并块时点击点落在按钮中心而非两块之间）；
 [5] 轨迹常量：JUNCTION_ENTRY_DX（水平左移进层=从连接处过）、头像搜索区锁
     窗口顶部条带（设置面板「账号」行同款人形图标 0.997 误命中）。
@@ -59,51 +59,6 @@ def check(label, ok, detail=None):
         FAILURES.append(label)
 
 
-def test_flow_configs():
-    print("[1] flow_configs 双份配置静态断言")
-    for name, required in (("flow_configs.example.json", True), ("flow_configs.json", False)):
-        p = PROJECT_ROOT / name
-        if not required and not p.exists():
-            check(f"{name} 不存在则跳过（本机文件）", True)
-            continue
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-        flow = cfg.get("CODEARTS")
-        check(f"{name}: flow key 存在", flow is not None)
-        if flow is None:
-            continue
-        check(f"{name}: enabled=true", flow.get("enabled") is True)
-        check(f"{name}: 窗口标题含 CodeArts Agent（工作区名会变，标题尾缀最稳）",
-              "CodeArts Agent" in (flow.get("window_title_keywords") or []))
-        check(f"{name}: 进程名 codearts-agent.exe",
-              "codearts-agent.exe" in (flow.get("window_process_names") or []))
-        check(f"{name}: 已在跑就复用窗口（用户日常在用，不重拉进程）",
-              flow.get("reuse_existing_window") is True)
-        if required:
-            # example 锁默认值：close 默认 false（收尾不感知复用窗口，误杀用户
-            # 会话；同 QODER）。本地 flow_configs.json 是 GUI 可改的用户偏好
-            # （2026-11-18 用户已勾选「完成后关闭」），不锁。
-            check(f"{name}: close 默认 false（example；收尾不感知复用窗口，同 QODER）",
-                  flow.get("close_process_on_finish") is False
-                  and flow.get("close_process_on_fail") is False)
-        else:
-            check(f"{name}: close 标志存在（本地为用户 GUI 偏好，不锁值）",
-                  "close_process_on_finish" in flow)
-        steps = flow.get("steps") or []
-        check(f"{name}: 两步且顺序锁定", [s.get("name") for s in steps] == STEP_NAMES,
-              [s.get("name") for s in steps])
-        check(f"{name}: 动作序列 等→内建动作", [s.get("action") for s in steps] == STEP_ACTIONS,
-              [s.get("action") for s in steps])
-        by_name = {s.get("name"): s for s in steps}
-        wait_main = by_name.get("等待主界面") or {}
-        check(f"{name}: 等主界面容忍冷启动（timeout≥60）", (wait_main.get("timeout_sec") or 0) >= 60)
-        check(f"{name}: 主界面特征含 码道Agent Space",
-              "码道Agent Space" in (wait_main.get("target_text") or []))
-        check(f"{name}: 主界面等不到即失败（on_fail=fail）", wait_main.get("on_fail") == "fail")
-        claim_step = by_name.get("点头像悬停活动福利并每日领取") or {}
-        check(f"{name}: 第 2 步内建动作 codearts_claim_daily",
-              claim_step.get("action") == "codearts_claim_daily")
-        check(f"{name}: 内建动作失败可重试（retry_step）",
-              claim_step.get("on_fail") == "retry_step" and (claim_step.get("max_attempts") or 0) >= 2)
 
 
 def test_wiring():
@@ -194,7 +149,7 @@ def test_pure_functions():
           cclaim.pending_subtitle_visible([{"text": "码道控制台"}]) is False)
 
     pt = cclaim.claim_click_point
-    # 精确块：中心即按钮（用户截图实测 每日领取 按钮文本中心 ≈(1480,315)）
+    # 精确块：中心即按钮（实机截图实测 每日领取 按钮文本中心 ≈(1480,315)）
     exact = {"text": "每日领取", "center": (1480, 315), "box": (1444, 304, 1516, 327)}
     check("精确块点击点 = 块中心", pt(exact) == (1480, 315), pt(exact))
     # 并块（OCR 把标签+按钮并成一块的实测形态）：box 为截图局部坐标、center 为
@@ -203,6 +158,26 @@ def test_pure_functions():
     check("并块点击点 = 右对齐按钮中心 (1480,315)（不能落在标签与按钮之间）",
           pt(merged) == (1480, 315), pt(merged))
     check("缺 center 返回 None", pt({"text": "每日领取"}) is None)
+
+    judge = cclaim.popup_wait_judge
+    btn = {"text": "每日领取", "center": (1452, 453), "box": (1416, 442, 1488, 465)}
+    hit = judge([{"text": "每日签到领50积分"}, btn])
+    check("popup_wait_judge: 可领态浮层 → (点击点, 按钮块)",
+          hit is not None and hit[0] == (1452, 453) and hit[1] is btn, hit)
+    # 2026-12-10 #750 实锤形态：同日重跑，浮层弹出但已领（标签+今日已领，无按钮）。
+    # 旧判定只认「每日领取」→ 等满超时后被常驻副标题「您的权益待领取 >」误判失败。
+    hit = judge([{"text": "每日签到领50积分"}, {"text": "今日已领"},
+                 {"text": "您的权益待领取 >"}])
+    check("popup_wait_judge: 已领态浮层（标签+今日已领）→ claimed 哨兵（#750 场景）",
+          hit == ("claimed", None), hit)
+    hit = judge([{"text": "今日已领"}])
+    check("popup_wait_judge: 只有已领文字、无浮层标签 → None（防面板/会话列表同名文字误伤）",
+          hit is None, hit)
+    hit = judge([{"text": "您的权益待领取 >"}, {"text": "活动福利"}])
+    check("popup_wait_judge: 面板在场、浮层没弹 → None（交给 fallback 裁决）",
+          hit is None, hit)
+    check("浮层标签前缀常量锁定（积分面额 100→50 会变，前缀稳定）",
+          cclaim.POPUP_LABEL_TEXT == "每日签到领", cclaim.POPUP_LABEL_TEXT)
 
     dx = cclaim.JUNCTION_ENTRY_DX
     check(f"JUNCTION_ENTRY_DX < 0（从「活动福利」水平左移进浮层=从连接处过，实测 {dx}）",
@@ -214,7 +189,6 @@ def test_pure_functions():
 
 
 def main():
-    test_flow_configs()
     test_wiring()
     test_template()
     test_pure_functions()

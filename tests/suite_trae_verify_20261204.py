@@ -141,17 +141,6 @@ def test_unsigned_ui_not_false_positive():
     check("判失败（防假阳性）", not ok, msg)
 
 
-def test_config_ui_texts():
-    print("[7] flow_configs：TRAE 末步配了 ui_texts")
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        cfg = json.loads((PROJECT_ROOT / name).read_text(encoding="utf-8"))
-        step = next((s for s in (cfg.get("TRAE") or {}).get("steps") or []
-                     if s.get("action") == "wool_verify_log"), None)
-        check(name + ": 有 wool_verify_log 步", step is not None)
-        if step:
-            texts = step.get("ui_texts") or []
-            check(name + ": ui_texts 含 已签到", "已签到" in texts, texts)
-            check(name + ": ui_texts 不含裸「签到」", "签到" not in texts, texts)
 
 
 def main():
@@ -162,7 +151,6 @@ def main():
         test_no_request_but_ui_signed()
         test_ui_unreadable_falls_back_to_fail()
         test_unsigned_ui_not_false_positive()
-        test_config_ui_texts()
     finally:
         try:
             for p in FAKE_ROOT.glob("*"):

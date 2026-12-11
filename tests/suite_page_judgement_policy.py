@@ -1,4 +1,4 @@
-"""页面判定强制规范（2026-11-04 用户要求：后续不要再踩同名词误判的坑）。
+"""页面判定强制规范（2026-11-04 定案：后续不要再踩同名词误判的坑）。
 
 规则：
   1. 每个「页面/状态判定函数」必须登记，并写明证据来源（专属特征、最少证据数、
@@ -42,11 +42,11 @@ REGISTRY = {
     ("foreground_flow_runner.py", "_count_visible"): "诊断用回调：只数可见窗口个数供提示文案用，不参与任何页面/状态判定",
     # 以下不是页面判定：登记是为了让「新增函数必须声明」的守卫能区分动作函数
     ("baijing_task_handlers.py", "_do_friend_medal_on_page"): "动作函数（非页面判定）",
+    # 2026-12-10：_ensure_visible 的实现收敛到 runtime/window_ops.py，各脚本只留
+    # 别名/薄包装；登记点随之移动到实现处（dumate/qoder 因文案带窗口名仍是本地包装）
+    ("window_ops.py", "ensure_visible"): "动作函数（前台化 + 遮挡复核 30% 闸门，非页面判定）",
     ("qoder_claim.py", "_ensure_visible"): "动作函数（聚焦/置前，非页面判定）",
-    ("codearts_claim.py", "_ensure_visible"): "动作函数（聚焦/置前，非页面判定）",
-    ("astudio_claim.py", "_ensure_visible"): "动作函数（聚焦/置前，非页面判定）",
     ("dumate_claim.py", "_ensure_visible"): "动作函数（聚焦 + 遮挡率复核，非页面判定）",
-    ("lingxi_claim.py", "_ensure_visible"): "动作函数（聚焦 + 遮挡率复核，非页面判定）",
     # 2026-11-26 DuMate 每日签到：积分页专属文案（积分账单/赠送积分/每日签到/
     # 快来签到领积分啦），用于区分「菜单还开着」与「已进积分页」
     ("dumate_claim.py", "signin_page_visible"): "积分页专属文案任一命中（SIGNIN_PAGE_TEXTS；首页/菜单态均无）",
@@ -68,7 +68,7 @@ REGISTRY = {
     ("baijing_fitting.py", "_is_item_popup_page"): "物品详情浮层「获取方式」AND「库存」双证据（结构词不随物品名变；2026-11-08 实锤帧 ref_baijing_fitting_item_popup_20261108.jpg）",
     # 2026-11-15 白荆「联合训练场」入口层：实机帧 ref_baijing_joint_{center,zones}_20261115.png
     ("baijing_joint_training.py", "_is_joint_zone_page"): "防区页：标题含「联合训练」AND body 独有词（防区未完成/防区推演进度）≥1；外勤 hub 页的「联合训练场」是标题超集但永无 body 词，互斥成立（防区全领后「防区未完成」消失、「防区推演进度」仍在）",
-    # 2026-11-19 白荆「角色试玩」：用户截图 ref_baijing_trial_20261119.png + 文本快照
+    # 2026-11-19 白荆「角色试玩」：实机截图 ref_baijing_trial_20261119.png + 文本快照
     # 见 tests/suite_baijing_trial_20261119.py
     ("baijing_trial.py", "_is_trial_page"): "试玩页：「开始试玩」AND「体验角色完成关卡领取奖励」双证据（活动页 hub 同带左列菜单但无按钮/正文，互斥成立）",
     ("baijing_trial.py", "_is_hub_page"): "活动中心 hub：左列菜单专属标记 ≥3（荣耀巡航/叶脉联结/分进合击战/成长投资/新手教学/烙痕限时满级）；不用「联合训练场」（外勤页同词），且先排除试玩页本体",

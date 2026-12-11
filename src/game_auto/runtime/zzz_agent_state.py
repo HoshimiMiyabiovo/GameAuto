@@ -102,7 +102,7 @@ REMIELLE_RADIANCE = AgentBar(
     },
 )
 
-# 队伍位置 → 角色 key（用户 2026-11-01 的固定配队：蕾米埃尔/菲欧妮/维琳娜）
+# 队伍位置 → 角色 key（2026-11-01 定案固定配队：蕾米埃尔/菲欧妮/维琳娜）
 POSITION_AGENTS: Dict[int, str] = {1: "remielle", 2: "phoenix", 3: "velina"}
 
 # 角色 key → 该角色的资源条

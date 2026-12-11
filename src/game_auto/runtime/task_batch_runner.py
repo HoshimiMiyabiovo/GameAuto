@@ -161,7 +161,7 @@ _MONTHLY_RUNNERS: Dict[str, Callable[..., Tuple[bool, str]]] = {
     "AZUR_MONTHLY": run_azur_monthly_background,
 }
 
-# 2026-11-06 用户拍板：一个游戏可以有多条**互相独立**的每月任务。
+# 2026-11-06 定案：一个游戏可以有多条**互相独立**的每月任务。
 # 绝区零的信号残响与后勤商店都是月度刷新，旧配置把 7 步串成一条 run_flow，
 # 步骤3失败会直接 return False，步骤4-7（后勤商店）连跑都跑不到；而且整条流程
 # 只有 monthly_flow:ZZZ_MONTHLY 一个标记，一个失败下月两条都得重来。
@@ -416,7 +416,7 @@ def _append_weekly_report(
 # 维护顺延与调度接线。
 _EXTRA_VERSION_CYCLE_FLOWS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     "HonkaiStarRail": (("HSR_VERSION_SHOP", "崩铁戏言成真商店"),),
-    # 2026-12-06 用户需求：鸣潮海市兑换（残振珊瑚 → 浮金波纹/铸潮波纹各买满 7）
+    # 2026-12-06 定案：鸣潮海市兑换（残振珊瑚 → 浮金波纹/铸潮波纹各买满 7）
     # 限购次数随新版本重置，与自然月无关，同样走版本周期门控。
     "WutheringWaves": (("WUWA_VERSION_SHOP", "鸣潮海市兑换"),),
 }
@@ -568,7 +568,7 @@ class TaskBatchResult:
 
 
 def _apply_bettergi_verdict(success: bool, message: str, summary, stop_requested: bool) -> Tuple[bool, str]:
-    """原神最终判定以 BetterGI 日志为准（用户拍板 2026-10-24，双向覆盖）。
+    """原神最终判定以 BetterGI 日志为准（2026-10-24 定案，双向覆盖）。
 
     监控跟踪的两项是「委托奖励」与「探索派遣」（BetterGILogMonitor._process_line）：
     - 日志未确认全部完成 → 失败（与旧口径一致，只降不升，避免超时漏判半途任务）；
@@ -593,7 +593,7 @@ def _apply_bettergi_verdict(success: bool, message: str, summary, stop_requested
 def _apply_starrail_score_verdict(success: bool, message: str, logger, stop_requested: bool) -> Tuple[bool, str]:
     """崩铁（March7th）超时兜底：实训分数已达标的运行不再按超时一票否决。
 
-    用户拍板 2026-10-24，口径与原神 `_apply_bettergi_verdict` 对齐：
+    2026-10-24 定案，口径与原神 `_apply_bettergi_verdict` 对齐：
     March7th 日志里的「当前累计分数：X/500」达到上限即当日实训（活跃度）拿满，
     超时只是收尾被杀——改判成功，天然不触发统一重试。分数没达标/读不到时
     保持原判（部分完成的重试仍有意义；分数行只在跑到实训检查时才出现）。
@@ -625,7 +625,7 @@ def _apply_starrail_score_verdict(success: bool, message: str, logger, stop_requ
 def _apply_zzz_activity_verdict(success: bool, message: str, logger, stop_requested: bool) -> Tuple[bool, str]:
     """绝区零（OneDragon）超时兜底：活跃度已满的运行不再按超时一票否决。
 
-    用户拍板 2026-10-24，口径与原神/崩铁对齐：OneDragon 日志里「活跃度奖励」
+    2026-10-24 定案，口径与原神/崩铁对齐：OneDragon 日志里「活跃度奖励」
     节点的「活跃度已满」即当日活跃度拿满（等价于崩铁的分数达标），超时只是
     收尾被杀——改判成功，天然不触发统一重试。仅认「活跃度已满」这个显式信号
     （「日常奖励领取成功」可能是中途领箱，活跃度未必满）。日志未满/读不到时
@@ -654,7 +654,7 @@ def _load_api_key_progress_tasks(game_key: str, logger) -> List[Dict[str, Any]]:
     """从每日进度表取今天 API 侧的关键进度任务（命中 KEY_PROGRESS_TASKS 的非脚本项）。
 
     供事后日志复核合并进脚本记录：终末地的整体完成以查询接口的日活跃为准
-    （用户拍板口径），⭐送礼 等边角脚本任务失败不应改判整轮失败。
+    （定案口径），⭐送礼 等边角脚本任务失败不应改判整轮失败。
     读不到（无记录/查询异常）时返回空表，复核退回纯脚本口径，保留兜底改判能力。
     """
     try:
@@ -740,7 +740,7 @@ def _verify_script_log_result(app_key: str, effective_script_choice: Optional[st
             ) for t in tasks if isinstance(t, dict)],
             errors=list(data.get("errors") or []),
         )
-        # 无限暖暖：KEY_STATUS_TASKS["nikki"]="朝夕心愿" 是 2026-10-06 用户拍板的
+        # 无限暖暖：KEY_STATUS_TASKS["nikki"]="朝夕心愿" 是 2026-10-06 定案的
         # 复核核心依据。但 completion_state() 只裁决 success/failed 二态：脚本被
         # 更新弹窗打断时 whimbox 没有汇总块，parser 给的是 pending（2026-11-13 实锤
         # 朝夕心愿 100/500 + 7 项 pending），会 break 到计数口径返回 "pending"；
@@ -994,9 +994,21 @@ def _run_single_task(
                     stop_check=lambda: controller.stop_current_task,
                 )
             elif app_key == "WoolFlow":
-                success, message = run_wool_background(controller.logger)
+                # 停止链路（2026-12-11 事故）：wool 集合内部此前不响应停止，
+                # 一旦进入集合，点停止要等全部子流程跑完才生效。
+                # skip_done_today（2026-12-12）：批次统一重试再进集合时只补跑
+                # 没跑成的项——当日已经 ✅ 的子流程不再重签一遍。
+                success, message = run_wool_background(
+                    controller.logger,
+                    stop_check=lambda: controller.stop_current_task,
+                    skip_done_today=True,
+                )
             elif app_key == "QoderFlow":
-                success, message = run_wool_flow_background(controller.logger, ["QODER"])
+                success, message = run_wool_flow_background(
+                    controller.logger,
+                    ["QODER"],
+                    stop_check=lambda: controller.stop_current_task,
+                )
             else:
                 # 只剩 CJFlow；每月商店已改为随对应游戏自动补跑，不再有独立任务
                 success, message = run_cj_background(

@@ -53,7 +53,6 @@ def _make(module, root: Path):
         token="",
         ready_file=str(root / "ready.json"),
         log_file=str(root / "runner.log"),
-        humanize_config="",
     )
 
 

@@ -1,0 +1,8 @@
+{
+  "_comment": "轴透明拟人化（零均值抖动 + 相位债务）。默认关闭；复制到 data/okww/persona.json 后把 enabled 改 true 才生效。",
+  "enabled": false,
+  "jitter": 0.12,
+  "max_debt_ms": 30,
+  "base_interval": 0.1,
+  "jitter_interval_gate": true
+}

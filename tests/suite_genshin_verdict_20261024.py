@@ -1,6 +1,6 @@
 """原神判定口径改为 BetterGI 日志回归测试（2026-10-24）。
 
-用户拍板：原神最终判定以 BetterGI 日志（委托奖励 + 探索派遣两项标记）为准，
+定案：原神最终判定以 BetterGI 日志（委托奖励 + 探索派遣两项标记）为准，
 米游社便笺不再作为判定依据；超时但日志已确认全部完成 → 判成功且不重试。
 
 断言：
@@ -15,6 +15,7 @@
 """
 
 import logging
+import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -146,7 +147,7 @@ def test_failure_reason():
 
 
 def test_bettergi_own_errors():
-    """2026-10-26 用户指出"今天是 BetterGI 自己出问题"：报错要进判定文案。"""
+    """2026-10-26 实锤"今天是 BetterGI 自己出问题"：报错要进判定文案。"""
     print("[6] BetterGI 自身报错计数与文案")
     s = _monitor_with_lines([
         '[09:09:59.776] [ERR] [Primary:S1:P3480] BetterGenshinImpact.Core.Script.Dependence.Log',
@@ -178,9 +179,11 @@ def test_bettergi_own_errors():
 def test_real_log_today():
     """直接读今天的真实 BetterGI 日志：确认报错计数与委托跳过都被抓到。"""
     print("[7] 真实日志回放（better-genshin-impact20261026.log）")
-    path = Path(r"D:/Program Files/genshin ai/BetterGI/BetterGI/log/better-genshin-impact20261026.log")
-    if not path.exists():
-        print("  SKIP 找不到今天的 BetterGI 日志")
+    # BetterGI 装在哪台机器上不同：日志目录走 BETTERGI_LOG_DIR，未配置或文件缺失就 SKIP。
+    log_dir = os.environ.get("BETTERGI_LOG_DIR", "")
+    path = Path(log_dir) / "better-genshin-impact20261026.log" if log_dir else None
+    if path is None or not path.exists():
+        print("  SKIP 未配置 BETTERGI_LOG_DIR 或找不到今天的 BetterGI 日志")
         return
     m = bm.BetterGILogMonitor(LOGGER, log_dir=str(path.parent), file_pattern=path.name)
     m._parse_file_from_offset(path, 0)

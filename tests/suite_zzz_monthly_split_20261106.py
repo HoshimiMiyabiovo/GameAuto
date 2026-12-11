@@ -54,45 +54,8 @@ class FakeController:
     logger = LOG
 
 
-def cfgs():
-    return [json.loads((PROJECT_ROOT / p).read_text(encoding="utf-8"))
-            for p in ("flow_configs.json", "flow_configs.example.json")]
 
 
-def test_config_split():
-    print("[1] 配置：两个独立流程、各自月度标记")
-    a, b = cfgs()
-    for key in ("ZZZ_MONTHLY", "ZZZ_LOGISTICS_MONTHLY"):
-        check(f"两份配置 {key} 一致", a[key] == b[key], key)
-        check(f"{key} enabled", a[key].get("enabled") is True)
-    signal, logistics = a["ZZZ_MONTHLY"], a["ZZZ_LOGISTICS_MONTHLY"]
-    check("信号残响流程只剩 3 步", len(signal["steps"]) == 3,
-          [s["name"] for s in signal["steps"]])
-    check("信号残响流程不含 zzz_shop_buy",
-          all(s.get("action") != "zzz_shop_buy" for s in signal["steps"]))
-    check("后勤流程 5 步且末步是 zzz_shop_buy",
-          len(logistics["steps"]) == 5
-          and logistics["steps"][-1]["action"] == "zzz_shop_buy",
-          [s["name"] for s in logistics["steps"]])
-    check("后勤流程开局=场景校正，第 2 步按 · 打开手机（2026-11-09 纠错）",
-          logistics["steps"][0]["action"] == "zzz_enter_main"
-          and logistics["steps"][1]["name"] == "打开手机"
-          and logistics["steps"][1]["key"] == "oem3")
-    check("后勤流程不再经过丽都城募活动页",
-          not any(s.get("target_text") == "丽都城募" for s in logistics["steps"]),
-          [s["name"] for s in logistics["steps"]])
-    groups = logistics["steps"][-1]["shop_groups"]
-    check("两组页签与清单完整",
-          [g["name"] for g in groups] == ["哨站后勤", "协会物资"]
-          and sum(len(g["items"]) for g in groups) == 6,
-          [(g["name"], [i["name"] for i in g["items"]]) for g in groups])
-    check("信源残响 close（状态隔离）；后勤不关（游戏留给紧随的周常）",
-          signal.get("close_process_on_finish") is True
-          and logistics.get("close_process_on_finish") is False)
-    k1 = btr.monthly_flow_meta_key("ZZZ_MONTHLY")
-    k2 = btr.monthly_flow_meta_key("ZZZ_LOGISTICS_MONTHLY")
-    check("月度门控键互相独立", k1 != k2 and k2 == "monthly_flow:ZZZ_LOGISTICS_MONTHLY",
-          (k1, k2))
 
 
 def test_wiring():
@@ -155,7 +118,6 @@ def test_failure_isolation():
 
 
 def main():
-    test_config_split()
     test_wiring()
     test_failure_isolation()
 

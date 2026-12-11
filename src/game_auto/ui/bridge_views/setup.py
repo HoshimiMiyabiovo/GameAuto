@@ -137,9 +137,11 @@ class SetupWizardView:
             "required": False,
         })
         # 2026-12-05 补齐：TELEAGENT/CODEARTS/ASTUDIO/DUMATE 四个羊毛流程接入时
-        # 漏了向导页条目（WOOL_FLOW_KEYS 10 个，这里只有 6 个），想改路径只能手改
-        # app_config.json。顺序与 WOOL_FLOW_KEYS 对齐，测试见
-        # wool_config_contract.setup_wizard_flow_exe_checks。
+        # 曾漏了向导页条目（当时 WOOL_FLOW_KEYS 10 个、这里只有 6 个，想改路径只能
+        # 手改 app_config.json）。当天补全这四条，之后 RACCOON/DOUBAOWORK/LINGXI
+        # 接入时同步加条目，现覆盖 WOOL_FLOW_KEYS 全部 11 个——漏接由
+        # wool_config_contract.setup_wizard_flow_exe_checks 判红，顺序与
+        # WOOL_FLOW_KEYS 对齐。
         items.append({
             "app_key": "",
             "display_name": "",
@@ -210,7 +212,7 @@ class SetupWizardView:
             })
 
         # ── 分组 + 排序：让页面按「游戏启动器 → 独立/每月流程 → 其它工具」分区展示 ──
-        # 之前 18 项混排且行 label 不带游戏名，用户分不清哪行是哪个游戏（2026-09-29 反馈）。
+        # 之前 18 项混排且行 label 不带游戏名，复盘反馈分不清哪行是哪个游戏（2026-09-29）。
         def _group_of(it: Dict) -> str:
             label = it.get("label") or ""
             if "薅羊毛" in label:

@@ -54,49 +54,6 @@ def check(label, ok, detail=None):
         FAILURES.append(label)
 
 
-def test_flow_configs():
-    print("[1] flow_configs 双份配置静态断言")
-    for name, required in (("flow_configs.example.json", True), ("flow_configs.json", False)):
-        p = PROJECT_ROOT / name
-        if not required and not p.exists():
-            check(f"{name} 不存在则跳过（本机文件）", True)
-            continue
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-        flow = cfg.get("LINGXI")
-        check(f"{name}: flow key 存在", flow is not None)
-        if flow is None:
-            continue
-        check(f"{name}: enabled=true", flow.get("enabled") is True)
-        check(f"{name}: 窗口标题关键词 灵犀AI助手",
-              (flow.get("window_title_keywords") or []) == ["灵犀AI助手"],
-              flow.get("window_title_keywords"))
-        check(f"{name}: 进程名 lingxi-assistant.exe",
-              "lingxi-assistant.exe" in (flow.get("window_process_names") or []),
-              flow.get("window_process_names"))
-        check(f"{name}: 复用已开窗口（用户日常助手，不重复拉进程）",
-              flow.get("reuse_existing_window") is True)
-        check(f"{name}: close 固定 false（按进程名批量清理会误杀用户会话）",
-              flow.get("close_process_on_finish") is False
-              and flow.get("close_process_on_fail") is False)
-        steps = flow.get("steps") or []
-        check(f"{name}: 两步且顺序锁定", [s.get("name") for s in steps] == STEP_NAMES,
-              [s.get("name") for s in steps])
-        check(f"{name}: 动作序列 等→内建动作", [s.get("action") for s in steps] == STEP_ACTIONS,
-              [s.get("action") for s in steps])
-        by_name = {s.get("name"): s for s in steps}
-        wait_main = by_name.get("等待灵犀主界面") or {}
-        check(f"{name}: 等主界面容忍冷启动（timeout≥60）", (wait_main.get("timeout_sec") or 0) >= 60)
-        check(f"{name}: 主界面特征含 新建对话 / 发送消息给灵犀 双候选",
-              "新建对话" in (wait_main.get("target_text") or [])
-              and "发送消息给灵犀" in (wait_main.get("target_text") or []),
-              wait_main.get("target_text"))
-        check(f"{name}: 主界面等不到即失败（on_fail=fail）", wait_main.get("on_fail") == "fail")
-        claim_step = by_name.get("领取AI每日畅想算力豆") or {}
-        check(f"{name}: 第 2 步内建动作 lingxi_claim_daily",
-              claim_step.get("action") == "lingxi_claim_daily")
-        check(f"{name}: 内建动作失败可重试（retry_step）",
-              claim_step.get("on_fail") == "retry_step"
-              and (claim_step.get("max_attempts") or 0) >= 2)
 
 
 def test_wiring():
@@ -363,7 +320,6 @@ def test_close_dialog():
 
 
 def main():
-    test_flow_configs()
     test_wiring()
     test_pure_functions()
     test_constants()

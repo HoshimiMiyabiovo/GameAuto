@@ -63,7 +63,9 @@ PROFILE = GameProfile(
             "timeout": 1800,
             "close_game": True,
             "runtime_root": "",
-            "humanize_config": "",
+            # 轴透明拟人化（零均值抖动 + 相位债务）：留空=不启用；
+            # 填路径或放 data/okww/persona.json（模板 tools/okww_module/persona.example.json）
+            "persona_config": "",
         },
         "ok_ww_log_monitor": {
             "log_dir": "",

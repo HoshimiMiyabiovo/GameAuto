@@ -7,8 +7,9 @@
 跑法：.venv/Scripts/python.exe tests/suite_confirm_disappear_poll_20261021.py
 """
 import sys
+from pathlib import Path
 
-sys.path.insert(0, "E:/GithubProject/game_auto/src")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import logging
 

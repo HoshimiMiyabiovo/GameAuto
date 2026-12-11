@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """商汤小浣熊「每日积分领取」回归（2026-12-09）。
 
-背景：2026-12-09 用户反馈「小浣熊的积分现在需要手动领取了」。客户端安装包
+背景：2026-12-09 版本规则变更：「小浣熊的积分现在需要手动领取了」。客户端安装包
 （`app.asar`）取证确认规则变了：
 
 - i18n `dailyClaimRule`：「每日积分需当天领取，领取后到账，有效期为 7 天。」
@@ -18,8 +18,7 @@
 [2] `claim_daily` 行为（全打桩，不点真鼠标）：卡片缺席幂等成功、已领幂等、
     点按钮→到账成功、命中安全验证→交给人工（超时 fail-closed / 人工拖完→成功）、
     硬失败文案→失败、窗口缺失/用户停止→失败；
-[3] 接线与配置契约：内建动作登记 + dispatch 透传参数、两份 flow_configs 的三步
-    动作序列、`manual_verify_wait_sec` 可配（0=不等）。
+[3] 接线：内建动作登记 + dispatch 透传参数（配置内容断言已按 2026-12-10 口径移除）。
 
 边界（写在这里防止以后有人"顺手"加功能）：**不解验证码**。命中阿里云滑块后只在
 `manual_verify_wait_sec` 内等用户自己拖，超时就 fail-closed 报到账失败并保留窗口。
@@ -40,7 +39,7 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 
 import game_auto.runtime.foreground_flow_runner as ffr  # noqa: E402
 import game_auto.runtime.raccoon_claim as rc  # noqa: E402
-from wool_config_contract import personal_switch_checks, report_personal_switches  # noqa: E402
+from wool_config_contract import setup_wizard_flow_exe_checks  # noqa: E402
 
 FAILURES = []
 
@@ -365,56 +364,6 @@ def test_wiring():
     check("失败时把原因带成「步骤失败」文案", ok is False and "步骤失败" in msg and "安全验证" in msg, msg)
 
 
-def test_flow_configs():
-    print("[4] 两份 flow_configs 的三步契约")
-    expected_actions = ["wait_template", "raccoon_claim_daily", "wool_open_close_app"]
-    for name, required in (("flow_configs.example.json", True), ("flow_configs.json", False)):
-        p = PROJECT_ROOT / name
-        if not required and not p.exists():
-            check(f"{name} 不存在则跳过（本机文件）", True)
-            continue
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-        flow = cfg.get("RACCOON")
-        check(f"{name}: flow key 存在", flow is not None)
-        if flow is None:
-            continue
-        steps = flow.get("steps") or []
-        check(f"{name}: 三步动作序列 = 等主界面/领积分/打开即关闭",
-              [s.get("action") for s in steps] == expected_actions,
-              [s.get("action") for s in steps])
-        if len(steps) < 2:
-            continue
-        claim_step = steps[1]
-        check(f"{name}: 领积分步骤 card_wait_sec>0（冷启动等卡片）",
-              float(claim_step.get("card_wait_sec") or 0) > 0, claim_step.get("card_wait_sec"))
-        check(f"{name}: 领积分步骤配了 manual_verify_wait_sec（人工过验证码的窗口）",
-              "manual_verify_wait_sec" in claim_step, claim_step.get("manual_verify_wait_sec"))
-        check(f"{name}: 领积分步骤不给模板/锚点文字（全 OCR 卡片识别）",
-              not claim_step.get("template") and not claim_step.get("target_text"), claim_step)
-        wait_step = steps[0]
-        check(f"{name}: 首步等主界面有候选文字（新建任务等）",
-              bool(wait_step.get("target_text")) and wait_step.get("enable_ocr_fallback") is True,
-              wait_step.get("target_text"))
-        check(f"{name}: 收尾仍是 wool_open_close_app + hold_sec/年龄闸",
-              steps[-1].get("action") == "wool_open_close_app"
-              and float(steps[-1].get("hold_sec") or 0) > 0
-              and float(steps[-1].get("max_process_age_sec") or 0) > 0,
-              steps[-1])
-        if required:
-            check(f"{name}: close_process_on_finish=false（关闭由内建动作按 pid 精确做）",
-                  flow.get("close_process_on_finish") is False, flow.get("close_process_on_finish"))
-            check(f"{name}: close_process_on_fail=false（失败也不按名清理宿主）",
-                  flow.get("close_process_on_fail") is False, flow.get("close_process_on_fail"))
-        else:
-            for text, ok in personal_switch_checks(name, flow):
-                check(text, ok)
-            report_personal_switches(
-                name, flow,
-                close_consequence="小浣熊桌面端用户日常在用，关掉会打断正在开的窗口")
-        check(f"{name}: 窗口关键词/进程名未变（商汤小浣熊 / 商汤小浣熊.exe）",
-              (flow.get("window_title_keywords") or []) == ["商汤小浣熊"]
-              and "商汤小浣熊.exe" in (flow.get("window_process_names") or []),
-              (flow.get("window_title_keywords"), flow.get("window_process_names")))
 
 
 def main():
@@ -422,7 +371,6 @@ def main():
     test_claim_behaviour()
     test_misalign_guard()
     test_wiring()
-    test_flow_configs()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

@@ -41,19 +41,19 @@
   直接把 0 写库并标 pending，UI 会显示"今日活跃 0/100"，实际玩家可能已 90/100。
 - 写入 tracker 时必须判断 `cur<=0 且 total>0` → extra 加 `stale=True` + `stale_reason`，
   UI 显示"（未刷新）"而不是真实百分比（见 `DailyView.qml`）。
-- 历史事故：2026-09-22~09-27 连续 6 天库里都是 0/100，用户投诉后才发现。
+- 历史事故：2026-09-22~09-27 连续 6 天库里都是 0/100，复盘投诉后才发现。
 - **进过游戏也可能读到 0：服务器结算有延迟（2026-11-01 实跑事故）**。ok-ww 11:53:03 退出，
   11:53:26 `fetch_daily_data`（内部已先调 `refresh_daily_data` 刷缓存）仍返回 0/100，
   13:30 同一接口 100/100。**别把"已刷新缓存"当成"数据已结算"**：`clients/daily_checker.py`
   的 `check_wuwa_daily_with_retry` 在 `今日活跃=0` 时按 `WUWA_STALE_RETRY_DELAYS=(8s,20s)`
   等一会儿重查，最多 3 次；三次都是 0 才交给上层标 stale。重查抛错/无数据时保留上一次
-  可用结果，不要把整条链路变成 errors。用户 2026-11-01 明确要求"统一刷新一下"。
-- 用户原话纠正过一个错误归因：**「打开每日任务 → 领每日奖励」就是在涨活跃度**，
+  可用结果，不要把整条链路变成 errors。2026-11-01 定案"统一刷新一下"。
+- 实测纠正过一个错误归因：**「打开每日任务 → 领每日奖励」就是在涨活跃度**，
   所以"脚本只领奖所以活跃度是 0"不成立，遇到 0 先怀疑结算延迟，别先怪任务内容。
 ### 回答数值类问题必须实跑取证
 
 - 涉及"完成度/进度/活跃度/体力"等数值结论，**先实跑 API 或查 SQLite**，
-  禁止凭代码推断或沿用缓存数据下结论。用户在 2026-09-27 明确要求过"自动查一遍"。
+  禁止凭代码推断或沿用缓存数据下结论。2026-09-27 定案"自动查一遍"。
 ### 发邮件前必须实时查进度（禁止发缓存数据）
 
 - `_send_daily_email_report`（`ui/bridge_backends/daily_progress.py` + `ui/bridge_views/daily.py`）**不得**直接用 `tracker.load_today()` 发信。
@@ -113,7 +113,7 @@
   脚本型游戏无计数，用 `KEY_STATUS_TASKS` 按状态判定：`nte=日常领取`
   （2026-11-05 起为主判定口径，解析结果已补落库）、
   `nikki=朝夕心愿`（success=完成，failed=失败，优先级高于计数口径）。
-### 每日进度 UI 呈现口径（2026-10-19 用户拍板，快赢档）
+### 每日进度 UI 呈现口径（2026-10-19 定案，快赢档）
 
 - **卡片结论（徽标/底色/汇总条）只认 `completion_state`**：活跃度满→"全部完成"
   绿底；未满→"未完成"米白底；关键指标失败→"有失败"红底；计数未刷新→"未刷新"。
@@ -132,9 +132,9 @@
 - `task_batch_runner._verify_script_log_result` 只做 success→failed 改判，
   读取的是各脚本的**当日报告文件**，与森空岛/官方 API 数据无关。
 - **终末地复核必须合并查询接口的日活跃**（`_load_api_key_progress_tasks`，
-  用户拍板口径 2026-10-05）：API 日活跃 100/100 时即使 ⭐送礼 等边角任务失败
+  口径定案 2026-10-05）：API 日活跃 100/100 时即使 ⭐送礼 等边角任务失败
   也不改判；API 数据缺失时退回纯脚本口径（含"ok-ef 未正常结束"兜底）。
-- **无限暖暖复核以朝夕心愿为关键判定**（`KEY_STATUS_TASKS["nikki"]`，用户拍板
+- **无限暖暖复核以朝夕心愿为关键判定**（`KEY_STATUS_TASKS["nikki"]`，定案
   2026-10-06）：whimbox 解析器恒定输出 8 项任务，朝夕心愿 success 即整体完成、
   failed 才改判；美鸭梨挖掘/星海拾光等边角任务失败不触发整轮重试。
   **第三态补漏（2026-11-13）**：脚本被游戏更新弹窗打断时 whimbox 没有汇总块，
@@ -148,7 +148,7 @@
   （2026-10-03 事故），继续走原 `completion_state` 口径。回归
   `tests/suite_nikki_verify_pending_20261113.py`。
 - **原神判定以 BetterGI 日志为准，双向覆盖**（`_apply_bettergi_verdict`，
-  用户拍板 2026-10-24）：监控跟踪「委托奖励 + 探索派遣」两项标记
+  定案 2026-10-24）：监控跟踪「委托奖励 + 探索派遣」两项标记
   （`bettergi_log_monitor._process_line`）。未确认全部完成 → 失败（只降不升）；
   **日志已确认全部完成 → 覆盖超时/退出异常一票否决**（超时只是收尾被杀），
   判成功且天然不触发统一重试。用户主动停止不覆盖；监控不可用保持 fail-closed。
@@ -177,7 +177,7 @@
     今天的真实日志，锁住"报错被抓到 + 委托没被误判成完成"）。
   - 排查入口：BetterGI 日志目录 `<ProgramFiles>\genshin ai\BetterGI\BetterGI\log\better-genshin-impact<日期>.log`，
     报错截图 `avatar_side_classify_error.png`、`User\OneDragon\*.json` 看一条龙任务清单。
-- **崩铁（March7th）活跃度数值已接入判定**（用户拍板 2026-10-24）：
+- **崩铁（March7th）活跃度数值已接入判定**（定案 2026-10-24）：
   解析器取日志 INFO 行「当前累计分数：X/500」（一天只涨不跌，取最后一次；
   无分数行但「每日实训已完成」→ 500/500 兜底）产出「活跃度」计数任务
   （extra current/total），`KEY_PROGRESS_TASKS['honkai_sr']` 早已注册，
@@ -198,7 +198,7 @@
   failed 标志命中 → status=failed + message 带脚本原因；标志按行序覆盖、最后一次
   命中说了算；is_all_success 同时看「未执行」补判与 failed 显式命中。
   回归 `tests/suite_starrail_instance_marker_20261127.py`（已登记 CI，含真实日志回放）。
-- **崩铁月度任务（余烬兑换/自塑尘脂合成）接入 March7th 日志判定**（用户拍板
+- **崩铁月度任务（余烬兑换/自塑尘脂合成）接入 March7th 日志判定**（定案
   2026-12-01"把日志判定接过来，知道跑没跑"）：HSR_MONTHLY 在本程序
   enabled=false 交给三月七后，月度采购结果此前只存在于三月七自己的日志，
   日报完全不可见。解析器新增 `MONTHLY_TASK_MARKERS`（实锤依据
@@ -220,14 +220,14 @@
   回归 `tests/suite_starrail_monthly_markers_20261201.py`（已登记 CI，含
   12-01/11-30/11-25 真实日志回放）；`suite_starrail_instance_marker_20261127`
   的 11-26 fixture 已补「余烬兑换…尚未刷新」行对齐真实形态。
-- **绝区零（OneDragon）超时兜底 + KEY_STATUS 口径**（用户拍板 2026-10-24）：
+- **绝区零（OneDragon）超时兜底 + KEY_STATUS 口径**（定案 2026-10-24）：
   OneDragon 日志只有枚举状态（活跃度已满/未满/领取成功），**没有数值**，
   无法像崩铁那样算百分比。超时侧由 `_apply_zzz_activity_verdict` 兜底：
   超时 + 「活跃度已满」→ 改判成功不重试；仅认"已满"（"日常奖励领取成功"
   可能是中途领箱，不算）；未满/无数据 → 原判。`KEY_STATUS_TASKS['zzz']=
   ("活跃度奖励",)` 让复核不被体力刷本等边角失败拖垮（已满 → completed）。
   回归 `artifacts/test_zzz_activity_verdict_20261024.py`（14 项）。
-- **异环（塔吉多）dayvalue 接入 + 社区任务/暖暖假进度删除**（用户拍板 2026-10-24）：
+- **异环（塔吉多）dayvalue 接入 + 社区任务/暖暖假进度删除**（定案 2026-10-24）：
   塔吉多 H5 游戏名片接口 `GET /apihub/awapi/yh/roleHome?roleId=`（从
   yh-game-record 前端 bundle 挖掘并实测）返回 `dayvalue`（每日活跃度，上限 100）、
   本性像素、都市活力。`TajiduoClient.fetch_role_home()` 封装，`check_tajiduo_daily`

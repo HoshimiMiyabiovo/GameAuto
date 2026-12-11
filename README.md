@@ -14,6 +14,10 @@
 | 异环 (Neverness to Everness) | ok-nte + 前置流程 | 塔吉多（BBS + 游戏） |
 | 无限暖暖 (Infinity Nikki) | whimbox (OneDragon) | — |
 | 白荆回廊 | 内置模板流程（`runtime/baijing_flow.py`） | — |
+| 因缘精灵 (Nexus Anima) | ok-hna（`module_mode` 常驻 headless runner，默认关，需管理员） | — |
+| 蓝色星原：旅谣 (Azur Promilia) | ok-ap（游戏本体必须经官方启动器，直拉起不来） | — |
+| 星布谷地 (Petit Planet) | 仅档案预注册（暂无日常流程与第三方脚本） | — |
+| 逆水寒手游 | 启动 + 登录接管（暂无日常脚本） | — |
 
 另有两款传统游戏的图像模板自动化：赛尔号脱机（XM）、重聚脱机（CJ），可作为独立虚拟任务插入执行顺序。
 
@@ -23,7 +27,7 @@
 
 - **GUI & CLI 双入口**：默认 GUI 基于 PySide6 + QML + HuskarUI（`app/gui.py`），首次启动有配置向导（`SetupWizardView`）；老的 Flet 版保留作回退（`ui/flet_app.py`）
 - **每日签到**：启动前自动跑米游社（原神/星铁/绝区零）、库街区（鸣潮）、塔吉多（异环 BBS+游戏）、森空岛（终末地）。米游社 cookie_token 过期会用 stoken 自动刷新；塔吉多 token 失效可用配置的手机号+密码自动重登
-- **脚本管理**：侧边栏「脚本管理」页集中展示各第三方脚本的本地/最新版本，ok-ww / ok-ef / ok-nte / March7th / BetterGI 支持一键下载安装与换血式更新（进度可取消、sha256 校验、运行中拒绝），安装根目录默认 `data/script_tools/` 且全局/每工具可自定义；其余工具提供发布页直达
+- **脚本管理**：侧边栏「脚本管理」页集中展示各第三方脚本的本地/最新版本，ok-ww / ok-ef / ok-nte / March7th / BetterGI 支持一键下载安装与换血式更新（进度可取消、sha256 校验、运行中拒绝），安装根目录默认 `data/script_tools/` 且全局/每工具可自定义；档案里共登记 **10 个工具**，另有 ok-ap / 星铁一条龙 / whimbox / ZZZ OneDragon 提供发布页直达，ScriptChainer 上游仓库不明、只查本地版本
 - **每日进度**：汇总各游戏当日日常完成度（体力/活跃度/周本等），鸣潮每日数据卡片在专项页可直接刷新
 - **终末地数据中心**：支持第三方协议终端（`end-api.shallow.ink`）与森空岛官方数据两条查询链路（后者复用签到 token，无需额外注册）
 - **自动编排**：按配置顺序依次启动游戏及对应脚本，自动聚焦游戏窗口；任务顺序可在 GUI 里 ↑/↓ 调整并持久化
@@ -67,7 +71,8 @@ setup_deps.bat
 
 # 3. 先自检：不提权、不启动游戏、不写个人配置，能立刻看到环境是否装好
 .venv\Scripts\python.exe -m pytest tests -q
-#    默认跑 fast 档（约 2 分钟）；要跑含真机套件的全量用 GAMEAUTO_TEST_TIER=full
+#    默认跑 fast 档（= ci 清单减去真机/慢套件；耗时随清单增长，跑完打印最慢 10 项）；
+#    要跑含真机套件的全量用 GAMEAUTO_TEST_TIER=full
 
 # 4. 启动（会弹 UAC；启动时只检查依赖，缺包会提示运行 setup_deps.bat；随后进入配置向导）
 ```
@@ -191,7 +196,8 @@ set PYTHONPATH=%CD%\src
 重复踩坑的工程约定（依赖新增规则、日志规则、QML 兼容性避坑、米哈游协议已验证事实等）按主题记录在 [AGENTS.md](AGENTS.md)（索引）与 `docs/conventions/`，改代码前先看对应分篇；每次改动在 [docs/changelog.md](docs/changelog.md) 追加一行。
 
 ```bash
-# 快回归（tests/suite_*.py 逐个子进程隔离，默认 fast 档约 2 分钟，结尾打印最慢 10 项）
+# 快回归（tests/suite_*.py 逐个子进程隔离，默认 fast 档；套件数已 200+，别按旧的「约 2 分钟」估，
+# 跑完会打印最慢 10 项与实际耗时）
 .venv\Scripts\python.exe -m pytest tests -q
 # 真机/慢套件全量（十几分钟，显式 opt-in）
 set GAMEAUTO_TEST_TIER=full && .venv\Scripts\python.exe -m pytest tests -q

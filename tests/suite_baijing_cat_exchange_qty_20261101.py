@@ -1,7 +1,7 @@
 """白荆回廊「有猫兑换」按清单逐件购买回归（2026-11-01）。
 
-背景：用户 2026-11-01 确认「小猫礼品」每月只换两张抽卡券（同调线索 / 一刹闪回）
-+ 心迹，两张券每月库存各 5，选择「买满库存」。实现上新增 items[].qty：逐件走
+背景：2026-11-01 定案「小猫礼品」每月只换两张抽卡券（同调线索 / 一刹闪回）
++ 心迹，两张券每月库存各 5，定案「买满库存」。实现上新增 items[].qty：逐件走
 「点商品 → 购买 → 弹窗确认」，不依赖本页签尚未实测的「最大」按钮。
 
 覆盖：
@@ -11,7 +11,7 @@
   4. run 入口把清单（含 qty）原样交给购买循环
   5. 有新一期参考图时跑真实 OCR（缺图或缺引擎则 SKIP）
 
-参考图：data/artifacts/ref_baijing_cat_exchange_20261101.png（用户 2026-11-01 截图，
+参考图：data/artifacts/ref_baijing_cat_exchange_20261101.png（2026-11-01 截图，
 仓库 .gitignore 忽略 data/，本机存在时才跑 OCR 用例）。
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_baijing_cat_exchange_qty_20261101.py
@@ -177,7 +177,7 @@ def test_buy_loop():
 
 
 def test_defaults():
-    print("[3] 默认清单（2026-11-01 用户确认）")
+    print("[3] 默认清单（2026-11-01 定案）")
     check("enabled=True", DEFAULT_BAIJING_CAT_EXCHANGE.get("enabled") is True)
     check("默认页签 小猫礼品", DEFAULT_BAIJING_CAT_EXCHANGE.get("tab") == "小猫礼品")
     items = DEFAULT_BAIJING_CAT_EXCHANGE.get("items") or []

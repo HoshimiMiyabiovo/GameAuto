@@ -105,32 +105,12 @@ def test_bridge_write_local_only():
             p.FLOW_CONFIG_PATH, p.FLOW_CONFIG_EXAMPLE_PATH = old
 
 
-def test_repo_files():
-    print("[4] 仓库拆分文件/接线")
-    ignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
-    example = PROJECT_ROOT / "flow_configs.example.json"
-    check(".gitignore 忽略本地 flow_configs.json", "flow_configs.json" in ignore.splitlines())
-    check("example 已入库", example.is_file())
-    if example.is_file():
-        data = json.loads(example.read_text(encoding="utf-8"))
-        check("example 含共享流程", len(data) >= 10, len(data))
-        check("example 的 WORKBUDDY 安全默认",
-              (data.get("WORKBUDDY") or {}).get("close_process_on_finish") is False)
-        check("example 的 QODER 安全默认",
-              (data.get("QODER") or {}).get("close_process_on_finish") is False)
-    runner = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "foreground_flow_runner.py").read_text(encoding="utf-8")
-    bridge = (PROJECT_ROOT / "src" / "game_auto" / "ui" / "bridge_views" / "automation.py").read_text(encoding="utf-8")
-    webui = (PROJECT_ROOT / "src" / "game_auto" / "ui" / "webui" / "api" / "wool.py").read_text(encoding="utf-8")
-    check("流程加载器使用 ensure", "ensure_flow_config_path()" in runner)
-    check("GUI 写开关使用 ensure", "ensure_flow_config_path()" in bridge)
-    check("WebUI 写开关使用 ensure", "ensure_flow_config_path()" in webui)
 
 
 def main():
     test_ensure_copy_and_preserve()
     test_loader_uses_ensure()
     test_bridge_write_local_only()
-    test_repo_files()
     if FAILURES:
         print(f"\nFAILED ({len(FAILURES)}): {FAILURES}")
         return 1

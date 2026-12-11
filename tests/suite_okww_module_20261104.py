@@ -1,10 +1,11 @@
-"""2026-11-04 ok-ww 模块化 runner + 战斗输入节流回归。
+"""2026-11-04 ok-ww 模块化 runner 回归。
 
 覆盖：
-  1. humanize 配置解析/夹取/按队伍覆盖；
-  2. 只对战斗中的中心左键做节流，UI/技能/切人不碰；
-  3. 5 CPS + 抖动后的实际点击间隔；
-  4. 真实 runner 的 ping/list_tasks/shutdown 协议（缺 ok-ww 安装时跳过）。
+  1. controller 模块分支：启动 session → 等结果 → 收尾；
+  2. 内置 okww 日志判定（Daily Task Completed / 任务切换即上一项完成）；
+  3. 真实 runner 的 ping/list_tasks/shutdown 协议（缺 ok-ww 安装时跳过）。
+
+2026-12-10：拟人化输入节流（humanize）整块删除，节流相关用例一并移除。
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_okww_module_20261104.py
 """
@@ -24,14 +25,11 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 from sandbox_temp import install as _install_sandbox_temp
 
 _install_sandbox_temp()
-sys.path.insert(0, str(PROJECT_ROOT / "tools" / "okww_module"))
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 # 2026-11-04：直接单跑本套件（不经 test_suites.py 的子进程 env）时，里面的
 # AutomationController() 也会挂生产文件 handler。这里兜底关掉，避免测试日志
 # 混进 data/logs/auto_runner.log。
 os.environ.setdefault("GAMEAUTO_LOG_FILE_DISABLED", "1")
-
-import humanize  # noqa: E402
 
 FAILURES = []
 
@@ -44,116 +42,8 @@ def check(name, cond, detail=""):
         FAILURES.append(name)
 
 
-class FakeClock:
-    def __init__(self):
-        self.now = 0.0
-        self.sleeps = []
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        self.sleeps.append(seconds)
-        self.now += seconds
-
-
-class FakeTask:
-    _gameauto_combat_depth = 1
-    chars = []
-
-
-def test_settings():
-    print("[1] humanize 配置解析")
-    settings = humanize.settings_from_dict(
-        {
-            "target_cps": 99,
-            "jitter": 5,
-            "micro_pause_sec": [0.2, 0.1],
-            "teams": {"A__B__C": {"target_cps": 7}},
-        }
-    )
-    check("target_cps 夹到 12", settings.target_cps == 12.0, settings.target_cps)
-    check("jitter 夹到 0.9", settings.jitter == 0.9, settings.jitter)
-    check("micro pause 自动交换上下限",
-          settings.micro_pause_min == 0.1 and settings.micro_pause_max == 0.2)
-    team = settings.for_team("a__b__c")
-    check("队伍覆盖大小写不敏感", team.target_cps == 7.0, team.target_cps)
-    check("队伍覆盖不污染全局", settings.target_cps == 12.0)
-
-
-def test_should_throttle():
-    print("[2] 只节流战斗中的中心左键")
-    settings = humanize.settings_from_dict({"target_cps": 5, "jitter": 0, "micro_pause_chance": 0})
-    throttle = humanize.CombatThrottle(settings)
-    base = {
-        "x": -1,
-        "y": -1,
-        "name": None,
-        "interval": -1,
-        "move": False,
-        "key": "left",
-    }
-    task = FakeTask()
-    check("战斗中中心左键要节流", throttle.should_throttle(task, **base) is True)
-    check("非战斗不节流",
-          throttle.should_throttle(task, **{**base, "x": -1}) is True)
-    task._gameauto_combat_depth = 0
-    check("depth=0 不节流", throttle.should_throttle(task, **base) is False)
-    task._gameauto_combat_depth = 1
-    check("显式坐标不节流", throttle.should_throttle(task, **{**base, "x": 100, "y": 200}) is False)
-    check("点名元素不节流", throttle.should_throttle(task, **{**base, "name": "button"}) is False)
-    check("右键不节流", throttle.should_throttle(task, **{**base, "key": "right"}) is False)
-    check("move 不节流", throttle.should_throttle(task, **{**base, "move": True}) is False)
-    check("调用方已要求 >= 0.2s 间隔时不重复节流",
-          throttle.should_throttle(task, **{**base, "interval": 0.2}) is False)
-    check("调用方 0.1s 间隔仍要节流",
-          throttle.should_throttle(task, **{**base, "interval": 0.1}) is True)
-
-
-def test_click_rate():
-    print("[3] 5 CPS 节流后的实际点击节奏")
-    clock = FakeClock()
-    original_time = humanize.time
-    humanize.time = clock
-    try:
-        settings = humanize.settings_from_dict(
-            {"target_cps": 5, "jitter": 0, "micro_pause_chance": 0}
-        )
-        throttle = humanize.CombatThrottle(settings)
-        task = FakeTask()
-        for _ in range(21):
-            throttle.wait_for_turn(task)
-    finally:
-        humanize.time = original_time
-    check("21 次点击", throttle.clicks == 21, throttle.clicks)
-    check("20 个间隔 * 0.2s = 4.0s", abs(clock.now - 4.0) < 0.001, clock.now)
-    check("没有额外 micro pause", throttle.micro_pauses == 0)
-
-
-def test_team_override():
-    print("[4] 按当前队伍覆盖 CPS")
-    class A:
-        pass
-
-    class B:
-        pass
-
-    class C:
-        pass
-
-    settings = humanize.settings_from_dict(
-        {"target_cps": 5, "teams": {"A__B__C": {"target_cps": 10}}}
-    )
-    throttle = humanize.CombatThrottle(settings)
-    task = FakeTask()
-    task.chars = [A(), B(), C()]
-    resolved = throttle._resolve_team(task)
-    check("识别队伍键并覆盖到 10 CPS", resolved.target_cps == 10.0, resolved.target_cps)
-    check("10 CPS 基础间隔 0.1s", abs(resolved.base_interval - 0.1) < 0.001, resolved.base_interval)
-
-
 def test_controller_module_branch():
-    print("[5] controller 模块分支：启动 session → 等结果 → 收尾")
+    print("[1] controller 模块分支：启动 session → 等结果 → 收尾")
     from game_auto.runtime import automation_controller as ac
     from game_auto.runtime.okww_module_session import ModuleTaskResult
 
@@ -241,7 +131,7 @@ def test_controller_module_branch():
 
 
 def test_daily_log_parser_module_format():
-    print("[6] 内置 okww 日志判定：Daily Task Completed / 任务切换即上一项完成")
+    print("[2] 内置 okww 日志判定：Daily Task Completed / 任务切换即上一项完成")
     from tempfile import NamedTemporaryFile
 
     from game_auto.services.ok_ww_daily_parser import parse_ok_ww_log
@@ -289,7 +179,7 @@ def test_daily_log_parser_module_format():
 
 
 def test_runner_protocol():
-    print("[7] 真实 runner 协议（无 ok-ww 安装时跳过）")
+    print("[3] 真实 runner 协议（无 ok-ww 安装时跳过）")
     config_path = PROJECT_ROOT / "app_config.json"
     if not config_path.is_file():
         print("  SKIP app_config.json 不存在")
@@ -314,7 +204,6 @@ def test_runner_protocol():
     module_config["module_mode"] = {
         "enabled": True,
         "runtime_root": str(runtime_root),
-        "humanize_config": str(PROJECT_ROOT / "data" / "okww" / "humanize.json"),
         "startup_timeout": 120,
     }
     session = OkwwModuleSession.from_app_config(module_config)
@@ -332,10 +221,6 @@ def test_runner_protocol():
 
 
 def main():
-    test_settings()
-    test_should_throttle()
-    test_click_rate()
-    test_team_override()
     test_controller_module_branch()
     test_daily_log_parser_module_format()
     test_runner_protocol()

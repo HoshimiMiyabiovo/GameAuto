@@ -68,7 +68,7 @@ def _patch_scan(results, size=(1920, 1080)):
 
 
 def _scene():
-    """用户 2026-10-31 日志里的真实布局：宣传语在上，按钮在下。"""
+    """2026-10-31 日志里的真实布局：宣传语在上，按钮在下。"""
     return [
         {
             "text": "连续签到得更多积分",
@@ -385,61 +385,6 @@ def test_runner_wiring():
           and "return _check_log_contamination(logger, results), screenshot, current_region" in ocr_src)
 
 
-def test_configs():
-    print("[7] MiniMax / WorkBuddy 配置迁移")
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        path = PROJECT_ROOT / name
-        if not path.is_file():
-            continue
-        cfg = json.loads(path.read_text(encoding="utf-8"))
-
-        minimax = cfg.get("MINIMAX") or {}
-        check(f"{name} MINIMAX 流程 smart", minimax.get("ocr_match_mode") == "smart",
-              minimax.get("ocr_match_mode"))
-        step = next((s for s in minimax.get("steps") or []
-                     if s.get("name") == "点击签到得按钮"), None)
-        check(f"{name} MiniMax 步骤4存在", step is not None)
-        if step:
-            check(f"{name} MiniMax 步骤4 smart", step.get("ocr_match_mode") == "smart",
-                  step.get("ocr_match_mode"))
-            check(f"{name} MiniMax 锚点=连续签到",
-                  "连续签到" in (step.get("ocr_anchor") or []), step.get("ocr_anchor"))
-            near = step.get("ocr_near") or {}
-            check(f"{name} MiniMax 只取下方按钮",
-                  near.get("direction") == "below" and near.get("max_distance", 0) > 0, near)
-            check(f"{name} MiniMax 保留兜底排除词",
-                  "更多积分" in (step.get("ocr_exclude_texts") or []),
-                  step.get("ocr_exclude_texts"))
-            check(f"{name} MiniMax 步骤4保存标注图",
-                  step.get("ocr_debug_snapshot") is True, step.get("ocr_debug_snapshot"))
-
-        workbuddy = cfg.get("WORKBUDDY") or {}
-        check(f"{name} WORKBUDDY 流程 smart",
-              workbuddy.get("ocr_match_mode") == "smart", workbuddy.get("ocr_match_mode"))
-        steps = workbuddy.get("steps") or []
-        # 2026-12-09：改为「App 自领 + 菜单气泡点击 + 日志核验」，用 OCR 定位的只剩
-        # 点菜单气泡的「立即领取」一步（结构化匹配 + 锚点 + 限定菜单区域）。
-        ocr_steps = [s for s in steps if s.get("target_text") == "立即领取" and s.get("template")]
-        check(f"{name} WORKBUDDY 有 OCR 点气泡的步骤", bool(ocr_steps),
-              [s.get("name") for s in steps])
-        for s in ocr_steps:
-            check(f"{name} WORKBUDDY 气泡步保存标注图",
-                  s.get("ocr_debug_snapshot") is True, s.get("ocr_debug_snapshot"))
-            check(f"{name} WORKBUDDY 气泡步限定菜单区域",
-                  s.get("ocr_region_frac") == [0.0, 0.38, 0.42, 0.8], s.get("ocr_region_frac"))
-            check(f"{name} WORKBUDDY 气泡步锚点=加油站页面特征",
-                  (s.get("ocr_anchor") or {}).get("texts") == ["Buddy加油站", "每日可领"],
-                  s.get("ocr_anchor"))
-        log_steps = [s for s in steps if s.get("action") == "wait_for_log"]
-        # 2026-12-10：除「自领确认」「领取终验」两处领取证据，最前面还有一步等
-        # App 状态就绪（pattern=uiState:available|claimed），共 3 处日志等待。
-        check(f"{name} WorkBuddy 三处日志等待", len(log_steps) == 3, len(log_steps))
-        ready_steps = [s for s in log_steps if s.get("pattern")]
-        check(f"{name} 其中一处是状态就绪等待（pattern）", len(ready_steps) == 1,
-              [(s.get("name"), s.get("pattern")) for s in log_steps])
-        for s in log_steps:
-            check(f"{name} 日志核验来源 WORKBUDDY ({s.get('name')})",
-                  s.get("source") == "WORKBUDDY", s.get("source"))
 
 
 def main():
@@ -449,7 +394,6 @@ def main():
     test_exclusions()
     test_ambiguity_and_debug()
     test_runner_wiring()
-    test_configs()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

@@ -140,32 +140,6 @@ def test_minimax_popup_geometry():
     check("公告标题识别词正确", wl._UPDATE_POPUP_TITLE == "更新已来")
 
 
-def test_minimax_dismiss_step_wired():
-    print("[8] 关公告步骤已接进 MINIMAX 流程（第一步）")
-    import inspect
-    import json
-
-    from game_auto.runtime import foreground_flow_runner as ffr
-
-    check("新动作已登记为内建动作", "wool_dismiss_update" in ffr._BUILTIN_ACTIONS)
-    # 接线锚点：dispatch 函数里确有该动作的分支（函数级 getsource，
-    # 只锁动作 ID 不锁调用格式/分支写法）
-    check("dispatch 里有 wool_dismiss_update 分支",
-          "wool_dismiss_update" in inspect.getsource(ffr._dispatch_step_action))
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        p = PROJECT_ROOT / name
-        if not p.is_file():
-            check(f"{name} 存在", False, p)
-            continue
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-        steps = (cfg.get("MINIMAX") or {}).get("steps") or []
-        first = steps[0] if steps else {}
-        check(f"{name}: MINIMAX 第一步是关公告弹窗",
-              first.get("action") == "wool_dismiss_update", first)
-        check(f"{name}: 关公告步骤是可选（没弹窗不算失败）",
-              first.get("optional_if_missing") is True, first)
-        check(f"{name}: 末步仍是日志核验",
-              (steps[-1] if steps else {}).get("action") == "wool_verify_log", steps[-1] if steps else None)
 
 
 def main():
@@ -174,7 +148,6 @@ def main():
     test_baijing_evidence_and_wait()
     test_wool_minimax_diagnose()
     test_minimax_popup_geometry()
-    test_minimax_dismiss_step_wired()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

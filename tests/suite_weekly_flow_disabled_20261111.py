@@ -80,13 +80,6 @@ def test_enabled_still_runs():
     check("报告内容正常", isinstance(out, tuple) and "本周已打" in out[0], out)
 
 
-def test_config_files():
-    print("[3] 两份流程配置默认禁用")
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        cfg = json.loads((PROJECT_ROOT / name).read_text(encoding="utf-8"))
-        section = cfg.get("ZZZ_NOTORIOUS_HUNT", {})
-        check(f"{name} enabled=false", section.get("enabled") is False, section.get("enabled"))
-        check(f"{name} 留了停用原因", "_comment_disabled" in section)
 
 
 def test_source_shape():
@@ -99,7 +92,6 @@ def test_source_shape():
 def main():
     test_disabled_short_circuit()
     test_enabled_still_runs()
-    test_config_files()
     test_source_shape()
     print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'ALL PASS'}")
     return 1 if FAILS else 0

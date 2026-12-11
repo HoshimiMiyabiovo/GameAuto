@@ -2,7 +2,7 @@
 # 行格式：`suite_x.py` = 进 CI；`!suite_y.py  # 原因` = 不进 CI（本机全量照跑）。
 # 分类依据（2026-11-14）：仿真 CI 探针——临时隐藏 flow_configs.json / app_config.json /
 # data/{logs,artifacts,cache,okww,backups,reference}/workflow.sqlite3 后全量
-# 实测 107 套件，98 通过；外加个人路径（C:/Users/admin/...）扫描。CI 机器只有仓库内
+# 实测 107 套件，98 通过；外加个人路径（%USERPROFILE%/...）扫描。CI 机器只有仓库内
 # 资源：src / assets/templates(92) / data/models(6，OCR+flash 模型) / tests。
 # 注意：本清单只约束 GAMEAUTO_TEST_TIER=ci；本机 `pytest tests` 仍然全量照跑。
 
@@ -38,6 +38,7 @@ suite_bridge_batch_email_20261021.py
 suite_builtin_okww_gui_20261119.py
 suite_cj_script_update_20261107.py
 suite_cj_start_verify_20261206.py
+suite_click_fixed_rect_20261211.py
 suite_click_guard_20261117.py
 suite_config_lock_robustness_20261109.py
 suite_confirm_button_guard_20261107.py
@@ -131,6 +132,7 @@ suite_qml_dialogs_import_20261208.py
 suite_watchdog_task_scope_20261116.py
 suite_weekly_flow_disabled_20261111.py
 suite_wool_workbuddy_20261029.py
+suite_wool_rerun_failed_20261212.py
 suite_wuwa_window_wait_20261102.py
 suite_xm_script_update_truncated_20261115.py
 suite_zzz_activity_verdict_20261024.py
@@ -154,8 +156,7 @@ suite_zzz_shop_entry_20261105.py
 
 !suite_monthly_exchange_20261025.py  # 硬依赖本机 app_config.json 的 exe_from_game 解析（2026-11-14 仿真 CI 探针：隐藏本地配置即失败）
 !suite_nikki_page_matrix_20261104.py  # 硬依赖 data/artifacts 未入库的 17 张实机截图矩阵（2026-11-16 CI 首轮实锤：全新 checkout 无此文件）
-!suite_zzz_monthly_main_screen_20261021.py  # 硬依赖本机 app_config.json 的 exe_from_app 解析（同上探针实锤）
-!suite_zzz_shop_templates_20261021.py  # 模板质量对比读用户个人目录 C:/Users/admin/Pictures/Screenshots 的真实截图（真机专用）
+!suite_zzz_shop_templates_20261021.py  # 模板质量对比读个人目录 %USERPROFILE%/Pictures/Screenshots 的真实截图（真机专用）
 suite_baijing_echo_allclaimed_cleared_20261119.py
 suite_baijing_trial_20261119.py
 suite_okww_battle_boundary_20261121.py
@@ -168,6 +169,7 @@ suite_wool_overlay_guard_20261126.py
 AI生成
 suite_whimbox_failure_marker_20261128.py
 suite_okww_treasure_f_timeout_20261128.py
+suite_okww_persona_20261210.py
 suite_okww_runner_idle_exit_20261128.py
 suite_okww_stall_focus_guard_20261128.py
 suite_baijing_tea_dialogue_20261128.py
@@ -208,10 +210,15 @@ suite_nshm_login_20261207.py
 suite_module_items_leak_20261207.py
 suite_dumate_update_overlay_20261207.py
 suite_lingxi_wool_20261208.py
-!suite_okhna_daily_items_20261206.py  # 断言里读本机 E:\GithubProject\autoGame\ok-hna\tasks\daily.py，CI 无此路径
+suite_okhna_daily_items_20261206.py
 suite_hoyo_v3_paging_20261208.py
 suite_lingxi_tray_shell_window_20261208.py
 suite_raccoon_claim_20261209.py
 suite_workbuddy_logverify_20261209.py
 suite_workbuddy_logwait_20261210.py
+suite_workbuddy_retry_prev_20261210.py
 suite_trae_signin_config_20261209.py
+suite_trae_overlay_x_20261210.py
+suite_trae_verify_ui_claimed_20261211.py
+suite_daily_placeholder_not_started_20261211.py
+suite_wool_stop_check_20261211.py

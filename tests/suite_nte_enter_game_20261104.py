@@ -5,12 +5,12 @@
   10:11 那次空转 60 分钟后失败（失败记录 #168）。
 - **失败截图 `20261104_111109_NTE_MONTHLY_等待开始游戏.jpg` 就是异环游戏本体的
   登录页**，底部中间明明白白写着「进入游戏」——而流程在等**启动器**上的
-  「开始游戏」。用户 2026-11-04 给的真实截图（data/artifacts/
+  「开始游戏」。2026-11-04 实拍的真实截图（data/artifacts/
   ref_nte_enter_game_20261104.png）也是同一屏。
 - 同时窗口句柄在游戏重建窗口后失效：SetForegroundWindow 报「无效的窗口句柄
   (1400)」，_ocr_scan 拒绝回退全屏 → 「扫描了 0 个区域」→ 又空转 11 分钟。
 
-实测（用用户真实截图）：
+实测（用真实截图）：
 - 模板 `异环-进入游戏.png` 在真实截图上匹配分 **0.961 @scale1.0** → 模板没问题；
 - `异环-开始游戏.png` 只有 0.430、`异环-确定.png` 只有 0.551 → 这两个是
   启动器上的元素，游戏本体里根本没有；
@@ -49,53 +49,6 @@ def check(name, cond, detail=""):
         FAILURES.append(name)
 
 
-def test_step_config():
-    print("[1] 异环步骤配置")
-    for fname in ("flow_configs.json", "flow_configs.example.json"):
-        path = PROJECT_ROOT / fname
-        if not path.is_file():
-            continue
-        data = json.loads(path.read_text(encoding="utf-8"))
-        for flow_key in ("NTE", "NTE_MONTHLY"):
-            flow = data.get(flow_key)
-            if not isinstance(flow, dict):
-                check(f"{fname}/{flow_key} 存在", False, flow_key)
-                continue
-            steps = {str(s.get("name", "")): s for s in flow.get("steps", []) if isinstance(s, dict)}
-            wait = steps.get("等待开始游戏", {})
-            check(
-                f"{fname}/{flow_key} 等待开始游戏 目标含「进入游戏」",
-                "进入游戏" in str(wait.get("target_text", "")),
-                wait.get("target_text"),
-            )
-            check(
-                f"{fname}/{flow_key} 等待开始游戏 仍保留「开始游戏」",
-                "开始游戏" in str(wait.get("target_text", "")),
-                wait.get("target_text"),
-            )
-            start = steps.get("开始游戏", {})
-            check(
-                f"{fname}/{flow_key} 开始游戏 改可选",
-                start.get("optional_if_missing") is True,
-                start.get("optional_if_missing"),
-            )
-            check(
-                f"{fname}/{flow_key} 开始游戏 超时压到 60s 内",
-                int(start.get("timeout_sec", 999)) <= 60,
-                start.get("timeout_sec"),
-            )
-            ok_step = steps.get("确定", {})
-            check(
-                f"{fname}/{flow_key} 确定 改可选",
-                ok_step.get("optional_if_missing") is True,
-                ok_step.get("optional_if_missing"),
-            )
-            enter = steps.get("进入游戏", {})
-            check(
-                f"{fname}/{flow_key} 仍有「进入游戏」点击步",
-                "异环-进入游戏.png" in str(enter.get("template", "")),
-                enter.get("template"),
-            )
 
 
 def test_window_is_dead():
@@ -194,7 +147,6 @@ def test_ocr_reads_enter_game():
 
 
 def main():
-    test_step_config()
     test_window_is_dead()
     test_recover_flow_window()
     test_template_matches_real_screenshot()

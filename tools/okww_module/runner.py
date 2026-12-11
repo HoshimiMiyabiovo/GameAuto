@@ -177,7 +177,7 @@ class ModuleRunner:
         token: str,
         ready_file: str,
         log_file: str,
-        humanize_config: str,
+        persona_config: str = "",
         runtime_name: str = "ok-ww",
     ) -> None:
         self.root = Path(okww_root).resolve()
@@ -187,12 +187,12 @@ class ModuleRunner:
         self.token = token
         self.ready_file = Path(ready_file).resolve()
         self.log_file = Path(log_file).resolve()
-        self.humanize_config = humanize_config
+        self.persona_config = str(persona_config or "").strip()
 
         self.ok = None
         self.app = None
         self.version = ""
-        self.humanize_settings = None
+        self.persona_settings = None
 
         self.server: Optional[socket.socket] = None
         self.bound_port: Optional[int] = None
@@ -222,8 +222,8 @@ class ModuleRunner:
         sys.stdout = self._log_handle
         sys.stderr = self._log_handle
         # ok-script configures the root logger itself; basicConfig() would be a
-        # no-op.  Give our own namespace an explicit handler so runner and
-        # humanize messages always land in the runner log.
+        # no-op.  Give our own namespace an explicit handler so runner messages
+        # always land in the runner log.
         package_logger = logging.getLogger("game_auto.okww")
         package_logger.setLevel(logging.INFO)
         package_logger.propagate = False
@@ -291,20 +291,18 @@ class ModuleRunner:
             len(self.ok.task_executor.trigger_tasks),
         )
 
-    def _install_humanize(self) -> None:
-        # humanize 是 ok-ww 的拟人化点击插件配置；ok-hna 等工程没有这份配置，
-        # 空路径/文件不存在时直接跳过，别把正常启动刷成 ERROR。
-        path = str(self.humanize_config or "").strip()
-        if not path or not Path(path).is_file():
+    def _install_persona(self) -> None:
+        # 轴透明拟人化插件：只在配置存在时挂载，缺省=完全不动作战输入。
+        if not self.persona_config:
             return
         try:
-            import humanize  # type: ignore[import-not-found]
+            import persona  # type: ignore[import-not-found]
 
-            self.humanize_settings = humanize.install(
-                path, logger_override=logger
+            self.persona_settings = persona.install(
+                self.persona_config, logger_override=logger
             )
         except Exception as exc:  # noqa: BLE001 - never block the runtime
-            logger.error("humanize install failed: %s", exc)
+            logger.error("persona install failed: %s", exc)
             logger.error(traceback.format_exc())
 
     # ----------------------------------------------------------------- ready
@@ -322,12 +320,12 @@ class ModuleRunner:
             "started_at": self._started_at,
             "error": error,
         }
-        if self.humanize_settings is not None:
-            payload["humanize"] = {
-                "enabled": self.humanize_settings.enabled,
-                "target_cps": self.humanize_settings.target_cps,
-                "jitter": self.humanize_settings.jitter,
-                "teams": len(self.humanize_settings.teams),
+        if self.persona_settings is not None:
+            payload["persona"] = {
+                "enabled": True,
+                "jitter": self.persona_settings.jitter,
+                "max_debt_ms": self.persona_settings.max_debt_ms,
+                "base_interval": self.persona_settings.base_interval,
             }
         try:
             self.ready_file.parent.mkdir(parents=True, exist_ok=True)
@@ -560,9 +558,9 @@ class ModuleRunner:
         }
         if task is not None:
             try:
-                import humanize  # type: ignore[import-not-found]
+                import persona  # type: ignore[import-not-found]
 
-                payload["humanize"] = humanize.task_metrics(task)
+                payload["persona"] = persona.task_metrics(task)
             except Exception:
                 pass
             try:
@@ -769,11 +767,11 @@ class ModuleRunner:
                 self._close_game()
 
             try:
-                import humanize  # type: ignore[import-not-found]
+                import persona  # type: ignore[import-not-found]
 
-                humanize_metrics = humanize.task_metrics(task)
+                persona_metrics = persona.task_metrics(task)
             except Exception:
-                humanize_metrics = {}
+                persona_metrics = {}
             result = {
                 "task": task.name,
                 "success": success,
@@ -782,16 +780,16 @@ class ModuleRunner:
                 "duration": round(duration, 1),
                 "saw_running": saw_running,
                 "info": _json_safe(getattr(task, "info", {})),
-                "humanize": humanize_metrics,
+                "persona": persona_metrics,
             }
             logger.info(
-                "run_task finish: %s success=%s stopped=%s duration=%.1fs clicks=%s cps=%s error=%s",
+                "run_task finish: %s success=%s stopped=%s duration=%.1fs jittered=%s debt_ms=%s error=%s",
                 task.name,
                 success,
                 stopped,
                 duration,
-                humanize_metrics.get("clicks", 0),
-                humanize_metrics.get("target_cps", 0),
+                persona_metrics.get("jittered", 0),
+                persona_metrics.get("peak_debt_ms", 0),
                 error[:300],
             )
             self._send_event(
@@ -801,7 +799,7 @@ class ModuleRunner:
                 stopped=stopped,
                 duration=round(duration, 1),
                 error=error,
-                humanize=humanize_metrics,
+                persona=persona_metrics,
             )
             return result
         finally:
@@ -831,7 +829,7 @@ class ModuleRunner:
         try:
             logger.info("runner starting: root=%s pid=%s", self.root, os.getpid())
             self._init_okww()
-            self._install_humanize()
+            self._install_persona()
             self._bind_server()
             self._write_ready(ok=True)
             ok = True
@@ -991,7 +989,7 @@ def main() -> int:
     parser.add_argument("--allow-empty-token", action="store_true")
     parser.add_argument("--ready-file", required=True)
     parser.add_argument("--log", required=True)
-    parser.add_argument("--humanize-config", default="")
+    parser.add_argument("--persona-config", default="")
     args = parser.parse_args()
     if not args.token and not args.allow_empty_token:
         parser.error("--token 未提供且环境变量 GAMEAUTO_OKWW_TOKEN 为空")
@@ -1003,7 +1001,7 @@ def main() -> int:
         token=args.token,
         ready_file=args.ready_file,
         log_file=args.log,
-        humanize_config=args.humanize_config,
+        persona_config=args.persona_config,
         runtime_name=args.runtime_name,
     )
     return runner.run()

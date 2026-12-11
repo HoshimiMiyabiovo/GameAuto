@@ -180,43 +180,6 @@ def test_dispatch_optional():
         wcl.wait_log_pattern = orig
 
 
-def test_config():
-    print("[5] 两份 flow_configs：5 步 + 状态就绪步契约")
-    seen = 0
-    for name in ("flow_configs.json", "flow_configs.example.json"):
-        path = PROJECT_ROOT / name
-        if not path.is_file():
-            continue
-        seen += 1
-        wb = json.loads(path.read_text(encoding="utf-8")).get("WORKBUDDY") or {}
-        steps = wb.get("steps") or []
-        check(f"{name} WORKBUDDY 5 步", len(steps) == 5, len(steps))
-        if len(steps) != 5:
-            continue
-        ready, avatar = steps[0], steps[1]
-        check(f"{name} 步骤1 是日志等待", ready.get("action") == "wait_for_log", ready.get("action"))
-        check(f"{name} 步骤1 来源 WORKBUDDY", ready.get("source") == "WORKBUDDY", ready.get("source"))
-        check(f"{name} 步骤1 等 Ui 状态而非领取证据",
-              "uiState" in str(ready.get("pattern") or ""), ready.get("pattern"))
-        check(f"{name} 步骤1 等不到不判死", ready.get("optional_if_missing") is True)
-        check(f"{name} 步骤1 超时 >= 10s（覆盖慢启动 4.4s）",
-              int(ready.get("timeout_sec") or 0) >= 10, ready.get("timeout_sec"))
-        check(f"{name} 步骤2 才是点头像", avatar.get("action") == "click_fixed", avatar.get("action"))
-
-        regex = re.compile(str(ready.get("pattern") or ""))
-        check(f"{name} pattern 能匹配真实 available 行", bool(regex.search(AVAILABLE)))
-        check(f"{name} pattern 能匹配真实 claimed 行", bool(regex.search(CLAIMED)))
-        check(f"{name} pattern 不匹配无关 uiState 行", not regex.search(UNRELATED))
-        check(f"{name} 非 optional 终验仍保留", not steps[-1].get("optional_if_missing"))
-    check("至少检查到一份配置", seen >= 1, seen)
-
-    # 两份配置的 WORKBUDDY steps 必须一致（mirror 规则）
-    local = PROJECT_ROOT / "flow_configs.json"
-    example = PROJECT_ROOT / "flow_configs.example.json"
-    if local.is_file() and example.is_file():
-        a = (json.loads(local.read_text(encoding="utf-8")).get("WORKBUDDY") or {}).get("steps")
-        b = (json.loads(example.read_text(encoding="utf-8")).get("WORKBUDDY") or {}).get("steps")
-        check("两份配置 WORKBUDDY steps 一致", a == b, "steps differ")
 
 
 def test_source_wiring():
@@ -235,7 +198,6 @@ def main():
     test_pattern_reject()
     test_verify_route()
     test_dispatch_optional()
-    test_config()
     test_source_wiring()
     print("-" * 60)
     if FAILURES:

@@ -89,7 +89,7 @@ def test_layout_and_resolution():
 
 def test_process_filter():
     print("[2] 进程识别")
-    pythonw = Path(r"E:\proj\data\okww\ok-ww-v3.8.3\data\apps\ok-ww\python\pythonw.exe")
+    pythonw = Path(r"X:\labs\ok-ww-v3.8.3\data\apps\ok-ww\python\pythonw.exe")
     check("pythonw + main.py 命中",
           _is_builtin_okww_process("pythonw.exe", str(pythonw), "pythonw.exe main.py", pythonw))
     check("python.exe runner 不命中",
@@ -108,7 +108,7 @@ def test_pythonpath_strip():
     check("单独项目 src 清空", _strip_project_src(src, src) == "")
     check("保留无关路径", _strip_project_src(src + os.pathsep + r"D:\libs", src) == r"D:\libs")
     check("正斜杠也认",
-          _strip_project_src("E:/GithubProject/game_auto/src;D:/libs", src) == "D:/libs")
+          _strip_project_src(Path(src).as_posix() + os.pathsep + "D:/libs", src) == "D:/libs")
 
 
 def test_wiring():

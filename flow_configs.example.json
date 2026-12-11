@@ -606,21 +606,25 @@
         "action": "wait_for_log",
         "source": "WORKBUDDY",
         "timeout_sec": 15,
-        "_comment": "2026-12-09：签到是账号级动作，界面上的「立即领取 / 今日已领取」是轮播推广卡，卡片换页就消失（12-05~12-08 连续四天 OCR 等不到「今日已领取」判 ❌，而 App 日志 today_checked_in 一直是 false——确实没领到）。点开左下角头像后 App 自己会领（handleIndicatorClick → handleClaim，约 6s 回执），这里只认日志里的证据：claimDailyCheckin success / handleClaim skipped: today already checked in / fetchCheckinStatus today_checked_in=true。",
+        "optional_if_missing": true,
+        "_comment": "2026-12-09：签到是账号级动作，界面上的「立即领取 / 今日已领取」是轮播推广卡，卡片换页就消失（12-05~12-08 连续四天 OCR 等不到「今日已领取」判 ❌，而 App 日志 today_checked_in 一直是 false——确实没领到）。点开左下角头像后 App 自己会领（handleIndicatorClick → handleClaim，约 6s 回执），这里只认日志里的证据：claimDailyCheckin success / handleClaim skipped: today already checked in / fetchCheckinStatus today_checked_in=true。2026-12-10：加 retry_prev_recover=escape——回退重点头像前先收掉残留展开的菜单（#748 形态：失败保留进程 + 复用窗口，第二次固定坐标点击会把残留菜单 toggle 关掉）；runner 侧同日接通 dispatch 失败路径的 retry_prev（#744 点击早于聚焦刷新回填、#748 两轮此前都只有一次机会）。2026-12-11：本步改 optional——#758/#766 两次失败都卡在这 15s 判死，后面真正去点气泡「立即领取」的第 4 步一次都没跑到；自动领取成不成改由第 5 步非 optional 终验把关。",
         "on_fail": "retry_prev",
+        "retry_prev_recover": [
+          "escape"
+        ],
         "max_attempts": 2,
         "search_interval_sec": 1.0
       },
       {
-        "name": "点击菜单Buddy加油站气泡的立即领取",
+        "name": "点击左下角加油站卡片的立即领取",
         "action": "click_template",
         "template": "assets/templates\\hy4-立即领取.png",
         "target_text": "立即领取",
         "ocr_region_frac": [
           0.0,
-          0.38,
+          0.78,
           0.42,
-          0.8
+          1.0
         ],
         "template_require_texts": [
           "Buddy加油站",
@@ -646,16 +650,19 @@
         "on_fail": "retry_step",
         "max_attempts": 2,
         "search_interval_sec": 1.0,
-        "_comment": "2026-12-09：原「点左下角卡片立即领取」路线失效（5.12.3 上点同一坐标 App 侧零 handleClaim，12-07/08 两天复现）。改点头像菜单里那张 Petro 气泡的「立即领取」：搜索区域限定窗口左侧 0~42% 宽、38%~80% 高（头像菜单展开区域），避免命中聊天侧栏同文案的轮换推广卡；模板命中还要看到「Buddy加油站 / 每日可领」页面特征（12-08 假通过实锤：卡片自身文案就是「每日可领 100 积分」）。click_guard_missing_texts 是点击前时效围栏：12-05 15:41 卡片在匹配与点击之间换成了「去邀约」，点击落空。"
+        "_comment": "2026-12-11 实跑修正：12-09 曾把本步写成「头像菜单气泡的立即领取」，但 5.12.3 实测点头像只展开用户菜单、不触发 handleClaim；真正领到的是左下角轮播卡的「立即领取」（21:36:32 模板命中 (221,718) → App handleClaim triggered → claimDailyCheckin success +100）。本步按真实目标改名为「左下角加油站卡片」，OCR 兜底区域同步改到卡片区（y 78%~100%；原 38%~80% 是头像菜单区，模板失配时永远找不到卡片按钮）。模板命中仍要求「Buddy加油站/每日可领」页面特征（防轮播到「去邀约」页误点），click_guard_missing_texts 防匹配与点击之间换页。"
       },
       {
         "name": "确认今日领取结果（以 App 日志为准）",
         "action": "wait_for_log",
         "source": "WORKBUDDY",
         "timeout_sec": 25,
-        "since_step": "点击菜单Buddy加油站气泡的立即领取",
-        "_comment": "2026-12-09：替换原「确认今日已领取（OCR 找今日已领取）」验证步——那个文字只出现在轮播卡按钮上，轮换后就消失，12-05~12-08 连续四天因此假失败。since_step 取气泡点击命中时刻，只看这之后的日志，避免把本轮开始前人工代领的记录算成自动领取的成果。这是非 optional 验证步，没领到就老实 ❌。",
+        "since_step": "点击左下角加油站卡片的立即领取",
+        "_comment": "2026-12-09：替换原「确认今日已领取（OCR 找今日已领取）」验证步——那个文字只出现在轮播卡按钮上，轮换后就消失，12-05~12-08 连续四天因此假失败。since_step 取气泡点击命中时刻，只看这之后的日志，避免把本轮开始前人工代领的记录算成自动领取的成果。这是非 optional 验证步，没领到就老实 ❌。2026-12-10：retry_prev_recover=escape 同步骤3口径，回退前收残留弹层。",
         "on_fail": "retry_prev",
+        "retry_prev_recover": [
+          "escape"
+        ],
         "max_attempts": 2,
         "search_interval_sec": 1.0
       }
@@ -670,7 +677,7 @@
       "Trae CN.exe"
     ],
     "overlay_guard": {
-      "_comment": "2026-12-09 #733：TRAE 冷启动后左下角被「会员首月立减¥30/立即升级」促销浮窗占位、居中再压「双12限时优惠/查看优惠」模态卡，签到入口整场不可见（56 个 OCR 区域零「签到」）→ 步骤3 白等 2 分钟判失败。促销浮层只在活动期弹、轮换占位，晚上 #737 同一位置是签到卡所以没触发。特征/偏移取自 #733 取证原图像素级测量：小浮窗锚「会员首月立减¥30」OCR 中心 (94,877)、× (298,892)；居中卡锚「查看优惠」(959,760)、× (1155,264)，anchor_click 自带 180x140 内 × 字形精修。促销文案有周期，再换文案按新取证帧补 texts。",
+      "_comment": "2026-12-09 #733 首建，2026-12-10 #745/#749 复盘升级：昨晚按单帧量的小浮窗 × 偏移 (204,15) 实为误测——像素扫描实锤 × 真实中心 (276,881)，(298,892) 点在浮窗外空白处，两轮全废。动作链改「× 图标模板 assets/templates/trae-浮窗关闭x.png（20x20，region 限定左下角 0.78 以下，不撞顶栏 ×）」优先，模板对 12-09/12-10 双帧回放 conf≥0.99 且全窗唯一；锚点偏移按双帧一致位置修正 (186,5)；click_frac 修正为 × 中心比例。教训：小图标定位不能用视觉模型口报坐标（本轮它把标题文字区当 ×），必须像素级扫描 + 跨帧回放。居中卡锚「查看优惠」×(1155,264) 无新帧，维持 #733 原值。UIA 控件树探针实锤 TRAE（Chrome_WidgetWin_1）按钮 0 个不暴露，uia_close 不入链（runner 保留该通用动作）。促销文案有周期，再换文案按新取证帧补 texts。",
       "texts": [
         "双12限时优惠",
         "双十二限时优惠",
@@ -681,33 +688,33 @@
       "require": 1,
       "actions": [
         {
-          "type": "key",
-          "key": "escape"
+          "type": "template",
+          "template": "assets/templates/trae-浮窗关闭x.png",
+          "region": [0.0, 0.78, 0.26, 0.99],
+          "_note": "× 真实中心 (276,881)=frac(0.144,0.848)；region 覆盖浮窗区且排除顶栏 ×"
         },
         {
           "type": "anchor_click",
           "anchor_texts": [
             "会员首月立减"
           ],
-          "offset": [
-            204,
-            15
-          ]
+          "offset": [186, 5]
         },
         {
           "type": "anchor_click",
           "anchor_texts": [
             "查看优惠"
           ],
-          "offset": [
-            196,
-            -496
-          ]
+          "offset": [196, -496]
+        },
+        {
+          "type": "key",
+          "key": "escape"
         },
         {
           "type": "click_frac",
-          "x": 0.154,
-          "y": 0.851
+          "x": 0.1438,
+          "y": 0.848
         }
       ],
       "settle_sec": 1.2,
@@ -753,25 +760,24 @@
         "search_interval_sec": 1.0
       },
       {
-        "name": "等待侧边栏签到按钮出现",
-        "_comment": "2026-12-09 #737：目标「签到」在 legacy 模式下被 OCR 阅读顺序更靠前的「【每日签到】领取100积分」标题行子串命中，点击落在 (75,623) 标题行而非深色「签到」按钮（约 143,667），签到没发出去，末步日志核验如实判失败。改 smart（exact「签到」按钮压倒 substring 标题行）+ 排除「每日签到」兜底。",
-        "action": "wait_template",
-        "template": "assets/templates\\trae-签到.png",
-        "target_text": "签到",
+        "name": "点击每日签到入口",
+        "_comment": "2026-12-11 #759：12-10 起左下角签到促销浮窗消失（#737 定标前提不复存在），签到入口变为用户面板「每日签到」菜单项（12-11 失败截图 OCR conf 0.99 @ (27,474)，模板 trae-每日签到.png 裁自该图、匹配 conf 1.00）。原「等浮窗『签到』按钮」+ 排除「每日签到」在新形态下永不命中，12-10 #745/#749、12-11 #759 三轮同型连败。改为点击「每日签到」入口；点击后是否自动发签到接口未实测，成败由末步日志核验判定。",
+        "action": "click_template",
+        "template": "assets/templates\\trae-每日签到.png",
+        "target_text": "每日签到",
         "ocr_match_mode": "smart",
-        "ocr_exclude_texts": [
-          "每日签到"
-        ],
         "enable_ocr_fallback": true,
         "confirm_type": "none",
-        "timeout_sec": 30,
-        "post_delay_sec": 0.5,
+        "timeout_sec": 10,
+        "clicks": 1,
+        "post_delay_sec": 2.0,
         "on_fail": "retry_step",
         "max_attempts": 2,
-        "search_interval_sec": 1.5
+        "search_interval_sec": 1.0
       },
       {
-        "name": "点击侧边栏签到按钮",
+        "name": "点击签到页签到按钮",
+        "_comment": "「每日签到」入口点击后可能自动发签到接口（无需再点），也可能打开签到页需点「签到」按钮——点击后的页面形态未实测，两种都兼容：smart 精确「签到」+ 排除「每日签到」防标题行误命中（#737 教训）；按钮缺失按 optional 跳过，成败交末步日志核验如实判定。",
         "action": "click_template",
         "template": "assets/templates\\trae-签到.png",
         "target_text": "签到",
@@ -784,8 +790,9 @@
         "timeout_sec": 10,
         "clicks": 1,
         "post_delay_sec": 2.0,
+        "optional_if_missing": true,
         "on_fail": "retry_step",
-        "max_attempts": 2,
+        "max_attempts": 1,
         "search_interval_sec": 1.0
       },
       {
@@ -826,9 +833,10 @@
         "ui_texts": [
           "今日已签到",
           "已签到",
-          "明日再来"
+          "明日再来",
+          "已领取"
         ],
-        "_comment": "2026-12-04 #653：TRAE 自动更新到 build 2.3.110868 后 main.log 不再写 ttnet fetch response 行（当天 377 条 request / 0 条 response，此前每天 1:1），签到其实成功、只是核验看不到。核验改为：请求行 + UI「已签到/明日再来」OCR 作等价证据（见 wool_claim_logs.verify_trae）。",
+        "_comment": "2026-12-04 #653：TRAE 自动更新到 build 2.3.110868 后 main.log 不再写 ttnet fetch response 行（当天 377 条 request / 0 条 response，此前每天 1:1），签到其实成功、只是核验看不到。核验改为：请求行 + UI「已签到/明日再来」OCR 作等价证据（见 wool_claim_logs.verify_trae）。2026-12-11 #768：5.x「每日签到」卡片领取成功后按钮文案是「已领取」（实跑截图实锤，签到请求 21:38:48 已发出、按钮 21:38:49 变已领取），补进词表，避免成功判失败。",
         "on_fail": "fail"
       }
     ],

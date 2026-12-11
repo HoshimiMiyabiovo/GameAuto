@@ -9,21 +9,21 @@
 各来源本地存储
   → tools/<src>_capture/<src>_fetch.py     抓取 → add() 同构 JSON
       data/<src>_capture/export/<src>.json + raw/ 原始数据（均 gitignore）
-  → F:/data/_ai_organize_tools/build.py    全部 do_* 聚合 → SESSIONS
-      产物写 OUTDIR（默认 F:\data\AI对话汇总；python 写 F: 被拦时用
-      AI_ORGANIZE_OUTDIR 暂存到工作区再 bash 拷回——见 01 分篇 F 盘节）
+  → $AI_ORGANIZE_TOOLS/build.py            全部 do_* 聚合 → SESSIONS
+      产物写 OUTDIR（默认 <数据盘>:\data\AI对话汇总；python 写数据盘被拦时用
+      AI_ORGANIZE_OUTDIR 暂存到工作区 .temp/ 再 bash 拷回）
   → 串链（build.py main 内置）：recover scan → length scan → 报告 → inject
       （recover/length 经 AI_ORGANIZE_SOURCE 读**本轮暂存** data.json，
-        不传就读 F: 上一轮旧库——模型恢复永远落后一轮，2026-11-18 实锤）
-  → 拷回 F:（AI对话全览.html / data.json / model_length_report.html）
+        不传就读数据盘上一轮旧库——模型恢复永远落后一轮，2026-11-18 实锤）
+  → 拷回数据盘（AI对话全览.html / data.json / model_length_report.html）
   → tools/ai_history_rag.py build          chunks.jsonl + index.bin（BM25 倒排）
 ```
 
 GUI 开关：**「每日进度」页底部「AI 对话史」卡片**（`services/ai_history_refresh.py`
-编排上述全链，单飞闸 + 双锁；不做定时自动化——2026-11-18 用户拍板）。
+编排上述全链，单飞闸 + 双锁；不做定时自动化——2026-11-18 定案）。
 链内本地抓取器 = 妙手 / Kilo / TeleAgent / 码道 / DSH / 小浣熊 / 千问办公 七个（2026-11-20 补齐
 后三个、2026-11-25 补小浣熊、2026-11-26 补千问办公；此前只串了妙手+Kilo，后续源导出一直靠手动跑，
-用户发现后补链）；
+实测发现缺链后补上）；
 这些抓取器失败只降级（沿用上次聚合），不阻断 build/拷回/RAG。**Kilo 凭据类
 失败（缺 KILO_SERVER_PASSWORD / kernel_env 过期）例外**：链内自动重刷凭据再
 重试一次（2026-11-29 起）——管理员 GUI 直接跑 kilo_env_dump.py，普通权限弹
@@ -34,9 +34,9 @@ GUI 开关：**「每日进度」页底部「AI 对话史」卡片**（`services
 
 | 变量 | 含义 | 消费方 |
 |---|---|---|
-| `AI_ORGANIZE_OUTDIR` | 汇总目录（data.json / AI对话全览.html / 报告；默认 `F:\data\AI对话汇总`） | build.py OUTDIR、rag SOURCE_JSON、inject DEFAULT_HTML、refresh OUT_DIR_F |
+| `AI_ORGANIZE_OUTDIR` | 汇总目录（data.json / AI对话全览.html / 报告；默认 `<数据盘>:\data\AI对话汇总`） | build.py OUTDIR、rag SOURCE_JSON、inject DEFAULT_HTML、refresh OUT_DIR_F |
 | `AI_ORGANIZE_SOURCE` | 本轮暂存的 data.json（串链内部用，避免读上一轮旧库） | recover/length 的 SOURCE_JSON |
-| `AI_ORGANIZE_TOOLS` | build.py 工具链目录（默认 `F:\data\_ai_organize_tools`） | build TEMPLATE、inject DEFAULT_TEMPLATE、refresh BUILD_PY |
+| `AI_ORGANIZE_TOOLS` | build.py 工具链目录（默认 `<数据盘>:\data\_ai_organize_tools`） | build TEMPLATE、inject DEFAULT_TEMPLATE、refresh BUILD_PY |
 | `AI_REPO_ROOT` | game_auto 仓库根（默认 `<ProjectsRoot>\game_auto`） | build.py 内 ai_history_* 工具与各抓取聚合 JSON 路径 |
 | `CODE2API_WORKSPACES` | 网关执行器 workspace 清单（分号分隔；默认 `<ProjectsRoot>\Code2Api\workspace;<ProjectsRoot>\Code2Api\workspace-kilo`） | build.py `do_opencode` 与 RAG `build` 的网关副本过滤 |
 
@@ -59,7 +59,7 @@ kilo/teleagent/codearts 等）以 `~` 相对或客观安装位置为准，属机
 | Claude Code / VS Code | do_claude / do_claude_vscode | `~/.claude/projects/**/*.jsonl` | — |
 | Cursor | do_cursor | state.vscdb cursorDiskKV（bubbles） | — |
 | Codex | do_codex | `.codex/sessions/**/rollout-*.jsonl` | — |
-| DeepSeek | do_deepseek | `F:/data/deepseek-all-chats/markdown/*.md` | — |
+| DeepSeek | do_deepseek | `<数据盘>:/data/deepseek-all-chats/markdown/*.md` | — |
 | Grok | do_grok | CDP 连浏览器抓 `grok.json` | tools/grok_capture |
 | Trae | do_trae | 官方分享页公开接口 | tools/trae_capture |
 | 妙手 CatPaw | do_catpaw | `%APPDATA%/catpaw-moon/catpaw-memory-*.db` | tools/catpaw_capture |
@@ -81,13 +81,13 @@ kilo/teleagent/codearts 等）以 `~` 相对或客观安装位置为准，属机
    摘要（600），返回全文进 output（20 万帽）。**Copilot 例外**：存档只有
    invocationMessage 展示消息、无返回字段。
 3. **模型名**：有逐条/会话级 modelID 字段的来源按**原值**记录（不臆测映射，
-   2026-11-17 用户纠偏；码道的 `deepseek-v4.1-flash-1017` 是真实 ID 同此口径）；
+   2026-11-17 复盘纠偏；码道的 `deepseek-v4.1-flash-1017` 是真实 ID 同此口径）；
    客户端内部代号/无字段来源才进 `MODEL_ALIASES` 或 `TRAE_FIXED_MODEL`
-   （用户拍板表，ai_history_model_recover.py；TeleAgent 的 `chat-flash` 属内部
+   （定案映射表，ai_history_model_recover.py；TeleAgent 的 `chat-flash` 属内部
    路由名，2026-11-19 拍板 = deepseek-v4.1-flash-1017，原值留 raw 可追溯）。
    已确认的纯路由前缀可在**展示层**收敛到已有 canonical，原始值仍留
    raw/models_raw：小浣熊 `sn-deepseek-v4-1-flash-1017` = `deepseek-v4.1-flash-1017`
-   （2026-11-26 用户确认），不作为独立模型统计。
+   （2026-11-26 实测确认），不作为独立模型统计。
    会话 note 的模型标注两种格式都认：「模型：xxx」（Hermes/WorkBuddy/妙手）与
    「· 模型 xxx」无冒号（Kilo/TeleAgent/码道 fetch）。**Qoder 1.1.86-hotfix.5.2 起
    逐条 `message.model` 只写选择器档位 `auto`**（≤1.1.79 写真实内部代号）：
@@ -112,7 +112,7 @@ kilo/teleagent/codearts 等）以 `~` 相对或客观安装位置为准，属机
 
 ## 已知环境坑（详见 01 分篇）
 
-- python 写 F: 被拦（非管理员全拒；管理员可直写）→ 暂存 + 拷回两步。
+- python 写数据盘被拦（非管理员全拒；管理员可直写）→ 暂存 + 拷回两步。
 - Git Bash `TEMP=/tmp` 不存在 → tempfile 回退 cwd → 临时目录一律 `dir=` 钉
   `data/cache`；sqlite 排序临时文件同坑 → `PRAGMA temp_store = MEMORY`。
 - Kilo 内核重启轮换密码/端口 → 管理员重跑 `tools/kilo_capture/kilo_env_dump.py`。
