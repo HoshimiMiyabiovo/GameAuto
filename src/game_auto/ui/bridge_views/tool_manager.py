@@ -6,7 +6,6 @@
 """
 
 import json
-import logging
 import os
 import subprocess
 import threading
@@ -99,10 +98,10 @@ def resolve_builtin_okww_paths(
 ) -> Optional[Dict[str, Path]]:
     """解析项目内置 ok-ww 安装（不碰外置/个人安装）。"""
     if app_cfg is None or data_dir is None:
-        from ...settings import APPS
+        from ...settings import get_app_config
         from ...settings.paths import DATA_DIR
         if app_cfg is None:
-            app_cfg = APPS.get("WutheringWaves") if isinstance(APPS, dict) else {}
+            app_cfg = get_app_config("WutheringWaves")
         if data_dir is None:
             data_dir = DATA_DIR
     if not isinstance(app_cfg, dict):

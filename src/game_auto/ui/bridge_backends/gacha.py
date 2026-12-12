@@ -5,26 +5,13 @@
 """
 
 
-import atexit
 import json
 import logging
 import os
-import subprocess
-import threading
 import time
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-from PySide6.QtCore import QObject, Signal, Property, Slot, QTimer
 
-from ...settings.paths import CACHE_DIR, ENDFIELD_SKLAND_CACHE, PROTECTED_CLICK_SEQUENCES, WUWA_DAILY_CACHE
-from ...services.game_update_calendar import (
-    CN_TZ,
-    OPEN_BUFFER_MIN,
-    UPDATE_RETRY_FILE,
-    get_maintenance_state,
-    get_update_info,
-)
 
 logger = logging.getLogger("GameAutomation.Bridge")
 
@@ -228,183 +215,6 @@ def _import_hoyogacha_db_backend(bridge, db_path: str, game_label: str):
         logger.exception("[Bridge] HoYo.Gacha 数据库导入失败")
         bridge.emit_event("status", title="导入失败", body=str(exc), tone=TONE_DANGER)
         bridge.emit_event("toast", message=f"导入失败: {exc}", color="#b04b44")
-
-
-def _load_nikki_gacha_backend(bridge):
-    """从数据库加载无限暖暖抽卡数据并分析。"""
-    try:
-        db = bridge._get_preference_db()
-        accounts = db.get_gacha_accounts("nikki")
-        if not accounts:
-            bridge.emit_event("nikki_gacha", overview={}, pools=[])
-            bridge.emit_event("toast", message="暂无无限暖暖抽卡记录", color="#b66f1f")
-            return
-
-        uid = accounts[0].get("uid", "")
-        db_rows = db.get_gacha_records("nikki", uid)
-        if not db_rows:
-            bridge.emit_event("nikki_gacha", overview={}, pools=[])
-            return
-
-        from ...gacha.nikki_resonance_analysis import (
-            db_to_nikki_document,
-            build_pool_summary as build_nikki_pool_summary,
-            build_pearpal_pool_summary as build_nikki_pearpal_pool_summary,
-        )
-        from ...gacha.nikki_resonance_fetch import GACHA_POOLS as NIKKI_GACHA_POOLS
-
-        document = db_to_nikki_document(db_rows)
-        records_by_pool = document.get("records_by_pool", {})
-        pearpal_by_pool = document.get("pearpal_by_pool", {})
-
-        def _aggregate_outfits(five_hist: List[Dict]) -> List[Dict]:
-            """把 5★ 出货历史按套装聚合：套装名 → 已获得部件（含部位）。
-
-            PearPal 的五星都是套装部件（outfit_name=套装、item_type_label=部位），
-            玩家关心的是"集齐了哪个套装的哪几件"，不是一串单件名。
-            """
-            groups: Dict[str, Dict[str, Any]] = {}
-            order: List[str] = []
-            for r in five_hist:
-                outfit = (r.get("outfit_name") or "").strip() or "未知套装"
-                if outfit not in groups:
-                    groups[outfit] = {"outfit_name": outfit, "parts": [], "min_pity": None}
-                    order.append(outfit)
-                groups[outfit]["parts"].append({
-                    "name": r.get("name") or "",
-                    "part_type": (r.get("part_type") or "").strip(),
-                    "pity": r.get("pity", 0),
-                    "draw_index": r.get("draw_index", 0),
-                })
-                p = r.get("pity", 0)
-                if isinstance(p, int) and p > 0:
-                    cur = groups[outfit]["min_pity"]
-                    groups[outfit]["min_pity"] = p if cur is None else min(cur, p)
-            return [groups[k] for k in order]
-
-        from ...gacha.nikki_item_catalog import resolve_item_rarity as _nikki_rarity
-
-        # 每池选源（与 hub._build_nikki 同口径）：tlog 逐抽行覆盖面够（或更广）
-        # 用 raw；pearpal 全生命周期摘要覆盖更广（老池被 tlog 留存窗口清掉、
-        # 常驻池被截尾）才用 pearpal。
-        pools: List[Dict[str, Any]] = []
-        total_records = 0
-        total_pulls = 0
-        four_count = 0
-        five_count = 0
-        earliest = ""
-        latest = ""
-        all_five_hist: List[Dict] = []
-        for pool_id, pool_name in NIKKI_GACHA_POOLS.items():
-            raw_rows = records_by_pool.get(pool_id) or []
-            pp_rows = pearpal_by_pool.get(pool_id) or []
-            pp_total = max((int(r.get("pool_cnt", 0)) + 1 for r in pp_rows), default=0)
-            if raw_rows and len(raw_rows) >= pp_total:
-                summary = build_nikki_pool_summary(pool_id, raw_rows)
-                raw_four = sum(1 for _, item in raw_rows if str(_nikki_rarity(item) or "") == "4")
-                raw_five = sum(1 for _, item in raw_rows if str(_nikki_rarity(item) or "") == "5")
-                five_positions = [
-                    i + 1 for i, (_, item) in enumerate(raw_rows)
-                    if str(_nikki_rarity(item) or "") == "5"
-                ]
-                # raw 池也补 5★ 垫数/平均间隔（records_by_pool 已是真实时间序）
-                five_gaps = (
-                    [five_positions[0]] + [b - a for a, b in zip(five_positions, five_positions[1:])]
-                    if five_positions else []
-                )
-                pools.append({
-                    "pool_id": pool_id,
-                    "pool_name": pool_name,
-                    "total_pulls": summary.get("total_records", 0),
-                    "total_records": summary.get("total_records", 0),
-                    "unique_item_ids": summary.get("unique_item_ids", 0),
-                    "four_count": raw_four,
-                    "five_count": raw_five,
-                    "current_five_pity": len(raw_rows) - five_positions[-1] if five_positions else 0,
-                    "average_five_gap": round(sum(five_gaps) / len(five_gaps), 2) if five_gaps else 0,
-                    "earliest_time": summary.get("earliest_time", ""),
-                    "latest_time": summary.get("latest_time", ""),
-                    "top_items": summary.get("top_items", []),
-                    "mode": "raw",
-                })
-                total_records += summary.get("total_records", 0)
-                total_pulls += summary.get("total_records", 0)
-                four_count += raw_four
-                five_count += raw_five
-                if summary.get("earliest_time") and (not earliest or summary["earliest_time"] < earliest):
-                    earliest = summary["earliest_time"]
-                if summary.get("latest_time") and (not latest or summary["latest_time"] > latest):
-                    latest = summary["latest_time"]
-            elif pp_rows:
-                summary = build_nikki_pearpal_pool_summary(pool_id, pp_rows)
-                # 完整 5★ 出货历史（无30条限制；recent_records 只保留30条会漏）
-                five_star_history = [
-                    {
-                        "name": r.get("display_name_with_type")
-                        or r.get("display_name")
-                        or r.get("item_name")
-                        or ("ID " + str(r.get("item_id", ""))),
-                        "pity": r.get("five_gap", 0),
-                        "draw_index": r.get("draw_index", 0),
-                        "time": "",
-                        "pool_name": pool_name,
-                        # 套装聚合用（PearPal 数据自带套装归属）
-                        "outfit_name": (r.get("outfit_name") or "").strip(),
-                        "part_type": (r.get("item_type_label") or r.get("item_type") or "").strip(),
-                    }
-                    for r in summary.get("five_star_history", [])
-                ]
-                all_five_hist.extend(five_star_history)
-                pools.append({
-                    "pool_id": pool_id,
-                    "pool_name": pool_name,
-                    "total_pulls": summary.get("estimated_total_pulls", 0),
-                    "total_records": summary.get("event_count", 0),
-                    "unique_item_ids": summary.get("unique_item_ids", 0),
-                    "four_count": summary.get("four_count", 0),
-                    "five_count": summary.get("five_count", 0),
-                    "current_four_pity": summary.get("current_four_pity", 0),
-                    "current_five_pity": summary.get("current_five_pity", 0),
-                    "average_four_gap": summary.get("average_four_gap", 0),
-                    "average_five_gap": summary.get("average_five_gap", 0),
-                    "top_items": summary.get("top_items", []),
-                    "high_rarity_history": five_star_history,
-                    "outfit_summary": _aggregate_outfits(five_star_history),
-                    "mode": "pearpal",
-                })
-                total_records += summary.get("event_count", 0)
-                total_pulls += summary.get("estimated_total_pulls", 0)
-                four_count += summary.get("four_count", 0)
-                five_count += summary.get("five_count", 0)
-
-        if not pools:
-            overview: Dict[str, Any] = {}
-        else:
-            modes = {pool["mode"] for pool in pools}
-            if modes == {"pearpal"}:
-                mode = "pearpal"
-            elif modes == {"raw"}:
-                mode = "raw"
-            else:
-                mode = "mixed"
-            overview = {
-                "total_records": total_records,
-                "total_pulls": total_pulls,
-                "pool_count": len(pools),
-                "four_count": four_count,
-                "five_count": five_count,
-                "earliest_time": earliest,
-                "latest_time": latest,
-                "outfit_summary": _aggregate_outfits(all_five_hist),
-                "mode": mode,
-            }
-
-        bridge.emit_event("nikki_gacha", overview=overview, pools=pools, uid=uid)
-        logger.info("[Bridge] 暖暖抽卡分析完成: uid=%s pools=%d", uid, len(pools))
-        bridge._load_gacha_hub_backend("nikki", uid)
-    except Exception as exc:
-        logger.exception("[Bridge] 加载暖暖抽卡失败")
-        bridge.emit_event("toast", message=f"加载失败: {exc}", color="#b04b44")
 
 
 def _load_wuwa_daily_backend(bridge):
@@ -662,7 +472,6 @@ def _load_endfield_gacha_backend(bridge, file_path: str):
             return
 
         # 写入数据库
-        from ...settings.paths import WORKFLOW_DB_PATH
         db = bridge._get_preference_db()
         # 从文件名 `<uid>_<roleId>.json` 提取真实终末地 UID，
         # 历史遗留的 uid="" 写法会让多账号场景下不同来源的数据无法合并。

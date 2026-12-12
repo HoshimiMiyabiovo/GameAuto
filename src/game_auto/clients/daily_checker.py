@@ -15,17 +15,14 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import random
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .mihoyo_sign import (
     get_bound_accounts,
-    tidy_cookie,
-    GAME_DEFINITIONS as SIGN_GAME_DEFS,
     enrich_cookie_for_record_api,
 )
 from .wuwa_kujiequ import (
@@ -1331,7 +1328,6 @@ def check_games_progress(
                 result.games.extend(statuses)
                 if tracker is not None:
                     for st in statuses:
-                        task_status = "success" if st.is_daily_completed else "pending"
                         for task in st.tasks:
                             if task.is_completed:
                                 tracker.record_task(

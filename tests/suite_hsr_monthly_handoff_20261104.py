@@ -30,10 +30,44 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 import game_auto.runtime.task_batch_runner as tbr  # noqa: E402
 
 FAILURES = []
-# 三月七小助手安装位置因机而异：优先环境变量 M7A_CONFIG，
-# 缺省按 <项目上级>/March7thAssistant/config.yaml 找；找不到时 [1] 段自带 SKIP。
-M7A_CONFIG = Path(os.environ.get(
-    "M7A_CONFIG", str(PROJECT_ROOT.parent / "March7thAssistant" / "config.yaml")))
+
+
+def _m7a_config_path():
+    """三月七 config.yaml 的位置：M7A_CONFIG 环境变量 → app_config 登记的安装路径 → 兄弟目录。
+
+    三月七装在哪台机器上不同，仓库里不写死；候选全落空时返回首个候选（调用方判不存在即 SKIP）。
+    候选来源：app_config 的 `apps.HonkaiStarRail._discovery.script_exe_path`、各
+    `launcher_options[*].launcher`（取同级 config.yaml），以及日志目录的上一级。
+    """
+    env = os.environ.get("M7A_CONFIG", "")
+    if env:
+        return Path(env)
+    cands = []
+    try:
+        from game_auto.settings.paths import APP_CONFIG_PATH
+
+        raw = json.loads(APP_CONFIG_PATH.read_text(encoding="utf-8"))
+        app = (raw.get("apps") or {}).get("HonkaiStarRail") or {}
+        exe = (app.get("_discovery") or {}).get("script_exe_path") or app.get("launcher") or ""
+        if exe:
+            cands.append(Path(exe).parent / "config.yaml")
+        for opt in app.get("launcher_options") or []:
+            launcher = (opt or {}).get("launcher") or ""
+            if launcher:
+                cands.append(Path(launcher).parent / "config.yaml")
+        log_dir = ((app.get("starrail_daily_log_monitor") or {}).get("log_dir") or "")
+        if log_dir:
+            cands.append(Path(log_dir).parent / "config.yaml")
+    except Exception as exc:  # 配置缺失/损坏只影响本段断言
+        print(f"  （读 app_config 取三月七安装路径失败：{exc}）")
+    cands.append(PROJECT_ROOT.parent / "March7thAssistant" / "config.yaml")
+    for cand in cands:
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return cands[0]
 
 
 def check(name, cond, detail=""):
@@ -62,10 +96,11 @@ def _hsr_app_key():
 
 def test_m7a_switch():
     print("[1] 三月七：命运的足迹开关")
-    if not M7A_CONFIG.is_file():
-        print("  SKIP 本机未安装三月七，跳过外部配置断言")
+    m7a_config = _m7a_config_path()
+    if m7a_config is None or not m7a_config.is_file():
+        print(f"  SKIP 未找到三月七配置（{m7a_config}），跳过外部配置断言")
         return
-    text = M7A_CONFIG.read_text(encoding="utf-8")
+    text = m7a_config.read_text(encoding="utf-8")
     check("asset_ember_tracks_of_destiny_enable: true",
           bool(re.search(r"^asset_ember_tracks_of_destiny_enable:\s*true", text, re.M)))
     # 2026-11-05：开关打开后三月七下次运行就会消费它，把 timestamp 写成当月

@@ -34,6 +34,7 @@ from .defaults import (
     DEFAULT_NIKKI_RESONANCE_SHOP,
     DEFAULT_QBITTORRENT,
     DEFAULT_SCRIPT_TOOLS,
+    prune_retired_launcher_options,
 )
 from .paths import APP_CONFIG_PATH
 
@@ -42,7 +43,10 @@ try:
     _HAS_SECURE = True
 except Exception:
     _HAS_SECURE = False
-    is_encrypted = lambda v: False  # type: ignore
+
+    def is_encrypted(v) -> bool:  # type: ignore
+        return False
+
     def _sec_resolve(v, flag=""):  # type: ignore
         return v
     def try_protect(v):  # type: ignore
@@ -314,6 +318,10 @@ def load(force: bool = False) -> Dict:
                     with open(_CONFIG_FILE, encoding="utf-8") as f:
                         raw = json.load(f)
                     merged = _merge_defaults(defaults, raw)
+                    # 退役方案（如绝区零 OneDragonBat）在合并后就剔除：老配置
+                    # 的 launcher_options 会被整体保留，模板删项清不掉，路径
+                    # 向导会一直把它当必填项。只删空路径项，填过路径的保留。
+                    prune_retired_launcher_options(merged)
                     _cache = _decrypt_config(merged)
                     # 若原始文件含明文敏感字段且 DPAPI 可用，自动迁移为密文（后台重写一次）
                     if _raw_has_plaintext_sensitive(raw):
@@ -334,7 +342,9 @@ def load(force: bool = False) -> Dict:
                             "[Config] 主配置读取失败(%s)，已从 .bak 恢复并回写主文件: %s",
                             exc, _CONFIG_FILE,
                         )
-                        _cache = _decrypt_config(_merge_defaults(defaults, bak_raw))
+                        restored = _merge_defaults(defaults, bak_raw)
+                        prune_retired_launcher_options(restored)
+                        _cache = _decrypt_config(restored)
                         try:
                             save(_cache)  # 回写主文件；save 会同时刷新 .bak
                         except Exception as exc2:
@@ -404,6 +414,9 @@ def save(config: Dict) -> None:
     global _cache
     with _CONFIG_LOCK:
         persisted = _normalize_for_save(config)
+        # 退役方案不允许再写回盘：load() 已剔除空路径项，这里兜住「直接构造
+        # config 调 save()」的旁路，保证旧 app_config 在下一次保存时自然收敛。
+        prune_retired_launcher_options(persisted)
 
         # 备份“当前将要落盘”的加密副本。不能直接复制旧文件：新增敏感字段后的
         # 首次迁移会把迁移前的明文原样留在 .bak 里。
@@ -418,6 +431,7 @@ def save(config: Dict) -> None:
 
         atomic_write_json(_CONFIG_FILE, persisted)
         _cache = _merge_defaults(_default_config(), persisted)
+        prune_retired_launcher_options(_cache)
 
 
 def update_config(mutator: Callable[[Dict], None]) -> None:

@@ -114,6 +114,23 @@ Item {
         }
     }
 
+    // 目录类条目（module 脚本的工程根，如 ok-hna）：用文件夹选择器，
+    // 校验也按目录走（checkPathExists(path, true)）——拿 isfile 校验目录会永远显示 ✗
+    FolderDialog {
+        id: folderDialog
+        title: "选择目录"
+        onAccepted: {
+            if (root.currentEditIndex >= 0 && root.currentEditIndex < pathRepeater.count) {
+                var item = pathRepeater.itemAt(root.currentEditIndex)
+                if (item) {
+                    item.pathValue = root.filePathFromUrl(folderDialog.selectedFolder)
+                    item.fileValid = bridge.checkPathExists(item.pathValue, true)
+                }
+            }
+            root.currentEditIndex = -1
+        }
+    }
+
     ScrollView {
         anchors.fill: parent
         clip: true
@@ -136,7 +153,7 @@ Item {
                         font.bold: true
                     }
                     HusText {
-                        text: "配置各游戏工具的启动器路径，以及各独立/每月流程的程序路径。\n选择对应的 .exe 或 .bat 文件即可，可选项目可留空；随时可回到本页修改。\n★ = 必填，未标注 = 可选。白荆回廊游戏程序路径通常已自动带上。"
+                        text: "配置各游戏启动所需的文件路径，以及各独立/每月流程的程序路径。\n带脚本名的行（BetterGI / ok-* / whimbox / 一条龙…）选该脚本自己的启动器；其余游戏选官方启动器或游戏本体 exe / .bat。\n可选项目可留空，随时可回到本页修改。★ = 必填，未标注 = 可选。"
                         font.pixelSize: Math.round(13 * root.fs)
                         color: "#71717a"
                         wrapMode: Text.Wrap
@@ -179,7 +196,10 @@ Item {
                             spacing: 4
 
                             property string pathValue: modelData.current_value || ""
-                            property bool fileValid: pathValue !== "" && bridge.checkFileExists(pathValue)
+                            // want_dir = 目录类条目（module 脚本工程根）：按目录校验 + 文件夹选择器
+                            property bool wantDir: modelData.want_dir === true
+                            property bool fileValid: pathValue !== ""
+                                                    && bridge.checkPathExists(pathValue, wantDir)
 
                             // 分组标题：本行 group 与上一行不同时显示
                             HusText {
@@ -208,7 +228,9 @@ Item {
                                     text: {
                                         var disp = modelData.display_name || ""
                                         var label = modelData.label || ""
-                                        // display_name 为空或与 label 重复时不显示前缀
+                                        // display_name 为空或与 label 重复时不显示前缀；
+                                        // label 为空（无第三方脚本的游戏）只显示游戏名
+                                        if (!label) return disp
                                         if (!disp || label.indexOf(disp) >= 0) return label
                                         return disp + " · " + label
                                     }
@@ -225,10 +247,12 @@ Item {
                                 HusInput {
                                     Layout.fillWidth: true
                                     text: pathItem.pathValue
-                                    placeholderText: "点击右侧浏览按钮选择文件..."
+                                    placeholderText: pathItem.wantDir
+                                                     ? "点击右侧浏览按钮选择目录..."
+                                                     : "点击右侧浏览按钮选择文件..."
                                     onTextEdited: {
                                         pathItem.pathValue = text
-                                        pathItem.fileValid = bridge.checkFileExists(text)
+                                        pathItem.fileValid = bridge.checkPathExists(text, pathItem.wantDir)
                                     }
                                 }
                                 HusButton {
@@ -236,7 +260,8 @@ Item {
                                     type: HusButton.Type_Outlined
                                     onClicked: {
                                         root.currentEditIndex = index
-                                        fileDialog.open()
+                                        if (pathItem.wantDir) folderDialog.open()
+                                        else fileDialog.open()
                                     }
                                 }
                                 HusText {
@@ -300,6 +325,7 @@ Item {
                                 text: {
                                     var disp = modelData.display_name || ""
                                     var label = modelData.label || ""
+                                    if (!label) return disp
                                     if (!disp || label.indexOf(disp) >= 0) return label
                                     return disp + " · " + label
                                 }

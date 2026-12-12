@@ -57,7 +57,6 @@ from .baijing_fitting import (
     _is_reward_page,
     _is_team_page,
     _ocr,
-    _page_now,
     _stopped,
     _wait_deploy_settled,
     _wait_page,

@@ -1,21 +1,22 @@
 """抽卡分析 / 各游戏专项页 / 凭据 / WebUI 设置。"""
 
 import json
-import logging
-import os
 import threading
 import time
 import webbrowser
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from PySide6.QtCore import QTimer, Slot
 
-from ...settings.paths import CACHE_DIR, ENDFIELD_SKLAND_CACHE, WUWA_DAILY_CACHE
-from .common import TONE_DANGER, TONE_INFO, TONE_SUCCESS, TONE_WARNING, logger
+from ...settings.paths import CACHE_DIR, ENDFIELD_SKLAND_CACHE, NTE_PROFILE_CACHE, WUWA_DAILY_CACHE
+from .common import logger
 
 # 终末地森空岛 / 鸣潮库街区缓存新鲜度窗口（秒）
 ENDFIELD_SKLAND_TTL = 300
 WUWA_DAILY_TTL = 300
+# 异环游戏名片的缓存新鲜度窗口（秒）：一次刷新要打 8 个 H5 接口，
+# 名片数据本身是官方 0 点快照、变化慢，窗口放宽到 10 分钟（手动刷新不受限）。
+NTE_PROFILE_TTL = 600
 
 
 class GachaView:
@@ -73,11 +74,6 @@ class GachaView:
             args=(db_path, game_label or ""),
             daemon=True,
         ).start()
-
-    @Slot()
-    def loadNikkiGacha(self):
-        """加载无限暖暖抽卡数据（从数据库）。"""
-        threading.Thread(target=self._load_nikki_gacha_backend, daemon=True).start()
 
     @Slot(str)
     def loadGachaHub(self, game_code: str):
@@ -659,6 +655,12 @@ class GachaView:
         cache = self._endfield_skland_cache
         if cache is None:
             return True
+        # 老版本缓存里没有 snapshot（2026-12-12 前的格式），分区面板会显示空态，
+        # 这种情况不看 TTL 直接重拉一次，免得升级后头 5 分钟页面像坏了一样。
+        cached_result = cache.get("result") if isinstance(cache, dict) else None
+        cached_data = (cached_result or {}).get("data") if isinstance(cached_result, dict) else None
+        if not (isinstance(cached_data, dict) and cached_data.get("snapshot")):
+            return True
         fetched_at = float(cache.get("fetched_at", 0) or 0)
         return (time.time() - fetched_at) > ENDFIELD_SKLAND_TTL
 
@@ -683,6 +685,65 @@ class GachaView:
             self._endfield_skland_cache = obj
         except Exception as exc:  # noqa: BLE001
             logger.warning("[Bridge] 终末地缓存写入失败: %s", exc)
+
+    @Slot()
+    def queryNteProfile(self):
+        """刷新异环「游戏名片」数据（角色/探索/成就/资产/抽卡）。
+
+        走塔吉多 H5 接口，复用签到 token + deviceid；成功后整包落缓存，
+        供进页面即时展示（与终末地森空岛同套机制）。
+        """
+        self._nte_profile_refreshing = True
+        threading.Thread(target=self._query_nte_profile_backend, daemon=True).start()
+
+    @Slot()
+    def loadNteProfileCache(self):
+        """视图进入时调用：有缓存先即时展示，缺失/过期才后台刷新。"""
+        cache = self._nte_profile_cache
+        if isinstance(cache, dict) and isinstance(cache.get("result"), dict):
+            try:
+                emitted = dict(cache["result"])
+                emitted["cached_at"] = cache.get("fetched_at")
+                self.nteProfileChanged.emit(json.dumps(emitted, ensure_ascii=False))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[Bridge] 推送异环名片缓存失败: %s", exc)
+        if self._nte_profile_needs_refresh():
+            self._nte_profile_refreshing = True
+            threading.Thread(target=self._query_nte_profile_backend, daemon=True).start()
+
+    def _nte_profile_needs_refresh(self) -> bool:
+        if self._nte_profile_refreshing:
+            return False
+        cache = self._nte_profile_cache
+        if not isinstance(cache, dict):
+            return True
+        result = cache.get("result")
+        data = (result or {}).get("data") if isinstance(result, dict) else None
+        if not (isinstance(data, dict) and data.get("snapshot")):
+            return True
+        return (time.time() - float(cache.get("fetched_at", 0) or 0)) > NTE_PROFILE_TTL
+
+    def _load_nte_profile_cache(self) -> None:
+        """从磁盘读入上次查询结果（结构：{fetched_at, result}）。"""
+        try:
+            p = NTE_PROFILE_CACHE
+            if p.exists():
+                obj = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(obj, dict) and "result" in obj:
+                    self._nte_profile_cache = obj
+        except Exception:  # noqa: BLE001 - 损坏的缓存直接忽略
+            self._nte_profile_cache = None
+
+    def _save_nte_profile_cache(self, result: Dict[str, Any]) -> None:
+        """写入磁盘缓存（仅成功结果会调用，失败保留旧缓存）。"""
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            obj = {"fetched_at": time.time(), "result": result}
+            NTE_PROFILE_CACHE.write_text(
+                json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+            self._nte_profile_cache = obj
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[Bridge] 异环名片缓存写入失败: %s", exc)
 
     @Slot()
     def queryTajiduoDaily(self):
@@ -812,7 +873,13 @@ class GachaView:
             return self._webui_status_json
         except Exception as exc:
             logger.warning("[Bridge] 获取 WebUI 状态失败: %s", exc)
-            return json.dumps({"has_account": False, "username": "", "port": 60171, "url": "http://127.0.0.1:60171", "running": False}, ensure_ascii=False)
+            return json.dumps({
+                "has_account": False,
+                "username": "",
+                "port": 60171,
+                "url": "http://127.0.0.1:60171",
+                "running": False,
+            }, ensure_ascii=False)
 
     @Slot(str, str)
     def saveWebUIAccount(self, username: str, password: str):
@@ -863,10 +930,6 @@ class GachaView:
 
     def _import_hoyogacha_db_backend(self, *args, **kwargs):
         from ..bridge_backends.gacha import _import_hoyogacha_db_backend as _impl
-        return _impl(self, *args, **kwargs)
-
-    def _load_nikki_gacha_backend(self, *args, **kwargs):
-        from ..bridge_backends.gacha import _load_nikki_gacha_backend as _impl
         return _impl(self, *args, **kwargs)
 
     def _load_gacha_hub_backend(self, *args, **kwargs):
@@ -1499,6 +1562,85 @@ class GachaView:
             logger.exception("[Bridge] 塔吉多验证码登录失败")
             self.emit_event("toast", message=f"塔吉多验证码登录失败: {exc}", color="#b04b44")
 
+    def _query_nte_profile_backend(self):
+        """执行异环「游戏名片」查询（塔吉多 H5 接口）。
+
+        载荷：data.snapshot 是 nte_data.build_nte_snapshot 的展示快照，
+        warnings 记录降级的分区块。成功后整包写本地缓存，供进页面即时展示；
+        token 失效由 TajiduoClient 自动轮换/账密重登并回写配置。
+        """
+        try:
+            from ...settings import manager as cfg_manager
+            from ...clients.nte_data import fetch_nte_profile, format_nte_profile_report
+
+            cfg = cfg_manager.load(force=True)
+            tj = cfg.get("tajiduo_sign", {}) or {}
+            token = str(tj.get("token", "") or "").strip()
+            deviceid = str(tj.get("deviceid", "") or "").strip()
+
+            if not token or not deviceid:
+                self.emit_event("toast", message="请先填写塔吉多 Token 和 Device ID",
+                                color="#b66f1f")
+                self.emit_event("nte_profile_result", result={
+                    "ok": False, "success": False,
+                    "message": "缺少塔吉多 Token 或 Device ID，请先在「塔吉多签到」卡片填写",
+                    "data": None,
+                })
+                return
+
+            def _persist_rotated(new_token: str, new_refresh: str, new_uid: str) -> None:
+                from ...clients.tajiduo_sign import persist_tajiduo_token
+                persist_tajiduo_token(new_token, new_refresh, new_uid)
+
+            self.emit_event("toast", message="正在查询异环角色数据...", color="#295d86")
+            data = fetch_nte_profile(
+                token=token,
+                deviceid=deviceid,
+                uid=str(tj.get("uid", "0") or "0"),
+                phone=str(tj.get("phone", "") or ""),
+                password=str(tj.get("password", "") or ""),
+                refresh_token=str(tj.get("refresh_token", "") or ""),
+                token_rotated_cb=_persist_rotated,
+            )
+
+            snapshot = dict(data.get("snapshot") or {})
+            # 官方名片不含「今天签没签」，补本地签到记录（与终末地同一做法）
+            snapshot["sign"] = {
+                "date": str(tj.get("last_sign_date") or ""),
+                "status": str(tj.get("last_sign_status") or ""),
+                "message": str(tj.get("last_sign_message") or ""),
+            }
+            result = {
+                "ok": True,
+                "success": True,
+                "message": "；".join(format_nte_profile_report(snapshot)),
+                "warnings": list(data.get("warnings") or []),
+                "data": {
+                    "role_id": data.get("role_id", ""),
+                    "role_name": data.get("role_name", ""),
+                    "server_name": data.get("server_name", ""),
+                    "snapshot": snapshot,
+                },
+            }
+            # 仅成功结果落地缓存；失败保留上次好缓存
+            self._save_nte_profile_cache(result)
+            emitted = dict(result)
+            emitted["cached_at"] = time.time()
+            self.emit_event("toast", message="异环角色数据查询成功", color="#2f7d4a")
+            self.emit_event("nte_profile_result", result=emitted)
+            logger.info("[Bridge] 异环角色数据查询完成: role=%s warnings=%d",
+                        data.get("role_id"), len(result["warnings"]))
+        except Exception as exc:
+            logger.exception("[Bridge] 异环角色数据查询异常")
+            self.emit_event("toast", message=f"查询异常: {exc}", color="#b04b44")
+            self.emit_event("nte_profile_result", result={
+                "ok": False, "success": False,
+                "message": f"查询异常: {exc}",
+                "data": None,
+            })
+        finally:
+            self._nte_profile_refreshing = False
+
     def _query_tajiduo_daily_backend(self):
         """后台查询塔吉多（异环）每日任务进度。
 
@@ -1570,12 +1712,19 @@ class GachaView:
         复用 skendfield_sign 里已填的 token，不需要 api_key / framework_token。
         结果沿用 endfield_query_result 事件，QML 侧可复用同一套结果展示。
         成功结果会写入本地缓存（供进页面即时展示）。
+
+        载荷除旧的 daily/extras/raw 外，多带两样（2026-12-12 起）：
+        * snapshot：build_endfield_snapshot 的展示快照（便笺/干员/帝江号/地区建设/
+          成就/赛季/签到全都在这一个对象里，QML 只做渲染）；
+        * raw：裁掉技能长描述的 card/detail（整包 1.2MB → 约 0.35MB，缓存与
+          JSON.stringify 的开销跟着降）。
         """
         try:
             from ...settings import manager as cfg_manager
             from ...clients.skendfield_data import (
                 fetch_endfield_data,
                 format_endfield_data_report,
+                slim_card_detail_raw,
             )
 
             cfg = cfg_manager.load(force=True)
@@ -1598,9 +1747,24 @@ class GachaView:
             self.emit_event("toast", message="正在通过森空岛查询终末地数据...",
                             color="#295d86")
 
-            data = fetch_endfield_data(token, server=server)
+            # with_attendance：顺带拉签到日历（失败只丢这一块，不影响主数据）
+            data = fetch_endfield_data(token, server=server, with_attendance=True)
 
             if data.get("ok"):
+                # 官方 card/detail 不含"今天签没签"，那部分来自本地签到记录
+                sign_info = {
+                    "date": str(sk_cfg.get("last_sign_date") or ""),
+                    "status": str(sk_cfg.get("last_sign_status") or ""),
+                    "message": str(sk_cfg.get("last_sign_message") or ""),
+                }
+                snapshot = dict(data.get("snapshot") or {})
+                snapshot["sign"] = sign_info
+                # card/detail 的 base.serverName 常为空串（实测国服返回 ""），
+                # 区服名只有 binding.defaultRole.serverName 里有（如 "China"），补进去
+                prof = dict(snapshot.get("profile") or {})
+                if not prof.get("server") and data.get("server_name"):
+                    prof["server"] = str(data["server_name"])
+                snapshot["profile"] = prof
                 summary = "；".join(format_endfield_data_report(data))
                 result = {
                     "query_type": "skland",
@@ -1612,8 +1776,10 @@ class GachaView:
                         "server_name": data.get("server_name", ""),
                         "daily": data.get("daily"),
                         "extras": data.get("extras", {}),
+                        "snapshot": snapshot,
+                        "attendance": data.get("attendance"),
                         "raw_keys": data.get("raw_keys", []),
-                        "raw": data.get("raw", {}),
+                        "raw": slim_card_detail_raw(data.get("raw", {})),
                     },
                 }
                 self.emit_event("toast", message="森空岛查询成功", color="#2f7d4a")

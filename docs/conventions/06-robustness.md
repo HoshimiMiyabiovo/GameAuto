@@ -166,12 +166,19 @@ GameAuto 侧三处缺陷把本该 3 分钟内完成的止损吞掉了。三处�
   `timeouts.launch=600s` 才记「启动超时」——真因被超时文案彻底掩盖。
 - **判据**：`cleanup_cmd_patterns` 记的正是「包装器退出后按名杀不到的真实引擎
   子进程」（ok 系为 `pythonw.exe` + 任务特征串），即脚本是否真活着的依据。
-  `_wait_for_game_process_snapshot` 现在按它做存活判定：引擎超过
-  `SCRIPT_ENGINE_MISSING_GRACE_SEC`（90s）仍未出现即判脚本早退，返回
+  `_wait_for_game_process_snapshot` 现在按它做存活判定：引擎连续
+  `SCRIPT_ENGINE_MISSING_GRACE_SEC`（90s）不在即判脚本早退，返回
   `script_exited` 快速失败（状态文案「脚本提前退出」），不再等满预算。
-- **口径**：引擎正常起来后消失不判失败（引擎活着时游戏进程迟早出现）；
-  只有「引擎自始至终没出现」才走早退分支。没声明 `cleanup_cmd_patterns`
+- **口径（2026-12-12 按代码校准）**：判的是「等游戏进程期间引擎**连续**不在
+  满宽限」，不区分「自始至终没出现」和「起来后又消失」——每轮看到引擎活着
+  就把计时清零，连续缺席满宽限即走早退分支。引擎起来后崩溃/早退同样判
+  `script_exited`：引擎死了就不可能再拉起游戏，早收口是对的。游戏进程一出现
+  循环立即返回，此后引擎消失不归这里管。没声明 `cleanup_cmd_patterns`
   的应用不做此判定（`_script_engine_patterns` 返回空列表）。
+  **排查别被措辞带偏**：错误行与函数 docstring 写的是「脚本引擎进程始终未
+  出现」，在「起来后又消失」的场景下不准——先看脚本自己的日志，确认引擎
+  是没起来还是起来后死了（2026-12-12 终末地 #771：ok-ef 引擎起来约 35 秒后
+  崩溃，等满宽限按此分支收口，记「脚本提前退出」）。
 - **参数坑**：`ok-script` 两个 argparse 对 `-h` 语义打架（`process.py` 用
   `add_help=False` + `-h/--headless`，`logger.py` 用默认 parser），
   谁先跑到 argv 上不可依赖，**只能用 `--headless` 长选项**（详见
@@ -417,6 +424,48 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - **领取后加油站页面会整个关闭（2026-10-27 实锤，假失败事故）**：10-27 流程点完「立即领取」（领取成功）后页面退回底下的聊天窗口，验证步在 74 秒里扫了 15+ 轮都找不到「今日已领取」→ 判 ❌，用户实看已领取。修复即在点击与验证之间插两个 optional 重新导航步——页面还开着时头像被盖住、超时跳过，验证照常命中；页面关了则重新进站再看。**不能**删掉非 optional 验证步来"修"这个问题（会退回 10-21 假成功事故）。
   头像区不再依赖模板：2026-11-27 用户更换头像后 `hy4-左下角头像.png` 失配，WorkBuddy 5.11.3 第一歩即失败、根本没到领取。现按定案固定区点击：历史成功点 `(43,1006)@1920x1035`（参照 `x=95` 左移 52），配置写 `x_frac/y_frac` 随窗口等比缩放；缺失或越界坐标拒绝点击。回归 `tests/suite_wool_workbuddy_20261029.py`（固定坐标换算/双份配置/八步结构），参考截图固化在 `artifacts/ref_workbuddy_*_20261021.png`。
 - **挂机类流程禁止开启关闭**：`CJ`（重聚脱机）是挂机流程，跑完必须继续运行，`close_process_on_finish` 与 `close_process_on_fail` 均为 `false`，配置里已加 `_comment` 标注，不要改。XM 走 `stop_after_step="运行中确认"` 提前返回，同样不关。
+### 通用名启动器只按 PID 清理（`cleanup_by_pid_only`，2026-12-12）
+
+- **适用**：启动器文件名是通用名的游戏——白银之城 / 逆水寒的根 stub 都叫
+  `Launcher.exe`，蓝原、鸣潮的官方启动器也叫 `launcher.exe`。按游戏开
+  `apps.<App>.cleanup_by_pid_only: true`（写在 `games/<game>.py` 的
+  `default_app`；白银之城已开，逆水寒未开），**默认关，其余游戏行为不变**。
+- **为什么**：`automation_controller` 有三处从 `launcher` 的文件名**推导**出按名
+  杀（大小写不敏感、全机通杀）——①`_kill_related_processes` 的「额外终止启动器
+  主进程」与 normal/script 型脚本名兜底；②启动前预清理
+  `_cleanup_stale_script_before_launch`（同函数 + 路径发现回写的
+  `script_process_name`）；③收尾轮询扫杀 `_sweep_post_close_launcher_once`
+  （`_kill_related_processes` 尾部与任务间隔冷却期 `_cooldown_before_next_task`
+  都在调）。另有一处认错人：`_launch_normal` 用**子串**匹配找启动器 PID，
+  `launcher.exe` 会命中同时在跑的 `WuwaLauncher.exe` / 别家的 `launcher.exe`，
+  记成 `script_pid` 后收尾连坐杀整棵树。
+- **契约**（`AutomationController._cleanup_by_pid_only`）：只关「由文件名推导
+  出来的按名杀」。**显式点名**的 `cleanup_processes` / `cleanup_cmd_patterns` /
+  `close_launcher_processes`、扫游戏 exe 同目录的兜底窗口都照旧生效——这些
+  名单里仍然禁止写 `launcher.exe` 这种通用名，它们是漏杀时的补刀口，不是绕过
+  开关的后门。游戏进程仍按它独有的进程名杀（任务开始前本来就会清掉同名残留）。
+  按安装目录的 `_kill_processes_under_roots` 也不受影响，前提是 `launcher`
+  所在目录是本游戏独占的安装根（不能是公共父目录 `<ProgramFiles>\Game`）。
+- **怎么认「自己的进程」**：`_start_launcher` 把 CreateProcess 返回的 PID 记到
+  `_last_launch_pid`（每次调用先清，ShellExecuteW 通道 / 失败保持 None），
+  `_launch_normal` 在该模式下只认这个 PID、不再按名找；拿不到 PID（`.lnk` /
+  网址走 ShellExecuteW）就**不认领**——宁可不杀，也不认错。`execute_task` 启动
+  后立刻把该 PID 的快照记进 `runtime_processes["launched"]`（必须先于「剥包装器」
+  ——那一步换成的是子进程快照，PID 已经不是 `script_pid`）。
+- **按 PID 杀之前先核对身份**（`_is_owned_pid_alive`）：PID 存活 + 创建时间与
+  登记值一致（留 2 秒容差：psutil 的创建时间基于系统时钟，任务期间 NTP / 手动
+  校时会让启动时与收尾时两次读取有少量偏差；同一时刻重复读是稳定的）+ 进程名
+  一致（大小写不敏感），三者都对了才杀；登记快照缺失也不杀。stub 型启动器拉起
+  真启动器后秒退，任务却能跑半小时，光凭 PID 杀可能杀到系统回收后分到这个 PID
+  的别的程序。
+- **代价是漏杀不补**：stub 退出后本轮进程树就断了（runas / 提权链的父 PID 不是
+  stub），真启动器及其子进程不在树里，游戏关闭后会留着。出现「残留启动器自我
+  激活抢前台」（04 分篇鸣潮 2026-11-15 那种事故）时，用**明确点名**的
+  `close_launcher_processes` 补（名字必须唯一），不要去关开关。包装器型启动器
+  （.bat → cmd.exe → 引擎）同样只管得到 cmd 还活着时的那棵树，引擎残留靠
+  `cleanup_cmd_patterns`。
+- 回归 `tests/suite_pid_only_cleanup_20261212.py`（收尾 / 预清理 / 扫杀 / 认
+  PID / 身份核对，外加开关关着时旧行为不变的对照）。
 ### UIPI 权限护栏（2026-10-20 白荆实测，重要）
 
 - **现象**：目标游戏以**管理员**运行时，普通权限进程的所有合成点击（pyautogui/SendInput/mouse_event）被 Windows **静默拦截**——鼠标会动、游戏没反应，流程表现为"每步匹配超时/未匹配模板"，极易误判成 UI 改版或坐标失效。
@@ -576,6 +625,8 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 
 - `ui/bridge_views/automation.py::_run_automation_backend` 的**邮件、自动关机、每日进度刷新、
   WebUI 状态复位、finished/running 事件全部放在 finally 里**，禁止移回 try 主体。
+  2026-12-12 起批次内部异常由 `services/automation_batch.py` 收进 `BatchOutcome.error`
+  返回（不再向 finally 抛），finally 的兜底语义不变。
 - 原因：任何任务内未捕获异常都会穿透 run_task_batch；写在 try 主体里的收尾
   会被整体跳过 —— 2026-09-29 中午事故：CJ 抛 FailSafeException，
   shutdown_on_finish=true 却没关机、邮件也没发，用户挂机跑完机器整夜没关。
@@ -587,10 +638,13 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 
 ### 日报推迟上限与卡死兜底 (2026-12-02)
 
+- 实现位置（2026-12-12 起）：`services/post_run.py::PostRunCoordinator`；桥接层
+  `ui/bridge_views/automation.py` 只保留 `_send_pending_email_report` 等薄转发，
+  状态字段仍在 `UiBridge` 上（GUI 退出清理与 30s tick 直接读）。
 - 日报统一推迟到「当天所有批次 + 定时任务 + 更新补跑」结束后发送，但待发报告
   **只存内存**：12-02 异环补跑卡死在启动器 40+ 分钟、程序中途被关，累积两批的
   日报彻底丢失（11-29/12-01 同形态）；11-30 之所以正常，只是因为全部任务按时跑完了。
-- 两道保险（`ui/bridge_views/automation.py`）：①收尾推迟分支记录首次推迟时刻
+- 两道保险（`services/post_run.py`；状态字段在 `UiBridge`）：①收尾推迟分支记录首次推迟时刻
   `_email_deferred_since`，满 `EMAIL_FORCE_AFTER_SEC`（2h）仍没等到全部结束就先发
   缓冲；②`_check_email_stuck` 挂在 30s 定时 tick（`bridge.py` 里与
   `_check_scheduled_tasks` 并列连接，不受其 `_auto_run_paused` 提前 return 影响），
@@ -618,7 +672,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   每次空转。12-03 实况：批次 07:39 启动，11 个游戏正常跑完，11:51 异环进场后
   卡在启动器 70 分钟，13:02 程序被关——日报再次全丢，12-02 修复对该形态完全失明
   （修复只覆盖「批次已到收尾、等收尾补跑」的推迟态）。
-- 修复（`ui/bridge_views/automation.py` + `ui/bridge.py`）：
+- 修复（`services/post_run.py`；GUI 侧事件翻译在 `ui/bridge_views/automation.py`）：
   1. **实时缓冲**：`on_after_app` hook 把单任务 `report_lines` 立即灌入
      `_email_report`（`_email_send_lock` 内，防与发送清空竞态）；批次正常收尾时
      整批 report 再 extend 一遍，重复行由发送时 `dict.fromkeys` 去重，不产生双份。
@@ -810,5 +864,30 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   截图（2026-11-02 教训：启动器级失败只有全屏才看得见桌面真实状态）。
 - **纪律**：新流程接入时核对真实进程名（tasklist 实测），启动器+app 双进程结构
   必须把两个名都写进 `window_process_names`。
+
+### 后台 runner 一律收 stop_check，不许只收 logger (2026-12-12 用户「停不了」)
+
+- **事故形态**：`data/logs/auto_runner.log` 12-12 10:01——定时任务拉起 QoderFlow，
+  批次开头先跑收尾补漏的月商店，`[AZUR_MONTHLY] 已启动 launcher.exe PID=19772`
+  之后用户连点 8 次停止（10:01:43.978~10:01:45.679，八条
+  `[Bridge] 用户请求停止任务`），流程毫无反应，日志到此断掉。
+- **根因**：`background_template_runner` 里月商店/周常/版本商店三个门控
+  （`_run_monthly_flow` / `_run_weekly_flow` / `_run_version_cycle_flow`）内部
+  都是 `run_flow(logger, flow_key)`，**不传 stop_check**；而
+  `foreground_flow_runner._stop_requested(None)` 按设计返回 False（兼容旧调用方）。
+  于是流程一旦进商店，就得开客户端→走商店→购买→关客户端全程跑完，几分钟内
+  点停止等于没点。`run_xm/cj/wool_*` 早就接了 stop_check，只有这三类漏了。
+- **口径**：
+  1. `run_*_background(logger, stop_check=None)` 必须把 stop_check 透传给
+     `run_flow`；新增后台 runner 一律照抄，别只收 logger。
+  2. 批次层用 `task_batch_runner._runner_stop_check(controller)` 取回调
+     （= `AutomationController._task_abort_requested`，用户停止与看门狗止损都算；
+     测试桩 `__new__`/SimpleNamespace 缺方法时退回只读 `stop_current_task`）。
+  3. **因停止而中止不算流程失败**：`_stopped_by_user` 命中时返回
+     「已按停止请求中止」，不写 `monthly_flow:` / `weekly_flow:` /
+     `version_cycle:` 标记（下次批次自动重试），报告里不写 ❌ 失败行。
+- **回归**：`tests/suite_stop_monthly_weekly_20261212.py`（5 组：回调来源与桩回退 /
+  三条调度路径透传 / runner→run_flow 透传与旧单参兼容 / 停止不写标记不判失败 /
+  `_stopped_by_user` 边界）。
 
 > AI生成

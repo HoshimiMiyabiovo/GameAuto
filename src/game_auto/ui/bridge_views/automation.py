@@ -1,37 +1,141 @@
 """自动化（一条龙）视图：启动/停止、定时任务、更新补跑、薅羊毛。"""
 
 import json
-import logging
-import os
-import re
 import subprocess
 import threading
-import time
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from PySide6.QtCore import Slot
 
-from ...services.game_update_calendar import (
-    CN_TZ,
-    OPEN_BUFFER_MIN,
-    UPDATE_RETRY_FILE,
-    get_maintenance_state,
-    get_update_info,
-)
-from .common import TONE_DANGER, TONE_INFO, TONE_RUNNING, TONE_SUCCESS, TONE_WARNING, logger
+from .common import TONE_DANGER, TONE_RUNNING, TONE_SUCCESS, logger
 
-# ── 日报推迟上限（2026-12-02）────────────────────────────────────────────
-# 背景：日报统一推迟到「当天所有批次 + 定时任务 + 更新补跑」结束后发送，
-# 但待发报告只存内存（bridge._email_report），批次被补跑卡住时收尾永远到
-# 不了，程序一关报告全丢——当天日报彻底丢失的形态（2026-12-02 异环启动器
-# 卡死 40+ 分钟实锤）。两道保险：
-#   1) 收尾推迟满 FORCE(2h) 仍没等到全部结束 → 先发缓冲；
-#   2) 批次运行中推迟满 STUCK(30min)（批次卡在收尾补跑等内部步骤）→
-#      30s tick 里兜发。
-# 关机不参与强制发送，仍按原逻辑等全部任务结束。
-EMAIL_FORCE_AFTER_SEC = 2 * 3600
-EMAIL_STUCK_AFTER_SEC = 30 * 60
+# ── 一条龙编排（2026-12-12 从本 mixin 抽出）────────────────────────────
+# 批次预检/队列/执行在 services/automation_batch.py；日报推迟与关机决策在
+# services/post_run.py。这里只保留「事件 → QML/WebUI」的翻译，GUI / WebUI /
+# CLI 三个入口复用同一份服务，不再各写一套。
+from ...services.automation_batch import BatchOutcome, BatchRunner, QueueItem
+from ...services.post_run import (  # noqa: F401 - EMAIL_* 被既有套件从这里导入
+    EMAIL_FORCE_AFTER_SEC,
+    EMAIL_STUCK_AFTER_SEC,
+    FinalizePlan,
+    PostRunCoordinator,
+)
+
+
+class _BridgeBatchObserver:
+    """把 BatchRunner 的事件翻成 QML 队列/日志与 WebUI 共享状态。"""
+
+    def __init__(self, bridge):
+        self.b = bridge
+
+    # ── 队列 ──
+    def on_queue(self, items: List[QueueItem]):
+        b = self.b
+        deferred = [it for it in items if it.state == "已排队（更新）"]
+        b.emit_event("queue_list", items=[
+            {
+                "app_key": it.app_key,
+                "task_name": it.task_name,
+                "script_label": it.script_label,
+                "state": it.state,
+            }
+            for it in items
+        ])
+        if deferred:
+            b._request_toast(
+                f"{len(deferred)} 个游戏更新中，已从本批剔除并排队补跑", "#b66f1f"
+            )
+        # 同步到 WebUI 共享状态，保证 WebUI 能看到 GUI 发起的任务
+        try:
+            from game_auto.ui.webui.state import (
+                set_running as _ws_set_running,
+                update_queue_state as _ws_upd,
+                logger as _ws_logger,
+            )
+            ws_queue = [
+                {
+                    "app_key": it.app_key,
+                    "display_name": it.task_name,
+                    "script_choice": it.script_label,
+                    "state": "pending",
+                }
+                for it in items
+            ]
+            _ws_set_running(True, queue=ws_queue, source="gui")
+            for it in deferred:
+                _ws_upd(it.app_key, "skipped", "更新中，已排队补跑")
+            _ws_logger.info(
+                "[WebUI][运行] GUI 发起任务 %s",
+                ", ".join(it.app_key for it in items),
+            )
+        except Exception as exc:
+            logger.debug("[Bridge] 同步 WebUI 任务启动状态失败: %s", exc)
+
+    def on_deferred(self, item: Dict):
+        from ...settings import get_app_display_name
+
+        state = item.get("state") or {}
+        open_dt = state.get("open_at_dt")
+        open_txt = open_dt.strftime("%H:%M") if open_dt else "?"
+        display = get_app_display_name(item["app_key"])
+        logger.info(
+            "[更新预检] %s 维护中，本批不启动，已排队 %s 开服后补跑", display, open_txt
+        )
+        self.b.emit_event(
+            "log", message=f"[更新预检] {display} 维护中，已排队到 {open_txt} 开服后补跑"
+        )
+
+    def on_all_deferred(self):
+        logger.info("[更新预检] 全部目标游戏均在维护中，本批不启动游戏脚本")
+        self.b.emit_event(
+            "log", message="[更新预检] 全部目标游戏均在维护中，已全部排队到开服后补跑"
+        )
+
+    # ── 单任务 ──
+    def on_app_started(self, app_key, script_choice, display_name):
+        b = self.b
+        # 批次内「最近任务动静」基准：卡死兜底用它判断批次是否 30 分钟没动静
+        b._post_run().note_progress()
+        b.emit_event("queue_state", app_key=app_key, state="运行中")
+        b.emit_event("queue_list_update", app_key=app_key, state="运行中")
+        b.emit_event(
+            "status", title="正在运行", body=f"正在执行: {display_name}", tone=TONE_RUNNING
+        )
+        try:
+            from game_auto.ui.webui.state import update_queue_state as _ws_upd
+            _ws_upd(app_key, "running", display_name)
+        except Exception as exc:
+            logger.debug("[Bridge] 同步 WebUI 队列运行状态失败: %s", exc)
+
+    def on_app_finished(self, result):
+        b = self.b
+        app_key = result.app_key if hasattr(result, "app_key") else ""
+        result_state = getattr(result, "state", "")
+        if result_state == "skipped":
+            ui_state = "已跳过"
+        elif result.success:
+            ui_state = "已完成"
+        else:
+            ui_state = "失败"
+        b.emit_event("queue_state", app_key=app_key, state=ui_state)
+        b.emit_event("queue_list_update", app_key=app_key, state=ui_state)
+        try:
+            from game_auto.ui.webui.state import update_queue_state as _ws_upd
+            ws_state = "completed" if result.success else "failed"
+            if result_state == "skipped":
+                ws_state = "skipped"
+            elif result_state == "stopped":
+                ws_state = "stopped"
+            _ws_upd(app_key, ws_state, getattr(result, "message", ""))
+        except Exception as exc:
+            logger.debug("[Bridge] 同步 WebUI 队列完成状态失败: %s", exc)
+        try:
+            b._handle_update_retry_result(result)
+        except Exception:
+            logger.warning("[更新补跑] 处理任务结果失败", exc_info=True)
+        # 实时缓冲单任务报告行：批次中途卡死时 30min 兜发也有内容可发
+        b._post_run().buffer_task_lines(getattr(result, "report_lines", None))
+        b._post_run().note_progress()
 
 
 class AutomationView:
@@ -234,11 +338,12 @@ class AutomationView:
             self._request_toast("排序参数格式错误", "#b04b44")
             return
         try:
-            from ...settings import APP_ORDER, manager as cfg_manager
+            from ...settings import get_app_order, manager as cfg_manager
             # 仅保留已知 app_key，并补入缺失项，避免配置被截断导致任务消失
-            known = set(APP_ORDER)
+            order_snapshot = get_app_order()
+            known = set(order_snapshot)
             cleaned = [k for k in order if k in known]
-            for k in APP_ORDER:
+            for k in order_snapshot:
                 if k not in cleaned:
                     cleaned.append(k)
             cfg_manager.update_app_order(cleaned)
@@ -263,6 +368,68 @@ class AutomationView:
         except Exception:
             return '{"email":false,"shutdown":false}'
 
+    # ── 周期流程开关（2026-12-12：每月/每周/版本/N 天随日常补跑的可视化开关）──
+
+    @Slot(result=str)
+    def getPeriodicFlows(self) -> str:
+        """返回全部周期门控流程及当前开关状态。
+
+        JSON 数组：[{"flow_key","label","cycle","game","enabled"}]；enabled
+        语义与调度层一致（app_config 显式开关 → flow_configs.enabled 回落）。
+        """
+        try:
+            from ...runtime.task_batch_runner import iter_periodic_flows
+            from ...runtime.background_template_runner import is_periodic_flow_enabled
+
+            rows = []
+            for row in iter_periodic_flows():
+                rows.append({
+                    **row,
+                    "enabled": is_periodic_flow_enabled(row["flow_key"]),
+                })
+            return json.dumps(rows, ensure_ascii=False)
+        except Exception as exc:
+            logger.warning("[Bridge] 读取周期流程列表失败: %s", exc)
+            return "[]"
+
+    @Slot(str)
+    def savePeriodicSwitches(self, switches_json: str):
+        """保存周期流程开关。switches_json: [{"flow_key","enabled"}, ...]
+
+        只写显式变化的项到 app_config.periodic_flow_switches（未出现在列表里
+        的流程保持回落语义）；锁内原子读改写（同 savePostRunPrefs）。
+        """
+        try:
+            items = json.loads(switches_json)
+        except json.JSONDecodeError:
+            self._request_toast("参数解析失败", "#b04b44")
+            return
+        if not isinstance(items, list):
+            self._request_toast("参数格式错误", "#b04b44")
+            return
+        try:
+            from ...settings import manager as cfg_manager
+
+            updates: Dict[str, bool] = {}
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                flow_key = str(item.get("flow_key") or "").strip()
+                if flow_key:
+                    updates[flow_key] = bool(item.get("enabled"))
+
+            def _apply(root_cfg) -> None:
+                merged = dict(root_cfg.get("periodic_flow_switches") or {})
+                merged.update(updates)
+                root_cfg["periodic_flow_switches"] = merged
+
+            cfg_manager.update_config(_apply)
+            self._request_toast(
+                f"已保存 {len(updates)} 项周期流程开关", TONE_SUCCESS)
+        except Exception as exc:
+            logger.warning("[Bridge] 保存周期流程开关失败: %s", exc)
+            self._request_toast(f"保存失败: {exc}", "#b04b44")
+
     # ── 薅羊毛集合 slots ─────────────────────────────────────────
 
     _WOOL_FLOW_META = {
@@ -286,6 +453,7 @@ class AutomationView:
         import os as _os
         from ...runtime.foreground_flow_runner import _load_flow_config
         from ...runtime.background_template_runner import WOOL_FLOW_KEYS
+        from ...services.app_icons import get_icon_uri_for_path
         from ...settings import manager as cm
 
         overrides = cm.load().get("flow_exe_paths") or {}
@@ -303,6 +471,8 @@ class AutomationView:
                 "close_on_finish": bool(cfg.get("close_process_on_finish", True)),
                 "exe_ready": exe_ready,
                 "exe_path": exe,
+                # 缓存键带 wool_ 前缀：子流程 key 与自动化运行页的 app_key 不共用缓存命名空间
+                "icon_path": get_icon_uri_for_path(f"wool_{key}", exe),
             })
         return json.dumps(flows, ensure_ascii=False)
 
@@ -429,7 +599,16 @@ class AutomationView:
             # 发过 isRunningChanged，这里不再重复置位（双击竞态的根因就是置位太晚）
             try:
                 from game_auto.ui.webui.state import set_running as _ws_set_running_w, logger as _ws_logger_w
-                _ws_set_running_w(True, queue=[{"app_key": "WoolFlow", "display_name": "薅羊毛集合", "script_choice": "", "state": "running"}], source="gui")
+                _ws_set_running_w(
+                    True,
+                    queue=[{
+                        "app_key": "WoolFlow",
+                        "display_name": "薅羊毛集合",
+                        "script_choice": "",
+                        "state": "running",
+                    }],
+                    source="gui",
+                )
                 _ws_logger_w.info("[WebUI][运行] GUI 发起薅羊毛")
             except Exception as exc:
                 logger.debug("[Bridge] 同步 WebUI 薅羊毛启动状态失败: %s", exc)
@@ -514,7 +693,7 @@ class AutomationView:
         2026-09-29 中午事故：CJ 抛 FailSafeException 穿透 run_task_batch，
         邮件+关机代码在 try 主体里被整体跳过 → 挂机跑完没关机。
         """
-        result = None
+        result: Optional[BatchOutcome] = None
         run_error: Optional[Exception] = None
         scheduled_shutdown = False
         try:
@@ -523,134 +702,18 @@ class AutomationView:
             self.emit_event("running", value=True)
 
             target_apps = [(t["app_key"], t.get("script_choice") or None) for t in targets]
-            from ...settings import get_app_display_name, get_script_display_name
-
-            # 开批前预检：公告维护窗口内的游戏不启动脚本，直接从本批剔除，
-            # 按公告开服时间排队补跑；其余游戏照常执行。
-            runnable_apps, deferred_apps = self._split_maintenance_targets(target_apps)
-            deferred_keys = {d["app_key"] for d in deferred_apps}
-            for d in deferred_apps:
-                display = get_app_display_name(d["app_key"])
-                open_dt = d["state"].get("open_at_dt")
-                open_txt = open_dt.strftime("%H:%M") if open_dt else "?"
-                logger.info(
-                    "[更新预检] %s 维护中，本批不启动，已排队 %s 开服后补跑",
-                    display, open_txt,
-                )
-                self.emit_event(
-                    "log",
-                    message=f"[更新预检] {display} 维护中，已排队到 {open_txt} 开服后补跑",
-                )
-            if deferred_apps:
-                self._request_toast(
-                    f"{len(deferred_apps)} 个游戏更新中，已从本批剔除并排队补跑",
-                    "#b66f1f",
-                )
-            if not runnable_apps:
-                logger.info("[更新预检] 全部目标游戏均在维护中，本批不启动游戏脚本")
-                self.emit_event(
-                    "log",
-                    message="[更新预检] 全部目标游戏均在维护中，已全部排队到开服后补跑",
-                )
-
-            # 构建队列列表
-            queue_items = []
-            for app_key, script_choice in target_apps:
-                display = get_app_display_name(app_key)
-                script_label = get_script_display_name(app_key, script_choice)
-                queue_items.append({
-                    "app_key": app_key,
-                    "task_name": f"{display}({script_label})",
-                    "script_label": script_label,
-                    "state": "已排队（更新）" if app_key in deferred_keys else "待执行",
-                })
-            self.emit_event("queue_list", items=queue_items)
-            # 同步到 WebUI 共享状态，保证 WebUI 能看到 GUI 发起的任务
-            try:
-                from game_auto.ui.webui.state import set_running as _ws_set_running, update_queue_state as _ws_upd, set_last_result as _ws_set_last, logger as _ws_logger
-                # 转换为 WebUI 队列格式
-                ws_queue = []
-                for it in queue_items:
-                    ws_queue.append({
-                        "app_key": it["app_key"],
-                        "display_name": it["task_name"],
-                        "script_choice": it.get("script_label", ""),
-                        "state": "pending",
-                    })
-                _ws_set_running(True, queue=ws_queue, source="gui")
-                for app_key in deferred_keys:
-                    _ws_upd(app_key, "skipped", "更新中，已排队补跑")
-                _ws_logger.info("[WebUI][运行] GUI 发起任务 %s", ", ".join([q["app_key"] for q in ws_queue]))
-            except Exception as exc:
-                logger.debug("[Bridge] 同步 WebUI 任务启动状态失败: %s", exc)
-
-            from ...runtime.task_batch_runner import run_task_batch, TaskBatchHooks
-
-            def on_before_app(app_key, script_choice, display_name):
-                # 批次内「最近任务动静」基准（2026-12-03）：卡死兜底用它判断
-                # 批次是否 30 分钟没有任何任务开始/结束事件
-                self._email_last_progress_ts = time.time()
-                self.emit_event("queue_state", app_key=app_key, state="运行中")
-                self.emit_event("queue_list_update", app_key=app_key, state="运行中")
-                self.emit_event("status", title="正在运行",
-                                body=f"正在执行: {display_name}",
-                                tone=TONE_RUNNING)
-                try:
-                    from game_auto.ui.webui.state import update_queue_state as _ws_upd2
-                    _ws_upd2(app_key, "running", display_name)
-                except Exception as exc:
-                    logger.debug("[Bridge] 同步 WebUI 队列运行状态失败: %s", exc)
-
-            def on_after_app(result):
-                app_key = result.app_key if hasattr(result, "app_key") else ""
-                result_state = getattr(result, "state", "")
-                if result_state == "skipped":
-                    ui_state = "已跳过"
-                elif result.success:
-                    ui_state = "已完成"
-                else:
-                    ui_state = "失败"
-                self.emit_event("queue_state", app_key=app_key, state=ui_state)
-                self.emit_event("queue_list_update", app_key=app_key, state=ui_state)
-                try:
-                    from game_auto.ui.webui.state import update_queue_state as _ws_upd3
-                    # 映射到 WebUI 状态
-                    ws_state = "completed" if result.success else "failed"
-                    if result_state == "skipped":
-                        ws_state = "skipped"
-                    elif result_state == "stopped":
-                        ws_state = "stopped"
-                    _ws_upd3(app_key, ws_state, getattr(result, "message", ""))
-                except Exception as exc:
-                    logger.debug("[Bridge] 同步 WebUI 队列完成状态失败: %s", exc)
-                try:
-                    self._handle_update_retry_result(result)
-                except Exception:
-                    logger.warning("[更新补跑] 处理任务结果失败", exc_info=True)
-                # 实时缓冲单任务报告行（2026-12-03）：旧实现报告只在批次收尾
-                # finally 一次性灌入，批次中途卡死（如异环启动器）时缓冲恒为空，
-                # 30min 兜发根本无内容可发（当天日报再丢的根因）。现在每个任务
-                # 结束就把它的 report_lines 灌入日报缓冲；批次正常收尾时整批
-                # report 会再次 extend，重复行由发送时的 dict.fromkeys 去重。
-                task_lines = list(getattr(result, "report_lines", None) or [])
-                if task_lines:
-                    with self._email_send_lock:
-                        self._email_report.extend(task_lines)
-                self._email_last_progress_ts = time.time()
-
-            hooks = TaskBatchHooks(
-                on_before_app=on_before_app,
-                on_after_app=on_after_app,
-            )
-
             # 批次开始即起算「最近任务动静」；启动前签到阶段也算动静
-            self._email_last_progress_ts = time.time()
-            result = run_task_batch(
+            self._post_run().note_progress()
+
+            runner = BatchRunner(
                 controller,
-                runnable_apps,
-                hooks=hooks,
-                force_rerun=force_rerun,
+                _BridgeBatchObserver(self),
+                schedule_retry=getattr(self, "_schedule_update_retry", None),
+                preflight=getattr(self, "_split_maintenance_targets", None),
             )
+            # 预检、队列、执行、未捕获异常都收进 outcome；finally 只做收尾
+            result = runner.run(target_apps, force_rerun=force_rerun)
+            run_error = result.error
         except Exception as exc:
             run_error = exc
             logger.exception("[Bridge] 自动化执行失败")
@@ -669,58 +732,14 @@ class AutomationView:
 
             # 邮件/关机统一延迟到"当天所有批次 + 定时任务 + 更新补跑"结束后
             # 各执行一次：按批次各自发会重复发日报，共享开关也会被后续批次覆盖。
-            if email_on_finish:
-                self._email_pending = True
-            if self._email_pending:
-                # 与 hook 实时缓冲/兜发清空共用一把锁：extend 与「复制后清空」
-                # 交错时行可能丢进旧列表（2026-12-03 起所有缓冲写入统一上锁）
-                with self._email_send_lock:
-                    self._email_report.extend(report)
-                    self._email_warnings.extend(warnings)
-            if shutdown_on_finish:
-                self._shutdown_pending = True
-
-            pending_total = (
-                len(self._unfired_scheduled_today())
-                + len(self._pending_update_retries())
+            # 状态机在 services/post_run.py；这里只接处置结果。
+            plan: FinalizePlan = self._post_run().begin(
+                email_on_finish=email_on_finish,
+                shutdown_on_finish=shutdown_on_finish,
+                report=report,
+                warnings=warnings,
             )
-            if pending_total:
-                if self._email_pending or self._shutdown_pending:
-                    self._shutdown_deferred = self._shutdown_pending
-                    # 2026-12-02：推迟满上限就先发掉已累积的日报，不再无限等。
-                    now_ts = time.time()
-                    if self._email_pending and self._email_deferred_since is None:
-                        self._email_deferred_since = now_ts
-                    deferred_age = (
-                        now_ts - self._email_deferred_since
-                        if self._email_deferred_since is not None
-                        else 0.0
-                    )
-                    if self._email_pending and deferred_age >= EMAIL_FORCE_AFTER_SEC:
-                        logger.info(
-                            "[Bridge] 日报已推迟 %.0f 分钟（超过 %d 分钟上限），先发送已累积的报告，不再等待剩余 %d 个任务",
-                            deferred_age / 60.0,
-                            EMAIL_FORCE_AFTER_SEC // 60,
-                            pending_total,
-                        )
-                        self._request_toast(
-                            f"日报推迟已超 {EMAIL_FORCE_AFTER_SEC // 60} 分钟，先发送已累积的日报",
-                            "#b66f1f",
-                        )
-                        self._send_pending_email_report()
-                    else:
-                        logger.info(
-                            "[Bridge] 还有 %d 个定时任务/更新补跑未执行，邮件/关机推迟到全部结束",
-                            pending_total,
-                        )
-                        self.emit_event(
-                            "toast",
-                            message=f"还有{pending_total}个定时任务/更新补跑未执行，邮件/关机将等全部结束后统一处理",
-                            color="#b66f1f",
-                        )
-            else:
-                if self._finalize_run_actions():
-                    scheduled_shutdown = True
+            scheduled_shutdown = plan.shutdown_scheduled
 
             # 一条龙结束后主动刷新每日进度，让 DailyView 立即看到今日记录
             try:
@@ -740,167 +759,51 @@ class AutomationView:
                 self.emit_event("status", title="运行失败", body=str(run_error), tone=TONE_DANGER)
                 self.emit_event("toast", message=f"执行失败: {run_error}", color="#b04b44")
 
+    # ── 收尾服务（services/post_run.py）────────────────────────────
+    def _post_run(self) -> PostRunCoordinator:
+        """懒创建收尾协调器：状态仍在 bridge 字段上，规则在服务里。
+
+        用 lambda 转发而不是直接绑定方法：套件会替换
+        ``_send_daily_email_report`` / ``_schedule_shutdown``，协调器每次
+        调用必须取最新绑定，否则打桩不生效。
+        """
+        coord = getattr(self, "_post_run_coord", None)
+        if coord is None:
+            coord = PostRunCoordinator(
+                self,
+                email_sender=lambda **kw: self._send_daily_email_report(**kw),
+                shutdown_scheduler=lambda: self._schedule_shutdown(),
+                toast=lambda msg, color="#2f7d4a": self._request_toast(msg, color),
+                pending_provider=lambda: (
+                    len(self._unfired_scheduled_today())
+                    + len(self._pending_update_retries())
+                ),
+                is_running=lambda: bool(self._is_running),
+                generation=lambda: self._run_generation,
+            )
+            self._post_run_coord = coord
+        return coord
+
     def _send_pending_email_report(self) -> Optional[threading.Thread]:
-        """发送缓冲中的日报（有内容才发，发完清空缓冲）。
-
-        2026-12-02 从 _finalize_run_actions 拆出：收尾路径（全部任务结束）、
-        推迟上限（推迟满 2h）、卡死兜底（30s tick 里推迟满 30min）三处都需要
-        在不动关机逻辑的前提下单独触发发送。
-
-        防重复改为缓冲驱动：报告只在批次收尾 extend 一次、发送后立即清空、
-        加锁防止收尾与兜底并发双发，同一批内容天然不会被发两次。旧行为是
-        按 _email_sent_date 拦截——当天已发过就整批丢弃，后跑批次的报告
-        永远发不出去；现在当天后续批次若有新报告会补一封续报。
+        """发送缓冲中的日报（实现在 services/post_run.py）。
 
         返回发送线程（缓冲为空返回 None）；关机需等它结束后再调度。
         """
-        with self._email_send_lock:
-            if not self._email_report and not self._email_warnings:
-                return None
-            report = list(dict.fromkeys(self._email_report))
-            warnings = list(dict.fromkeys(self._email_warnings))
-            self._email_pending = False
-            self._email_report = []
-            self._email_warnings = []
-            self._email_deferred_since = None
-            self._email_sent_date = time.strftime("%Y-%m-%d")
-        generation = self._run_generation
-        logger.info("[Bridge] 发送日报（累积报告 %d 行）", len(report))
-
-        def _send_email_async(report=report, warnings=warnings):
-            try:
-                email_ok, email_error = self._send_daily_email_report(
-                    automation_report=report,
-                    automation_warnings=warnings,
-                )
-                if not email_ok:
-                    self._email_sent_date = ""
-                    self._request_toast(f"邮件发送失败：{email_error}", "#b66f1f")
-                    logger.warning("[Bridge] 邮件发送失败: %s", email_error)
-                    with self._email_send_lock:
-                        # 发送失败的内容放回缓冲，等下一次收尾/兜底触发重试，
-                        # 不再像旧实现那样直接丢掉
-                        self._email_report = report + list(self._email_report)
-                        self._email_warnings = warnings + list(self._email_warnings)
-            except Exception:
-                self._email_sent_date = ""
-                with self._email_send_lock:
-                    self._email_report = report + list(self._email_report)
-                    self._email_warnings = warnings + list(self._email_warnings)
-                logger.exception("[Bridge] 邮件发送异常")
-            finally:
-                # 发信前会实时刷新进度（最长 120s），关机必须等它结束，
-                # 否则 60 秒关机可能抢在日报发出之前。
-                # 2026-12-02：推迟上限兜发（满 2h/卡死 30min）时可能仍有
-                # 定时任务/更新补跑没跑完，发完信要重新检查——未全部结束
-                # 就不放行推迟的关机，保持推迟等下一次正常收尾。
-                try:
-                    remaining = (
-                        len(self._unfired_scheduled_today())
-                        + len(self._pending_update_retries())
-                    )
-                except Exception:
-                    remaining = 0
-                if remaining:
-                    logger.info(
-                        "[Bridge] 日报已先发，仍有 %d 个定时任务/更新补跑未结束，关机继续推迟",
-                        remaining,
-                    )
-                    self._shutdown_deferred = self._shutdown_pending
-                else:
-                    self._schedule_pending_shutdown(generation)
-
-        email_thread = threading.Thread(target=_send_email_async, daemon=True)
-        email_thread.start()
-        # GUI 退出清理按这个句柄做有界等待（os._exit 会跳过 daemon 线程）
-        self._active_email_thread = email_thread
-        return email_thread
+        return self._post_run().send_pending()
 
     def _check_email_stuck(self) -> None:
-        """日报卡死兜底（2026-12-02/12-03）：推迟满 30 分钟先发，两条触发线。
+        """30s tick 的日报卡死兜底（实现在 services/post_run.py）。
 
-        ①收尾推迟态（2026-12-02）：批次已到收尾、因定时任务/更新补跑未结束
-        而推迟（_email_deferred_since 已记录），推迟满 30min 兜发。
-
-        ②批次中途卡死（2026-12-03 补）：批次卡在批次内部（如异环启动器
-        「等待开始游戏」70 分钟）时，_run_automation_backend 的 finally 永远
-        到不了，缓冲与推迟状态全都没建立——2026-12-02 版对此场景完全失明，
-        12-03 日报再丢一次。判据改用任务动静：距最近一次任务开始/结束
-        （on_before_app/on_after_app 刷新 _email_last_progress_ts）满
-        EMAIL_STUCK_AFTER_SEC 且缓冲非空 → 兜发缓冲内容并在正文标注部分
-        日报，批次收尾时续报补全量。正常长任务（>30min 无任务切换）会多收
-        一封部分日报，属「宁可早发也不丢」的可接受代价。
+        两条触发线：收尾推迟满 30min，或批次中途 30min 无任务动静且缓冲非空。
         """
-        if not self._is_running:
-            return
-        deferred_ts = self._email_deferred_since
-        if deferred_ts is not None and self._email_pending:
-            age = time.time() - deferred_ts
-            if age < EMAIL_STUCK_AFTER_SEC:
-                return
-            buffered = len(self._email_report) + len(self._email_warnings)
-            logger.info(
-                "[Bridge] 批次仍在运行且日报已推迟 %.0f 分钟（超过 %d 分钟兜底线），先发送缓冲中的 %d 行报告",
-                age / 60.0,
-                EMAIL_STUCK_AFTER_SEC // 60,
-                buffered,
-            )
-            self._request_toast(
-                f"批次疑似卡住，日报推迟已超 {EMAIL_STUCK_AFTER_SEC // 60} 分钟，先发送已累积的日报",
-                "#b66f1f",
-            )
-            self._send_pending_email_report()
-            return
-        # 批次中途卡死：无推迟状态时看「最近任务动静」，缓冲非空才发
-        progress_ts = self._email_last_progress_ts
-        if progress_ts is None or not (self._email_report or self._email_warnings):
-            return
-        age = time.time() - progress_ts
-        if age < EMAIL_STUCK_AFTER_SEC:
-            return
-        buffered = len(self._email_report) + len(self._email_warnings)
-        logger.info(
-            "[Bridge] 批次 %.0f 分钟无任务开始/结束事件（疑似卡住），先发送缓冲中的 %d 行部分日报",
-            age / 60.0,
-            buffered,
-        )
-        self._request_toast(
-            f"批次 {EMAIL_STUCK_AFTER_SEC // 60} 分钟无任务动静（疑似卡住），先发送部分日报",
-            "#b66f1f",
-        )
-        with self._email_send_lock:
-            self._email_report.insert(0, "⏳ 部分日报：批次仍在运行，收尾后另有完整日报")
-        self._send_pending_email_report()
+        self._post_run().check_stuck()
 
     def _finalize_run_actions(self) -> bool:
-        """当天全部任务结束后统一收尾：发送缓冲日报、最多调度一次关机。"""
-        email_thread = self._send_pending_email_report()
-        if not self._shutdown_pending:
-            return False
-        if email_thread is not None:
-            logger.info("[Bridge] 日报正在发送，发信完成后再调度关机")
-            return False
-        return self._schedule_pending_shutdown()
+        """当天全部任务结束后的统一收尾（实现在 services/post_run.py）。"""
+        return self._post_run().finalize()
 
     def _schedule_pending_shutdown(self, generation: Optional[int] = None) -> bool:
-        if not self._shutdown_pending:
-            return False
-        if generation is not None and generation != self._run_generation:
-            logger.info("[Bridge] 新一轮任务已启动，取消旧批次的推迟关机")
-            self._shutdown_pending = False
-            self._shutdown_deferred = False
-            return False
-        if self._shutdown_deferred:
-            logger.info("[Bridge] 推迟的关机现在执行（定时任务/更新补跑已全部结束）")
-        self._shutdown_pending = False
-        self._shutdown_deferred = False
-        if self._shutdown_scheduled:
-            return True
-        if self._schedule_shutdown():
-            self._request_toast("任务已完成，60 秒后将自动关机。", "#b66f1f")
-            return True
-        logger.warning("[Bridge] 自动关机调度失败，请检查权限或系统设置")
-        return False
+        return self._post_run().schedule_pending_shutdown(generation)
 
     def _schedule_shutdown(self, delay_sec: int = 60) -> bool:
         """调用 Windows shutdown 计划 60 秒后关机；成功返回 True。"""

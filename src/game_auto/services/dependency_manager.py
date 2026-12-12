@@ -115,12 +115,12 @@ def _is_module_available(module_name: str) -> bool:
 def _collect_app_paths() -> List[Tuple[str, str, str]]:
     # 延迟导入: settings 在被 import 时会触发 discovery / process_supervisor 的副作用链,
     # 那条链需要 psutil 等本模块正在检查的依赖。函数内 import 避开循环依赖。
-    from ..settings import APPS, QBITTORRENT
+    from ..settings import QBITTORRENT, get_apps
 
     paths: List[Tuple[str, str, str]] = []
     if QBITTORRENT.get("path"):
         paths.append(("系统组件", "qBittorrent", QBITTORRENT["path"]))
-    for app_key, cfg in APPS.items():
+    for app_key, cfg in get_apps().items():
         if "launcher" in cfg:
             paths.append((app_key, "launcher", cfg["launcher"]))
         for opt in cfg.get("launcher_options", []):

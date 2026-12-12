@@ -10,7 +10,6 @@ from game_auto.ui.webui.auth import (
     destroy_session,
     get_token_from_request,
     has_account,
-    set_account,
     verify_password,
     verify_token,
 )

@@ -389,7 +389,10 @@ def print_analysis(file_path: str):
             continue
         print(f"\n  【{pool_display}】")
         print(f"    总计: {p['total']} 抽")
-        print(f"    六星: {p['six_star_count']} 个 ({p['six_star_pct']}%)  |  五星: {p['five_star_count']} 个  |  四星: {p['four_star_count']} 个")
+        print(
+            f"    六星: {p['six_star_count']} 个 ({p['six_star_pct']}%)  |  "
+            f"五星: {p['five_star_count']} 个  |  四星: {p['four_star_count']} 个"
+        )
         print(f"    时间: {p['earliest_time']}  ~  {p['latest_time']}")
         if len(p["sub_pools"]) > 1:
             print("    子池分布:")

@@ -14,7 +14,6 @@
 跑法：.venv\\Scripts\\python.exe artifacts\\test_nikki_launcher_20261022.py
 """
 
-import inspect
 import logging
 import sys
 from unittest.mock import patch
@@ -225,9 +224,10 @@ def test_wiring():
         (APPS.get("InfinityNikki") or {}).get("prelaunch_flow") == "NikkiLauncher",
         (APPS.get("InfinityNikki") or {}).get("prelaunch_flow"),
     )
-    src = inspect.getsource(foreground_flow_runner.run_flow)
-    src += inspect.getsource(foreground_flow_runner._dispatch_step_action)
-    check("执行器分发 nikki_enter_game", "nikki_enter_game" in src)
+    # 2026-12-12 起内建动作收进 _STEP_ACTION_SPECS 注册表（不再是 if/elif 分支），
+    # 直接查表：既验接线，也不用锁源码排版。
+    check("执行器分发 nikki_enter_game",
+          "nikki_enter_game" in foreground_flow_runner._STEP_ACTION_SPECS)
 
 
 def main():

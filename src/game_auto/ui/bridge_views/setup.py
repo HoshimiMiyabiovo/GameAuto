@@ -1,16 +1,12 @@
 """首次启动配置向导视图的槽。"""
 
 import json
-import logging
-import os
 import threading
-import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict
 
 from PySide6.QtCore import Slot
 
-from .common import TONE_DANGER, TONE_INFO, TONE_SUCCESS, TONE_WARNING, logger
+from .common import logger
 
 
 class SetupWizardView:
@@ -28,53 +24,72 @@ class SetupWizardView:
     @Slot(result=str)
     def getSetupItems(self) -> str:
         """返回需要配置的路径项清单（JSON 字符串）。"""
-        import os
-        from ...settings import APPS, QBITTORRENT
+        from ...games import iter_profiles
+        from ...settings import QBITTORRENT, get_apps
         items = []
+        apps_snapshot = get_apps()
 
-        app_configs = [
-            ("GenshinImpact", "原神", "launcher", "BetterGI 启动器", True),
-            ("WutheringWaves", "鸣潮", "launcher", "ok-ww 启动器", True),
-            ("ArknightsEndfield", "终末地", "launcher", "ok-ef 启动器", True),
-            ("NevernessToEverness", "异环", "launcher", "ok-nte 启动器", True),
-            ("InfinityNikki", "无限暖暖", "launcher", "whimbox 启动器 (run_one_dragon.bat)", True),
-            ("BaiJing", "白荆回廊", "launcher", "白荆回廊游戏程序", False),
-        ]
-        for app_key, display_name, field, label, required in app_configs:
-            cfg = APPS.get(app_key, {})
-            current = ""
-            if field == "launcher":
-                current = cfg.get("launcher", "")
-            items.append({
-                "app_key": app_key,
-                "display_name": display_name,
-                "field": field,
-                "label": label,
-                "current_value": current,
-                "required": required,
-            })
+        # 游戏启动器条目由 games 注册表生成（2026-12-12）
+        # 这里曾经是手写的 6 个游戏清单，之后新接入的游戏（因缘精灵 / 蓝色星原 /
+        # 逆水寒手游 / 星布谷地 / 白银之城）只登记进了 games/ 注册表、忘了同步这份
+        # 清单 → 向导页少了 5 个游戏的路径输入框，而本页是 GUI 里唯一能写
+        # apps[<key>].launcher 的入口（saveSetupPaths），漏了就只能手改
+        # app_config.json。改成 iter_profiles() 驱动后，games/ 下加一个模块
+        # 向导页就自动多一行，不需要再回来改这里（与 AGENTS.md 插件式约定一致）。
+        for profile in iter_profiles():
+            cfg = apps_snapshot.get(profile.app_key, {})
+            # 「★ 必填」= 跑自动化必须要路径：给了第三方脚本（BetterGI / ok-* /
+            # whimbox / March7th / OneDragon…）或 module 模式脚本（ok-hna）才打星；
+            # 只有直启或纯监控的游戏（白荆回廊、星布谷地、白银之城、逆水寒手游）
+            # 留空也能靠 _discovery 自动发现，标可选。
+            required = bool(profile.script_tools or profile.module_script)
+            # 行标签只写「这条是哪个工具」，不带「启动器 / 脚本 / 游戏程序」后缀
+            # （2026-12-12 用户反馈：同列里 8 行写「启动器」、5 行写「游戏程序」，
+            # 看着像两套口径）。本来也概括不住：第三方脚本填的是脚本 exe（ok-ww /
+            # BetterGI），逆水寒 / 白银之城填的是官方 Launcher.exe，白荆 / 星布谷地 /
+            # 因缘精灵填的是直接拉起的游戏本体 exe ——填什么文件由页面说明与 ★ 交代，
+            # 行标签只负责区分「这一行是哪个游戏 / 哪个脚本」。
+            launcher_label = "、".join(t.label for t in profile.script_tools)
+            # 多方案游戏（崩铁 March7th / 一条龙、绝区零 ScriptChainer / 一条龙）：
+            # 每个方案一行，各写各自的 launcher_options[i].launcher
+            options = cfg.get("launcher_options") or []
+            if options:
+                for i, opt in enumerate(options):
+                    items.append({
+                        "app_key": profile.app_key,
+                        "display_name": profile.display_name,
+                        "field": f"launcher_options[{i}].launcher",
+                        "label": opt.get("display_name", f"选项{i}"),
+                        "current_value": opt.get("launcher", ""),
+                        "required": required,
+                    })
+            else:
+                items.append({
+                    "app_key": profile.app_key,
+                    "display_name": profile.display_name,
+                    "field": "launcher",
+                    "label": launcher_label,
+                    "current_value": cfg.get("launcher", ""),
+                    "required": required,
+                })
 
-        hsr_cfg = APPS.get("HonkaiStarRail", {})
-        for i, opt in enumerate(hsr_cfg.get("launcher_options", [])):
-            items.append({
-                "app_key": "HonkaiStarRail",
-                "display_name": "星穹铁道",
-                "field": f"launcher_options[{i}].launcher",
-                "label": opt.get("display_name", f"选项{i}"),
-                "current_value": opt.get("launcher", ""),
-                "required": True,
-            })
-
-        zzz_cfg = APPS.get("ZenlessZoneZero", {})
-        for i, opt in enumerate(zzz_cfg.get("launcher_options", [])):
-            items.append({
-                "app_key": "ZenlessZoneZero",
-                "display_name": "绝区零",
-                "field": f"launcher_options[{i}].launcher",
-                "label": opt.get("display_name", f"选项{i}"),
-                "current_value": opt.get("launcher", ""),
-                "required": True,
-            })
+            # module 模式脚本（因缘精灵的 ok-hna）：没有启动器 exe 可填，路径是
+            # 「工程根目录 + python.exe」两个值，按档案里的 module_script 声明
+            # 逐个字段生成条目，写到 apps.<key>.module_mode.<键>（2026-12-12）
+            module_spec = profile.module_script
+            if module_spec is not None:
+                mode_cfg = cfg.get("module_mode") or {}
+                for mode_key, suffix, kind in module_spec.fields:
+                    items.append({
+                        "app_key": profile.app_key,
+                        "display_name": profile.display_name,
+                        "field": f"module_mode.{mode_key}",
+                        "label": f"{module_spec.label} {suffix}",
+                        "current_value": mode_cfg.get(mode_key, "") or "",
+                        "required": required,
+                        # 目录类路径（工程根）要用文件夹选择器 + 按目录校验
+                        "want_dir": kind == "dir",
+                    })
 
         items.append({
             "app_key": "",
@@ -101,7 +116,7 @@ class SetupWizardView:
                 "display_name": "",
                 "field": "launcher",
                 "label": flow_label,
-                "current_value": (APPS.get(app_key) or {}).get("launcher", ""),
+                "current_value": (apps_snapshot.get(app_key) or {}).get("launcher", ""),
                 "required": False,
             })
         items.append({
@@ -237,6 +252,14 @@ class SetupWizardView:
         import os
         return bool(path) and os.path.isfile(path)
 
+    @Slot(str, bool, result=bool)
+    def checkPathExists(self, path: str, want_dir: bool) -> bool:
+        """目录类路径（module 脚本工程根）按目录校验，其余按文件校验。"""
+        import os
+        if not path:
+            return False
+        return os.path.isdir(path) if want_dir else os.path.isfile(path)
+
     @Slot(str, result=bool)
     def saveSetupPaths(self, json_paths: str) -> bool:
         """保存路径配置到 app_config.json，标记 setup 已完成。"""
@@ -273,6 +296,17 @@ class SetupWizardView:
                 continue
 
             app_cfg = apps.setdefault(app_key, {})
+
+            if field.startswith("module_mode."):
+                # module 模式脚本（ok-hna）的工程根目录 / python.exe：只落
+                # apps.<key>.module_mode.<键>，不碰 _discovery（那是启动器探测
+                # 缓存）；也不动 enabled——是否启用 module 模式是另一件事，
+                # 不因为填了路径就悄悄改运行方式。
+                mode_key = field.split(".", 1)[1]
+                if mode_key:
+                    app_cfg.setdefault("module_mode", {})[mode_key] = value
+                continue
+
             discovery = app_cfg.setdefault("_discovery", {})
 
             if field == "launcher":

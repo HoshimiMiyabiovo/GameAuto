@@ -12,18 +12,15 @@
 from __future__ import annotations
 
 import base64
-import getpass
 import hashlib
 import json
 import logging
-import os
 import random
 import secrets
 import string
-import sys
 import time
 import uuid
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen

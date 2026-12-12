@@ -239,9 +239,12 @@ def test_stale_guard():
 def test_runner_wiring():
     print("[5] runner 接线：动作登记 + 点前等待 + 日志核验参数")
     check("wait_for_log 登记为内建动作", "wait_for_log" in ffr._BUILTIN_ACTIONS)
+    # 2026-12-12 起 dispatch 是注册表驱动，动作名落在 _STEP_ACTION_SPECS 的键上，
+    # 不再以字符串常量出现在 _dispatch_step_action 的 co_consts 里。
     check("_dispatch_step_action 接 wait_for_log 分支",
-          "wait_for_log" in (ffr._dispatch_step_action.__code__.co_consts or ()),
-          ffr._dispatch_step_action.__code__.co_consts)
+          "wait_for_log" in ffr._STEP_ACTION_SPECS
+          and callable(ffr._STEP_ACTION_SPECS["wait_for_log"].target),
+          sorted(ffr._STEP_ACTION_SPECS))
     check("_dispatch_step_action 接收 steps_hit_ts",
           "steps_hit_ts" in ffr._dispatch_step_action.__code__.co_varnames)
     check("_dispatch_step_action 接收 flow_started_ts",
@@ -254,7 +257,11 @@ def test_runner_wiring():
     all_consts = "".join(str(c) for c in src if isinstance(c, str))
     for sub in nested:
         all_consts += "".join(str(c) for c in sub if isinstance(c, str))
-    check("run_flow 处理 focus_settle_sec", "focus_settle_sec" in all_consts)
+    # 点前等待（focus_settle_sec）已随点击路径抽到 _click_step_target；
+    # run_flow 侧只要还引用该 helper，这条通路就仍在主链上。
+    check("run_flow 通过 _click_step_target 走点击/点前等待路径",
+          "_click_step_target" in (ffr.run_flow.__code__.co_names or ()),
+          [n for n in ffr.run_flow.__code__.co_names if "click" in n])
     check("时效围栏函数存在", callable(ffr._stale_target_reason))
     check("时效围栏被 run_flow 引用", "_stale_target_reason" in (ffr.run_flow.__code__.co_names or ()),
           [n for n in ffr.run_flow.__code__.co_names if "stale" in n])
@@ -319,15 +326,18 @@ def test_wait_for_log_since_priority():
 
 def test_focus_settle_wiring():
     print("[5c] focus_settle_sec：点前等待逻辑在点击路径里（配置键 + 重算坐标）")
-    code = ffr.run_flow.__code__
+    # 点击 / 点前等待已抽到 _click_step_target（run_flow 只负责按动作分发），
+    # 接线断言跟着实现走：关键函数与配置键都要落在点击路径里，而不是定位轮询里。
+    code = ffr._click_step_target.__code__
     names = set(code.co_names or ())
-    # run_flow 里点前等待用到的关键函数必须被引用（行为级验证在实机，接线在这里锁住）
     check("点击路径引用固定坐标换算（等待后重算）", "_fixed_click_point" in names, sorted(names)[:20])
     check("点击路径引用可打断等待", "_sleep_interruptible" in names)
     check("点击路径引用置顶", "_focus_window" in names)
-    src = Path(ffr.__file__).read_text(encoding="utf-8")
-    check("focus_settle_sec 只在点击分支内读取（不作用于纯等待步）",
-          'step.get("focus_settle_sec")' in src and 'if action in ("click_template", "click_fixed")' in src)
+    click_consts = {c for c in code.co_consts if isinstance(c, str)}
+    locate_consts = {c for c in ffr._locate_step_target.__code__.co_consts if isinstance(c, str)}
+    check("focus_settle_sec 只在点击路径里读取（不作用于纯等待步）",
+          "focus_settle_sec" in click_consts and "focus_settle_sec" not in locate_consts,
+          (sorted(click_consts)[:20], sorted(locate_consts)[:20]))
 
 
 

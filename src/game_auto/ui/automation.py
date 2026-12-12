@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Tuple
 import flet as ft
 
 from ..settings.discovery import DISCOVERY_KEY
-from ..settings import APP_ORDER, APPS, LOG_DIR, get_app_display_name, get_script_display_name, refresh_runtime_config
+from ..settings import LOG_DIR, get_app_display_name, get_app_order, get_apps, get_script_display_name, refresh_runtime_config
 from ..settings import manager as cm
 from ..runtime.ocr_click_tester import run_xm_seer_test
 from ..runtime.task_batch_runner import TaskBatchHooks, run_task_batch
@@ -50,7 +50,8 @@ class FletAutomationMixin:
                                 controls=[
                                     ft.Text("任务选择", size=20, weight=ft.FontWeight.BOLD, color=self.PALETTE["text"]),
                                     ft.Text(
-                                        "脚本路径和执行顺序写入 app_config.json；勾选状态与默认启动方案写入 workflow.sqlite3。XM 和重聚现在作为独立任务参与排序。",
+                                        "脚本路径和执行顺序写入 app_config.json；"
+                                        "勾选状态与默认启动方案写入 workflow.sqlite3。XM 和重聚现在作为独立任务参与排序。",
                                         size=13,
                                         color=self.PALETTE["muted"],
                                     ),
@@ -98,7 +99,10 @@ class FletAutomationMixin:
                 controls=[
                     ft.Text("开始运行", size=20, weight=ft.FontWeight.BOLD, color=self.PALETTE["text"]),
                     self.selection_summary,
-                    ft.Text("会按任务表当前顺序逐个执行。点击每行的上移 / 下移会立即写回 app_config.json。", size=13, color=self.PALETTE["muted"]),
+                    ft.Text(
+                        "会按任务表当前顺序逐个执行。点击每行的上移 / 下移会立即写回 app_config.json。",
+                        size=13, color=self.PALETTE["muted"],
+                    ),
                     ft.Row([self.start_button, self.stop_button], spacing=10),
                     ft.Container(
                         bgcolor=self.PALETTE["info_soft"],
@@ -355,7 +359,10 @@ class FletAutomationMixin:
                     ft.Container(width=170, content=ft.Text("任务", size=12, weight=ft.FontWeight.BOLD, color=self.PALETTE["muted"])),
                     ft.Container(width=240, content=ft.Text("启动方式", size=12, weight=ft.FontWeight.BOLD, color=self.PALETTE["muted"])),
                     ft.Container(width=140, content=ft.Text("类型", size=12, weight=ft.FontWeight.BOLD, color=self.PALETTE["muted"])),
-                    ft.Container(expand=True, content=ft.Text("说明 / 当前设置", size=12, weight=ft.FontWeight.BOLD, color=self.PALETTE["muted"])),
+                    ft.Container(
+                        expand=True,
+                        content=ft.Text("说明 / 当前设置", size=12, weight=ft.FontWeight.BOLD, color=self.PALETTE["muted"]),
+                    ),
                 ],
                 spacing=12,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -365,11 +372,11 @@ class FletAutomationMixin:
     def _load_apps_config(self) -> Tuple[List[str], Dict[str, Dict]]:
         try:
             runtime_config = refresh_runtime_config(force=True)
-            app_order = runtime_config.get("app_order") or APP_ORDER
-            apps_data = runtime_config.get("apps") or APPS
+            app_order = runtime_config.get("app_order") or get_app_order()
+            apps_data = runtime_config.get("apps") or get_apps()
         except Exception:
-            app_order = APP_ORDER
-            apps_data = APPS
+            app_order = get_app_order()
+            apps_data = get_apps()
         return list(app_order), copy.deepcopy(apps_data)
 
     def _sync_runtime_apps_config(self):
@@ -997,7 +1004,10 @@ class FletAutomationMixin:
                                 ft.Text(f"{index}.", width=24, color=self.PALETTE["muted"]),
                                 ft.Column(
                                     controls=[
-                                        ft.Text(get_app_display_name(app_key), size=14, weight=ft.FontWeight.BOLD, color=self.PALETTE["text"]),
+                                        ft.Text(
+                                            get_app_display_name(app_key),
+                                            size=14, weight=ft.FontWeight.BOLD, color=self.PALETTE["text"],
+                                        ),
                                         ft.Text(
                                             f"{self._resolve_script_display_name(app_key, app_cfg, script_choice)}；{helper_summary}",
                                             size=12,

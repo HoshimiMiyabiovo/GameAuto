@@ -29,7 +29,6 @@ whimbox 通过 ``log_to_gui`` 把每一步进度写到日志，标准行格式::
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from pathlib import Path

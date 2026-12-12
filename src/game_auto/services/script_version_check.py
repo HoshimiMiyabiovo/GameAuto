@@ -8,7 +8,7 @@
 - 组装报告行给配置向导"脚本版本"卡片；启动静默检查时返回新发现的更新清单
   （供 toast 提醒，同版本只提醒一次，notified 记录落盘）。
 
-数据流：games/registry（静态元数据）+ settings.APPS（安装路径）→ 本模块
+数据流：games/registry（静态元数据）+ settings.get_app_config（安装路径）→ 本模块
 → data/cache/script_versions.json（远端 tag 缓存 / 已提醒记录）
 → ui/bridge_views/setup.py（槽 + 后台线程）。
 
@@ -223,11 +223,11 @@ def resolve_install_path(app_cfg: Dict[str, Any], option_name: str) -> str:
 def collect_specs() -> List[Dict[str, Any]]:
     """汇总全部 script_tools 元数据并解析当前安装路径（settings 只在此 import）。"""
     from ..games.registry import iter_profiles
-    from ..settings import APPS
+    from ..settings import get_app_config
 
     specs: List[Dict[str, Any]] = []
     for profile in iter_profiles():
-        app_cfg = APPS.get(profile.app_key) or {}
+        app_cfg = get_app_config(profile.app_key)
         for tool in profile.script_tools:
             specs.append({
                 "app_key": profile.app_key,

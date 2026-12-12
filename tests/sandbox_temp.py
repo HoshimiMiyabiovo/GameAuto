@@ -48,20 +48,44 @@ _orig_mkdtemp = None
 
 
 def _probe_writable(directory: str) -> bool:
-    """文件探针确认目录可写（文件类 API 不受 0700 目录坑影响）。"""
+    """文件探针确认目录可写（文件类 API 不受 0700 目录坑影响）。
+
+    2026-12-12 实锤：不能用 tempfile.mkstemp——本机 TEMP 目录对 python 令牌
+    写入 Errno 13（目录 DACL 只读），但 ``os.access(dir, W_OK)`` 误报 True，
+    CPython 3.12+ 的 ``_mkstemp_inner`` 在 Windows 上遇 PermissionError 且
+    access 判定可写时会**继续换名重试**（最多 TMP_MAX ≈ 1 万次），表现为
+    install() 挂死 60s+。这里改成一次性 ``os.open`` 直写：没有任何重试循环，
+    拒绝/挂不住的差异全部收敛成一次系统调用（成功 / FileExistsError / 立即
+    OSError）。
+    """
+    probe = os.path.join(directory, ".wprobe_ga_shim")
+    fd = None
     try:
-        fd, probe = tempfile.mkstemp(prefix=".wprobe_", dir=directory)
+        fd = os.open(probe, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        return True
+    except FileExistsError:
+        # 上次异常退出残留的同名探针：清掉后重建一次，仍失败按不可写。
+        try:
+            os.unlink(probe)
+        except OSError:
+            return False
+        try:
+            fd = os.open(probe, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+            return True
+        except OSError:
+            return False
     except OSError:
         return False
-    try:
-        os.close(fd)
-    except OSError:
-        pass
-    try:
-        os.unlink(probe)
-    except OSError:
-        pass
-    return True
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
 
 
 def _pin_away_from_cwd(gettempdir=None, cwd=None):
@@ -128,6 +152,7 @@ def _sandbox_mkdtemp(suffix=None, prefix=None, dir=None):
     names = tempfile._get_candidate_names()
     if output_type is bytes:
         names = map(os.fsencode, names)
+    permission_retries = 0
     for _ in range(tempfile.TMP_MAX):
         name = next(names)
         file = os.path.join(dir, prefix + name + suffix)
@@ -137,9 +162,16 @@ def _sandbox_mkdtemp(suffix=None, prefix=None, dir=None):
         except FileExistsError:
             continue
         except PermissionError:
-            # 与标准库同款：Windows 上重名目录也可能报 PermissionError；
-            # 父目录可写就换名重试，不可写才抛出（别空转 TMP_MAX 次）
-            if os.name == "nt" and os.path.isdir(dir) and os.access(dir, os.W_OK):
+            # Windows 上重名目录也可能报 PermissionError；父目录可写就换名重试。
+            # 2026-12-12 加限次：os.access(W_OK) 误报时这里原本会空转 TMP_MAX
+            # （≈1 万次）次，与 _probe_writable 的 mkstemp 挂死同根因。
+            permission_retries += 1
+            if (
+                os.name == "nt"
+                and permission_retries < 100
+                and os.path.isdir(dir)
+                and os.access(dir, os.W_OK)
+            ):
                 continue
             raise
         return os.path.abspath(file)

@@ -466,8 +466,11 @@ class ZzzBattleAssist:
         """
         is_mouse = str(key).lower().startswith("mouse")
         if is_mouse:
-            down = (lambda: pyautogui.mouseDown(button="left"))
-            up = (lambda: pyautogui.mouseUp(button="left"))
+            def down():
+                pyautogui.mouseDown(button="left")
+
+            def up():
+                pyautogui.mouseUp(button="left")
         else:
             # 2026-11-07 键盘长按也走扫描码：pyautogui 虚拟键事件会被 Unity 吞
             # （#210 F2 同款）。重复 down 期间保持按住语义，与 OneDragon 一致。
@@ -477,8 +480,12 @@ class ZzzBattleAssist:
 
             vk = _scancode_vk(key)
             scan = win32api.MapVirtualKey(vk, 0)
-            down = (lambda: win32api.keybd_event(vk, scan, 0, 0))
-            up = (lambda: win32api.keybd_event(vk, scan, win32con.KEYEVENTF_KEYUP, 0))
+
+            def down():
+                win32api.keybd_event(vk, scan, 0, 0)
+
+            def up():
+                win32api.keybd_event(vk, scan, win32con.KEYEVENTF_KEYUP, 0)
         down()
         end = time.time() + max(0.0, float(seconds))
         while True:

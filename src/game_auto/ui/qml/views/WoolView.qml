@@ -294,17 +294,30 @@ Item {
                                 }
 
                                 Rectangle {
-                                    Layout.preferredWidth: 26
-                                    Layout.preferredHeight: 26
+                                    Layout.preferredWidth: 28
+                                    Layout.preferredHeight: 28
                                     radius: 8
                                     color: modelData.enabled ? Theme.bgSelected : Theme.bgHover
 
                                     HusText {
                                         anchors.centerIn: parent
+                                        visible: (modelData.icon_path || "") === ""
                                         text: (modelData.name || "?").charAt(0)
                                         font.pixelSize: root.fsPx(13)
                                         font.bold: true
                                         color: modelData.enabled ? Theme.accent : Theme.textTertiary
+                                    }
+
+                                    Image {
+                                        anchors.fill: parent
+                                        source: modelData.icon_path || ""
+                                        visible: (modelData.icon_path || "") !== ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        cache: true
+                                        smooth: true
+                                        mipmap: true
+                                        opacity: modelData.enabled ? 1 : 0.45
                                     }
                                 }
 

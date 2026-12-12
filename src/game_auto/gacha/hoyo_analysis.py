@@ -4,7 +4,6 @@ from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List, Set, Tuple
 
 from .hoyo_importer import (
-    HOYO_GACHA_GAME_CONFIGS,
     get_banner_name,
     get_game_config,
 )

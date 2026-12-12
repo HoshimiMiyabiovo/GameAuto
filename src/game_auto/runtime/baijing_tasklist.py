@@ -29,19 +29,13 @@ from .baijing_common import (
     SCROLL_POST_DELAY,
     TASK_LIST_CORE_MARKERS,
     TASK_ROW_REGION,
-    TEMPLATE_MATCH_THRESHOLD,
-    TEMPLATE_REFERENCE_WIDTH,
     _abs_region,
     _capture_daily_list_snapshot,
     _dismiss_overlay,
     _ensure_window,
     _ocr_best_match,
-    _pick_result,
-    _ratio_point,
     _record_step_failure,
-    _row_region_signature,
     _same_click_target,
-    _scroll_list_at,
     _scroll_list_with_verify,
     _stopped,
     _template_center,
@@ -119,7 +113,8 @@ DAILY_TASK_CATALOG: List[Dict] = [
     # 只认「完成3次战斗」→ 匹配不到/靠 OCR 误读成 3/3。这里把 2/3/4 归到
     # 同一个 10 分槽位（key 保留 battle_3 兼容历史数据），5 次战斗仍是独立 20 分。
     # 4 次战斗的分值尚未实测，暂按 10；真实活跃度以面板大数字为准。
-    {"key": "battle_3",           "name": "完成2/3/4次战斗",                       "activity": 10,  "match": ["完成2次战斗", "完成3次战斗", "完成4次战斗"]},
+    {"key": "battle_3",           "name": "完成2/3/4次战斗",                       "activity": 10,
+     "match": ["完成2次战斗", "完成3次战斗", "完成4次战斗"]},
     {"key": "battle_5",           "name": "完成5次战斗",                           "activity": 20,  "match": ["完成5次战斗"]},
     {"key": "friend_medal",       "name": "赠送1次友情勋章",                       "activity": 10,  "match": ["友情勋章", "勋章"]},
     {"key": "excellent_road",     "name": "完成1次「卓越道路」",                   "activity": 10,  "match": ["卓越道路"]},
@@ -361,7 +356,7 @@ def _parse_task_rows(logger: logging.Logger, results: List[Dict]) -> List[Dict]:
     rows: List[Dict] = []
     for r in results:
         try:
-            cx, cy = float(r["center"][0]), float(r["center"][1])
+            _cx, cy = float(r["center"][0]), float(r["center"][1])
         except Exception:
             continue
         placed = False

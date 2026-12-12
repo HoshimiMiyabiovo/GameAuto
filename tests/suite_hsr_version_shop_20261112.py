@@ -26,11 +26,9 @@
 """
 
 import io
-import json
 import logging
 import sys
 import tempfile
-import threading
 import unittest.mock as mock
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -158,7 +156,7 @@ def test_dispatch_layer():
     print("[5] 调度层：enabled 短路 / 维护顺延 / 到期调用 runner")
     calls = {"runner": 0}
 
-    def fake_runner(logger):
+    def fake_runner(logger, stop_check=None):
         calls["runner"] += 1
         return True, "✅ 购买完成"
 

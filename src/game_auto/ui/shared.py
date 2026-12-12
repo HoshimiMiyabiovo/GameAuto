@@ -7,7 +7,12 @@ import queue
 from pathlib import Path
 from typing import Optional, Tuple
 
-from ..settings.paths import APP_CONFIG_PATH, BASE_DIR, FLET_EXAMPLES_DIR as PROJECT_FLET_EXAMPLES_DIR, WORKFLOW_DB_PATH as PROJECT_WORKFLOW_DB_PATH
+from ..settings.paths import (
+    APP_CONFIG_PATH,
+    BASE_DIR,
+    FLET_EXAMPLES_DIR as PROJECT_FLET_EXAMPLES_DIR,
+    WORKFLOW_DB_PATH as PROJECT_WORKFLOW_DB_PATH,
+)
 
 
 CONFIG_FILE = APP_CONFIG_PATH

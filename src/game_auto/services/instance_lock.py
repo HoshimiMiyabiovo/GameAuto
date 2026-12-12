@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import atexit
-import ctypes
 import logging
 import msvcrt
 import os

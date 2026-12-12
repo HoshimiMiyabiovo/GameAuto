@@ -97,7 +97,8 @@
   2026-12-07 补登录接管 `runtime/nshm_launcher.py`；2026-12-08 按改版界面改成
   页面阶段推进）：
   `games/nshm.py` 只有身份与启动配置（`normal` 型、`nshm.exe`、
-  `disk_root_up_levels=1`），**没有任何日常流程、模板与第三方脚本**。
+  `disk_root_up_levels=1`），**没有模板与第三方脚本**；游戏内日常都是 OCR 认页、
+  认词点击（战令领取 12-12 / 日课游历见下）。
   链路：安装根 `Launcher.exe`（asInvoker，只做 CreateProcess，随即退出）→
   `NGP/LootHoarder.exe`（Electron 3.0.3764，**requireAdministrator**，带
   `--url=http://loot-hoarder/ui/zrhtml/main.html --zr-home-dir=../../..`）→
@@ -111,7 +112,11 @@
   attrs 会整条跳过），只按**进程名 + PID** 管树；要往壳里发合成点击，GameAuto
   必须管理员运行（UIPI）。⚠️ 启动器文件名是通用 `Launcher.exe`：接流程时禁入
   `close_flow_processes` / `window_process_names` 按名清理名单（见上蓝原
-  2026-12-03 误杀教训），只按 PID 管理本轮进程树。
+  2026-12-03 误杀教训），只按 PID 管理本轮进程树。控制器层的同款误杀
+  （收尾 / 预清理 / 扫杀按 `launcher` 文件名通杀，见 06 分篇「通用名启动器只按
+  PID 清理」）逆水寒**尚未**打开 `cleanup_by_pid_only`——需要时在
+  `games/nshm.py` 的 `default_app` 加一行即可，但要先实机确认收尾后 NGP 壳
+  留着不会抢下一个任务的焦点。
   **登录接管（2026-12-07 到主世界；12-08 按改版界面重写）**：
   `apps.Nshm.post_launch_ensure_main="nshm"` 时控制器在启动器拉起后调
   `nshm_launcher.ensure_game_main`，预算 **480s**（12-08 实测启动器→主世界
@@ -132,6 +137,178 @@
   确认 `Launcher.exe` / `LootHoarder.exe` 都不存在时才按配置路径提权补拉一次，
   避免撞 Electron 单实例锁。回归 `tests/suite_nshm_login_20261207.py`（12-08
   用实机 OCR 帧重写：阶段判定 / 找点过滤 / 全链路 / 各失败收口）。
+  **战令领取（2026-12-12 接入：`runtime/nshm_battle_pass.py`，`apps.Nshm` 配
+  `post_launch_ingame_flow="nshm"`）**：登录接管进主世界后控制器接着跑——主世界 →
+  **F4** 打开战令 →「任务」页签把「一键领取」点到消失 →「琳琅奖励」页签把「一键
+  领取」点到消失 → ESC 回主世界（HUD 双帧确认）。跑完整条任务就地收口（不再进
+  监控长轮询，成败都清进程）；结论只看到达态，不看运行时长（档案配
+  `skip_min_run_warning`——冷启动登录本身就占 5 分钟上下，拿 `MIN_RUN_TIME` 卡它
+  只会在登录快的那天报假警告）；预算 180s（模块上限 540s，低于心跳看门狗 600s）。
+  口径（六张 1920x1080 实机截图逐张过 onnxocr v6 得出，锚点置信度均 1.00）：
+  ①**入口走热键，不走 OCR 点图标**：实机帧里顶栏图标下的「江湖指引 / 呼吸 /
+  战令 / 寻珍 / 商城」小字一个都读不出来；快捷键标签贴在各自图标左上角
+  （F3=江湖指引、F2=呼吸、**F4=战令**、F5=商城）。OCR 点顶栏「战令」只作兜底，
+  且**只在真读到时才点**——读不到就带截图诚实失败，不按坐标猜。
+  ②**页签只认页面内容**：两个页签标题常驻、被选中的只是发光，OCR 分不出谁被选中。
+  任务页认 `本周 / 赛季 / 任务进度 / 奖励获取数`，琳琅奖励页认 `倒计时 / 琳琅进阶`，
+  比命中个数；打平 = 过渡帧，判「其它页签」→ 重点页签而不贸然点按钮。战令页外壳要
+  `琳琅别册` + `琳琅战令` 双证据（或其一 + 页签内容）——主世界聊天里冒出「琳琅
+  战令」四个字不算，见 `tests/suite_page_judgement_policy.py` 的强制规范。
+  ③**「领完」只认「一键领取」按钮消失**（领完任务行全变「前往」、右下无按钮）。
+  行内的 `领取3轮 / 领取12轮` 是逐条领取，不含「一键」，精确匹配不会误点；「任务」
+  同理要精确匹配，页面上还有 `任务进度12轮`。点了两次没任何反馈（不出弹层、按钮
+  也不走）就停手报失败；任务页页脚 `今日青崖书推荐任务奖励获取数：N/N` 已满时按钮
+  可能还挂着，判已满、不再点。
+  ④**领完会叠两层遮罩**：`琳琅等级提升` 横幅（先等它自己淡出，不消失才点一次空白）
+  与 `恭喜获得 … 点击空白处关闭界面` 模态（按它自己的提示点空白）。空白点固定取
+  窗口左下背景格 (0.33w, 0.93h)——两个页签这一格都不是按钮，遮罩恰好在扫描与点击
+  之间自己关掉也点不坏东西。只认「遮罩文字消失」，关不掉就失败取证。
+  ⑤**ESC 只在明确看到战令页外壳时才按**：主世界里按 ESC 会打开系统菜单，而退页
+  动画 / 黑屏过渡的那几帧 OCR 什么都读不出——那时实际可能已经在主世界，盲按一下
+  就把自己关进菜单。所以判不出页面只重扫（连续 5 帧判不出才失败），看到主世界
+  单帧却凑不齐双帧也不补按（3 次后失败）；每按一次等满 8s 看 HUD 双帧，等不到才
+  按下一次——连发两下的第二下会落在刚回到的主世界上。
+  ⑥**按键也要过前台闸**：点击有 `_foreground_click_block_reason` 硬闸，按键没有，
+  模块自己补了同口径检查——F4 / ESC 落进别的程序就是事故（IDE 的 F4 是运行/调试）。
+  ⑦**不在过渡帧上动作**：开页要连续 2 帧看到战令页才算打开；页签标题这一帧没读到
+  先等一轮再判（开页动画里标题可能还没渲染出来）；领取途中偶有一帧读不全页面特征
+  不算漂走（连续 3 帧才算）。单帧命中就动作是实机动画下最常见的误判来源。
+  ⑧**止损只有一个出口**：窗口连续不可用 / 总预算耗尽都在 `scan()` 里置 `aborted`，
+  各阶段循环只查 `halted`；子等待到点时也顺手确认总预算——两处各查一次时间的话，
+  预算恰好落在两次检查之间时不会置位，上层会多按一次键（负载越高窗口越大）。
+  失败一律趁窗口还在落 `flow_failures`（`flow_key=NSHM_BATTLE_PASS`，带已领次数与
+  当帧 OCR）。回归 `tests/suite_nshm_battle_pass_20261212.py`（155 项，用六张帧的
+  真实 OCR 输出建桩：判页 / 找点 / 全链路 / 幂等 / 过渡帧 / 各失败收口 / 窗口还原 /
+  控制器钩子三种收口）；`GAMEAUTO_NSHM_REAL_FRAMES=1` 时追加真实引擎回放
+  `data/artifacts/ref_nshm_battlepass_*_20261212.png`（默认跳过——本机实测引擎冷
+  加载可能近 3 分钟，不能拖慢快回归）。**未实机验证**：接入时游戏没在运行，F4
+  开页、横幅是否自行淡出、一键领取的真实反馈时序都由截图推断；首跑看日志
+  `[逆水寒·战令]` 与 `flow_failures` 取证再校准常量。
+  **日课「游历」日常（2026-12-14 已接代码：`runtime/nshm_youli.py` + 流程键 `NSHM_DAILY`）**：
+  链路与界面判据如下（青崖书 / 游历页 / 恭喜获得 / 小镇四张手采帧已核；任务卡与选项两步
+  的帧未解码进模型，按用户口述实现）。实现口径是「OCR 认页 + 认词点击 + 三处熔断」，
+  **不是**写死坐标的点击序列，任务标记也不猜坐标（见本节末「实现与待办」）。
+  1. 主世界按 **F1**（或点 HUD 上的日课入口图标）打开青崖书（日课面板），已完成与
+     未完成项同屏混排。页判据：左上标题「青崖书」+「活力」/「推荐」/「日课点进度」
+     任二；面板里还有「本周风云宝箱 / 风云令 / 秘境宝库」，别把「风云令」当页标题。
+  2. 点「推荐」区的**「游历」卡片**：五张卡是 探索 / 游历 / 身份 / 创意工坊 / 副本，
+     副标题分别「参与探索玩法」「参与身份玩法」「参与一次创意工坊制作的关卡」。卡面
+     出现金色「领取」= 该玩法奖励已可领（手采帧里「游历」「副本」两张有），既不是
+     「任务已做完」的唯一判据，也不是点击目标。
+  3. 进「游历」页判据（四要素，缺一存疑）：左上标题「游历」+ 左侧竖排页签
+     「游历 / 风雅宋 / 离线交互」+ 右下「行囊设置」与「奖励领取」+ 右侧「游历收益」。
+     地图上散布彩色任务标记（花瓣/叶片状，蓝紫、金、红等，颜色即任务档位），
+     刷新后位置变。
+  4. 点一个**蓝色或红色**任务标记 → 弹出任务卡（任务名 +「前往」）→ 点「前往」。
+  5. 传送/对话段：屏幕中心连点推进，**终止条件是「出现选项」或「出现点击空白提示」**
+     ——看到选项就点一个（选项文案随任务不同，没有固定词表），看到「点击空白区域关闭
+     界面」就点空白收尾，两类提示出现后都不要再继续连点。领奖走「恭喜获得」浮层
+     （物品图标横排 +「点击空白处关闭界面」）。
+  6. 回游历页点右下「奖励领取」（「行囊设置」右侧）领游历收益。
+  7. 切「小镇」：左下「小镇 / 游历」双页签点「小镇」（手采帧是「木叶村」）→ 按 **F2**
+     或点「F2 点击领取」图标收菜。
+  8. **ESC** 退回大世界，当日游历算完成。
+  开工前要定死的四点：
+  - **F1 / F2 有两条路，优先点图标**：两者既是游戏热键、界面上也有可点图标（HUD
+    日课入口、小镇「F2 点击领取」）。`_SCANCODE_VK_ALIASES` 其实已收 `f1..f12`
+    （2026-12-14 核对，无需补表），但逆水寒是 Unity、游戏内 UI 只认扫描码，能点图标
+    仍优先——图标命中还能顺带当页面判据。
+  - **连点必须有熔断**：第 5 步「一直点」在自动化里等于无界点击——终止判据就是上面
+    那两类提示（选项 / 点击空白），再叠最大点击数 + 总超时兜底；点击前照旧走前台
+    归属闸（壳与本体都是提权进程，UIPI 静默吞点击）。
+  - **「选项随便选」≠ 可以盲点**：选项只能按位置点，若实机发现某些选项会中断任务，
+    就改成「连点推进、只对有把握的位置点」，宁可少点不许乱点（06 篇 fail-safe）。
+  - **任务标记定位用现成的 `color_match`**，不要再写颜色阈值/连通域脚本：仓库
+    2026-11-01 已有彩色模板匹配（`_match_template_cv2_once(..., use_color=True)`，
+    BGR 三通道 `TM_CCOEFF_NORMED`，step/item 配 `color_match: true` 才开），异环
+    红/蓝骰子就是靠它分开的（灰度互匹 0.976 → 彩色 0.689）。三个注意：①单次匹配慢
+    2~3 倍；②对渲染色差敏感，阈值别压到 0.85 以下；③彩色模式跳过 `pyautogui.locate`
+    的灰度兜底。裁片避开标记的脉动/旋转动效帧，只取稳定核心，阈值与 `match_scales`
+    按实机分辨率校准。
+  另：小镇收菜与游历是两个独立日课项，F2/图标当天领过就不出现 → 该步要
+  `optional_if_missing`；ESC 在小镇可能只退一层，回没回大世界以 HUD 锚点为准。
+  手采帧尚未入库：按本篇铁律应另存 `data/artifacts/ref_nshm_<page>_<YYYYMMDD>.png`
+  并登记 `tests/suite_nshm_page_matrix_*.py`。
+  **实现与待办（2026-12-14）**：`runtime/nshm_youli.py::run_youli_daily` 挂成内建动作
+  `nshm_youli`（`_STEP_ACTION_SPECS` 加一行 + `flow_config_schema.BUILTIN_ACTIONS` 加
+  一项），示例流程 `NSHM_DAILY` 在 `flow_configs.example.json`；4 个页面判据已登记进
+  `tests/suite_page_judgement_policy.py`，回归 `tests/suite_nshm_youli_20261214.py`。
+  几个实现要点：
+  ①**任务标记定位通道必须二选一**——`marker_templates`（彩色模板，走
+  `_locate_template_in_window(..., use_color=True)`）或 `marker_point_fracs`（候选比例
+  坐标，**每点一个都要等到任务卡出现才认命中**）；两样都不配时该步如实失败，不盲点。
+  ②**「前往」闸门要排除「前往航海」**：游历页右侧常驻页签就带「前往」两字，只做子串
+  匹配会让「标记没点中也算任务卡已开」——判据改成「整串 ≤6 字 + 不含 航海/新服/跨服」
+  （`_task_card_go_item`，这条是自测踩到后补的）。
+  ③连点终止用的是「`点击空白*关闭界面` 文案命中」或「画面连续两次点不动 + 右侧列出现
+  候选选项」，两种都有熔断兜底（最大点击数 / 总超时 / 停顿计数）。
+  **2026-12-14 实机帧取样结果**：
+  - **蓝档任务标记模板已入库**：`assets/templates/逆水寒-游历-任务标记-蓝.png` /
+    `-蓝2.png`（各 80×76，裁自游历页两枚「蓝色菱形 + 白色叶片剪影」标记，源框分别是
+    866,370~946,446 与 560,598~640,674）。灰度归一化互相关实测：**本页 1.000 @ 源位置、
+    小镇页 0.404、青崖书 0.465**，与 `match_confidences` 的 0.80 起判留了 0.33 以上
+    余量；步骤不配 `marker_templates` 时走模块默认的这两张。**当日帧里没有红色档标记**，
+    红/紫模板待下次取样——每天只跑一次游历，蓝色档够用。
+  - **三处比例区域已核对**（裁片里确有目标文字）：`奖励领取` 落在 (0.55,0.80)-(1,1)、
+    `F2 / 点击领取` 落在 (0.60,0.02)-(1,0.35)、`小镇 / 游历` 双页签落在
+    (0,0.70)-(0.30,1)。参考帧已存档 `data/artifacts/ref_nshm_youli_20261214.png`、
+    `ref_nshm_xiaozhen_20261214.png`。顺带实证：**游历页上也有「小镇」页签**（小镇在左、
+    游历在右），这就是两页判据必须互相排除的原因。
+  **接线（2026-12-16 起已进一条龙）**：`apps.Nshm.post_launch_ingame_flow="nshm"` 的
+  钩子（`automation_controller._run_post_launch_hooks`）现在是
+  **登录接管 → 日课游历 → 战令领取** 串跑——用户口径：游历是日课的一个分支，
+  顺序在战令之前。两条都直接调模块入口（`nshm_youli.run_youli_daily` /
+  `nshm_battle_pass.claim_battle_pass`），**不走 `run_flow`**：游戏已在主世界，
+  run_flow 会解析 exe 并重复拉进程、撞壳的单实例锁。窗口句柄取一次给两条用。
+  - 步骤参数仍从 `flow_configs.json` 的 `NSHM_DAILY` 读（`nshm_youli.load_daily_step`
+    取 `action == nshm_youli` 那一步），手动跑与一条龙同源，改模板/超时只改一处。
+  - 该流程**未配置 / `enabled:false`** 时跳过游历并打日志、**战令照领**（缺配置
+    不该连带丢掉战令，也不能静默假装跑过）。
+  - **游历失败不拦战令**（战令当天不领就过期），状态行逐条归因
+    「游历失败(原因)；战令领取失败(原因)」，OCR 摘要只进日志与 `flow_failures`。
+  - 预算：游历默认 `nshm_youli.CHAIN_TIMEOUT_SEC=300s`（模块自带的 600s 是单跑
+    余量，串跑会与 480s 登录接管、180s 战令一起顶到 600s 任务心跳阈值），步骤里
+    写了 `timeout_sec` 就透传；`nshm_youli._sleep` 已补任务心跳打点。
+  **待办**：①红/紫档标记模板待取样；②三处比例区域在改版后要复核（比例与分辨率无关，
+  怕的是版式挪位）；③实机跑一遍「游历 → 战令」串跑，确认游历收尾回大世界后战令按
+  F4 仍能开出面板（两条流程之间只隔一次 HUD 判定，没有额外的稳定等待）。
+- 白银之城（Silver Palace，乐元素，2026-12-12 **预注册**，未实机启动）：
+  `games/silver_palace.py` 只有身份与启动配置（`normal` 型、
+  `SilverPalaceClient-Win64-Shipping.exe`、`disk_root_up_levels=4`），**没有任何
+  日常流程、模板与第三方脚本**。链路（静态取证 + 只读探针）：安装根
+  `Launcher.exe`（asInvoker stub，只导入 `ShellExecuteExW`，内含 `runas`）→
+  `<安装根>\<版本>\SilverPalaceLauncherCN.exe`（**requireAdministrator**，Qt 6.9.3，
+  窗口标题「白银之城」）→ `Silver Palace\SilverPalaceClient.exe`（UE 引导，内嵌
+  Shipping 路径）→ `SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe`。
+  四处坑（细节见档案 docstring）：
+  ①**整条链提权**。取证机 UAC 是管理员自动提权（`ConsentPromptBehaviorAdmin=0`），
+  stub 的 runas 静默升权；默认策略机器会在安全桌面弹 UAC，把后续任务的点击全
+  挡住——无人值守先预提权（同逆水寒）。
+  ②**磁盘统计上溯 4 层**（Win64 → Binaries → SilverPalace → `Silver Palace` →
+  安装根），不是逆水寒的 1：实跑后进程快照回写的永远是那层深路径。父目录
+  `<ProgramFiles>\Game` 是公共父目录，不能去；缺 `_discovery.game_exe_path`
+  种子时 disk_usage 会回落拿安装根的 `Launcher.exe` 再上溯 4 层、一路顶到盘符根，
+  所以本机 app_config 已种种子（清空自动识别缓存后需实跑一次回填）。
+  ③**根 stub 是通用名 `Launcher.exe`**（逆水寒同名）——2026-12-12 起档案开
+  `cleanup_by_pid_only`，任务全程只按 PID 管本轮进程（机制见 06 分篇「通用名
+  启动器只按 PID 清理」）。开关没开时控制器有三处从 `launcher` 文件名推导出
+  全机通杀的 `launcher.exe`（收尾的启动器主进程 + normal 型脚本名兜底、启动前
+  预清理、收尾轮询与任务间隔冷却期扫杀），会误杀蓝原 / 鸣潮 / 逆水寒的启动器；
+  `_launch_normal` 的子串匹配还会把别人的启动器认成本任务的脚本 PID。接流程时
+  `close_flow_processes` / `window_process_names` / `cleanup_processes` 等
+  **显式点名**名单照旧禁入 `launcher.exe`（开关只关「推导出来的」按名杀）。
+  真启动器 `SilverPalaceLauncherCN.exe` 不在本轮进程树里（runas 链父 PID 断），
+  游戏关闭后会留着；若它会抢前台，按明确点名补
+  `close_launcher_processes: [SilverPalaceLauncherCN.exe]`。备选仍是把
+  `apps.SilverPalace.launcher` 改指版本目录里的 `SilverPalaceLauncherCN.exe`
+  （路径发现随版本目录迁移），但那必须**管理员** GameAuto 才拉得起（非管理员
+  CreateProcess 立刻报 WinError 740）。
+  ④**客户端自带腾讯 ACE 反作弊**（`SilverPalace\Binaries\Win64\AntiCheatExpert\`，
+  内核驱动 ACE-BASE / ACE-CORE）。预注册只启动与监控、不发合成输入；将来接
+  点击 / OCR 流程前先确认 ACE 的检测口径与封号风险并由使用者拍板，不要照搬
+  其他游戏的点击链。
+  另：启动器里游戏目录可改（`app.conf.dat` 的 `SilverPalacerPath`），本体可能装在
+  别的盘——磁盘统计只信真实进程路径，不要按启动器所在盘推。
 - 白荆：任意态 ESC 恢复到主界面（模板连续 5 帧）后才继续。
 - 原神 / 崩铁：`enter_main_interface` 第一步先查主界面模板（派蒙 / 主界面图标），
   已在主界面连续 2 帧命中即快速通过，否则才点登录页。
@@ -179,7 +356,7 @@ This file mirrors important repository-level development notes inside the projec
 
 **两条链路互不相干，别混**：
 - **链路 A（每月一次）**：`ZzzMonthlyFlow` **已删除独立任务**（2026-11-01），现在由每日一条龙在绝区零日常跑完后自动触发 `_run_pending_monthly_flow` → `run_zzz_monthly_background` → `run_flow("ZZZ_MONTHLY")`（flow_configs.json）。exe 走 `exe_from_app: "ZenlessZoneZero"` 从 app_config 取游戏本体。
-- **链路 B（每日一条龙）**：`execute_task("ZenlessZoneZero")` 直接拉 `OneDragon ScriptChainer Runner.exe --chain 1`，**不经过 ZZZ_MONTHLY**，进主界面由 OneDragon 自己的「进入游戏序章」节点完成；本项目只监控 `<DownRoot>\ZZZ\ZenlessZoneZero-OneDragon\.log\log.txt` 并用 `services/zzz_daily_parser.py` 出卡片。
+- **链路 B（每日一条龙）**：`execute_task("ZenlessZoneZero")` 按 DB 保存的启动方案拉脚本——2026-11-07 起本机保存的是 `OneDragonDirect`（`OneDragon-Launcher.exe -o -c`，直拉 OneDragon 原生 CLI 一条龙），不再经过 ScriptChainer 中间壳；ScriptChainer 选项仍保留，GUI 可一键切回（旧壳的 1200s 硬超时坑见下）。进主界面由 OneDragon 自己的「进入游戏序章」节点完成；本项目只监控 `<DownRoot>\ZZZ\ZenlessZoneZero-OneDragon\.log\log.txt` 并用 `services/zzz_daily_parser.py` 出卡片。**OneDragonBat 已于 2026-12-12 退役**（模板删除；老配置里 launcher 为空的项由 `settings.manager` 加载时剔除，填过 bat 路径的保留）。
 
 **「点击进入游戏」≠ 进入主界面**：ZZZ_MONTHLY 第一步（OCR 点"点击进入游戏"）只过客户端登录界面，之后还要 loading（OneDragon 的状态文本：加载配置数据中/版本校对中/登录游戏服务器中/登录成功，最长各有时限）。2026-10-21 已在第一步后加第二步「等待进入主界面」：`wait_template` 等大世界特征——模板 `assets/templates\绝区零-主界面-电台.png`（52x52 右侧电台图标，**复制自 OneDragon `assets/template/normal_world/map/raw.png`，GPL-3.0 本地自用**）+ OCR 兜底「星期」（OneDragon 同画面文字特征，pc_rect 201,38-270,86）；**2026-11-03 改为快速失败**：单轮 timeout 100s、`on_fail: retry_prev`、最多回退 1 次（进入阶段整体约 4~5 分钟，不再 600s×3 傻等 40 分钟）。
 
@@ -2595,5 +2772,70 @@ S 只有 25% 是当期 UP（约 75% 歪）。以前 `_pity_cap` 把它当普通�
 
 回归：`suite_gacha_hub_20261129` 增 6 项（弧盘 60 / 角色池 90 / 其他武器池仍
 80 / 含歪字段完整 / 57→非、38→正常 / QML 机制标与说明实际渲染）。
+
+## 终末地战争回响两档：N 天周期流程（2026-12-12 接入）
+
+「战争回响」是赛季制轮换挑战：每 14 天轮换一期，每期固定三关，每关普通
+（1 星）/困难（2 星）/残酷（3 星）三档，**首次达成各档星级分别发嵌晶玉**。
+用户口径：每关普通+困难各打一次（困难不自动算通过普通），残酷未解锁不打。
+
+**执行主体是 ok-ef 上游自带任务，不是本项目的前台流程**：
+- `working/src/tasks/onetime/WarEchoTask.py`（上游，只打困难一次）与
+  本机 `working/ok_tasks/war_echo_both_task.py`（自定义「战争回响两档」，
+  继承上游，普通+困难各一次；ok_tasks 升级免疫）。上游 15 项判据已用
+  实机截图逐项核对：13 项命中、星2 采样框压星偏左但重叠可用（find_color
+  占比 >0.8）、奖牌兜底判定偏移失效但方向安全（星判定兜底，不影响）。
+  两档任务的星1/星2 采样框按实机中心重标定（(0.126,0.158) / (0.155,0.158)
+  附近 10px 框）；普通项选择走 OCR 点词 + 青蓝选中条验证（选中条颜色是
+  假设，实机不符会诚实失败并留取证，不盲打错难度）。
+- 战斗走 ok-ef 内置 `auto_battle`：TaskExecutor 的 onetime 任务**绝对优先**
+  （`next_task` 只要有 enabled 的 onetime 就不轮询 trigger），月咒轴等
+  trigger 任务在战争回响运行期间不会被调度，无需手动禁用。
+- 手动拉起：`ok-ef.exe -t WarEchoBothTask -e`（`-t` 按「任务名/类名/
+  模块路径.类名」匹配，类名对任务列表排序免疫；数字索引是旧格式会随排序
+  漂移，别用；`-e` = 跑完退出游戏和 app）。
+
+**GameAuto 调度层（N 天周期流程，与月度/每周/版本周期同构）**：
+- 门控：`background_template_runner.interval_flow_*`——`interval_flow:<KEY>`
+  = 上次成功日期（YYYY-MM-DD），`interval_flow_due` 纯函数判
+  「today - last ≥ N 天」；无记录/坏标记按到期（宁可多跑一次），时钟回拨
+  保守跳过。≥N 天间隔的采样数学上不会漏掉任何一个轮换期。
+- 映射：`task_batch_runner._INTERVAL_FLOW_BY_APP`
+  = `ArknightsEndfield → (EF_WAR_ECHO, 终末地战争回响两档, 14, WarEchoDirect)`；
+  执行走 `controller.execute_task(app_key, "WarEchoDirect")`（完整任务链：
+  启动器+游戏+ok_script 日志监控+看门狗+按 PID 收尾），成功才写标记，
+  失败不写、下次批次自动重试。
+- 接线三处（月度同款）：跳过「今日已完成」出口、日常跑完出口、批次收尾
+  `_sweep_pending_interval_flows` 补漏（当天没进批次也要跑）。维护窗口顺延。
+- **GUI 开关（2026-12-12，全部周期流程统一）**：`background_template_runner.
+  is_periodic_flow_enabled(flow_key)` 三级回落——`app_config.periodic_flow_switches`
+  显式配置（GUI「自动化」页「随日常自动执行」卡片写入）→ `flow_configs.enabled`
+  （外部脚本接管语义，崩铁交三月七/恶名狩猎交 OneDragon 的既有口径）→ True。
+  月度/每周/版本/N 天四层调度全部走这个统一入口（原先各自读 flow_configs 的
+  三个检查已替换）。bridge 槽：`getPeriodicFlows`（列表含 11 条：月度 5 +
+  ZZZ 后勤/邦布币 + 恶名狩猎 + 崩铁/鸣潮版本商店 + 战争回响两档）/
+  `savePeriodicSwitches`（`update_config` 锁内原子写）。QML 卡片抽成独立组件
+  `components/PeriodicFlowSwitchesCard.qml`（数据由父传入、只发
+  `switchesChanged` 信号，可独立离屏测试；**QVariantList 元素值语义坑**：
+  改元素属性不写回，切换必须整体重建数组再赋值，否则开关显示变了、payload
+  还是旧状态）。关掉的流程调度层直接 None（不写 ❌ 不写标记），周期记录
+  不受影响；重新打开后按标记正常补跑。
+- 回归：`tests/suite_endfield_war_echo_20261212.py`（门控纯函数矩阵、
+  标记读写、调度层打桩全链、三处接线锁、本机 launcher_options 镜像、
+  跨仓库任务类名契约）+ `tests/suite_periodic_flow_switches_20261212.py`
+  （三级回落、注册表 11 条、四层短路、bridge roundtrip、组件离屏渲染与
+  setSwitch 信号、接线锚点）。同批把 `suite_monthly_auto_schedule_20261101`
+  / `suite_hsr_version_shop_20261112` / `suite_weekly_flow_disabled_20261111`
+  的 runner 桩补上 `stop_check=`（12-12 凌晨累积提交 b1a9ef9 加
+  stop_check 后一直红的基线）并清理 ruff 存量 F401，三套本机直跑恢复 ALL PASS。
+
+**同批修了 `tests/sandbox_temp.py` 的挂死坑（影响所有直跑套件）**：
+本机 `TEMP` 目录对 python 令牌**写入 Errno 13**（目录 DACL 只读，PowerShell
+能列不能写），而 `os.access(dir, W_OK)` 误报 True——shim 旧 `_probe_writable`
+用的 `tempfile.mkstemp` 在 Windows 上遇 PermissionError 且 access 误报可写会
+**换名重试 TMP_MAX（≈1 万）次**，install() 挂死 60s+。已改为一次性 `os.open`
+直写（无重试循环）；`_sandbox_mkdtemp` 的 PermissionError 重试同样加 100 次
+上限。gettempdir() 因此回退 cwd 的机器会由 shim 钉到仓库 `.temp`（gitignore）。
+
 
 > AI生成

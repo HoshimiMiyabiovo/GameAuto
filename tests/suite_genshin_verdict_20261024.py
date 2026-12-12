@@ -110,12 +110,14 @@ def test_monitor_survives_stop():
 
 
 def test_wiring():
-    print("[4] 调用点接线")
+    print("[4] 调用点接线（2026-12-12 拆分后：判定在 _apply_post_verdicts，摘要在 _run_monitored_stage）")
     import inspect
-    src = inspect.getsource(tbr._run_single_task)
+    verdict_src = inspect.getsource(tbr._apply_post_verdicts)
+    monitor_src = inspect.getsource(tbr._run_monitored_stage)
+    both = verdict_src + monitor_src
     check("GenshinImpact 分支调用 _apply_bettergi_verdict",
-          "_apply_bettergi_verdict" in src and "bettergi_monitor.build_summary()" in src)
-    check("旧的内联降级逻辑已移除", "not bettergi_summary.all_completed" not in src)
+          "_apply_bettergi_verdict" in verdict_src and "bettergi_monitor.build_summary()" in monitor_src)
+    check("旧的内联降级逻辑已移除", "not bettergi_summary.all_completed" not in both)
 
 
 def test_failure_reason():
@@ -176,14 +178,43 @@ def test_bettergi_own_errors():
     check("无正文的 ERR 不污染样本", s2.error_samples == [] and s2.error_count == 1, s2.error_samples)
 
 
+def _replay_log_path(filename):
+    """真实日志回放取路径：BETTERGI_LOG_DIR 环境变量 → app_config 登记的本机日志目录 → None。
+
+    仓库里不写死安装位置：本机在哪装 BetterGI 由用户在 app_config 里登记
+    （apps.GenshinImpact.bettergi_log_monitor.log_dir），换机只改配置。
+    """
+    log_dir = os.environ.get("BETTERGI_LOG_DIR", "")
+    if not log_dir:
+        try:
+            import json
+
+            from game_auto.settings.paths import APP_CONFIG_PATH
+
+            raw = json.loads(APP_CONFIG_PATH.read_text(encoding="utf-8"))
+            app = (raw.get("apps") or {}).get("GenshinImpact") or {}
+            log_dir = ((app.get("bettergi_log_monitor") or {}).get("log_dir") or "")
+            if not log_dir:
+                # 没配 monitor 的 log_dir 时，按登记的 BetterGI 安装目录推 <root>/log
+                exe = (app.get("_discovery") or {}).get("script_exe_path") or app.get("launcher") or ""
+                cand = Path(exe).parent / "log" if exe else None
+                if cand is not None and cand.is_dir():
+                    log_dir = str(cand)
+        except Exception as exc:  # 配置缺失/损坏只影响本段回放，不影响其余断言
+            print(f"  （读 app_config 取 BetterGI 日志目录失败：{exc}）")
+            log_dir = ""
+    if not log_dir:
+        return None
+    path = Path(log_dir) / filename
+    return path if path.is_file() else None
+
+
 def test_real_log_today():
     """直接读今天的真实 BetterGI 日志：确认报错计数与委托跳过都被抓到。"""
     print("[7] 真实日志回放（better-genshin-impact20261026.log）")
-    # BetterGI 装在哪台机器上不同：日志目录走 BETTERGI_LOG_DIR，未配置或文件缺失就 SKIP。
-    log_dir = os.environ.get("BETTERGI_LOG_DIR", "")
-    path = Path(log_dir) / "better-genshin-impact20261026.log" if log_dir else None
-    if path is None or not path.exists():
-        print("  SKIP 未配置 BETTERGI_LOG_DIR 或找不到今天的 BetterGI 日志")
+    path = _replay_log_path("better-genshin-impact20261026.log")
+    if path is None:
+        print("  SKIP 未登记 BetterGI 日志目录（app_config 或 BETTERGI_LOG_DIR）或该日志不存在")
         return
     m = bm.BetterGILogMonitor(LOGGER, log_dir=str(path.parent), file_pattern=path.name)
     m._parse_file_from_offset(path, 0)

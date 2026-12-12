@@ -461,12 +461,15 @@ def test_wiring():
     check("本体进程名", nl.GAME_PROCESS == "nshm.exe", nl.GAME_PROCESS)
     check("阶段判定入口存在", hasattr(nl, "detect_stage") and hasattr(nl, "find_entry"))
 
-    # 接线锚点只锁稳定标识符：execute_task 太大，无法在套件里真调用。
+    # 接线锚点只锁稳定标识符：execute_task 无法在套件里真调用。nshm 接管自 2026-12-12
+    # execute_task 拆分起在启动后钩子 _run_post_launch_hooks 里。
     from game_auto.runtime.automation_controller import AutomationController
 
-    controller_src = inspect.getsource(AutomationController.execute_task)
-    check("控制器引用 nshm_launcher", "nshm_launcher" in controller_src)
-    check("控制器按配置键分发", "post_launch_ensure_main" in controller_src)
+    hooks_src = inspect.getsource(AutomationController._run_post_launch_hooks)
+    check("控制器引用 nshm_launcher", "nshm_launcher" in hooks_src)
+    check("控制器按配置键分发", "post_launch_ensure_main" in hooks_src)
+    execute_src = inspect.getsource(AutomationController.execute_task)
+    check("execute_task 接入启动后钩子", "_run_post_launch_hooks" in execute_src)
 
     # 通用名 Launcher.exe 绝不能进按名清理名单（蓝原 12-03 误杀教训）
     joined = repr(app)

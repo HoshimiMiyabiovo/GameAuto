@@ -127,9 +127,9 @@ def test_run_flow_wiring():
           'cfg.get("click_hold_sec", None)' in src)
     check("传给 _click_window_local", "hold_sec=effective_hold" in src)
     check("screen 分支也走统一收口",
-          "_pyautogui_click_guarded(center[0], center[1], clicks=clicks," in src)
+          "_pyautogui_click_guarded(center[0], center[1], clicks=spec.clicks," in src)
     check("后台点击不误用按住",
-          "effective_hold = None if use_background else hold_sec" in src)
+          "effective_hold = None if spec.use_background else hold_sec" in src)
 
 
 def test_global_default_hold():

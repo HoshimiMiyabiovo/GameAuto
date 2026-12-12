@@ -15,27 +15,22 @@ patch daily 已不生效）。
 """
 import logging
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict
 
 import pyautogui
 
-from ..settings.paths import BAIJING_VERIFY_DIR, TEMPLATES_DIR, WORKFLOW_DB_PATH
+from ..settings.paths import WORKFLOW_DB_PATH
 from .foreground_flow_runner import _pyautogui_click_guarded
-from .ocr_click_tester import _normalize_text, grab_screen, ocr_window_content
 from .baijing_common import (
     MAX_CLOSE_ATTEMPTS,
-    _abs_region,
-    _capture_daily_list_snapshot,
     _click_ratio,
     _dismiss_overlay,
     _ensure_window,
     _ocr_best_match,
-    _pick_result,
     _record_step_failure,
     _resolve_column_entry,
     _scene_results,
     _stopped,
-    _template_center,
     _wait_page_markers,
 )
 from .baijing_scene import _ensure_main_ui
@@ -45,7 +40,6 @@ from .baijing_tasklist import (
     _ensure_task_list_open,
     _read_activity_number,
     _scroll_row_list_to_top,
-    _return_to_task_panel,
     close_task_list,
     open_daily_task_list,
     scan_daily_task_states,
@@ -60,12 +54,9 @@ from .baijing_task_handlers import (
 )
 from .baijing_echo import claim_club_daily_reward
 from .baijing_flow import (
-    BAIJING_GAME_KEY,
     _baijing_today_key,
     _focus_game_window,
     _record_baijing_task,
-    _resolve_baijing_window,
-    _window_region,
     detect_baijing_main_ui,
 )
 
@@ -859,6 +850,8 @@ from .baijing_common import (  # noqa: F401
     SCROLL_CURSOR_DWELL as SCROLL_CURSOR_DWELL,
     SCROLL_NOTCH_PAUSE as SCROLL_NOTCH_PAUSE,
     SCROLL_POST_DELAY as SCROLL_POST_DELAY,
+    TEMPLATE_MATCH_THRESHOLD as TEMPLATE_MATCH_THRESHOLD,
+    TEMPLATE_REFERENCE_WIDTH as TEMPLATE_REFERENCE_WIDTH,
     WHEEL_NOTCH as WHEEL_NOTCH,
     _baijing_task_status_today as _baijing_task_status_today,
     _cursor_pos as _cursor_pos,
@@ -866,6 +859,7 @@ from .baijing_common import (  # noqa: F401
     _pixel_is_blue as _pixel_is_blue,
     _ratio_point as _ratio_point,
     _row_region_signature as _row_region_signature,
+    _same_click_target as _same_click_target,
     _scroll_list_at as _scroll_list_at,
     _scroll_list_with_verify as _scroll_list_with_verify,
     _set_cursor_pos as _set_cursor_pos,
@@ -947,8 +941,6 @@ from .baijing_tasklist import (  # noqa: F401
     TASK_SCROLL_MAX as TASK_SCROLL_MAX,
     TASK_SCROLL_STEPS as TASK_SCROLL_STEPS,
     TASK_TEXT_EXCLUDE as TASK_TEXT_EXCLUDE,
-    TEMPLATE_MATCH_THRESHOLD as TEMPLATE_MATCH_THRESHOLD,
-    TEMPLATE_REFERENCE_WIDTH as TEMPLATE_REFERENCE_WIDTH,
     _ensure_daily_tab as _ensure_daily_tab,
     _find_row_button as _find_row_button,
     _find_row_button_once as _find_row_button_once,
@@ -1035,7 +1027,6 @@ from .baijing_task_handlers import (  # noqa: F401
     _is_breakthrough_dialog as _is_breakthrough_dialog,
     _nudge_into_tea_scene as _nudge_into_tea_scene,
     _retry_tea_entry_after_focus as _retry_tea_entry_after_focus,
-    _same_click_target as _same_click_target,
 )
 
 from .baijing_echo import (  # noqa: F401

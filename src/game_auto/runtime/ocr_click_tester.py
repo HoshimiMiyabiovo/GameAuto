@@ -24,7 +24,7 @@ def _guarded_click(*args, **kwargs):
 from PIL import ImageOps, ImageEnhance, ImageDraw, Image, ImageFont
 import numpy as np
 from ..settings.paths import (
-    BASE_DIR, OCR_DEBUG_DIR, TEMPLATES_DIR, TESSDATA_DIR, TESSERACT_EXE,
+    OCR_DEBUG_DIR, TEMPLATES_DIR, TESSDATA_DIR, TESSERACT_EXE,
     WORKFLOW_DB_PATH as PROJECT_WORKFLOW_DB_PATH,
 )
 
@@ -394,7 +394,7 @@ except ImportError:
     pytesseract = None
 
 try:
-    import onnxruntime as _ort
+    import onnxruntime as _ort  # noqa: F401  探测用：缺包时整块降级到 tesseract
     from onnxocr.onnx_paddleocr import ONNXPaddleOcr  # noqa: F401  探测用
 
     _onnxocr_engine = None
@@ -1531,12 +1531,12 @@ def _find_text_center(target_text: str, region: Optional[Tuple[int, int, int, in
                             continue
                         selected.append(token)
                     if selected:
-                        l = min(x["left"] for x in selected)
-                        t = min(x["top"] for x in selected)
-                        r = max(x["left"] + x["width"] for x in selected)
-                        b = max(x["top"] + x["height"] for x in selected)
+                        left = min(x["left"] for x in selected)
+                        top = min(x["top"] for x in selected)
+                        right = max(x["left"] + x["width"] for x in selected)
+                        bottom = max(x["top"] + x["height"] for x in selected)
                         scale = 2 if img.width == gray.width * 2 else 1
-                        x, y = _center_from_box(l, t, r - l, b - t)
+                        x, y = _center_from_box(left, top, right - left, bottom - top)
                         x //= scale
                         y //= scale
                         if region:
@@ -2185,7 +2185,10 @@ def ocr_and_template_match(
     ocr_result = ocr_find_text(target_text, logger, hwnd=hwnd, region=region)
     if ocr_result:
         center = ocr_result["center"]
-        logger.info(f"[联合识别] OCR匹配成功: \"{target_text}\" -> \"{ocr_result['text']}\" @ {center} (置信度: {ocr_result['confidence']:.2f})")
+        logger.info(
+            f"[联合识别] OCR匹配成功: \"{target_text}\" -> \"{ocr_result['text']}\" @ {center} "
+            f"(置信度: {ocr_result['confidence']:.2f})"
+        )
         return center, "ocr"
 
     logger.warning(f"[联合识别] 未找到: \"{target_text}\" (模板匹配+OCR均失败)")

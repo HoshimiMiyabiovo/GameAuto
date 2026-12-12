@@ -73,12 +73,16 @@ def _is_inside(child: str, parent: str) -> bool:
 
 
 def _game_targets() -> List[Dict[str, Any]]:
-    """8 个注册游戏的扫描根：app_config 覆盖 > exe 上溯推导 > 缺失（不猜路径）。
+    """注册游戏的扫描根：app_config 覆盖 > exe 上溯推导 > 缺失（不猜路径）。
 
     exe 来源两级：`_discovery.game_exe_path`（进程快照维护，最准）；缺失时回落
-    `apps.<key>.launcher`——仅当 profile.script_tools 为空（base.py 口径：
-    无第三方脚本的游戏，launcher 就是游戏本体，如白荆内置流程）。有第三方脚本
-    的游戏 launcher 可能是脚本 exe（原神的 BetterGI），回落会扫错根。
+    启动器——仅当 profile.script_tools 为空（base.py 口径：无第三方脚本的游戏，
+    launcher 就是游戏本体，如白荆内置流程）。回落链按可信度排：
+    `apps.<key>.launcher` → `_discovery.launcher` → `_discovery.script_exe_path`，
+    后两者是进程快照回填的，GUI 清空正式 launcher 字段后仍在（2026-12-12 白荆
+    实机：正式字段为空、`_discovery.launcher` 有值，磁盘页却显示「路径待发现」）。
+    有第三方脚本的游戏 launcher 可能是脚本 exe（原神的 BetterGI），回落会扫错根，
+    所以该分支不适用。
     """
     from ..games import registry
     from ..settings import manager
@@ -90,7 +94,14 @@ def _game_targets() -> List[Dict[str, Any]]:
         discovery = app.get("_discovery") or {}
         exe = str(discovery.get("game_exe_path") or "").strip()
         if not exe and not profile.script_tools:
-            exe = str(app.get("launcher") or "").strip()
+            for candidate in (
+                app.get("launcher"),
+                discovery.get("launcher"),
+                discovery.get("script_exe_path"),
+            ):
+                exe = str(candidate or "").strip()
+                if exe:
+                    break
         root = str(_up_levels(Path(exe).parent, profile.disk_root_up_levels)) if exe else ""
         override = str(overrides.get(profile.game_key) or "").strip()
         if override:

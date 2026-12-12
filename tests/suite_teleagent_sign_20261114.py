@@ -63,8 +63,9 @@ def test_wiring():
     check("GUI _WOOL_FLOW_META 含 TELEAGENT",
           '"TELEAGENT": "TeleAgent 每日签到"' in gui_src)
     webui_src = (PROJECT_ROOT / "src/game_auto/ui/webui/api/wool.py").read_text(encoding="utf-8")
+    # 折叠空白后再比：只锁「键与显示名都在」，不锁冒号后的空格/换行排版
     check("WebUI meta 含 TELEAGENT",
-          '"TELEAGENT":"TeleAgent 每日签到"' in webui_src)
+          '"TELEAGENT": "TeleAgent 每日签到"' in " ".join(webui_src.split()))
     note = str(catalog.STANDALONE_TASK_APPS.get("WoolFlow", {}).get("friendly_note") or "")
     check("WoolFlow friendly_note 提及 TeleAgent", "TeleAgent" in note, note)
     # 本机路径映射（app_config.json 不入库，存在才查）

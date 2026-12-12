@@ -24,13 +24,15 @@ exclude = [".venv", "data/reference", "artifacts", "tools/flet", "src/game_auto/
 [tool.ruff.lint]
 # 窄集合起步（2026-10-29），2026-11-18 扩入零噪音类：文件尾换行（W292）、
 # 行尾空白（W293）、无占位 f-string（F541）——均已 --fix 清零。
-# 已知未启用及原因（分批路线图，别一次性全开）：
-#   F401 未用导入（206 处）——大量动态导入/side-effect 导入，必须逐个人工核，
-#       盲 fix 会断功能；E501/E741/E731/E701/F841/E402 属风格大扫除，改动面大；
-#   BLE001 宽捕获噪音太大维持不开，静默 pass 由评审规则约束；
-#   mypy/pyright/bandit 需要全库注解与告警分诊，单独立项（当前注解 75%，
-#       且不参与校验，直接开会全库飘红）。
-select = ["E9", "F821", "F822", "F823", "E722", "W292", "W293", "F541"]
+# 2026-12-12 全量清零后扩入：F401 未用导入、F841 未用变量、E741 歧义变量名、
+# E731 lambda 赋值、E501 超长行（line-length=140）。这批原先靠人盯，现已
+# 逐处人工核过（F401 含动态/副作用导入判断）+ 全量回归验证，规则常开。
+# 仍未启用及原因：
+#   E402 module-import-not-at-top（24 处）——多为 sys.path 引导后的有意导入
+#       （settings/manager.py、ui/webui/app.py 等），开规则等于逼着加 noqa；
+#   E701 同行多语句、BLE001 宽捕获——噪音大，静默 pass 由评审规则约束；
+#   mypy 走 .github/workflows/typecheck.yml 的增量门禁，不在此重复。
+select = ["E9", "F401", "F821", "F822", "F823", "F841", "E722", "E731", "E741", "E501", "W292", "W293", "F541"]
 
 # ---- mypy 类型检查（2026-11-30 接入） ----
 # 只在 CI 跑（.github/workflows/typecheck.yml → tools/typecheck_gate.py），本地不强制。

@@ -63,7 +63,11 @@ def test_fixed_click_point():
         check("缺失坐标拒绝点击", ffr._fixed_click_point(1, {"x_frac": 0.5}) is None)
     finally:
         ffr._window_rect = orig
-    check("run_flow 接线 click_fixed", "click_fixed" in ffr.run_flow.__code__.co_consts)
+    # 2026-12-12：点击路径抽到 _click_step_target，run_flow 只按动作分发；
+    # 断言改成「帮助函数认 click_fixed + run_flow 真的调它」。
+    check("run_flow 接线 click_fixed",
+          "click_fixed" in ffr._click_step_target.__code__.co_consts
+          and "_click_step_target" in ffr.run_flow.__code__.co_names)
 
 
 def test_close_logic():

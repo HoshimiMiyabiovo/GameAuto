@@ -126,10 +126,15 @@ try:
     )
     _HAS_SECURE = True
 except Exception:
-    _sec_available = lambda: False  # type: ignore
+    def _sec_available() -> bool:  # type: ignore
+        return False
+
     _sec_protect = None  # type: ignore
     _sec_unprotect = None  # type: ignore
-    _sec_is_encrypted = lambda v: False  # type: ignore
+
+    def _sec_is_encrypted(v) -> bool:  # type: ignore
+        return False
+
     _HAS_SECURE = False
 
 

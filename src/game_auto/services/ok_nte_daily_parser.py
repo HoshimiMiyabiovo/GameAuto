@@ -25,7 +25,6 @@ ok-nte 执行时会在日志目录下生成形如 `ok-script.log`（当前）或
 from __future__ import annotations
 
 import ast
-import json
 import logging
 import re
 import time

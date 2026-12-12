@@ -18,7 +18,6 @@ ok-ww 执行时会在日志目录下生成形如 `ok-script.log`（当前）或
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from pathlib import Path

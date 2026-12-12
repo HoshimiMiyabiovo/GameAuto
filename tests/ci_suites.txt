@@ -6,6 +6,7 @@
 # 资源：src / assets/templates(92) / data/models(6，OCR+flash 模型) / tests。
 # 注意：本清单只约束 GAMEAUTO_TEST_TIER=ci；本机 `pytest tests` 仍然全量照跑。
 
+suite_app_icons_20261212.py
 suite_astudio_wool_20261117.py
 suite_audit_p2p3_20261109.py
 suite_auto_run_pause_20261104.py
@@ -35,6 +36,7 @@ suite_baijing_update_prompt_20261105.py
 suite_bettergi_stall_kill_20261203.py
 suite_ok_monitor_rotation_restart_20261203.py
 suite_bridge_batch_email_20261021.py
+suite_bridge_slot_result_20261212.py
 suite_builtin_okww_gui_20261119.py
 suite_cj_script_update_20261107.py
 suite_cj_start_verify_20261206.py
@@ -44,12 +46,14 @@ suite_config_lock_robustness_20261109.py
 suite_confirm_button_guard_20261107.py
 suite_confirm_disappear_poll_20261021.py
 suite_daily_api_query_gate_20261031.py
+suite_daily_task_name_registry_20261212.py
 suite_daily_progress_script_failed_20261102.py
 suite_dependency_manifest_20261029.py
 suite_disk_manager_20261108.py
 suite_failsafe_cursor_park_20261110.py
 suite_failure_evidence_cookie_20261104.py
 suite_failures_20261102.py
+suite_flow_config_schema_20261212.py
 suite_flow_config_split_20261028.py
 suite_flow_diagnostics_annotate_20261103.py
 suite_flow_failure_test_guard_20261122.py
@@ -67,6 +71,7 @@ suite_hsr_resin_craft_20261101.py
 suite_hsr_version_shop_20261112.py
 suite_login_agreement_scroll_20261104.py
 suite_mihoyo_cookie_alias_20261122.py
+suite_nshm_youli_20261214.py
 suite_minimax_announcement_20261204.py
 suite_trae_verify_20261204.py
 suite_minimax_dismiss_cta_20261126.py
@@ -111,6 +116,7 @@ suite_sched_retry_20261021.py
 suite_script_checklist_tab_20261108.py
 suite_script_monitor_20261104.py
 suite_script_version_check_20261103.py
+suite_settings_snapshot_20261212.py
 suite_shop_no_blind_buy_20261108.py
 suite_sign_credential_acquisition_20261118.py
 suite_sign_resilience_20261121.py
@@ -127,6 +133,7 @@ suite_uipi_guard_20261020.py
 suite_update_calendar_20261021.py
 suite_update_preflight_20261021.py
 suite_update_retry_crossday_20261111.py
+suite_update_retry_queue_20261212.py
 suite_view_release_20261101.py
 suite_qml_dialogs_import_20261208.py
 suite_watchdog_task_scope_20261116.py
@@ -207,6 +214,7 @@ suite_baijing_trial_dead_window_20261206.py
 suite_wuwa_version_shop_20261206.py
 suite_log_guard_window_diag_20261206.py
 suite_nshm_login_20261207.py
+suite_nshm_battle_pass_20261212.py
 suite_module_items_leak_20261207.py
 suite_dumate_update_overlay_20261207.py
 suite_lingxi_wool_20261208.py
@@ -222,3 +230,11 @@ suite_trae_overlay_x_20261210.py
 suite_trae_verify_ui_claimed_20261211.py
 suite_daily_placeholder_not_started_20261211.py
 suite_wool_stop_check_20261211.py
+suite_pid_only_cleanup_20261212.py
+suite_endfield_skland_view_20261212.py
+suite_stop_monthly_weekly_20261212.py
+suite_automation_service_20261212.py
+suite_nte_profile_20261212.py
+suite_endfield_war_echo_20261212.py
+suite_periodic_flow_switches_20261212.py
+suite_nshm_youli_chain_20261216.py

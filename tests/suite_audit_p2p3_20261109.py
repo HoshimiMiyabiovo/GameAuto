@@ -100,7 +100,8 @@ def test_webui_batch():
     check("会话容量上限", "len(_sessions) > 64" in auth_src)
     check("登录限频表容量上限", "len(_login_attempts) > 256" in auth_src)
     wool_src = src("ui/webui/api/wool.py")
-    check("QODER meta 补齐", '"QODER":"Qoder 每日积分领取"' in wool_src)
+    # 折叠空白后再比：只锁「键与显示名都在」，不锁冒号后的空格/换行排版
+    check("QODER meta 补齐", '"QODER": "Qoder 每日积分领取"' in " ".join(wool_src.split()))
     js_src = (PROJECT_ROOT / "src" / "game_auto" / "ui" / "webui" / "static" / "app.js").read_text(encoding="utf-8")
     check("前端日志 DOM 有上限截尾", "LOG_DOM_MAX_LINES" in js_src and "appendLogLines" in js_src)
 
@@ -121,7 +122,7 @@ def test_runtime_batch():
           and fff_src.count("pyautogui.mouseDown(button=button)") == 1)
     check("确认策略透传 stop_check", "local_region=local_region,\n                    stop_check=stop_check," in fff_src)
     check("post_delay 改可中断睡眠", "time.sleep(post_delay)" not in fff_src
-          and "_sleep_interruptible(post_delay, stop_check)" in fff_src)
+          and "_sleep_interruptible(spec.post_delay, stop_check)" in fff_src)
     ctrl_src = src("runtime/automation_controller.py")
     check("_launch_normal 用 cmdline 特征精确匹配包装器",
           "_find_script_wrapper_process(launcher_stem, start_time)" in ctrl_src

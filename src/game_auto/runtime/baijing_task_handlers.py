@@ -21,12 +21,11 @@ from typing import Dict, List, Optional, Tuple
 
 import pyautogui
 
-from ..settings.paths import BAIJING_VERIFY_DIR, TEMPLATES_DIR
+from ..settings.paths import BAIJING_VERIFY_DIR
 from .baijing_common import (
     TASK_LIST_CORE_MARKERS,
     TASK_ROW_REGION,
     _abs_region,
-    _capture_daily_list_snapshot,
     _click_ratio,
     _dismiss_overlay,
     _ensure_window,
@@ -35,7 +34,6 @@ from .baijing_common import (
     _pixel_is_blue,
     _ratio_point,
     _record_step_failure,
-    _same_click_target,
     _scene_results,
     _stopped,
     _template_center,
@@ -44,13 +42,11 @@ from .baijing_common import (
 from .baijing_scene import (
     FOCUS_MODE_MARKERS,
     FOCUS_MODE_REGION,
-    LEVEL_UP_MARKERS,
-    MEMORY_DETAIL_MARKERS,
     MEMORY_ENHANCE_BTN_REGION,
     MEMORY_ENHANCE_BUTTON_TPL,
     MEMORY_ENHANCE_TEXTS,
     MEMORY_LIST_MARKERS,
-    REST_ROOM_MARKERS,
+    REST_ROOM_MARKERS as REST_ROOM_MARKERS,  # 再导出：茶憩套件按聚合模块口径读它
     TEA_SUMMARY_CLICK,
     TEA_SUMMARY_MARKERS,
     _exit_via_top_left_back,

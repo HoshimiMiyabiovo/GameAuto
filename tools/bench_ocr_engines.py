@@ -92,9 +92,9 @@ def main() -> int:
         print(f"SKIP 缺回归资产: {REF}")
         return 1
     full = np.asarray(Image.open(str(REF)).convert("RGB"))
-    l, t, w, h = WINDOW
+    left, top, w, h = WINDOW
     crops = {
-        "window 901x610": full[t:t + h, l:l + w],
+        "window 901x610": full[top:top + h, left:left + w],
         "panel 229x73": full[PANEL_BOX[1]:PANEL_BOX[3], PANEL_BOX[0]:PANEL_BOX[2]],
     }
 

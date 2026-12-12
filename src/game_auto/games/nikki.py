@@ -18,7 +18,7 @@ PROFILE = GameProfile(
     update_window=("10:00", "11:00"),
     update_key="nikki",
     progress_hint="game_auto.games.base:build_maintenance_hint",
-    view_key="nikki",
+    # 原「无限暖暖共鸣」专项页已删除（数据与在线抓取代码保留，抽卡记录页仍可看暖暖）
     supports_stamina=True,
     script_tools=(ScriptToolSpec(
         label="whimbox", repo="nikkigallery/Whimbox", tool_key="whimbox",

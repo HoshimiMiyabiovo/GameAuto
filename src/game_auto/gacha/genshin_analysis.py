@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List
 
-from .genshin_importer import BANNER_NAMES
+from .hoyo_importer import BANNER_NAMES
 
 
 STANDARD_FIVE_STAR_CHARACTERS = {

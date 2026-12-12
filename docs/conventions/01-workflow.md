@@ -109,7 +109,8 @@
   - **默认快回归（2026-11-16 起）**：`.venv\Scripts\python.exe -m pytest tests -q`
     跑 `GAMEAUTO_TEST_TIER=fast`，即 ci 清单减去 `LOCAL_HEAVY_SUITES`（真机 OCR /
     >30s / 依赖会被改写的本机文件）；结尾打印最慢 10 个套件耗时。
-    **耗时不要在文档里写死**：2026-11-16 实测是 99 套件 ~180s，清单现已 211 条，
+    **耗时不要在文档里写死**：2026-11-16 实测是 99 套件 ~180s，清单现为
+    221 条（218 include + 3 exclude，2026-12-12 实测），
     真实耗时以每轮结尾打印的排行为准。
   - 需要完整验证时显式 `GAMEAUTO_TEST_TIER=full ...`（含真机套件，可能十几分钟）；
     CI 用 `GAMEAUTO_TEST_TIER=ci ...`（跑清单全部 include）。被跳过的套件在 pytest
@@ -135,8 +136,14 @@
 - **安装入口**：统一 `setup_deps.bat`（普通权限；检测到管理员会用 explorer 降权重启）。
   GUI/CLI 启动**只检查不安装**，缺包提示运行 setup_deps.bat。**禁止**恢复启动时提权
   pip install（`run_full_dependency_check` 已无 auto_install 参数）。
-- **静态检查**：`pyproject.toml` 配 ruff 窄规则（E9/F821/F822/F823/E722/W292/W293/F541，2026-11-18 扩入后三个零噪音类），
+- **静态检查**：`pyproject.toml` 配 ruff 规则（E9/F401/F821/F822/F823/F841/E722/E731/E741/E501/
+  W292/W293/F541；2026-12-12 在零噪音类基础上扩入未用导入、未用变量、歧义变量名、lambda 赋值、
+  超长行，全量清零后常开），前端 CI 门禁是 `regression.yml` 里不参与分片的 `lint` job；
   开发工具在 `requirements-dev.txt`；`pyproject.toml` 不放运行时依赖，避免第三份清单。
+  - E402（模块导入不在文件顶部）**刻意不开**：`settings/manager.py`、`ui/webui/app.py` 等
+    是 `sys.path`/环境变量引导后的有意导入，开规则等于逼着逐处加 noqa。
+  - 新代码必须 `ruff check .` 零违规；确实需要的副作用导入（如 `pyhuskarui.*_rc` 资源注册）
+    写 `import x  # noqa: F401  原因`，不要改成"删掉再报错"。
 - **类型检查（2026-11-30 起，只走云端）**：mypy 配置在 `pyproject.toml` 的 `[tool.mypy]`，
   CI 是 `.github/workflows/typecheck.yml`，门禁脚本 `tools/typecheck_gate.py`。
   口径是**增量**不是全库清零——注解率约 75%，直接开必红一片，所以把当前水位钉在
@@ -153,8 +160,37 @@
   QObject），后台领域逻辑仍在 `ui/bridge_backends/`。**新逻辑按视图放对应 mixin 或 backend，
   不要再往 bridge.py 堆**；单文件目标 <1000 行。
 - **run_flow 拆分**：内建动作分发 `_dispatch_step_action`、失败取证
-  `_collect_failure_evidence` 已抽成模块函数；动作清单统一用 `_BUILTIN_ACTIONS`
-  （新增内建动作只改这一处）。
+  `_collect_failure_evidence` 已抽成模块函数；动作清单统一用 `_BUILTIN_ACTIONS`。
+  单步执行的四块也已抽出（2026-12-12）：`_parse_step_spec`（步骤字典 → `_StepSpec`，
+  30+ 个隐式字段一次摊平）、`_locate_step_target`（定位轮询，返回 `_StepLocateResult`）、
+  `_click_step_target`（悬停/仅确认/点击 + 点击后窗口刷新）、
+  `_next_step_after_failure`（失败计数 + 「回退上一步 / 重试当前步 / 耗尽」路由）。
+  **契约**：循环下标 `i` 仍由 `run_flow` 的 while 持有，helper 只返回下一个下标或
+  带 `stopped` 标记的定位结果，不要在 helper 里自行 `return False`；三条失败链的
+  计数口径不同（未匹配/确认失败走 `_next_step_after_failure`，内建动作失败走
+  `_retry_prev_should_backoff` 且不重试当前步），改之前先读三个分支的注释。
+- **`execute_task` 拆分**（2026-12-12）：启动配置选择 `_select_launch_config`、启动后
+  专用接管 `_run_post_launch_hooks`（nte / nshm / nte_start / 白荆，按 `launch_config`
+  的 `post_launch_*` 键分发）、监控结果判定 `_settle_task_result` 已抽成方法；
+  `execute_task` 只保留「准备段顺序脚本 + 三次调用 + try/finally 骨架」。**契约**：
+  ① helper 一律用返回值交结果，`_run_post_launch_hooks` 回 `None` 才进监控阶段；
+  ② `launch_started_at` / `script_pid` 两个赋值必须留在 `execute_task` 帧内——finally
+  的出口时长靠 `locals()` 取前者，看门狗回调 `_on_task_stall` 靠闭包读后者，挪进
+  helper 会静默失效（时长记 0 / 止损杀不到脚本进程）；③ `script_choice` 在
+  `_select_launch_config` 里可能被默认成第一项，后续快照登记与 `_monitor_game` 认的是
+  返回的生效值；④ 启动前准备段（弹窗清理 / 预清理 / 前置流程 / 等窗口）故意不抽——
+  每一步失败时杀不杀进程的口径各不相同（前置/启动失败不杀脚本，进主界面失败连脚本
+  一起杀，窗口未就绪一个都不杀），留在入口里按顺序读才看得清。helper 里清进程传
+  原始 `config` 而非合并后的 `launch_config`，沿用拆分前口径。
+- **内建动作注册表（2026-12-12 起）**：`_dispatch_step_action` 不再是 if/elif 分支
+  链，实现规格统一在 `foreground_flow_runner._STEP_ACTION_SPECS`：一行 =
+  `(模块, 函数, 成功日志文案, 调用形态)`，形态只有 step / timeout / bare / enter
+  四种（签名见各自 `_call_*_style`）。新增内建动作 = `BUILTIN_ACTIONS` 加一项 +
+  表里加一行，普通形态不用写任何逻辑代码；套不上形态才写 `_act_xxx` 直方并标
+  `custom`。成功日志与「步骤失败: 名称 (原因)」前缀由 dispatch 统一生成，
+  `_act_*` 只回原始说明，别再自己拼前缀。表缺项、形态名写错、目标模块/函数名拼错
+  都由 `tests/suite_flow_config_schema_20261212.py` 判红（解析源码，不 import
+  runtime，避免缺包假红）。
 ## 运行时数据目录（2026-10-29 起）
 
 - 所有运行时数据统一放 `data/`：
@@ -199,10 +235,10 @@ Kilo / Qoder / WorkBuddy / 星辰等）与人工操作：
   `%SYSTEMROOT%\Temp` 优先，兜底仓库 `.temp`），没回退不动平台设置；直跑套件
   也覆盖，不用每条路径自己判断。当天根目录扫出 69 个 tmp* + 40 个 ga_*/wb_* 目录。
 
-## 入库文件禁止本机绝对路径（2026-12-13 起）
+## 入库文件禁止本机绝对路径（2026-12-12 起）
 
 入库文件（`docs/`、`tests/`、`AGENTS.md`、`README.md`）**一律不写本机绝对路径**。
-起因：2026-12-13 全仓扫描，`docs/` 与 `tests/` 里有 20 余处「盘符 + 仓库 / 游戏 / 数据
+起因：2026-12-12 全仓扫描，`docs/` 与 `tests/` 里有 20 余处「盘符 + 仓库 / 游戏 / 数据
 目录」形式的绝对路径、`%USERPROFILE%` 下的真实用户目录，以及 `file:///` 本机 URI；既把开发机
 盘符与目录布局带进公开仓库，也把套件钉死在作者本机（换机 clone 直接 ImportError
 或断言必红）。`tests/ci_suites.txt` 当时已有一条 `!suite_okhna_daily_items…` 就是
@@ -212,9 +248,12 @@ Kilo / Qoder / WorkBuddy / 星辰等）与人工操作：
   `sys.path.insert(0, str(PROJECT_ROOT / "src"))`。禁止
   `sys.path.insert(0, "<盘符>:/…/src")` 这种写死仓库路径的写法——同一仓库换个目录就
   import 不到。
-- **仓库外路径走环境变量，缺省值用 `Path.home()` / `PROJECT_ROOT.parent` 拼，找不到
-  SKIP 而不是 FAIL**：如 `OK_HNA_ROOT`（ok-hna 脚本源码）、`M7A_CONFIG`（三月七配置）。
-  外部工具/游戏装在哪是用户的选择，不是回归契约。
+- **仓库外路径按「app_config 登记 → 环境变量覆盖 → SKIP」三层解析，缺文件 SKIP 而不是 FAIL**：
+  某个工具装在哪儿，用户本来就登记在 `app_config.json` 里（`apps.GenshinImpact.bettergi_log_monitor.log_dir`、
+  `apps.HonkaiStarRail._discovery.script_exe_path` 等），套件直接读这份本机配置取路径——既不
+  把路径写进仓库，也不用每台机器记环境变量；`BETTERGI_LOG_DIR` / `M7A_CONFIG` / `OK_HNA_ROOT`
+  只作临时覆盖，两者都拿不到就 `SKIP` 并打印原因。**外部工具/游戏装在哪不是回归契约**，
+  找不到不能判红。
 - **固定系统位置写环境变量形式**：`%ProgramFiles%\…`、`%ProgramData%\…`、
   `%LOCALAPPDATA%\…`、`%USERPROFILE%\…`；文档里的示例路径用占位符
   `<数据盘>:\data\…`、`<ProgramFiles>\Game\…`、`<ProjectsRoot>\autoGame\…`

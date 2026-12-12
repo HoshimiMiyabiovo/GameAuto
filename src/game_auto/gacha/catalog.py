@@ -26,8 +26,7 @@ import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
-from urllib.error import HTTPError, URLError
+from typing import Any, Callable, Dict, List, Optional
 from urllib.request import Request, urlopen
 
 LOGGER = logging.getLogger("GameAutomation")

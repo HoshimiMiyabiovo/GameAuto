@@ -22,16 +22,43 @@ from pathlib import Path
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-WORKING = (
-    PROJECT_ROOT
-    / "data"
-    / "okww"
-    / "ok-ww-v3.8.3"
-    / "data"
-    / "apps"
-    / "ok-ww"
-    / "working"
-)
+
+
+def _resolve_working() -> Path:
+    """内置 ok-ww working 树：app_config 的 module_mode.runtime_root 优先，
+    其次扫描 data/okww/ok-ww-v*/…/working（升级换版本目录后不写死版本号，
+    2026-12-12 v3.8.26 换血起取消硬编码）。"""
+    import json
+
+    candidates = []
+    try:
+        cfg = json.loads((PROJECT_ROOT / "app_config.json").read_text(encoding="utf-8"))
+        raw = str(
+            (((cfg.get("apps") or {}).get("WutheringWaves") or {}).get("module_mode") or {})
+            .get("runtime_root")
+            or ""
+        ).strip()
+        if raw:
+            candidates.append(Path(raw))
+    except (OSError, ValueError):
+        pass
+    data_okww = PROJECT_ROOT / "data" / "okww"
+    if data_okww.is_dir():
+        candidates.extend(
+            app_root / "data" / "apps" / "ok-ww" / "working"
+            for app_root in sorted(data_okww.glob("ok-ww-v*"))
+        )
+    for candidate in candidates:
+        try:
+            candidate = candidate.resolve()
+        except OSError:
+            continue
+        if (candidate / "src" / "combat" / "CombatCheck.py").is_file():
+            return candidate
+    return PROJECT_ROOT / "data" / "okww" / "ok-ww-v3.8.3" / "data" / "apps" / "ok-ww" / "working"
+
+
+WORKING = _resolve_working()
 
 
 def _read(rel: str) -> str:
@@ -178,16 +205,18 @@ def test_nested_combat_task_gets_executor_tick():
 
 
 def test_patch_backups_present():
-    """改前备份在 working 树里：出问题能原地回滚，也说明这是本项目的补丁。"""
+    """改前备份在 working 树里：出问题能原地回滚，也说明这是本项目的补丁。
+    备份后缀随重打日期变化（v3.8.3 原打 20261121，v3.8.26 重打 20261212）。"""
+    backup_suffixes = ("bak_20261121", "bak_20261212")
     missing = [
         rel
         for rel in (
-            "src/combat/CombatCheck.py.bak_20261121",
-            "src/char/BaseChar.py.bak_20261121",
-            "src/task/BaseCombatTask.py.bak_20261121",
-            "ok/task/TaskExecutor.py.bak_20261121",
+            "src/combat/CombatCheck.py",
+            "src/char/BaseChar.py",
+            "src/task/BaseCombatTask.py",
+            "ok/task/TaskExecutor.py",
         )
-        if not (WORKING / rel).is_file()
+        if not any((WORKING / f"{rel}.{suffix}").is_file() for suffix in backup_suffixes)
     ]
     if not WORKING.is_dir():
         pytest.skip("内置 ok-ww working 树不在本机")

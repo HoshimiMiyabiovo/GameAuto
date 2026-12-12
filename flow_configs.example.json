@@ -2689,6 +2689,45 @@
     "_comment_window_process_names": "launcher.exe 是通用启动器进程名，**禁止**写进 window_process_names：close_flow_processes 会按名兜底清理，把本机其他游戏的启动器一起杀掉（2026-12-03 探针实锤误杀 5 个）。启动器窗口靠启动 PID 直接定位，游戏窗口靠 AzurPromilia.exe 接管（步骤2 wait_process 会切换）。",
     "_comment_close_process": "close_process_on_fail/finish 必须为 false：window_process_names 一旦含通用的 launcher.exe，close_flow_processes 的按名兜底会把本机其他游戏的启动器一并杀掉（2026-12-03 探针实锤误杀 5 个 launcher.exe）。蓝原本体与启动器由 AzurPromilia.exe / 启动 PID 精确定位，不靠按名清理。"
   },
+  "NSHM_DAILY": {
+    "enabled": true,
+    "enable_ocr_fallback": true,
+    "window_title_keywords": [
+      "逆水寒手游桌面版"
+    ],
+    "startup_wait_sec": 15,
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8,
+      1.5,
+      0.67
+    ],
+    "match_confidences": [
+      0.92,
+      0.88,
+      0.84,
+      0.8
+    ],
+    "close_process_on_finish": true,
+    "_comment": "逆水寒手游日课「游历」（见 docs/conventions/04-game-flows.md 逆水寒条目）：F1 青崖书 → 推荐区「游历」卡 → 任务标记 → 屏幕中心连点（出现选项或「点击空白」提示即停）→「奖励领取」→ 小镇 F2 收菜 → ESC 回大世界。任务标记默认走蓝档彩色模板（assets/templates/逆水寒-游历-任务标记-蓝.png / -蓝2.png，实机裁片，灰度互相关本页 1.000 / 小镇 0.404 / 青崖书 0.465）；也可改配 marker_point_fracs（候选比例坐标，每个候选点完必须等到任务卡「前往」才认命中）。两样都没有时该步如实失败，不会盲点。window_title_keywords 用本体标题「逆水寒手游桌面版」。",
+    "steps": [
+      {
+        "name": "日课游历",
+        "action": "nshm_youli",
+        "timeout_sec": 600,
+        "step_timeout_sec": 20,
+        "max_clicks": 120,
+        "click_interval_sec": 0.8,
+        "marker_templates": [
+          "assets/templates/逆水寒-游历-任务标记-蓝.png",
+          "assets/templates/逆水寒-游历-任务标记-蓝2.png"
+        ],
+        "marker_point_fracs": [],
+        "skip_town": false
+      }
+    ]
+  },
   "WUWA_VERSION_SHOP": {
     "enabled": true,
     "_comment": "2026-12-06 用户需求：鸣潮「海市兑换 → 残振珊瑚」页随版本重置的折扣抽卡道具买满——浮金波纹×7 + 铸潮波纹×7（单价 70、-46%、每件限购 7，共 980 残振珊瑚；唤声涡纹是常驻唤取道具不买）。**该商店限购次数随新版本更新重置**（页面底部「部分商品限购次数将随新版本更新重置」），与自然月无关：一个月跨一次版本时月度标记会把新版本份额误判成「本月已买」，故走 version_cycle 门控（background_template_runner._run_version_cycle_flow：优先更新日历版本号变化才跑、未开服顺延，日历不可用 42 天 CD 兜底），不接 monthly_flow / weekly_flow 标记。导航：主世界 ESC → 终端「商城」→ 左侧「海市兑换」→ 顶部「残振珊瑚」。首跑按商店证据图与日志校准。",

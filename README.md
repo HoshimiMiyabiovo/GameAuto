@@ -8,7 +8,7 @@
 |---|---|---|
 | 原神 (Genshin Impact) | BetterGI | 米游社 |
 | 崩坏：星穹铁道 (Honkai: Star Rail) | StarRail OneDragon / March7th Assistant | 米游社 |
-| 绝区零 (Zenless Zone Zero) | OneDragon Bat / ScriptChainer | 米游社 |
+| 绝区零 (Zenless Zone Zero) | OneDragon 一条龙（直连）/ ScriptChainer | 米游社 |
 | 鸣潮 (Wuthering Waves) | ok-ww | 库街区 |
 | 明日方舟：终末地 (Arknights: Endfield) | ok-ef | 森空岛签到 + 协议终端/森空岛官方数据 |
 | 异环 (Neverness to Everness) | ok-nte + 前置流程 | 塔吉多（BBS + 游戏） |
@@ -17,7 +17,8 @@
 | 因缘精灵 (Nexus Anima) | ok-hna（`module_mode` 常驻 headless runner，默认关，需管理员） | — |
 | 蓝色星原：旅谣 (Azur Promilia) | ok-ap（游戏本体必须经官方启动器，直拉起不来） | — |
 | 星布谷地 (Petit Planet) | 仅档案预注册（暂无日常流程与第三方脚本） | — |
-| 逆水寒手游 | 启动 + 登录接管（暂无日常脚本） | — |
+| 逆水寒手游 | 启动 + 登录接管 + 战令领取（内置 OCR 流程，暂无第三方脚本；启动器链需提权） | — |
+| 白银之城 (Silver Palace) | 仅档案预注册（暂无日常流程与第三方脚本；启动器链需提权，客户端带 ACE 反作弊） | — |
 
 另有两款传统游戏的图像模板自动化：赛尔号脱机（XM）、重聚脱机（CJ），可作为独立虚拟任务插入执行顺序。
 
@@ -30,6 +31,7 @@
 - **脚本管理**：侧边栏「脚本管理」页集中展示各第三方脚本的本地/最新版本，ok-ww / ok-ef / ok-nte / March7th / BetterGI 支持一键下载安装与换血式更新（进度可取消、sha256 校验、运行中拒绝），安装根目录默认 `data/script_tools/` 且全局/每工具可自定义；档案里共登记 **10 个工具**，另有 ok-ap / 星铁一条龙 / whimbox / ZZZ OneDragon 提供发布页直达，ScriptChainer 上游仓库不明、只查本地版本
 - **每日进度**：汇总各游戏当日日常完成度（体力/活跃度/周本等），鸣潮每日数据卡片在专项页可直接刷新
 - **终末地数据中心**：支持第三方协议终端（`end-api.shallow.ink`）与森空岛官方数据两条查询链路（后者复用签到 token，无需额外注册）
+- **异环角色数据中心**：塔吉多游戏名片一次查询拉回猎人/鉴定/大亨等级、角色练度（弧盘/空幕/混频等级/觉醒/羁遇）、城市探索、成就、房产、载具与抽卡汇总，塔吉多页内 8 个分区切换（复用签到 Token + Device ID，结果缓存 10 分钟；详细抽卡流水在「抽卡记录」页）
 - **自动编排**：按配置顺序依次启动游戏及对应脚本，自动聚焦游戏窗口；任务顺序可在 GUI 里 ↑/↓ 调整并持久化
 - **日志监控**：实时监控脚本日志，检测报错或卡死，支持自动重试
 - **抽卡分析**：米哈游系 UIGF 格式、终末地 JSON（含 token 同步抓取）、鸣潮 Excel / ADB 抓取、无限暖暖共鸣目录等多种数据源，数据统一落 SQLite
@@ -143,7 +145,7 @@ set PYTHONPATH=%CD%\src
 - `mihoyo_sign.py`：米游社签到（原神/星铁/绝区零，stoken 自动刷新）
 - `wuwa_kujiequ.py`：库街区签到 + 每日数据；`wuwa_kujiequ_adb.py`：通过 ADB + WebView CDP 从库街区 APP 抓 token
 - `tajiduo_sign.py` / `tajiduo_login.py`：塔吉多签到与账密重登
-- `skendfield_sign.py`：森空岛签到；`skendfield_data.py`：森空岛官方终末地数据查询
+- `skendfield_sign.py`：森空岛签到；`skendfield_data.py`：森空岛官方终末地数据查询（card/detail + 签到日历，整理成便笺/干员/帝江号/地区建设/成就/赛季快照供 GUI 分区展示）
 - `endfield_protocol.py`：第三方协议终端数据查询；`endfield_gacha.py`：终末地抽卡记录 token 同步抓取
 - `daily_checker.py`：多游戏每日进度汇总
 

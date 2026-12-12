@@ -4,7 +4,7 @@ import json
 import logging
 from collections import Counter, defaultdict
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 try:
     import openpyxl

@@ -1,4 +1,4 @@
-"""绝区零（OneDragon Bat / ScriptChainer）。"""
+"""绝区零（OneDragon 一条龙 / ScriptChainer）。"""
 
 from .base import GameProfile, ScriptToolSpec
 from .registry import register
@@ -18,8 +18,7 @@ PROFILE = GameProfile(
     supports_stamina=True,
     script_tools=(
         # 2026-11-17：版本行改绑 OneDragonDirect——本机实际在用的是这个选项
-        # （launcher 已填 <DownRoot>\ZZZ\ZenlessZoneZero-OneDragon），旧的 OneDragonBat
-        # 选项 launcher 一直为空，脚本管理页只能报"未安装"、永远不报更新。
+        # （launcher 已填 <DownRoot>\ZZZ\ZenlessZoneZero-OneDragon）。
         # 安装器装完也写 OneDragonDirect.launcher，与启动路径一致；
         # 安装在托管目录外时按 2026-11-03 口径拒绝自动换血，提示用工具自带更新。
         # 本地版本走 git HEAD 快照日期（OneDragon 无版本号真值，见 ScriptToolSpec）。
@@ -39,18 +38,16 @@ PROFILE = GameProfile(
             tool_key="script-chainer",
         ),
     ),
-    hint="绝区零使用 OneDragon Bat 或 ScriptChainer。",
+    hint="绝区零使用 OneDragon 一条龙（直连）或 ScriptChainer。",
+    # 2026-12-12：OneDragonBat 退役——自 11-07 直连上线后它已无调用方，
+    # launcher 一直为空，却仍被路径向导当必填项列出（永远显示「未配置」）。
+    # 老 app_config 的 launcher_options 是整体保留的，模板删项清不掉，
+    # 由 settings.manager 加载时按这份名单剔除空路径项；填过 bat 路径的保留。
+    retired_launcher_options=("OneDragonBat",),
     default_app={
         "display_name": "绝区零",
         "type": "script",
         "launcher_options": [
-            {
-                "name": "OneDragonBat",
-                "display_name": "OneDragon Bat",
-                "type": "script",
-                "launcher": "",
-                "launcher_params": [],
-            },
             {
                 "name": "OneDragonScriptChainer",
                 "display_name": "OneDragon ScriptChainer",

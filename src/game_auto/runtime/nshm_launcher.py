@@ -332,6 +332,36 @@ def _norm_text(text: Any) -> str:
     return raw.rstrip("….")
 
 
+def items_from_results(
+    raw_items: Sequence[Dict[str, Any]], left: int, top: int
+) -> List[Dict[str, Any]]:
+    """OCR 原始结果 → [{text, norm, conf, point(窗口局部), screen_y}]（纯函数）。
+
+    `scan_window` 与 `nshm_battle_pass.scan` 共用：两边的「条目」形状、置信度
+    门槛、文本归一化必须是同一份，页面判定才不会因为口径漂移各说各话。
+    `left/top` 是窗口左上角的屏幕坐标，center（屏幕绝对）减去它得到窗口局部坐标。
+    """
+    items: List[Dict[str, Any]] = []
+    for raw in raw_items or []:
+        text = str(raw.get("text") or "").strip()
+        center = raw.get("center")
+        if not text or not center or len(center) < 2:
+            continue
+        conf = float(raw.get("confidence", raw.get("conf", 0.0)) or 0.0)
+        if conf < OCR_MIN_CONFIDENCE:
+            continue
+        items.append(
+            {
+                "text": text,
+                "norm": _norm_text(text),
+                "conf": conf,
+                "point": (int(center[0] - left), int(center[1] - top)),
+                "screen_y": int(center[1]),
+            }
+        )
+    return items
+
+
 def scan_window(logger: logging.Logger, hwnd: int) -> List[Dict[str, Any]]:
     """对窗口做一次 OCR，返回 [{text, norm, conf, point(局部), screen_y}]。
 
@@ -347,27 +377,8 @@ def scan_window(logger: logging.Logger, hwnd: int) -> List[Dict[str, Any]]:
         rect = _window_rect(hwnd)
         if not rect:
             return []
-        left, top, _, _ = rect
         raw_items = ocr_window_content(logger, hwnd=hwnd) or []
-        items: List[Dict[str, Any]] = []
-        for raw in raw_items:
-            text = str(raw.get("text") or "").strip()
-            center = raw.get("center")
-            if not text or not center or len(center) < 2:
-                continue
-            conf = float(raw.get("confidence", raw.get("conf", 0.0)) or 0.0)
-            if conf < OCR_MIN_CONFIDENCE:
-                continue
-            items.append(
-                {
-                    "text": text,
-                    "norm": _norm_text(text),
-                    "conf": conf,
-                    "point": (int(center[0] - left), int(center[1] - top)),
-                    "screen_y": int(center[1]),
-                }
-            )
-        return items
+        return items_from_results(raw_items, rect[0], rect[1])
     except Exception as exc:
         logger.debug("[逆水寒] 窗口 OCR 扫描失败: %s", exc)
         return []

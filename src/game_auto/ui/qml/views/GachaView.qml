@@ -1321,7 +1321,7 @@ Item {
                         spacing: 8
                         visible: root.selectedGame === "nikki"
                         HusText {
-                            text: "无限暖暖：这里读取数据库里已抓到的共鸣记录；新的在线抓取请到「无限暖暖共鸣」页执行，完成后这里会自动刷新。"
+                            text: "无限暖暖：这里读取数据库里已抓到的共鸣记录（原「无限暖暖共鸣」专项页已移除，数据仍在库里）。"
                             font.pixelSize: root.fsPx(12)
                             color: "#52525b"
                             wrapMode: Text.Wrap
@@ -1330,7 +1330,7 @@ Item {
                         HusButton {
                             text: "刷新数据库"
                             type: HusButton.Type_Primary
-                            onClicked: bridge.loadNikkiGacha()
+                            onClicked: bridge.loadGachaHub("nikki")
                         }
                     }
 

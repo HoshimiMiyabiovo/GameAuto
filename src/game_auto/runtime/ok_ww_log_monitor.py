@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-from PIL import Image
 
 from .foreground_flow_runner import (
     _find_window_by_filters,

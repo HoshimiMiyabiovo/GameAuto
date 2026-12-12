@@ -1,5 +1,6 @@
 import ctypes
 import glob
+import importlib
 import json
 import logging
 import os
@@ -7,6 +8,7 @@ import re
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -16,8 +18,13 @@ import win32gui
 import win32api
 import win32con
 import win32process
-from PIL import Image
 from . import flow_vision as _flow_vision
+from .flow_config_schema import (
+    BUILTIN_ACTIONS as _BUILTIN_ACTIONS,
+    errors as _config_errors,
+    format_issues as _format_config_issues,
+    validate_flow_config as _validate_flow_config,
+)
 from .skip_signals import is_updating_skip
 from ..settings.paths import BASE_DIR, CACHE_DIR, ensure_flow_config_path
 from ..services.task_heartbeat_watchdog import beat_thread_heartbeat
@@ -308,8 +315,8 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
     official_app = str(cfg.get("exe_from_official_launcher") or "").strip()
     if official_app:
         try:
-            from ..settings import APPS
-            app_cfg = APPS.get(official_app) or {}
+            from ..settings import get_app_config
+            app_cfg = get_app_config(official_app)
             launcher_path = str(
                 app_cfg.get("official_launcher")
                 or (app_cfg.get("_discovery") or {}).get("official_launcher")
@@ -328,9 +335,9 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
     game_app = str(cfg.get("exe_from_game") or "").strip()
     if game_app:
         try:
-            from ..settings import APPS
+            from ..settings import get_app_config
             game_path = str(
-                ((APPS.get(game_app) or {}).get("_discovery") or {}).get("game_exe_path") or ""
+                (get_app_config(game_app).get("_discovery") or {}).get("game_exe_path") or ""
             ).strip()
         except Exception:
             game_path = ""
@@ -345,8 +352,8 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
     app_key = str(cfg.get("exe_from_app") or "").strip()
     if app_key:
         try:
-            from ..settings import APPS
-            app_path = str((APPS.get(app_key) or {}).get("launcher") or "").strip()
+            from ..settings import get_app_config
+            app_path = str(get_app_config(app_key).get("launcher") or "").strip()
         except Exception:
             app_path = ""
         if app_path and os.path.exists(app_path):
@@ -694,15 +701,15 @@ def _wait_window_for_flow(
 
 def _window_rect(hwnd: int) -> Optional[Rect]:
     try:
-        l, t, r, b = win32gui.GetWindowRect(hwnd)
-        if r <= l or b <= t:
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        if right <= left or bottom <= top:
             return None
         # 最小化窗口的 GetWindowRect 返回 Windows 占位值 (-32000,-32000)，
         # 不拦住会让"屏幕坐标↔窗口局部坐标"换算凭空多出 32000 偏移，
         # 点击会飞到屏幕外（2026-10-26 实测 MiniMax Code 最小化时定位到 (32174,32948)）。
-        if l <= -30000 and t <= -30000:
+        if left <= -30000 and top <= -30000:
             return None
-        return l, t, r - l, b - t
+        return left, top, right - left, bottom - top
     except Exception:
         return None
 
@@ -1344,8 +1351,8 @@ def _locate_template_in_window(
     rect = _window_rect(hwnd)
     if not rect:
         return None
-    l, t, w, h = rect
-    region = (l, t, w, h)
+    left, top, w, h = rect
+    region = (left, top, w, h)
     if local_region:
         try:
             x0, y0, x1, y1 = (float(v) for v in local_region)
@@ -1356,25 +1363,25 @@ def _locate_template_in_window(
                 local_region = None
     if local_region:
         x0, y0, x1, y1 = local_region
-        l2 = l + int(w * x0)
-        t2 = t + int(h * y0)
-        w2 = min(int(w * (x1 - x0)), l + w - l2)
-        h2 = min(int(h * (y1 - y0)), t + h - t2)
+        l2 = left + int(w * x0)
+        t2 = top + int(h * y0)
+        w2 = min(int(w * (x1 - x0)), left + w - l2)
+        h2 = min(int(h * (y1 - y0)), top + h - t2)
         region = (l2, t2, max(8, w2), max(8, h2))
-    ox, oy = region[0] - l, region[1] - t
+    ox, oy = region[0] - left, region[1] - top
 
     # 先直接在屏幕区域中匹配，避免局部截图与后续点击坐标换算产生偏差。
     try:
         screen_center = _locate_template_on_screen(
             template_path, region, scales, confidences, use_color=use_color,
         )
-    except OSError as e:
+    except OSError:
         # 桌面临时不可用（锁屏/RDP/窗口刚关闭），视为未命中而非崩溃
         return None
     except Exception:
         screen_center = None
     if screen_center:
-        return screen_center[0] - l, screen_center[1] - t
+        return screen_center[0] - left, screen_center[1] - top
 
     try:
         screenshot = pyautogui.screenshot(region=region)
@@ -1813,7 +1820,7 @@ def _click_window_local(hwnd: int, x_local: int, y_local: int, clicks: int = 1,
     rect = _window_rect(hwnd)
     if not rect:
         return False
-    l, t, _, _ = rect
+    left, top, _, _ = rect
     if background:
         ok_all = True
         for _ in range(max(1, clicks)):
@@ -1826,7 +1833,7 @@ def _click_window_local(hwnd: int, x_local: int, y_local: int, clicks: int = 1,
             return True
     _release_modifier_keys()
     _focus_window(hwnd)
-    sx, sy = l + int(x_local), t + int(y_local)
+    sx, sy = left + int(x_local), top + int(y_local)
     # 置顶/前台可能被系统前台锁拒绝，给一次短暂重试；仍失败就不发点击。
     block_reason = _foreground_click_block_reason(hwnd, sx, sy)
     if block_reason:
@@ -1852,13 +1859,13 @@ def _hover_window_local(hwnd: int, x_local: int, y_local: int, duration: float =
     rect = _window_rect(hwnd)
     if not rect:
         return False
-    l, t, _, _ = rect
+    left, top, _, _ = rect
     _focus_window(hwnd)
-    block_reason = _foreground_click_block_reason(hwnd, l + int(x_local), t + int(y_local))
+    block_reason = _foreground_click_block_reason(hwnd, left + int(x_local), top + int(y_local))
     if block_reason:
         _LOGGER.warning("[点击防护] 拒绝前台悬停：%s；目标 HWND=%s", block_reason, hwnd)
         return False
-    pyautogui.moveTo(l + int(x_local), t + int(y_local), duration=duration)
+    pyautogui.moveTo(left + int(x_local), top + int(y_local), duration=duration)
     return True
 
 
@@ -2434,32 +2441,12 @@ def close_flow_processes(
 
 
 
-# 自带内部循环的动作：匹配阶段直接放行，交给 _dispatch_step_action 执行
-_BUILTIN_ACTIONS = (
-    "zzz_shop_buy",
-    "monthly_exchange",
-    "hsr_resin_craft",
-    "zzz_notorious_hunt",
-    "zzz_enter_main",
-    "nikki_enter_game",
-    "nikki_calendar",
-    "starrail_enter_main",
-    "genshin_enter_main",
-    "azur_enter_main",
-    "qoder_open_campaign",
-    "qoder_verify_claim",
-    "codearts_claim_daily",
-    "astudio_claim_daily",
-    "dumate_claim_daily",
-    "lingxi_claim_daily",
-    "raccoon_claim_daily",
-    "wool_open_close_app",
-    "wool_dismiss_update",
-    "wool_verify_log",
-    "script_checklist_sync",
-    "press_key",
-    "wait_for_log",
-)
+# 自带内部循环的动作：匹配阶段直接放行，交给 _dispatch_step_action 执行。
+# 2026-12-12 起实体清单搬到 runtime/flow_config_schema.py —— 它同时被加载期
+# schema 校验用作 action 白名单，两处各写一份迟早走样（这里只保留别名，调用点
+# `action in _BUILTIN_ACTIONS` 不用改）；2026-12-12 起分支也收进下面的
+# `_STEP_ACTION_SPECS` 注册表，键集与这份清单的一致性由
+# tests/suite_flow_config_schema_20261212.py 直接比对（不再是扫源码的分支比对）。
 
 
 def _retry_prev_should_backoff(
@@ -2531,6 +2518,447 @@ def _run_retry_prev_recover(
         time.sleep(1.0)  # 留给菜单收起动画，避免下一次点击又落在弹层上
 
 
+# ── 内建动作注册表（2026-12-12 重构）───────────────────────────────────────
+# 改造前这里是 23 段 `if/elif action == "..."`，其中 18 段是同一套「懒导入 →
+# 调用 → 失败返回 → 成功日志」的逐字复制：改一句日志措辞要动十几处，新增动作要在
+# 白名单 / 分支 / 日志三处分别改，漏一处就静默走错分支。现在收敛成
+# `{action: _StepActionSpec}` 一张表 + 四种通用调用形态（step / timeout / bare /
+# enter，签名见各自的 `_call_*_style`），形态套不上的写 `_act_xxx` 直方并标
+# custom。新增动作 = BUILTIN_ACTIONS 加一项 + 表里加一行，其余全自动。
+# 调用一律用位置参数：各模块函数的形参名并不统一，位置对齐的是改造前就成立的实参
+# 顺序；只有 timeout_sec / stop_check / flow_key 这三个关键字是原本就在用的。
+
+_STYLE_STEP = "step"
+_STYLE_TIMEOUT = "timeout"
+_STYLE_BARE = "bare"
+_STYLE_ENTER = "enter"
+_STYLE_CUSTOM = "custom"
+
+# (是否成功, 原始说明, 最新 hwnd, 最新 pid)；失败说明的前缀由 dispatch 统一加
+_StepActionResult = Tuple[bool, str, int, Optional[int]]
+
+
+@dataclass(frozen=True)
+class _StepActionSpec:
+    """一个内建动作的执行规格（注册表里的一行）。
+
+    target：模块形态下是模块内函数名（str，运行期懒导入）；custom 形态下直接是
+    本模块里的 `_act_*` 函数对象。
+    label：成功日志 `[流程] 步骤N{label}: {说明}` 里的固定短语；空串 = 不打这行
+    （press_key 过程中自己会打按键日志，再补一行只是噪音）。
+    timeout_default：timeout 形态下步骤没配 `timeout_sec` 时的默认秒数。
+    flow_key_kwarg：enter 形态是否额外把 flow_key 传进去（只有绝区零 / 蓝原需要，
+    它们按流程 key 查场景登记表）。
+    """
+
+    target: Any
+    label: str = ""
+    module: str = ""  # runtime 包内相对模块，如 ".zzz_monthly_shop"
+    style: str = _STYLE_STEP
+    timeout_default: int = 0
+    flow_key_kwarg: bool = False
+
+
+@dataclass(frozen=True)
+class _StepActionContext:
+    """一次内建动作调用的入参快照。
+
+    做成一个对象是为了不再把 14 个参数层层透传给每种形态 —— 改造前每个分支都
+    要按自己的需要重列一遍，漏传一个参数（如 `reused_window`）只有实跑才发现。
+
+    `reused_window`：run_flow 是否复用了执行前就存在的窗口，只有
+    `wool_open_close_app` 用它决策「今天已打开过 → 不关，别打断用户」。
+    `launched_after`：本轮启动进程的时刻，供 `wool_open_close_app` 判定「pid
+    是不是本轮自己拉起的」（单实例交接会把既有进程的 pid 交回来）。
+    `steps_hit_ts` / `flow_started_ts`：本轮各步骤命中时刻与本轮开始时刻，供
+    `wait_for_log` 决定「只认哪个时刻之后的日志」。
+    """
+
+    logger: logging.Logger
+    flow_key: str
+    step: dict
+    name: str
+    step_no: int
+    hwnd: int
+    pid: Optional[int]
+    scales: List[float]
+    confidences: List[float]
+    stop_check: Optional[Callable[[], bool]]
+    reused_window: bool = False
+    launched_after: float = 0.0
+    steps_hit_ts: Optional[Dict[str, float]] = None
+    flow_started_ts: float = 0.0
+
+
+# ── 四种通用调用形态 ──────────────────────────────────────────────────────
+
+def _call_step_style(fn, spec: _StepActionSpec, ctx: _StepActionContext) -> _StepActionResult:
+    # step 形态目标（zzz_shop_buy / monthly_exchange / hsr_resin_craft /
+    # zzz_notorious_hunt）的 scales/confidences 都是 keyword-only
+    # （2026-12-12 蓝原月商店 TypeError：按位置传 5 个撞 keyword-only 限制，
+    # 10:01/18:51 两轮同错）。改造前各分支本就按关键字传，这里保持原契约。
+    ok, msg = fn(
+        ctx.logger, ctx.hwnd, ctx.step,
+        scales=ctx.scales, confidences=ctx.confidences,
+        stop_check=ctx.stop_check,
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
+
+
+def _call_timeout_style(fn, spec: _StepActionSpec, ctx: _StepActionContext) -> _StepActionResult:
+    ok, msg = fn(
+        ctx.logger, ctx.hwnd, ctx.scales, ctx.confidences,
+        timeout_sec=int(ctx.step.get("timeout_sec", spec.timeout_default)),
+        stop_check=ctx.stop_check,
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
+
+
+def _call_bare_style(fn, spec: _StepActionSpec, ctx: _StepActionContext) -> _StepActionResult:
+    ok, msg = fn(
+        ctx.logger, ctx.hwnd, ctx.scales, ctx.confidences,
+        stop_check=ctx.stop_check,
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
+
+
+def _call_enter_style(fn, spec: _StepActionSpec, ctx: _StepActionContext) -> _StepActionResult:
+    extra = {"stop_check": ctx.stop_check}
+    if spec.flow_key_kwarg:
+        extra["flow_key"] = ctx.flow_key
+    ok, msg, new_hwnd, new_pid = fn(
+        ctx.logger, ctx.hwnd, ctx.step, ctx.scales, ctx.confidences, **extra
+    )
+    if not ok:
+        # 失败时保留调用方传入的窗口/进程：进入类动作失败后新句柄可能已经失效，
+        # 上层还要拿旧值截图取证（与改造前的返回口径一致）。
+        return False, str(msg or ""), ctx.hwnd, ctx.pid
+    return True, str(msg or ""), (new_hwnd or ctx.hwnd), (new_pid or ctx.pid)
+
+
+_STEP_ACTION_STYLES: Dict[str, Callable[..., _StepActionResult]] = {
+    _STYLE_STEP: _call_step_style,
+    _STYLE_TIMEOUT: _call_timeout_style,
+    _STYLE_BARE: _call_bare_style,
+    _STYLE_ENTER: _call_enter_style,
+}
+
+
+# ── 形态套不上的动作：直方 ────────────────────────────────────────────────
+
+def _act_qoder_verify_claim(ctx: _StepActionContext) -> _StepActionResult:
+    """Qoder 领取结果以 App 自身日志为准；UI 空跑不再算成功（不需要窗口）。"""
+    from .qoder_claim import verify_claim
+
+    ok, msg = verify_claim(
+        ctx.logger,
+        timeout_sec=int(ctx.step.get("timeout_sec", 60)),
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
+
+
+def _act_raccoon_claim_daily(ctx: _StepActionContext) -> _StepActionResult:
+    """商汤小浣熊：左下角「今日积分待领取 300」卡片 → 点「领取积分」→ 识别三态。
+
+    2026-12-09 起积分不再随打开自动入账，必须手动领（见 runtime/raccoon_claim.py
+    模块注释）。命中阿里云安全验证只在 manual_verify_wait_sec 内等人拖滑块，不解
+    验证码。`card_wait_sec` / `manual_verify_wait_sec` 允许显式写 null，「配了但
+    不是数字」折成 None 交给实现取默认值，别让 float() 在运行期抛。
+    """
+    from .raccoon_claim import claim_daily
+
+    def _as_float(value: Any) -> Optional[float]:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    ok, msg = claim_daily(
+        ctx.logger,
+        ctx.hwnd,
+        timeout_sec=int(ctx.step.get("timeout_sec", 240)),
+        stop_check=ctx.stop_check,
+        card_wait_sec=_as_float(ctx.step.get("card_wait_sec")),
+        manual_verify_wait_sec=_as_float(ctx.step.get("manual_verify_wait_sec")),
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
+
+
+def _act_wool_open_close_app(ctx: _StepActionContext) -> _StepActionResult:
+    """「打开一次再关闭」型羊毛任务的收尾动作（商汤小浣熊 / 豆包工作）。
+
+    2026-12-09 起小浣熊的积分要先手动领取（见 `_act_raccoon_claim_daily`），本动作
+    只负责收尾；豆包工作仍是「打开即完成」。三条安全闸在 wool_app_session：复用
+    实例不关 / 宿主祖先进程不关 / 非本轮拉起的进程不关。
+    """
+    from .wool_app_session import open_close_app_once
+
+    ok, msg = open_close_app_once(
+        ctx.logger,
+        ctx.flow_key,
+        hwnd=ctx.hwnd,
+        pid=ctx.pid,
+        reused_window=bool(ctx.reused_window),
+        launched_after=float(ctx.launched_after or 0.0),
+        step=ctx.step,
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
+
+
+def _act_wool_dismiss_update(ctx: _StepActionContext) -> _StepActionResult:
+    """MiniMax：关掉「更新已来」公告弹窗（恒成功，关不掉也继续走）。
+
+    2026-11-02 实锤：公告只在**更新后第一次启动**弹（17:05 复盘重开后就没再弹，
+    只剩左上角一个「更新」角标），但那一次恰好把自动化点「签到得」的点击吞了——
+    api 日志有 signin/config+status、零个 signin/claim，同一按钮手动点却成功。
+    所以在签到流程**第一步**就先关掉，别等末步日志核验失败才救火。
+
+    wait_sec：公告卡可能比本步晚渲染几秒（2026-12-04 #652：11:29:46 启动、
+    11:30:01 扫不到、11:30:12 已在场），配了就多等几眼再下结论。
+    """
+    from .wool_claim_logs import dismiss_minimax_update_popup
+
+    try:
+        wait_sec = float(ctx.step.get("wait_sec") or 0.0)
+    except (TypeError, ValueError):
+        wait_sec = 0.0
+    dismissed = dismiss_minimax_update_popup(ctx.logger, ctx.hwnd, wait_sec=wait_sec)
+    # 非致命：关不掉也继续走（末步日志核验会再兜一次），这里只留痕
+    return True, ("已关闭" if dismissed else "未检测到/未关闭（继续）"), ctx.hwnd, ctx.pid
+
+
+def _act_wool_verify_log(ctx: _StepActionContext) -> _StepActionResult:
+    """MiniMax/TRAE/WorkBuddy 以接口日志为准，避免 UI 确认误报。"""
+    from .wool_claim_logs import verify as verify_wool_log
+
+    ok, msg = verify_wool_log(
+        ctx.logger,
+        str(ctx.step.get("source") or ""),
+        ctx.hwnd,
+        ctx.scales,
+        ctx.confidences,
+        ctx.step,
+        int(ctx.step.get("timeout_sec", 30)),
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
+
+
+def _act_script_checklist_sync(ctx: _StepActionContext) -> _StepActionResult:
+    """脚本任务清单同步：点标签页 → 滚动扫描 → 勾选新出现条目（XM/CJ）。"""
+    from .script_checklist import sync_checklist
+
+    ok, msg = sync_checklist(
+        logger=ctx.logger,
+        flow_key=ctx.flow_key,
+        step=ctx.step,
+        hwnd=ctx.hwnd,
+        stop_check=ctx.stop_check,
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
+
+
+def _act_press_key(ctx: _StepActionContext) -> _StepActionResult:
+    """通用扫描码按键（2026-11-07）。
+
+    绝区零游戏内 UI 只吃 keybd_event + 扫描码（11-05 实机）：模板点右下「···」
+    按钮开不出主菜单、pyautogui 发 F2 全被吞（12:09/12:15 两轮实录）。
+    verify_texts 可选：按下后等任一文字出现才算成功，没见就重按（最多
+    max_attempts 轮）。成功日志由本函数自己打（target 的 label 留空）。
+    """
+    step = ctx.step
+    key = str(step.get("key") or "escape")
+    presses = max(1, int(step.get("presses", 1)))
+    interval = float(step.get("press_interval_sec", 1.2))
+    verify_texts = _normalize_target_text_candidates(step.get("verify_texts"))
+    verify_timeout = float(step.get("verify_timeout_sec", 6))
+    attempts = max(1, int(step.get("max_attempts", 3)))
+    _focus_window(ctx.hwnd)
+    for attempt in range(1, attempts + 1):
+        for i in range(presses):
+            press_key_scancode(key)
+            if i < presses - 1:
+                time.sleep(interval)
+        ctx.logger.info(
+            f"[{ctx.flow_key}] 步骤{ctx.step_no}已按 {key} ×{presses}"
+            f"（扫描码，第 {attempt} 次）"
+        )
+        if not verify_texts:
+            return True, f"已按 {key} ×{presses}", ctx.hwnd, ctx.pid
+        deadline = time.time() + verify_timeout
+        verified = False
+        while time.time() < deadline:
+            if _stop_requested(ctx.stop_check):
+                return False, "用户已请求停止", ctx.hwnd, ctx.pid
+            if _ocr_locate_in_window(ctx.logger, ctx.hwnd, verify_texts):
+                ctx.logger.info(
+                    f"[{ctx.flow_key}] 步骤{ctx.step_no}按键生效（OCR 见 {verify_texts}）"
+                )
+                verified = True
+                break
+            time.sleep(1.0)
+        if verified:
+            return True, f"已按 {key}，页面特征已出现", ctx.hwnd, ctx.pid
+        ctx.logger.warning(
+            f"[{ctx.flow_key}] 步骤{ctx.step_no}按 {key} 后 {verify_timeout:.0f}s "
+            f"未见 {verify_texts}，重按"
+        )
+    return False, f"按 {key} ×{attempts} 轮后未见 {verify_texts}", ctx.hwnd, ctx.pid
+
+
+def _act_wait_for_log(ctx: _StepActionContext) -> _StepActionResult:
+    """以应用自己的日志为准的等待/核验步（2026-12-09 WorkBuddy 引入）。
+
+    为什么需要：WorkBuddy 的签到是账号级动作，界面上的「立即领取 / 今日已领取」
+    来自轮播推广卡，卡片换页就会消失——12-05~12-08 连续四天 OCR 等不到「今日已
+    领取」判 ❌，而 App 日志 today_checked_in 也一直是 false，说明确实没领到；
+    反过来 12-06 人工领取后卡片也没显示已领取文案。所以「领没领到」只能看日志里
+    的 claimDailyCheckin success / today_checked_in。
+
+    since 取值优先级：`since_step` 命中时刻 > `since_epoch`（步骤显式给的）> 本轮
+    流程开始时刻。只认本轮之后的行，避免把昨天/人工代领的旧记录当成本次成果
+    （12-08 12:22 那轮日志里全是人工领取留下的 true）。
+    """
+    from .wool_claim_logs import verify as verify_wool_log
+
+    step = ctx.step
+    hit_ts = ctx.steps_hit_ts or {}
+    since_epoch = None
+    since_step = str(step.get("since_step") or "").strip()
+    if since_step and since_step in hit_ts:
+        since_epoch = hit_ts[since_step]
+    if since_epoch is None:
+        since_epoch = step.get("since_epoch") or ctx.flow_started_ts
+    ok, msg = verify_wool_log(
+        ctx.logger,
+        str(step.get("source") or ctx.flow_key),
+        ctx.hwnd,
+        ctx.scales,
+        ctx.confidences,
+        {**step, "since_epoch": since_epoch},
+        int(step.get("timeout_sec", 30)),
+    )
+    if ok:
+        return True, str(msg or ""), ctx.hwnd, ctx.pid
+    # 2026-12-10：`optional_if_missing` 对 wait_for_log 也生效——「等状态就绪」这类
+    # 前置等待等不到就当没看见继续跑（后面还有非 optional 的终验兜底），别为了一个
+    # 提速用的前置步把整条流程判死。
+    if bool(step.get("optional_if_missing", False)):
+        ctx.logger.warning(
+            f"[{ctx.flow_key}] 步骤{ctx.step_no}日志等待未命中，按 optional 跳过: "
+            f"{ctx.name} ({msg})"
+        )
+        return True, "", ctx.hwnd, ctx.pid
+    return False, str(msg or ""), ctx.hwnd, ctx.pid
+
+
+# ── 注册表本体 ────────────────────────────────────────────────────────────
+
+def _module_action(module: str, function: str, label: str, **extra) -> _StepActionSpec:
+    """模块动作简写：`(模块, 函数, 成功文案)` 前置，调用形态用关键字追加。"""
+    return _StepActionSpec(function, label, module=module, **extra)
+
+
+def _custom_action(
+    handler: Callable[[_StepActionContext], _StepActionResult], label: str = ""
+) -> _StepActionSpec:
+    """本模块直方动作简写（形态 / 文案由 handler 自己决定）。"""
+    return _StepActionSpec(handler, label, style=_STYLE_CUSTOM)
+
+
+_STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
+    # 绝区零后勤商店采购：内部完成页签切换 + 逐商品「点商品→确认」循环
+    "zzz_shop_buy": _module_action(".zzz_monthly_shop", "buy_shop_groups", "采购完成"),
+    # 商店 → 兑换商店 → 目标页签 每月兑换（绝区零信号残响 / 崩铁余烬兑换共用）
+    "monthly_exchange": _module_action(
+        ".monthly_exchange", "buy_monthly_exchange", "每月兑换完成"),
+    # 崩铁：背包 → 贵重物 → 自塑尘脂 → 万能合成机 → 合成到本月上限
+    "hsr_resin_craft": _module_action(
+        ".hsr_resin_craft", "craft_self_modeling_resin", "自塑尘脂合成完成"),
+    # 绝区零：F2 → 训练 → 恶名狩猎 → 库萨里库 → 出战 → 自动战斗 → 周期挑战领取
+    "zzz_notorious_hunt": _module_action(
+        ".zzz_notorious_hunt", "run_notorious_hunt", "恶名狩猎完成"),
+    # 无限暖暖：启动器 → 登录页 → 加载 → 主界面（聊天气泡特征），会换窗口句柄
+    "nikki_enter_game": _module_action(
+        ".nikki_launcher", "enter_main_interface", "进入主界面成功", style=_STYLE_ENTER),
+    # 无限暖暖：L → 奇想日历 → 奇迹之冠搭配赛领奖 → 晶石兑换（每月）
+    "nikki_calendar": _module_action(
+        ".nikki_calendar", "run_nikki_calendar_flow", "奇想日历完成", style=_STYLE_BARE),
+    # Qoder：头像 → 权益中心（活动弹窗不会自动出现，必须走常驻入口）
+    "qoder_open_campaign": _module_action(
+        ".qoder_claim", "open_campaign", "权益中心已打开",
+        style=_STYLE_TIMEOUT, timeout_default=20),
+    # Qoder：领取结果以 App 自己的日志为准，UI 空跑不算成功（不需要窗口）
+    "qoder_verify_claim": _custom_action(_act_qoder_verify_claim, "领取状态确认"),
+    # 码道 Agent Space：点头像 → 悬停「活动福利」→ 从两四边形连接处进浮层 →
+    # 点「每日领取」。轨迹要求（实测）见 codearts_claim 模块注释。
+    "codearts_claim_daily": _module_action(
+        ".codearts_claim", "claim_daily", "CodeArts 每日领取完成",
+        style=_STYLE_TIMEOUT, timeout_default=90),
+    # AStudio：等左下角「限时每日福利」卡片 → 点「领取」→ OCR 三态核验
+    # （已领文字或卡片收起才算成功；卡片等不到视为今日已领，幂等出口）。
+    "astudio_claim_daily": _module_action(
+        ".astudio_claim", "claim_daily", "AStudio 每日福利领取完成",
+        style=_STYLE_TIMEOUT, timeout_default=90),
+    # 百度搭子：旧版首页签到卡或新版礼盒 → 可用积分 → 积分页签到
+    "dumate_claim_daily": _module_action(
+        ".dumate_claim", "claim_daily", "DuMate 每日签到完成",
+        style=_STYLE_TIMEOUT, timeout_default=120),
+    # 灵犀 AI 助手：左下角「AI每日畅想计划」卡片 → 「立即领取」→ 核验弹窗 → 关弹窗。
+    # 卡片找不到直接失败，不按幂等成功糊弄（卡片有独立 × 关闭按钮，缺席不能证明已领）。
+    "lingxi_claim_daily": _module_action(
+        ".lingxi_claim", "claim_daily", "灵犀每日算力豆领取完成",
+        style=_STYLE_TIMEOUT, timeout_default=90),
+    # 商汤小浣熊：左下角「今日积分待领取 300」卡片 → 点「领取积分」→ 三态识别
+    "raccoon_claim_daily": _custom_action(_act_raccoon_claim_daily, "小浣熊每日积分领取完成"),
+    # 「打开一次再关闭」型羊毛任务的收尾（商汤小浣熊 / 豆包工作）
+    "wool_open_close_app": _custom_action(_act_wool_open_close_app, "打开即关完成"),
+    # MiniMax：关掉「更新已来」公告弹窗（非致命，关不掉也继续）
+    "wool_dismiss_update": _custom_action(_act_wool_dismiss_update, "公告弹窗"),
+    # MiniMax/TRAE/WorkBuddy：以接口日志为准，避免 UI 确认误报
+    "wool_verify_log": _custom_action(_act_wool_verify_log, "日志确认成功"),
+    # 绝区零：场景登记表校正——把画面从任意状态（登录页/月卡弹窗/功能菜单/商店页
+    # 残留）拉回大世界（2026-11-08 #219/#220：后台月/周任务假设冷启动登录态，异常
+    # 收尾的画面状态下进入段语义全面失效），会换窗口句柄。
+    "zzz_enter_main": _module_action(
+        ".zzz_scene", "enter_main_interface", "场景校正完成",
+        style=_STYLE_ENTER, flow_key_kwarg=True),
+    # 崩铁：复刻 March7th 的进入方法（点击进入 → 主界面特征连续命中）
+    "starrail_enter_main": _module_action(
+        ".starrail_launcher", "enter_main_interface", "进入主界面成功", style=_STYLE_ENTER),
+    # 原神：复刻 BetterGI GameLoading 的进入方法（点击进入 → 空月祝福 → 派蒙图标）
+    "genshin_enter_main": _module_action(
+        ".genshin_launcher", "enter_main_interface", "进入主界面成功", style=_STYLE_ENTER),
+    # 蓝色星原：移植 ok-ap 的已知子页 ESC + 登录/确认/领奖弹窗恢复链
+    "azur_enter_main": _module_action(
+        ".azur_promilia_launcher", "enter_main_interface", "进入主世界成功",
+        style=_STYLE_ENTER, flow_key_kwarg=True),
+    # 逆水寒手游：日课 → 游历（F1 青崖书 → 推荐区「游历」卡 → 任务标记 → 屏幕中心
+    # 连点推进，出现选项或「点击空白」提示即停 → 「奖励领取」→ 小镇 F2 收菜 →
+    # ESC 回大世界）。OCR 认页 + 三处熔断；任务标记只认 color_match 彩色模板或
+    # 逐个验证的候选比例坐标，两样都没配就诚实失败（见 runtime/nshm_youli.py）。
+    "nshm_youli": _module_action(
+        ".nshm_youli", "run_youli_daily", "游历完成"),
+    # 脚本任务清单同步：点标签页 → 滚动扫描 → 勾选新出现条目（XM/CJ）
+    "script_checklist_sync": _custom_action(_act_script_checklist_sync, "清单同步完成"),
+    # 通用扫描码按键（内部自带 OCR 复验与重按循环，成功日志由实现自己打）
+    "press_key": _custom_action(_act_press_key),
+    # 以应用自己的日志为准的等待/核验步（含 optional_if_missing 跳过语义）
+    "wait_for_log": _custom_action(_act_wait_for_log, "日志核验通过"),
+}
+
+
+def _run_step_action(spec: _StepActionSpec, ctx: _StepActionContext) -> _StepActionResult:
+    """按规格执行一个内建动作（懒导入 + 形态分派）。
+
+    为什么懒导入：这 23 个动作背后是 20 个模块，顶层导入会把 win32 / OCR 与各
+    游戏专属依赖在启动期一次性拉起（CLI 只跑一个流程却要加载全部）。
+    """
+    if spec.style == _STYLE_CUSTOM:
+        return spec.target(ctx)
+    imported = importlib.import_module(spec.module, __package__)
+    return _STEP_ACTION_STYLES[spec.style](getattr(imported, spec.target), spec, ctx)
+
+
 def _dispatch_step_action(
     *,
     logger: logging.Logger,
@@ -2549,454 +2977,47 @@ def _dispatch_step_action(
     steps_hit_ts: Optional[Dict[str, float]] = None,
     flow_started_ts: float = 0.0,
 ) -> Tuple[bool, str, int, Optional[int]]:
-    """执行内建动作步骤（采购/兑换/进入主界面/Qoder 领取/日志核验）。
+    """执行内建动作步骤（采购/兑换/进入主界面/羊毛领取/日志核验）。
 
-    返回 (是否成功, 失败说明, 最新 hwnd, 最新 pid)：进入游戏类动作会把
-    窗口切到游戏本体，调用方必须用返回值覆盖本地 hwnd/pid。
+    返回 (是否成功, 失败说明, 最新 hwnd, 最新 pid)：进入游戏类动作会把窗口切到
+    游戏本体，调用方必须用返回值覆盖本地 hwnd/pid。
 
-    `reused_window`：run_flow 是否复用了执行前就存在的窗口。目前只有
-    `wool_open_close_app` 用它决策「今天已打开过 → 不关，别打断用户」。
-    `launched_after`：本轮启动进程的时刻，供 `wool_open_close_app` 判定
-    「pid 是不是本轮自己拉起的」（单实例交接会把既有进程的 pid 交回来）。
-    `steps_hit_ts` / `flow_started_ts`：本轮各步骤命中时刻与本轮开始时刻，
-    供 `wait_for_log` 决定「只认哪个时刻之后的日志」。
+    大部分参数只是转进 `_StepActionContext`：`reused_window` /
+    `launched_after` / `steps_hit_ts` / `flow_started_ts` 只有
+    `wool_open_close_app` 与 `wait_for_log` 会读，其余动作原样忽略。
+
+    成功日志与失败前缀在这里统一生成，实现只回原始说明 —— 改造前是每个分支各写
+    一份，措辞漂移过好几轮（`步骤失败:` 里漏流程前缀之类）。
     """
-    if action == "zzz_shop_buy":
-        # 绝区零后勤商店采购：内部完成页签切换 + 逐商品「点商品→确认」循环
-        from .zzz_monthly_shop import buy_shop_groups
-
-        shop_ok, shop_msg = buy_shop_groups(
-            logger,
-            hwnd,
-            step,
-            scales=scales,
-            confidences=confidences,
-            stop_check=stop_check,
-        )
-        if not shop_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({shop_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}采购完成: {shop_msg}")
-    elif action == "monthly_exchange":
-        # 商店 → 兑换商店 → 目标页签 每月兑换（绝区零信号残响 / 崩铁余烬兑换共用）
-        from .monthly_exchange import buy_monthly_exchange
-
-        exchange_ok, exchange_msg = buy_monthly_exchange(
-            logger,
-            hwnd,
-            step,
-            scales=scales,
-            confidences=confidences,
-            stop_check=stop_check,
-        )
-        if not exchange_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({exchange_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}每月兑换完成: {exchange_msg}")
-    elif action == "hsr_resin_craft":
-        # 崩铁：背包 → 贵重物 → 自塑尘脂 → 万能合成机 → 合成到本月上限
-        from .hsr_resin_craft import craft_self_modeling_resin
-
-        resin_ok, resin_msg = craft_self_modeling_resin(
-            logger,
-            hwnd,
-            step,
-            scales=scales,
-            confidences=confidences,
-            stop_check=stop_check,
-        )
-        if not resin_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({resin_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}自塑尘脂合成完成: {resin_msg}")
-    elif action == "zzz_notorious_hunt":
-        # 绝区零：F2 → 训练 → 恶名狩猎 → 库萨里库 → 出战 → 自动战斗 → 周期挑战全部领取
-        from .zzz_notorious_hunt import run_notorious_hunt
-
-        hunt_ok, hunt_msg = run_notorious_hunt(
-            logger,
-            hwnd,
-            step,
-            scales=scales,
-            confidences=confidences,
-            stop_check=stop_check,
-        )
-        if not hunt_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({hunt_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}恶名狩猎完成: {hunt_msg}")
-    elif action == "nikki_enter_game":
-        # 无限暖暖：启动器 → 登录页 → 加载 → 主界面（聊天气泡特征）
-        from .nikki_launcher import enter_main_interface
-
-        nikki_ok, nikki_msg, game_hwnd, game_pid = enter_main_interface(
-            logger,
-            hwnd,
-            step,
-            scales,
-            confidences,
-            stop_check=stop_check,
-        )
-        if not nikki_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({nikki_msg})", hwnd, pid
-        if game_hwnd:
-            hwnd = game_hwnd
-            pid = game_pid or pid
-        logger.info(f"[{flow_key}] 步骤{step_no}进入主界面成功: {nikki_msg}")
-    elif action == "nikki_calendar":
-        # 无限暖暖：L → 奇想日历 → 奇迹之冠搭配赛领奖 → 晶石兑换（每月）
-        from .nikki_calendar import run_nikki_calendar_flow
-
-        calendar_ok, calendar_msg = run_nikki_calendar_flow(
-            logger,
-            hwnd,
-            scales,
-            confidences,
-            stop_check=stop_check,
-        )
-        if not calendar_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({calendar_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}奇想日历完成: {calendar_msg}")
-    elif action == "qoder_open_campaign":
-        # 头像 → 权益中心：活动弹窗不会自动出现，必须走常驻入口
-        from .qoder_claim import open_campaign
-
-        open_ok, open_msg = open_campaign(
-            logger,
-            hwnd,
-            scales,
-            confidences,
-            timeout_sec=int(step.get("timeout_sec", 20)),
-            stop_check=stop_check,
-        )
-        if not open_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({open_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}权益中心已打开: {open_msg}")
-    elif action == "qoder_verify_claim":
-        # Qoder 领取结果以 App 自身日志为准；UI 空跑不再算成功
-        from .qoder_claim import verify_claim
-
-        claim_ok, claim_msg = verify_claim(
-            logger,
-            timeout_sec=int(step.get("timeout_sec", 60)),
-        )
-        if not claim_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({claim_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}领取状态确认: {claim_msg}")
-    elif action == "codearts_claim_daily":
-        # 码道Agent Space：点头像 → 悬停「活动福利」→ 从两四边形连接处进浮层
-        # → 点「每日领取」。轨迹要求（实测）见 codearts_claim 模块注释。
-        from .codearts_claim import claim_daily
-
-        claim_ok, claim_msg = claim_daily(
-            logger,
-            hwnd,
-            scales=scales,
-            confidences=confidences,
-            timeout_sec=int(step.get("timeout_sec", 90)),
-            stop_check=stop_check,
-        )
-        if not claim_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({claim_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}CodeArts 每日领取完成: {claim_msg}")
-    elif action == "astudio_claim_daily":
-        # AStudio：等左下角「限时每日福利」卡片 → 点「领取」→ OCR 三态核验
-        # （已领文字或卡片收起才算成功；卡片等不到视为今日已领，幂等出口）。
-        from .astudio_claim import claim_daily
-
-        claim_ok, claim_msg = claim_daily(
-            logger,
-            hwnd,
-            scales=scales,
-            confidences=confidences,
-            timeout_sec=int(step.get("timeout_sec", 90)),
-            stop_check=stop_check,
-        )
-        if not claim_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({claim_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}AStudio 每日福利领取完成: {claim_msg}")
-    elif action == "dumate_claim_daily":
-        # 百度搭子：旧版首页签到卡或新版礼盒→可用积分→积分页签到
-        from .dumate_claim import claim_daily
-
-        claim_ok, claim_msg = claim_daily(
-            logger,
-            hwnd,
-            scales=scales,
-            confidences=confidences,
-            timeout_sec=int(step.get("timeout_sec", 120)),
-            stop_check=stop_check,
-        )
-        if not claim_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({claim_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}DuMate 每日签到完成: {claim_msg}")
-    elif action == "lingxi_claim_daily":
-        # 灵犀AI助手：左下角「AI每日畅想计划」卡片 → 点「立即领取」→ 核验
-        # 居中「领取成功/发放算力豆」弹窗 → 关弹窗。卡片找不到直接失败，
-        # 不按幂等成功糊弄（卡片有独立 × 关闭按钮，缺席不能证明已领）。
-        from .lingxi_claim import claim_daily
-
-        claim_ok, claim_msg = claim_daily(
-            logger,
-            hwnd,
-            scales=scales,
-            confidences=confidences,
-            timeout_sec=int(step.get("timeout_sec", 90)),
-            stop_check=stop_check,
-        )
-        if not claim_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({claim_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}灵犀每日算力豆领取完成: {claim_msg}")
-    elif action == "raccoon_claim_daily":
-        # 商汤小浣熊：左下角「今日积分待领取 300」卡片 → 点「领取积分」→
-        # 识别「积分已到账」/阿里云安全验证/失败文案。2026-12-09 起积分不再
-        # 随打开自动入账，必须手动领（见 runtime/raccoon_claim.py 模块注释）。
-        # 命中安全验证只在 manual_verify_wait_sec 内等人拖滑块，不解验证码。
-        from .raccoon_claim import claim_daily as raccoon_claim_daily
-
-        def _as_float(value, default):
-            try:
-                return float(value)
-            except (TypeError, ValueError):
-                return default
-
-        claim_ok, claim_msg = raccoon_claim_daily(
-            logger,
-            hwnd,
-            timeout_sec=int(step.get("timeout_sec", 240)),
-            stop_check=stop_check,
-            card_wait_sec=_as_float(step.get("card_wait_sec"), None),
-            manual_verify_wait_sec=_as_float(step.get("manual_verify_wait_sec"), None),
-        )
-        if not claim_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({claim_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}小浣熊每日积分领取完成: {claim_msg}")
-    elif action == "wool_open_close_app":
-        # 「打开一次再关闭」型羊毛任务的收尾动作（商汤小浣熊 / 豆包工作）：
-        # 停留后按 pid 精确关闭。2026-12-09 起小浣熊的积分要先手动领取
-        # （见 raccoon_claim_daily 分支），本动作只负责收尾；豆包工作仍是
-        # 「打开即完成」。三条安全闸在 wool_app_session：复用实例不关 /
-        # 宿主祖先进程不关 / 非本轮拉起的进程不关。
-        from .wool_app_session import open_close_app_once
-
-        session_ok, session_msg = open_close_app_once(
-            logger,
-            flow_key,
-            hwnd=hwnd,
-            pid=pid,
-            reused_window=bool(reused_window),
-            launched_after=float(launched_after or 0.0),
-            step=step,
-        )
-        if not session_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({session_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}打开即关完成: {session_msg}")
-    elif action == "wool_dismiss_update":
-        # MiniMax：关掉「更新已来」公告弹窗。
-        # 2026-11-02 实锤：公告只在**更新后第一次启动**弹（17:05 复盘重开后就没再弹，
-        # 只剩左上角一个「更新」角标），但那一次恰好把自动化点「签到得」的点击吞了
-        # —— api 日志有 signin/config+status、零个 signin/claim，同一按钮手动点却成功。
-        # 所以在签到流程**第一步**就先把它关掉，别等末步日志核验失败才救火。
-        from .wool_claim_logs import dismiss_minimax_update_popup
-
-        # wait_sec：公告卡可能比本步晚渲染几秒（2026-12-04 #652：11:29:46 启动，
-        # 11:30:01 扫不到、11:30:12 已在场）——配了就多等几眼再下结论。
-        try:
-            wait_sec = float(step.get("wait_sec") or 0.0)
-        except (TypeError, ValueError):
-            wait_sec = 0.0
-        dismissed = dismiss_minimax_update_popup(logger, hwnd, wait_sec=wait_sec)
-        logger.info(
-            f"[{flow_key}] 步骤{step_no}公告弹窗: "
-            f"{'已关闭' if dismissed else '未检测到/未关闭（继续）'}"
-        )
-        # 非致命：关不掉也继续走（末步日志核验会再兜一次），这里只留痕
-    elif action == "wool_verify_log":
-        # MiniMax/TRAE 以接口日志为准，避免 UI 确认误报
-        from .wool_claim_logs import verify as verify_wool_log
-
-        wool_ok, wool_msg = verify_wool_log(
-            logger,
-            str(step.get("source") or ""),
-            hwnd,
-            scales,
-            confidences,
-            step,
-            int(step.get("timeout_sec", 30)),
-        )
-        if not wool_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({wool_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}日志确认成功: {wool_msg}")
-    elif action == "zzz_enter_main":
-        # 绝区零：场景登记表校正——把画面从任意状态（登录页/月卡弹窗/功能菜单/
-        # 商店页残留）拉回大世界（2026-11-08 #219/#220：后台月/周任务假设冷启动
-        # 登录态，异常收尾的画面状态下进入段语义全面失效）。
-        from .zzz_scene import enter_main_interface
-
-        zzz_ok, zzz_msg, game_hwnd, game_pid = enter_main_interface(
-            logger,
-            hwnd,
-            step,
-            scales,
-            confidences,
-            stop_check=stop_check,
-            flow_key=flow_key,
-        )
-        if not zzz_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({zzz_msg})", hwnd, pid
-        if game_hwnd:
-            hwnd = game_hwnd
-            pid = game_pid or pid
-        logger.info(f"[{flow_key}] 步骤{step_no}场景校正完成: {zzz_msg}")
-    elif action == "starrail_enter_main":
-        # 崩铁：复刻 March7th 的进入方法（点击进入 → 主界面特征连续命中）
-        from .starrail_launcher import enter_main_interface
-
-        sr_ok, sr_msg, game_hwnd, game_pid = enter_main_interface(
-            logger,
-            hwnd,
-            step,
-            scales,
-            confidences,
-            stop_check=stop_check,
-        )
-        if not sr_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({sr_msg})", hwnd, pid
-        if game_hwnd:
-            hwnd = game_hwnd
-            pid = game_pid or pid
-        logger.info(f"[{flow_key}] 步骤{step_no}进入主界面成功: {sr_msg}")
-    elif action == "genshin_enter_main":
-        # 原神：复刻 BetterGI GameLoading 的进入方法（点击进入 → 空月祝福 → 派蒙图标）
-        from .genshin_launcher import enter_main_interface
-
-        gi_ok, gi_msg, game_hwnd, game_pid = enter_main_interface(
-            logger,
-            hwnd,
-            step,
-            scales,
-            confidences,
-            stop_check=stop_check,
-        )
-        if not gi_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({gi_msg})", hwnd, pid
-        if game_hwnd:
-            hwnd = game_hwnd
-            pid = game_pid or pid
-        logger.info(f"[{flow_key}] 步骤{step_no}进入主界面成功: {gi_msg}")
-    elif action == "azur_enter_main":
-        # 蓝色星原：移植 ok-ap 的已知子页 ESC + 登录/确认/领奖弹窗恢复链。
-        from .azur_promilia_launcher import enter_main_interface
-
-        azur_ok, azur_msg, game_hwnd, game_pid = enter_main_interface(
-            logger,
-            hwnd,
-            step,
-            scales,
-            confidences,
-            stop_check=stop_check,
-            flow_key=flow_key,
-        )
-        if not azur_ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({azur_msg})", hwnd, pid
-        if game_hwnd:
-            hwnd = game_hwnd
-            pid = game_pid or pid
-        logger.info(f"[{flow_key}] 步骤{step_no}进入主世界成功: {azur_msg}")
-    elif action == "script_checklist_sync":
-        # 脚本任务清单同步：点标签页 → 滚动扫描 → 勾选新出现条目（XM/CJ）
-        from .script_checklist import sync_checklist
-
-        ok, msg = sync_checklist(
-            logger=logger,
-            flow_key=flow_key,
-            step=step,
-            hwnd=hwnd,
-            stop_check=stop_check,
-        )
-        if not ok:
-            return False, f"[{flow_key}] 步骤失败: {name} ({msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}清单同步完成: {msg}")
-    elif action == "press_key":
-        # 通用扫描码按键（2026-11-07）：绝区零游戏内 UI 只吃 keybd_event+扫描码
-        # （11-05 实机）；模板点右下···按钮开不出主菜单、pyautogui F2 全被吞
-        # （12:09/12:15 两轮实录）。verify_texts 可选：按下后等任一文字出现才算
-        # 成功，没见就重按（最多 max_attempts 轮）。
-        key = str(step.get("key") or "escape")
-        presses = max(1, int(step.get("presses", 1)))
-        interval = float(step.get("press_interval_sec", 1.2))
-        verify_texts = _normalize_target_text_candidates(step.get("verify_texts"))
-        verify_timeout = float(step.get("verify_timeout_sec", 6))
-        attempts = max(1, int(step.get("max_attempts", 3)))
-        _focus_window(hwnd)
-        for attempt in range(1, attempts + 1):
-            for i in range(presses):
-                press_key_scancode(key)
-                if i < presses - 1:
-                    time.sleep(interval)
-            logger.info(
-                f"[{flow_key}] 步骤{step_no}已按 {key} ×{presses}（扫描码，第 {attempt} 次）"
-            )
-            if not verify_texts:
-                return True, f"已按 {key} ×{presses}", hwnd, pid
-            deadline = time.time() + verify_timeout
-            verified = False
-            while time.time() < deadline:
-                if _stop_requested(stop_check):
-                    return False, f"[{flow_key}] 用户已请求停止", hwnd, pid
-                if _ocr_locate_in_window(logger, hwnd, verify_texts):
-                    logger.info(f"[{flow_key}] 步骤{step_no}按键生效（OCR 见 {verify_texts}）")
-                    verified = True
-                    break
-                time.sleep(1.0)
-            if verified:
-                return True, f"已按 {key}，页面特征已出现", hwnd, pid
-            logger.warning(
-                f"[{flow_key}] 步骤{step_no}按 {key} 后 {verify_timeout:.0f}s "
-                f"未见 {verify_texts}，重按"
-            )
-        return False, (
-            f"[{flow_key}] 步骤失败: {name} "
-            f"(按 {key} ×{attempts} 轮后未见 {verify_texts})"
-        ), hwnd, pid
-    elif action == "wait_for_log":
-        # 以应用自己的日志为准的等待/核验步（2026-12-09 WorkBuddy 引入）。
-        # 为什么需要：WorkBuddy 的签到是账号级动作，界面上的「立即领取 / 今日已领取」
-        # 来自轮播推广卡，卡片换页就会消失——12-05~12-08 连续四天 OCR 等不到
-        # 「今日已领取」判 ❌，而 App 日志 today_checked_in 也一直是 false，
-        # 说明确实没领到；反过来 12-06 人工领取后卡片也没显示已领取文案。
-        # 所以「领没领到」只能看日志里的 claimDailyCheckin success / today_checked_in。
-        #
-        # since 取值优先级：`since_step` 命中时刻 > `since_epoch`（步骤显式给的）
-        # > 本轮流程开始时刻。只认本轮之后的行，避免把昨天/人工代领的旧记录
-        # 当成本次成果（12-08 12:22 那轮日志里全是人工领取留下的 true）。
-        from .wool_claim_logs import verify as verify_wool_log
-
-        since_epoch = None
-        since_step = str(step.get("since_step") or "").strip()
-        if since_step and since_step in steps_hit_ts:
-            since_epoch = steps_hit_ts[since_step]
-        if since_epoch is None:
-            since_epoch = step.get("since_epoch") or flow_started_ts
-        log_ok, log_msg = verify_wool_log(
-            logger,
-            str(step.get("source") or flow_key),
-            hwnd,
-            scales,
-            confidences,
-            {**step, "since_epoch": since_epoch},
-            int(step.get("timeout_sec", 30)),
-        )
-        if not log_ok:
-            # 2026-12-10：`optional_if_missing` 对 wait_for_log 也生效——「等状态
-            # 就绪」这类前置等待等不到就当没看见继续跑（后面还有非 optional 的
-            # 终验兜底），别为了一个提速用的前置步把整条流程判死。
-            if bool(step.get("optional_if_missing", False)):
-                logger.warning(
-                    f"[{flow_key}] 步骤{step_no}日志等待未命中，按 optional 跳过: {name} ({log_msg})"
-                )
-                return True, "", hwnd, pid
-            return False, f"[{flow_key}] 步骤失败: {name} ({log_msg})", hwnd, pid
-        logger.info(f"[{flow_key}] 步骤{step_no}日志核验通过: {log_msg}")
-    else:
+    spec = _STEP_ACTION_SPECS.get(action)
+    if spec is None:
         return False, f"[{flow_key}] 未知动作: {action}", hwnd, pid
-    return True, "", hwnd, pid
+
+    ctx = _StepActionContext(
+        logger=logger,
+        flow_key=flow_key,
+        step=step,
+        name=name,
+        step_no=step_no,
+        hwnd=hwnd,
+        pid=pid,
+        scales=scales,
+        confidences=confidences,
+        stop_check=stop_check,
+        reused_window=reused_window,
+        launched_after=launched_after,
+        steps_hit_ts=steps_hit_ts,
+        flow_started_ts=flow_started_ts,
+    )
+    ok, msg, hwnd, pid = _run_step_action(spec, ctx)
+    if ok:
+        # label 为空 = 该动作自己打过程日志；msg 为空 = 没什么好汇报的（如
+        # wait_for_log 的 optional 跳过），都不补成功行。
+        if spec.label and msg:
+            logger.info(f"[{flow_key}] 步骤{step_no}{spec.label}: {msg}")
+        return True, "", hwnd, pid
+    return False, f"[{flow_key}] 步骤失败: {name} ({msg})", hwnd, pid
+
 
 
 
@@ -3573,9 +3594,9 @@ def _run_uia_close(
             except (TypeError, ValueError):
                 pass
             else:
-                l, t, w, h = rect
-                fx = (cx - l) / max(1, w)
-                fy = (cy - t) / max(1, h)
+                left, top, w, h = rect
+                fx = (cx - left) / max(1, w)
+                fy = (cy - top) / max(1, h)
                 if not (x0 <= fx <= x1 and y0 <= fy <= y1):
                     continue
         if rect is None:
@@ -3833,6 +3854,552 @@ def _dismiss_flow_overlay(
     return False
 
 
+# ── 单步执行的四块（2026-12-12 从 run_flow 抽出）─────────────────────────────
+# run_flow 原先 985 行、内层最深处 6 层缩进：步骤字段解析、定位轮询、点击动作、
+# 三条失败重试链全挤在同一个 while 里，改一处要通读整段。这里按「一次步骤执行」
+# 的天然分界切成四块，逻辑逐字搬运、不做语义调整；循环下标仍由 run_flow 持有，
+# helper 只返回下一轮该跑的下标。为什么要带回 hwnd/pid/local_region：轮询途中窗口
+# 会切换、进程会重建（游戏壳进程交接），这几项由 helper 返回比外层再探测一次更
+# 省钱，也避免两处判断口径不一致。
+
+
+@dataclass(frozen=True)
+class _StepSpec:
+    """一个步骤解析后的执行规格。
+
+    `source` 保留原始步骤字典：focus_settle_sec / ocr_precision /
+    window_dead_timeout_sec / switch_window_to_process_on_appear / retry_prev_recover
+    这类低频键仍由 helper 现场读，不把所有可选键都摊成 dataclass 字段（摊完字段
+    会翻倍，且大半是 None）。
+    """
+
+    index: int
+    no: int
+    source: Dict[str, Any]
+    name: str
+    action: str
+    search_scope: str
+    template: str
+    process_name: str
+    target_texts: List[str]
+    target_label: str
+    exclude_texts: List[str]
+    dismiss_texts: List[str]
+    require_texts: List[str]
+    require_near: Optional[float]
+    ocr_match_mode: str
+    ocr_anchor: Any
+    ocr_near: Any
+    ocr_ambiguous: str
+    ocr_debug: bool
+    ocr_debug_tag: str
+    ocr_region_frac: Any
+    enable_ocr: bool
+    timeout_sec: int
+    search_interval: float
+    post_delay: float
+    clicks: int
+    no_click: bool
+    hover: bool
+    use_background: bool
+    max_attempts: int
+    on_fail: str
+    optional_if_missing: bool
+    confirm_timeout: int
+
+
+def _parse_step_spec(
+    step: Dict[str, Any],
+    cfg: Dict[str, Any],
+    flow_key: str,
+    index: int,
+    attempt: int,
+    *,
+    flow_ocr_match_mode: str,
+    flow_ocr_debug: bool,
+    flow_enable_ocr: bool,
+) -> _StepSpec:
+    """把步骤字典里的 30+ 个隐式字段一次性摊平成 `_StepSpec`。
+
+    attempt 是本步已用掉的尝试次数：background 点击按重试次数切换前台/后台
+    （见 `_resolve_background_click`），所以每次重试都要重新解析。
+    """
+    step_no = index + 1
+    name = step.get("name", f"step{step_no}")
+    template = step.get("template", "")
+    target_texts = _resolve_target_text_candidates(
+        template, step.get("target_text", name), fallback_text=name
+    )
+    # 特征文字离模板命中点的容差（窗口高度比例，2026-12-02 绝区零后勤商店）
+    try:
+        require_near = float(step.get("template_require_near"))
+    except (TypeError, ValueError):
+        require_near = None
+    if not (require_near and 0.0 < require_near < 1.0):
+        require_near = None
+    ocr_match_mode = step.get("ocr_match_mode", step.get("match_mode"))
+    if ocr_match_mode is None:
+        ocr_match_mode = flow_ocr_match_mode
+    ocr_match_mode = str(ocr_match_mode or "").strip().lower()
+    return _StepSpec(
+        index=index,
+        no=step_no,
+        source=step,
+        name=name,
+        action=step.get("action", "click_template"),
+        search_scope=str(step.get("search_scope", "window") or "window").lower(),
+        template=template,
+        process_name=step.get("process_name", ""),
+        target_texts=target_texts,
+        target_label=_display_target_text(
+            target_texts, target_texts[0] if target_texts else str(name)
+        ),
+        exclude_texts=_normalize_target_text_candidates(step.get("ocr_exclude_texts")),
+        dismiss_texts=_normalize_target_text_candidates(step.get("dismiss_texts")),
+        require_texts=_normalize_target_text_candidates(step.get("template_require_texts")),
+        require_near=require_near,
+        ocr_match_mode=ocr_match_mode,
+        ocr_anchor=step.get("ocr_anchor", step.get("anchor")),
+        ocr_near=step.get("ocr_near", step.get("near")),
+        ocr_ambiguous=str(step.get("ocr_ambiguous", "warn") or "warn").strip().lower(),
+        ocr_debug=bool(step.get("ocr_debug_snapshot", flow_ocr_debug)),
+        ocr_debug_tag=f"{flow_key}_s{step_no}_{name}",
+        ocr_region_frac=step.get("ocr_region_frac"),
+        enable_ocr=bool(
+            step.get(
+                "enable_ocr_fallback",
+                flow_enable_ocr or _template_has_ocr_memory(template),
+            )
+        ),
+        timeout_sec=int(step.get("timeout_sec", 60)),
+        search_interval=float(step.get("search_interval_sec", 0.5)),
+        post_delay=float(step.get("post_delay_sec", 1.0)),
+        clicks=int(step.get("clicks", 1)),
+        no_click=bool(step.get("no_click", False)),
+        hover=bool(step.get("hover", False)),
+        use_background=_resolve_background_click(step, cfg, attempt),
+        max_attempts=int(step.get("max_attempts", 2)),
+        on_fail=step.get("on_fail", "fail"),
+        optional_if_missing=bool(step.get("optional_if_missing", False)),
+        confirm_timeout=int(step.get("confirm_timeout_sec", 8)),
+    )
+
+
+@dataclass(frozen=True)
+class _StepLocateResult:
+    """一次步骤定位的结果。
+
+    `stopped`：定位途中收到停止请求。调用方直接返回 False（与「匹配超时」区分，
+    finally 仍按 close_on_exit 规则收尾）。
+    """
+
+    center: Optional[Tuple[int, int]]
+    match_method: Optional[str]
+    hwnd: int
+    pid: Optional[int]
+    local_region: Optional[Rect]
+    stopped: bool = False
+
+
+def _locate_step_target(
+    logger: logging.Logger,
+    flow_key: str,
+    cfg: Dict[str, Any],
+    spec: _StepSpec,
+    *,
+    hwnd: int,
+    pid: Optional[int],
+    window_title_keywords: List[str],
+    window_process_names: List[str],
+    step_local_region: Dict[int, Optional[Rect]],
+    scales: List[float],
+    confidences: List[float],
+    stop_check: Optional[Callable[[], bool]],
+) -> _StepLocateResult:
+    """在 timeout_sec 内轮询定位本步目标（模板 / OCR / 进程 / 固定坐标）。
+
+    每轮先跟随窗口变化（进程自启切锚 / 窗口重建重接管 / 句柄失效止损），再做
+    识别；等待期间出现的 dismiss_texts 弹窗点掉后继续等，不算步骤命中、不消耗
+    重试次数。窗口换过之后局部搜索区域失效，随之清掉 `step_local_region`。
+    """
+    step = spec.source
+    end = time.time() + spec.timeout_sec
+    center = None
+    match_method = None
+    local_region = step_local_region.get(spec.index)
+    # 窗口连续不可用的止损时长（秒），0 = 禁用并保留旧的「空等到
+    # timeout_sec」行为。真在下载/更新时按钮确实要等很久，所以不能一刀切
+    # 缩短 timeout_sec；只有窗口本身已经死了才提前收场，并借既有「重试
+    # 耗尽」路径落下失败截图与 flow_failures 记录。
+    try:
+        dead_window_timeout = max(0.0, float(step.get(
+            "window_dead_timeout_sec",
+            cfg.get("window_dead_timeout_sec", 45)) or 0))
+    except (TypeError, ValueError):
+        dead_window_timeout = 45.0
+    window_dead_since = None
+
+    while time.time() < end:
+        # 步骤搜索期间响应停止请求：直接退出，由 finally 按既有 close_on_exit 规则收尾
+        if _stop_requested(stop_check):
+            logger.info(f"[{flow_key}] 用户已请求停止，中断步骤{spec.no}「{spec.name}」")
+            return _StepLocateResult(None, None, hwnd, pid, local_region, stopped=True)
+        # 每轮匹配续命：wait_template 的 timeout_sec 可达 1200~3600s，
+        # 无心跳会被任务看门狗误判卡死强杀（2026-11-09 审计 P1-2）
+        _heartbeat_beat()
+        if spec.action == "wait_process":
+            proc = _find_process_by_exact_name(spec.process_name)
+            if proc:
+                match_method = "process"
+                if bool(step.get("switch_window_to_process", False)):
+                    # 2026-12-08 鸣潮：Wuthering Waves.exe 只是 487KB 启动壳，
+                    # 真正承载游戏窗口的是子进程 Client-Win64-Shipping.exe。
+                    # 切对进程后窗口出现仍可能要几十秒（首次启动/机械盘更慢），
+                    # 默认 45s 不够；步骤可用 switch_window_timeout_sec 单独放宽，
+                    # 未配时保持旧的 45s 行为。
+                    switched_hwnd = _wait_window_by_pid(
+                        proc.pid,
+                        timeout=_switch_window_wait_sec(step, spec.timeout_sec),
+                        stop_check=stop_check,
+                    )
+                    if switched_hwnd:
+                        logger.info(f"[{flow_key}] 已切换到进程窗口: {spec.process_name} PID={proc.pid} HWND={switched_hwnd}")
+                        pid = proc.pid
+                        hwnd = switched_hwnd
+                        local_region = None
+                        step_local_region.pop(spec.index, None)
+                    else:
+                        logger.warning(f"[{flow_key}] 目标进程已出现，但未找到可见窗口: {spec.process_name} PID={proc.pid}")
+                break
+        else:
+            # 等待期间目标进程自启（2026-12-03）：NTE_MONTHLY 点完
+            # 「开始更新」后游戏本体自启并全屏盖住启动器，继续锚在被
+            # 盖住的启动器上只会模板永不命中 + OCR 全盲拒绝识别，
+            # 20min×3 盲等（11-30~12-03 四天同型）。步骤配置
+            # switch_window_to_process_on_appear 指定进程名，出现即切锚。
+            follow_process_name = step.get(
+                "switch_window_to_process_on_appear"
+            ) or cfg.get("switch_window_to_process_on_appear")
+            if follow_process_name:
+                followed = _follow_process_window(
+                    logger, flow_key, str(follow_process_name), hwnd
+                )
+                if followed:
+                    hwnd, pid = followed
+                    local_region = None
+                    step_local_region.pop(spec.index, None)
+            refreshed_hwnd = _refresh_flow_window(
+                pid,
+                current_hwnd=hwnd,
+                title_keywords=window_title_keywords,
+            )
+            if refreshed_hwnd and refreshed_hwnd != hwnd:
+                logger.info(
+                    f"[{flow_key}] 匹配期间窗口已切换: {hwnd} -> {refreshed_hwnd} "
+                    f"{_window_rect(hwnd)} -> {_window_rect(refreshed_hwnd)}"
+                )
+                hwnd = refreshed_hwnd
+                local_region = None
+                step_local_region.pop(spec.index, None)
+            else:
+                # 句柄真死了（游戏重建窗口/换进程承载）→ 按进程名重新接管，
+                # 否则 OCR 会一直扫 0 个区域（_ocr_scan 拒绝回退全屏），空转到超时。
+                new_hwnd, new_pid = _recover_flow_window(
+                    pid, hwnd, window_title_keywords, window_process_names, logger, flow_key,
+                )
+                if new_hwnd:
+                    hwnd = new_hwnd
+                    if new_pid:
+                        pid = new_pid
+                    local_region = None
+                    step_local_region.pop(spec.index, None)
+
+            # 2026-11-04：窗口连续「最小化/句柄失效」时 OCR 恒返回空结果，
+            # 旧逻辑会一直空转到 timeout_sec（异环 NTE_MONTHLY 是 1200s）。
+            # 提前 break 出匹配循环，交给下面的「未匹配 → 重试 → 取证」路径，
+            # 既不误伤真实更新等待，也不会出现「跑了 12 分钟却没落失败」。
+            # 只判窗口不可用，不判被遮挡：异环可后台点击，被挡住不影响操作。
+            if (
+                dead_window_timeout > 0
+                and spec.search_scope != "screen"
+                and not _window_available_for_ocr(hwnd)
+            ):
+                now = time.time()
+                if window_dead_since is None:
+                    window_dead_since = now
+                elif now - window_dead_since >= dead_window_timeout:
+                    logger.warning(
+                        f"[{flow_key}] 步骤{spec.no}「{spec.name}」窗口连续 "
+                        f"{now - window_dead_since:.0f}s 不可用（最小化/句柄失效），"
+                        f"提前结束本轮匹配，转入重试/失败取证"
+                    )
+                    break
+            else:
+                window_dead_since = None
+
+            # 每次匹配前置顶窗口，防止其他窗口（如游戏退出后弹出的启动器）遮挡
+            _focus_window(hwnd)
+
+            if spec.action == "click_fixed":
+                center = _fixed_click_point(hwnd, step)
+                if center is None:
+                    logger.error(
+                        f"[{flow_key}] 步骤{spec.no}「{spec.name}」固定点击坐标无效: "
+                        f"x_frac={step.get('x_frac')!r}, y_frac={step.get('y_frac')!r}"
+                    )
+                    break
+                match_method = "fixed"
+                break
+
+            # 自带内部循环的动作跳过模板匹配，直接进分发
+            if spec.action in _BUILTIN_ACTIONS:
+                break
+
+            if spec.search_scope == "screen":
+                screen_w, screen_h = pyautogui.size()
+                screen_region = (0, 0, int(screen_w), int(screen_h))
+                center = _locate_template_on_screen(
+                    spec.template,
+                    region=screen_region,
+                    scales=scales,
+                    confidences=confidences,
+                )
+                if center:
+                    logger.info(f"[{spec.target_label}] 全屏模板匹配成功 @ {center}")
+                    match_method = "template_screen"
+                elif spec.enable_ocr and spec.target_texts:
+                    center = _ocr_locate_in_window(
+                        logger=logger,
+                        hwnd=None,
+                        target_text=spec.target_texts,
+                        search_region=screen_region,
+                        exclude_texts=spec.exclude_texts,
+                        match_mode=spec.ocr_match_mode,
+                        anchor=spec.ocr_anchor,
+                        near=spec.ocr_near,
+                        ambiguous_action=spec.ocr_ambiguous,
+                        debug_tag=spec.ocr_debug_tag,
+                        save_debug=spec.ocr_debug,
+                    )
+                    if center:
+                        logger.info(f"[{spec.target_label}] 全屏OCR匹配成功 @ {center}")
+                        match_method = "ocr_screen"
+            else:
+                # 步骤级 OCR 区域（窗口相对，实时换算）：紧裁剪让小字特征
+                # 不被全窗检测漏掉（XM 日志面板 10px 字全窗扫必丢）
+                configured_region = None
+                if spec.ocr_region_frac:
+                    configured_region = _step_ocr_region(
+                        spec.ocr_region_frac, _window_rect(hwnd)
+                    )
+                # 高精度引擎（onnxocr v6，GPU）：步骤显式 opt-in
+                step_engine = None
+                if step.get("ocr_precision"):
+                    try:
+                        from .ocr_click_tester import (
+                            _get_precision_engine,
+                        )
+                        step_engine = _get_precision_engine(logger)
+                    except Exception as exc:
+                        logger.debug(f"[{flow_key}] 高精度引擎获取失败: {exc}")
+                center, match_method = _locate_with_ocr_fallback(
+                    logger=logger,
+                    hwnd=hwnd,
+                    template_path=spec.template,
+                    target_text=spec.target_texts if spec.enable_ocr else [],
+                    scales=scales,
+                    confidences=confidences,
+                    enable_ocr=spec.enable_ocr,
+                    local_region=configured_region or local_region,
+                    exclude_texts=spec.exclude_texts,
+                    match_mode=spec.ocr_match_mode,
+                    anchor=spec.ocr_anchor,
+                    near=spec.ocr_near,
+                    ambiguous_action=spec.ocr_ambiguous,
+                    debug_tag=spec.ocr_debug_tag,
+                    save_debug=spec.ocr_debug,
+                    dismiss_texts=spec.dismiss_texts or None,
+                    engine=step_engine,
+                    require_template_texts=spec.require_texts or None,
+                    require_template_near_frac=spec.require_near,
+                )
+            if center and match_method == "ocr_dismiss":
+                # 等待途中出现弹窗（如绝区零月卡「今日到账」）：点掉后继续等
+                # 目标，不算步骤命中（center 复位，同一超时窗口内继续轮询）。
+                # 必须前台短按住点击：绝区零只吃前台真实点击（2026-11-04 实机）。
+                raw_dismiss_hold = step.get("click_hold_sec", cfg.get("click_hold_sec", None))
+                try:
+                    dismiss_hold = (
+                        None if raw_dismiss_hold is None else max(0.0, float(raw_dismiss_hold))
+                    )
+                except (TypeError, ValueError):
+                    dismiss_hold = None
+                clicked = _click_window_local(hwnd, center[0], center[1], clicks=1,
+                                              background=False, hold_sec=dismiss_hold)
+                if clicked is False:
+                    logger.warning(
+                        f"[{flow_key}] 步骤{spec.no}「{spec.name}」弹窗点击被防护闸拦下，"
+                        "本轮不发输入，继续等待目标"
+                    )
+                else:
+                    logger.info(
+                        f"[{flow_key}] 步骤{spec.no}「{spec.name}」已点击弹窗 "
+                        f"({center[0]}, {center[1]}) [方式: ocr_dismiss]，继续等待"
+                    )
+                center = None
+                match_method = None
+                time.sleep(1.5)  # 等弹窗关闭动画，避免下一轮 OCR 还扫到残影重复点
+            if center:
+                break
+        time.sleep(spec.search_interval)
+
+    return _StepLocateResult(center, match_method, hwnd, pid, local_region)
+
+
+def _click_step_target(
+    logger: logging.Logger,
+    flow_key: str,
+    cfg: Dict[str, Any],
+    spec: _StepSpec,
+    *,
+    hwnd: int,
+    pid: Optional[int],
+    window_title_keywords: List[str],
+    center: Tuple[int, int],
+    match_method: Optional[str],
+    local_region: Optional[Rect],
+    step_local_region: Dict[int, Optional[Rect]],
+    stop_check: Optional[Callable[[], bool]],
+    abort_for_stop: Callable[[], Tuple[bool, str]],
+) -> Tuple[bool, str, int, Optional[Rect]]:
+    """对已定位到的目标执行 悬停/仅确认/点击，返回 (成功, 失败说明, hwnd, 局部区域)。
+
+    失败说明的文案与改造前逐字一致（日报与日志里有用户依赖的
+    「步骤失败: 名称（原因）」前缀）。abort_for_stop 由 run_flow 传入：等待
+    状态回填期间收到停止请求时，仍按既有 close_on_exit 规则收尾。
+    """
+    step = spec.source
+    if spec.hover:
+        # 悬停型入口：只移动鼠标不点击（浮层菜单/预览卡片）
+        if spec.search_scope == "screen":
+            pyautogui.moveTo(center[0], center[1], duration=0.2)
+            hovered = True
+        else:
+            hovered = _hover_window_local(hwnd, center[0], center[1])
+        if hovered is False:
+            logger.warning(
+                f"[{flow_key}] 步骤{spec.no}「{spec.name}」悬停被防护闸拦下，"
+                "目标窗口不在前台，未移动鼠标"
+            )
+        else:
+            logger.info(f"[{flow_key}] 已悬停: ({center[0]}, {center[1]}) [方式: {match_method}]")
+        return True, "", hwnd, local_region
+    if spec.no_click:
+        logger.info(f"[{flow_key}] 仅确认不点击: {spec.name}")
+        return True, "", hwnd, local_region
+
+    # 新人像点击的「先等再点」（2026-12-09 WorkBuddy）：App 在窗口
+    # 聚焦后要几百毫秒才把签到状态拉回来，状态到了才会在头像菜单
+    # 打开时自动领取（handleIndicatorClick → handleClaim）。12-08
+    # 的头像点击比状态返回早了约 70ms，自动领取被 `!shouldShow` 跳过，
+    # 桌面那条「立即领取」路径又点不动 → 一整天没领到。配置了
+    # `focus_settle_sec` 就点之前先等这段（期间保持置顶并实时换算
+    # 坐标，窗口移动/换屏不会点歪），未配置的流程零变化。
+    try:
+        settle_sec = max(0.0, float(step.get("focus_settle_sec") or 0.0))
+    except (TypeError, ValueError):
+        settle_sec = 0.0
+    if settle_sec > 0:
+        if not _sleep_interruptible(settle_sec, stop_check):
+            _, abort_msg = abort_for_stop()
+            return False, abort_msg, hwnd, local_region
+        _focus_window(hwnd)
+        settled_center = (
+            _fixed_click_point(hwnd, step) if spec.action == "click_fixed" else center
+        )
+        if settled_center is None:
+            return False, (
+                f"[{flow_key}] 步骤失败: {spec.name}"
+                "（等待 App 状态回填期间窗口坐标失效，无法点击）"
+            ), hwnd, local_region
+        if settled_center != center:
+            logger.info(
+                f"[{flow_key}] 步骤{spec.no}等待 {settle_sec:.1f}s 后窗口已移动，"
+                f"点击点重算: {center} -> {settled_center}"
+            )
+        else:
+            logger.info(f"[{flow_key}] 步骤{spec.no}已等待 {settle_sec:.1f}s（App 状态回填），准备点击")
+        center = settled_center
+    # 2026-11-04：所有前台点击默认极短按住（见 DEFAULT_CLICK_HOLD_SEC）。
+    # 未配置 → None 用全局默认；显式 0 → 瞬时；>0 → 指定时长（绝区零 0.08）。
+    raw_hold = step.get("click_hold_sec", cfg.get("click_hold_sec", None))
+    try:
+        hold_sec = None if raw_hold is None else max(0.0, float(raw_hold))
+    except (TypeError, ValueError):
+        hold_sec = None
+    effective_hold = None if spec.use_background else hold_sec
+    if spec.search_scope == "screen":
+        _pyautogui_click_guarded(center[0], center[1], clicks=spec.clicks,
+                                 hold_sec=effective_hold)
+    else:
+        clicked = _click_window_local(hwnd, center[0], center[1], clicks=spec.clicks,
+                                      background=spec.use_background, hold_sec=effective_hold)
+        if clicked is False:
+            return False, (
+                f"[{flow_key}] 步骤失败: {spec.name}"
+                "（目标窗口不在前台或点击坐标被其他窗口占用，已拒绝点击）"
+            ), hwnd, local_region
+    if spec.use_background:
+        hold_tag = ""
+    else:
+        shown = DEFAULT_CLICK_HOLD_SEC if effective_hold is None else effective_hold
+        hold_tag = f"[按住: {shown:.2f}s]" if shown > 0 else "[瞬时]"
+    logger.info(f"[{flow_key}] 已点击: ({center[0]}, {center[1]}) "
+                f"[方式: {match_method}][点击: {'后台' if spec.use_background else '前台'}]{hold_tag}")
+
+    refreshed_hwnd = _refresh_flow_window(
+        pid,
+        current_hwnd=hwnd,
+        title_keywords=window_title_keywords,
+        timeout=min(spec.confirm_timeout, 3),
+    )
+    if refreshed_hwnd and refreshed_hwnd != hwnd:
+        logger.info(
+            f"[{flow_key}] 点击后检测到窗口切换: {hwnd} -> {refreshed_hwnd} "
+            f"{_window_rect(hwnd)} -> {_window_rect(refreshed_hwnd)}"
+        )
+        hwnd = refreshed_hwnd
+        local_region = None
+        step_local_region.pop(spec.index, None)
+    return True, "", hwnd, local_region
+
+
+def _next_step_after_failure(
+    spec: _StepSpec,
+    logger: logging.Logger,
+    flow_key: str,
+    step_attempts: Dict[int, int],
+    *,
+    reason: str,
+) -> Optional[int]:
+    """记一次步骤失败，返回下一轮要跑的步骤下标；None 表示重试已耗尽。
+
+    改造前「未匹配」与「确认失败」两条链路各自手写 `step_attempts[i] += 1`、
+    判上限、`i -= 1`；两处口径必须一致（失败计数、retry_prev 只在 i>0 时回退、
+    回退不重置本轮计数），所以收敛成一个路由函数。耗尽时不在这里取证/返回：
+    两条链路的日志文案与 error 文案不同，由调用方补。
+    """
+    index = spec.index
+    step_attempts[index] = step_attempts.get(index, 0) + 1
+    if step_attempts[index] > spec.max_attempts:
+        return None
+    if spec.on_fail == "retry_prev" and index > 0:
+        logger.warning(f"[{flow_key}] 步骤{spec.no}{reason}，回退到上一步重试")
+        return index - 1
+    logger.warning(f"[{flow_key}] 步骤{spec.no}{reason}，重试当前步骤")
+    return index
+
+
 def run_flow(
     logger: logging.Logger,
     flow_key: str,
@@ -3860,6 +4427,33 @@ def run_flow(
         return False, f"[{flow_key}] 未找到流程配置"
     if not cfg.get("enabled", True):
         return False, f"[{flow_key}] 流程已禁用"
+
+    # ── 配置契约校验（2026-12-12）：必须在解析 exe / 启动进程之前 ──────────
+    # 步骤是字符串分发（action/confirm_type/on_fail/模板路径都是隐式契约），
+    # 写错不会当场报错：配了模板的错 action 会"匹配到 → 不点击 → 报成功"，
+    # 没配模板的则耗满超时；模板缺失永远匹配不上；confirm_type 写错静默降级成
+    # 无确认。这些都要么跑到中途才炸、要么静默错判，所以在启动前一次性查完。
+    # 规则表与"为什么"见 runtime/flow_config_schema.py。
+    config_issues = _validate_flow_config(cfg, flow_key)
+    blocking_issues = _config_errors(config_issues)
+    for issue in config_issues:
+        if issue in blocking_issues:
+            logger.error(f"[{flow_key}] 流程配置校验未通过: {issue}")
+        else:
+            logger.warning(f"[{flow_key}] 流程配置校验提示: {issue}")
+    if blocking_issues:
+        return False, (
+            f"[{flow_key}] 流程配置校验未通过，已拒绝启动："
+            f"{_format_config_issues(blocking_issues, limit=3)}"
+        )
+    if stop_after_step and not any(
+        isinstance(s, dict) and str(s.get("name") or "") == stop_after_step
+        for s in cfg.get("steps") or []
+    ):
+        logger.warning(
+            f"[{flow_key}] stop_after_step={stop_after_step!r} 在本流程里没有同名步骤，"
+            "本次会一直跑到最后一步"
+        )
 
     close_on_exit = bool(cfg.get("close_process_on_finish", False))
     close_on_fail = bool(cfg.get("close_process_on_fail", True))
@@ -4080,63 +4674,24 @@ def run_flow(
                 i += 1
                 continue
             step = steps[i]
-            step_no = i + 1
-            name = step.get("name", f"step{step_no}")
-            action = step.get("action", "click_template")
-            search_scope = str(step.get("search_scope", "window") or "window").lower()
-            template = step.get("template", "")
-            process_name = step.get("process_name", "")
-            target_texts = _resolve_target_text_candidates(template, step.get("target_text", name), fallback_text=name)
-            step_exclude_texts = _normalize_target_text_candidates(step.get("ocr_exclude_texts"))
-            # 等待途中需要点掉的弹窗文字（如绝区零月卡「今日到账」）：与目标文字共用
-            # 同一次 OCR 扫描，命中就点掉再继续等，不算步骤命中也不消耗重试次数
-            step_dismiss_texts = _normalize_target_text_candidates(step.get("dismiss_texts"))
-            # 模板命中前必须存在的页面特征（防"长得像的按钮"误点，2026-11-26 WorkBuddy）
-            step_template_require_texts = _normalize_target_text_candidates(
-                step.get("template_require_texts")
+            # 步骤字典里的 30+ 个隐式字段一次性摊平成 spec（详见 _parse_step_spec）；
+            # 每次重试都重新解析，use_background 依赖已用尝试次数。
+            spec = _parse_step_spec(
+                step,
+                cfg,
+                flow_key,
+                i,
+                step_attempts.get(i, 0),
+                flow_ocr_match_mode=flow_ocr_match_mode,
+                flow_ocr_debug=flow_ocr_debug,
+                flow_enable_ocr=enable_ocr,
             )
-            # 特征文字离模板命中点的容差（窗口高度比例，2026-12-02 绝区零后勤商店）
-            try:
-                step_template_require_near = float(step.get("template_require_near"))
-            except (TypeError, ValueError):
-                step_template_require_near = None
-            if not (step_template_require_near and 0.0 < step_template_require_near < 1.0):
-                step_template_require_near = None
-            step_ocr_match_mode = step.get("ocr_match_mode", step.get("match_mode"))
-            if step_ocr_match_mode is None:
-                step_ocr_match_mode = flow_ocr_match_mode
-            step_ocr_match_mode = str(step_ocr_match_mode or "").strip().lower()
-            step_ocr_anchor = step.get("ocr_anchor", step.get("anchor"))
-            step_ocr_near = step.get("ocr_near", step.get("near"))
-            step_ocr_ambiguous = str(step.get("ocr_ambiguous", "warn") or "warn").strip().lower()
-            step_ocr_debug = bool(step.get("ocr_debug_snapshot", flow_ocr_debug))
-            step_ocr_debug_tag = f"{flow_key}_s{step_no}_{name}"
-            # 步骤级 OCR 搜索区域（窗口相对 [x0,y0,x1,y1]）：小字特征（如 XM 脚本
-            # 的 10px 日志面板）在全窗扫描时会被检测器漏掉，紧裁剪一次命中
-            step_ocr_region_frac = step.get("ocr_region_frac")
-            target_text = target_texts[0] if target_texts else str(name)
-            target_label = _display_target_text(target_texts, target_text)
-            step_enable_ocr = bool(step.get("enable_ocr_fallback", enable_ocr or _template_has_ocr_memory(template)))
-            timeout_sec = int(step.get("timeout_sec", 60))
-            search_interval = float(step.get("search_interval_sec", 0.5))
-            post_delay = float(step.get("post_delay_sec", 1.0))
-            clicks = int(step.get("clicks", 1))
-            no_click = bool(step.get("no_click", False))
-            hover = bool(step.get("hover", False))
-            # 后台点击需 step/cfg 显式 opt-in（XM/CJ 默认前台，PostMessage 点不上）；
-            # click_fallback 开启时，同一步点击确认失败后自动换另一种点击方式
-            use_background = _resolve_background_click(step, cfg, step_attempts.get(i, 0))
-            max_attempts = int(step.get("max_attempts", 2))
-            on_fail = step.get("on_fail", "fail")
-            optional_if_missing = bool(step.get("optional_if_missing", False))
-            confirm_templates = step.get("confirm_templates", [])
-            confirm_timeout = int(step.get("confirm_timeout_sec", 8))
 
             # ── 脚本自更新换血（CJ/XM 专用语义）────────────────────────────
             # 前置「检查更新」点了更新提示后，脚本把新版本 exe 下载到同目录
             # （新旧并存）；本分支等新 exe 落地 → 关旧进程 → 启动新 exe →
             # 删旧文件，并把流程的 pid/hwnd/exe_path 切到新版本上继续。
-            if action == "self_update_swap":
+            if spec.action == "self_update_swap":
                 require_hit = str(step.get("require_step_hit") or "")
                 if require_hit and require_hit not in steps_hit:
                     # 检查更新本轮没点过任何提示（已是最新版）→ 不等新 exe，直接过。
@@ -4155,7 +4710,7 @@ def run_flow(
                     flow_key=flow_key,
                 )
                 if not new_exe:
-                    if optional_if_missing:
+                    if spec.optional_if_missing:
                         logger.info(f"[{flow_key}] 未检测到新版本脚本，跳过更新换血")
                         i += 1
                         continue
@@ -4219,19 +4774,17 @@ def run_flow(
                         pid = new_pid
                     step_local_region.pop(i, None)
 
-            local_region = step_local_region.get(i)
-
             ocr_strategy_note = ""
-            if step_ocr_match_mode and step_ocr_match_mode != "legacy":
-                ocr_strategy_note += f" [OCR模式: {step_ocr_match_mode}]"
-            if step_ocr_anchor:
+            if spec.ocr_match_mode and spec.ocr_match_mode != "legacy":
+                ocr_strategy_note += f" [OCR模式: {spec.ocr_match_mode}]"
+            if spec.ocr_anchor:
                 ocr_strategy_note += " [锚点已配置]"
-            if step_ocr_near:
+            if spec.ocr_near:
                 ocr_strategy_note += " [几何约束已配置]"
             logger.info(
-                f"[{flow_key}] 步骤{step_no}: {name} ({action}) [目标文字: \"{target_label}\"] "
+                f"[{flow_key}] 步骤{spec.no}: {spec.name} ({spec.action}) [目标文字: \"{spec.target_label}\"] "
                 f"[当前尝试: {step_attempts.get(i, 0) + 1}] "
-                f"[搜索范围: {search_scope}] [OCR备选: {'启用' if step_enable_ocr else '禁用'}]"
+                f"[搜索范围: {spec.search_scope}] [OCR备选: {'启用' if spec.enable_ocr else '禁用'}]"
                 f"{ocr_strategy_note}"
             )
 
@@ -4253,409 +4806,131 @@ def run_flow(
                     state=overlay_state,
                 )
 
-            end = time.time() + timeout_sec
-            center = None
-            match_method = None
-            # 窗口连续不可用的止损时长（秒），0 = 禁用并保留旧的「空等到
-            # timeout_sec」行为。真在下载/更新时按钮确实要等很久，所以不能一刀切
-            # 缩短 timeout_sec；只有窗口本身已经死了才提前收场，并借既有「重试
-            # 耗尽」路径落下失败截图与 flow_failures 记录。
-            try:
-                dead_window_timeout = max(0.0, float(step.get(
-                    "window_dead_timeout_sec",
-                    cfg.get("window_dead_timeout_sec", 45)) or 0))
-            except (TypeError, ValueError):
-                dead_window_timeout = 45.0
-            window_dead_since = None
-
-            while time.time() < end:
-                # 步骤搜索期间响应停止请求：直接退出，由 finally 按既有 close_on_exit 规则收尾
-                if _stop_requested(stop_check):
-                    logger.info(f"[{flow_key}] 用户已请求停止，中断步骤{step_no}「{name}」")
-                    return False, f"[{flow_key}] 用户已请求停止"
-                # 每轮匹配续命：wait_template 的 timeout_sec 可达 1200~3600s，
-                # 无心跳会被任务看门狗误判卡死强杀（2026-11-09 审计 P1-2）
-                _heartbeat_beat()
-                if action == "wait_process":
-                    proc = _find_process_by_exact_name(process_name)
-                    if proc:
-                        match_method = "process"
-                        if bool(step.get("switch_window_to_process", False)):
-                            # 2026-12-08 鸣潮：Wuthering Waves.exe 只是 487KB 启动壳，
-                            # 真正承载游戏窗口的是子进程 Client-Win64-Shipping.exe。
-                            # 切对进程后窗口出现仍可能要几十秒（首次启动/机械盘更慢），
-                            # 默认 45s 不够；步骤可用 switch_window_timeout_sec 单独放宽，
-                            # 未配时保持旧的 45s 行为。
-                            switched_hwnd = _wait_window_by_pid(
-                                proc.pid,
-                                timeout=_switch_window_wait_sec(step, timeout_sec),
-                                stop_check=stop_check,
-                            )
-                            if switched_hwnd:
-                                logger.info(f"[{flow_key}] 已切换到进程窗口: {process_name} PID={proc.pid} HWND={switched_hwnd}")
-                                pid = proc.pid
-                                hwnd = switched_hwnd
-                                local_region = None
-                                step_local_region.pop(i, None)
-                            else:
-                                logger.warning(f"[{flow_key}] 目标进程已出现，但未找到可见窗口: {process_name} PID={proc.pid}")
-                        break
-                else:
-                    # 等待期间目标进程自启（2026-12-03）：NTE_MONTHLY 点完
-                    # 「开始更新」后游戏本体自启并全屏盖住启动器，继续锚在被
-                    # 盖住的启动器上只会模板永不命中 + OCR 全盲拒绝识别，
-                    # 20min×3 盲等（11-30~12-03 四天同型）。步骤配置
-                    # switch_window_to_process_on_appear 指定进程名，出现即切锚。
-                    follow_process_name = step.get(
-                        "switch_window_to_process_on_appear"
-                    ) or cfg.get("switch_window_to_process_on_appear")
-                    if follow_process_name:
-                        followed = _follow_process_window(
-                            logger, flow_key, str(follow_process_name), hwnd
-                        )
-                        if followed:
-                            hwnd, pid = followed
-                            local_region = None
-                            step_local_region.pop(i, None)
-                    refreshed_hwnd = _refresh_flow_window(
-                        pid,
-                        current_hwnd=hwnd,
-                        title_keywords=window_title_keywords,
-                    )
-                    if refreshed_hwnd and refreshed_hwnd != hwnd:
-                        logger.info(
-                            f"[{flow_key}] 匹配期间窗口已切换: {hwnd} -> {refreshed_hwnd} "
-                            f"{_window_rect(hwnd)} -> {_window_rect(refreshed_hwnd)}"
-                        )
-                        hwnd = refreshed_hwnd
-                        local_region = None
-                        step_local_region.pop(i, None)
-                    else:
-                        # 句柄真死了（游戏重建窗口/换进程承载）→ 按进程名重新接管，
-                        # 否则 OCR 会一直扫 0 个区域（_ocr_scan 拒绝回退全屏），空转到超时。
-                        new_hwnd, new_pid = _recover_flow_window(
-                            pid, hwnd, window_title_keywords, window_process_names, logger, flow_key,
-                        )
-                        if new_hwnd:
-                            hwnd = new_hwnd
-                            if new_pid:
-                                pid = new_pid
-                            local_region = None
-                            step_local_region.pop(i, None)
-
-                    # 2026-11-04：窗口连续「最小化/句柄失效」时 OCR 恒返回空结果，
-                    # 旧逻辑会一直空转到 timeout_sec（异环 NTE_MONTHLY 是 1200s）。
-                    # 提前 break 出匹配循环，交给下面的「未匹配 → 重试 → 取证」路径，
-                    # 既不误伤真实更新等待，也不会出现「跑了 12 分钟却没落失败」。
-                    # 只判窗口不可用，不判被遮挡：异环可后台点击，被挡住不影响操作。
-                    if (
-                        dead_window_timeout > 0
-                        and search_scope != "screen"
-                        and not _window_available_for_ocr(hwnd)
-                    ):
-                        now = time.time()
-                        if window_dead_since is None:
-                            window_dead_since = now
-                        elif now - window_dead_since >= dead_window_timeout:
-                            logger.warning(
-                                f"[{flow_key}] 步骤{step_no}「{name}」窗口连续 "
-                                f"{now - window_dead_since:.0f}s 不可用（最小化/句柄失效），"
-                                f"提前结束本轮匹配，转入重试/失败取证"
-                            )
-                            break
-                    else:
-                        window_dead_since = None
-
-                    # 每次匹配前置顶窗口，防止其他窗口（如游戏退出后弹出的启动器）遮挡
-                    _focus_window(hwnd)
-
-                    if action == "click_fixed":
-                        center = _fixed_click_point(hwnd, step)
-                        if center is None:
-                            logger.error(
-                                f"[{flow_key}] 步骤{step_no}「{name}」固定点击坐标无效: "
-                                f"x_frac={step.get('x_frac')!r}, y_frac={step.get('y_frac')!r}"
-                            )
-                            break
-                        match_method = "fixed"
-                        break
-
-                    # 自带内部循环的动作跳过模板匹配，直接进分发
-                    if action in _BUILTIN_ACTIONS:
-                        break
-
-                    if search_scope == "screen":
-                        screen_w, screen_h = pyautogui.size()
-                        screen_region = (0, 0, int(screen_w), int(screen_h))
-                        center = _locate_template_on_screen(
-                            template,
-                            region=screen_region,
-                            scales=scales,
-                            confidences=confidences,
-                        )
-                        if center:
-                            logger.info(f"[{target_label}] 全屏模板匹配成功 @ {center}")
-                            match_method = "template_screen"
-                        elif step_enable_ocr and target_texts:
-                            center = _ocr_locate_in_window(
-                                logger=logger,
-                                hwnd=None,
-                                target_text=target_texts,
-                                search_region=screen_region,
-                                exclude_texts=step_exclude_texts,
-                                match_mode=step_ocr_match_mode,
-                                anchor=step_ocr_anchor,
-                                near=step_ocr_near,
-                                ambiguous_action=step_ocr_ambiguous,
-                                debug_tag=step_ocr_debug_tag,
-                                save_debug=step_ocr_debug,
-                            )
-                            if center:
-                                logger.info(f"[{target_label}] 全屏OCR匹配成功 @ {center}")
-                                match_method = "ocr_screen"
-                    else:
-                        # 步骤级 OCR 区域（窗口相对，实时换算）：紧裁剪让小字特征
-                        # 不被全窗检测漏掉（XM 日志面板 10px 字全窗扫必丢）
-                        configured_region = None
-                        if step_ocr_region_frac:
-                            configured_region = _step_ocr_region(
-                                step_ocr_region_frac, _window_rect(hwnd)
-                            )
-                        # 高精度引擎（onnxocr v6，GPU）：步骤显式 opt-in
-                        step_engine = None
-                        if step.get("ocr_precision"):
-                            try:
-                                from .ocr_click_tester import (
-                                    _get_precision_engine,
-                                )
-                                step_engine = _get_precision_engine(logger)
-                            except Exception as exc:
-                                logger.debug(f"[{flow_key}] 高精度引擎获取失败: {exc}")
-                        center, match_method = _locate_with_ocr_fallback(
-                            logger=logger,
-                            hwnd=hwnd,
-                            template_path=template,
-                            target_text=target_texts if step_enable_ocr else [],
-                            scales=scales,
-                            confidences=confidences,
-                            enable_ocr=step_enable_ocr,
-                            local_region=configured_region or local_region,
-                            exclude_texts=step_exclude_texts,
-                            match_mode=step_ocr_match_mode,
-                            anchor=step_ocr_anchor,
-                            near=step_ocr_near,
-                            ambiguous_action=step_ocr_ambiguous,
-                            debug_tag=step_ocr_debug_tag,
-                            save_debug=step_ocr_debug,
-                            dismiss_texts=step_dismiss_texts or None,
-                            engine=step_engine,
-                            require_template_texts=step_template_require_texts or None,
-                            require_template_near_frac=step_template_require_near,
-                        )
-                    if center and match_method == "ocr_dismiss":
-                        # 等待途中出现弹窗（如绝区零月卡「今日到账」）：点掉后继续等
-                        # 目标，不算步骤命中（center 复位，同一超时窗口内继续轮询）。
-                        # 必须前台短按住点击：绝区零只吃前台真实点击（2026-11-04 实机）。
-                        raw_dismiss_hold = step.get("click_hold_sec", cfg.get("click_hold_sec", None))
-                        try:
-                            dismiss_hold = (
-                                None if raw_dismiss_hold is None else max(0.0, float(raw_dismiss_hold))
-                            )
-                        except (TypeError, ValueError):
-                            dismiss_hold = None
-                        clicked = _click_window_local(hwnd, center[0], center[1], clicks=1,
-                                                      background=False, hold_sec=dismiss_hold)
-                        if clicked is False:
-                            logger.warning(
-                                f"[{flow_key}] 步骤{step_no}「{name}」弹窗点击被防护闸拦下，"
-                                "本轮不发输入，继续等待目标"
-                            )
-                        else:
-                            logger.info(
-                                f"[{flow_key}] 步骤{step_no}「{name}」已点击弹窗 "
-                                f"({center[0]}, {center[1]}) [方式: ocr_dismiss]，继续等待"
-                            )
-                        center = None
-                        match_method = None
-                        time.sleep(1.5)  # 等弹窗关闭动画，避免下一轮 OCR 还扫到残影重复点
-                    if center:
-                        break
-                time.sleep(search_interval)
+            located = _locate_step_target(
+                logger,
+                flow_key,
+                cfg,
+                spec,
+                hwnd=hwnd,
+                pid=pid,
+                window_title_keywords=window_title_keywords,
+                window_process_names=window_process_names,
+                step_local_region=step_local_region,
+                scales=scales,
+                confidences=confidences,
+                stop_check=stop_check,
+            )
+            if located.stopped:
+                return False, f"[{flow_key}] 用户已请求停止"
+            hwnd, pid = located.hwnd, located.pid
+            center, match_method = located.center, located.match_method
+            local_region = located.local_region
 
             matched = (
-                (action == "wait_process" and match_method == "process")
-                or action in _BUILTIN_ACTIONS
+                (spec.action == "wait_process" and match_method == "process")
+                or spec.action in _BUILTIN_ACTIONS
                 or center is not None
             )
             if not matched:
-                if optional_if_missing:
-                    logger.info(f"[{flow_key}] 可选步骤{step_no}未出现，跳过: {name}")
+                if spec.optional_if_missing:
+                    logger.info(f"[{flow_key}] 可选步骤{spec.no}未出现，跳过: {spec.name}")
                     step_attempts[i] = 0
                     step_local_region.pop(i, None)
                     i += 1
                     continue
-                step_attempts[i] = step_attempts.get(i, 0) + 1
-                if step_attempts[i] > max_attempts:
+                next_i = _next_step_after_failure(
+                    spec, logger, flow_key, step_attempts, reason="未匹配"
+                )
+                if next_i is None:
                     _collect_failure_evidence(
                         logger=logger,
                         flow_key=flow_key,
                         step=step,
-                        name=name,
-                        step_no=step_no,
-                        action=action,
-                        target_texts=target_texts,
-                        template=template,
+                        name=spec.name,
+                        step_no=spec.no,
+                        action=spec.action,
+                        target_texts=spec.target_texts,
+                        template=spec.template,
                         hwnd=hwnd,
                         retry_count=step_attempts[i],
-                        max_attempts=max_attempts,
-                        step_enable_ocr=step_enable_ocr,
+                        max_attempts=spec.max_attempts,
+                        step_enable_ocr=spec.enable_ocr,
                     )
 
-                    return False, f"[{flow_key}] 步骤失败: {name} 未匹配模板/OCR（超过重试上限）"
-                if on_fail == "retry_prev" and i > 0:
-                    logger.warning(f"[{flow_key}] 步骤{step_no}未匹配，回退到上一步重试")
-                    i -= 1
-                else:
-                    logger.warning(f"[{flow_key}] 步骤{step_no}未匹配，重试当前步骤")
+                    return False, f"[{flow_key}] 步骤失败: {spec.name} 未匹配模板/OCR（超过重试上限）"
+                i = next_i
                 continue
 
             _log_step_match(
                 logger=logger,
                 flow_key=flow_key,
-                step_no=step_no,
-                step_name=name,
-                target_label=target_label,
+                step_no=spec.no,
+                step_name=spec.name,
+                target_label=spec.target_label,
                 match_method=match_method,
                 center=center,
-                process_name=process_name,
+                process_name=spec.process_name,
             )
-            steps_hit.add(name)
-            steps_hit_ts[name] = time.time()
+            steps_hit.add(spec.name)
+            steps_hit_ts[spec.name] = time.time()
 
             # 找到元素后，计算局部搜索区域（模板200%大小），用于后续确认和重试
-            if center and template and search_scope != "screen":
-                local_region = _calc_local_search_region(center, template, hwnd, scale=2.0)
+            if center and spec.template and spec.search_scope != "screen":
+                local_region = _calc_local_search_region(center, spec.template, hwnd, scale=2.0)
                 step_local_region[i] = local_region
                 if local_region:
-                    logger.debug(f"[{flow_key}] 步骤{step_no} 局部搜索区域: {local_region}")
+                    logger.debug(f"[{flow_key}] 步骤{spec.no} 局部搜索区域: {local_region}")
 
             # 点击前时效围栏（2026-12-09 WorkBuddy 卡片轮换实锤）：匹配到目标后、
             # 真正发点击之前，再确认一次目标文字还在点击区域里。只在步骤显式配置
             # `click_guard_missing_texts` 时生效；复核不过就当本轮没匹配上，交给
             # 既有的重试/回退链（不在这里消耗重试次数，避免和确认失败叠加）。
-            if center and action in ("click_template", "click_fixed") and not no_click and not hover:
+            if (
+                center
+                and spec.action in ("click_template", "click_fixed")
+                and not spec.no_click
+                and not spec.hover
+            ):
                 stale_reason = _stale_target_reason(logger, hwnd, step, center)
                 if stale_reason:
                     logger.warning(
-                        f"[{flow_key}] 步骤{step_no}「{name}」点击前复核未通过: {stale_reason}，"
+                        f"[{flow_key}] 步骤{spec.no}「{spec.name}」点击前复核未通过: {stale_reason}，"
                         "放弃本次点击，重新定位"
                     )
                     center = None
                     match_method = None
                     continue
 
-            if action in ("click_template", "click_fixed"):
-                if hover:
-                    # 悬停型入口：只移动鼠标不点击（浮层菜单/预览卡片）
-                    if search_scope == "screen":
-                        pyautogui.moveTo(center[0], center[1], duration=0.2)
-                        hovered = True
-                    else:
-                        hovered = _hover_window_local(hwnd, center[0], center[1])
-                    if hovered is False:
-                        logger.warning(
-                            f"[{flow_key}] 步骤{step_no}「{name}」悬停被防护闸拦下，"
-                            "目标窗口不在前台，未移动鼠标"
-                        )
-                    else:
-                        logger.info(f"[{flow_key}] 已悬停: ({center[0]}, {center[1]}) [方式: {match_method}]")
-                elif no_click:
-                    logger.info(f"[{flow_key}] 仅确认不点击: {name}")
-                else:
-                    # 新人像点击的「先等再点」（2026-12-09 WorkBuddy）：App 在窗口
-                    # 聚焦后要几百毫秒才把签到状态拉回来，状态到了才会在头像菜单
-                    # 打开时自动领取（handleIndicatorClick → handleClaim）。12-08
-                    # 的头像点击比状态返回早了约 70ms，自动领取被 `!shouldShow` 跳过，
-                    # 桌面那条「立即领取」路径又点不动 → 一整天没领到。配置了
-                    # `focus_settle_sec` 就点之前先等这段（期间保持置顶并实时换算
-                    # 坐标，窗口移动/换屏不会点歪），未配置的流程零变化。
-                    try:
-                        settle_sec = max(0.0, float(step.get("focus_settle_sec") or 0.0))
-                    except (TypeError, ValueError):
-                        settle_sec = 0.0
-                    if settle_sec > 0:
-                        if not _sleep_interruptible(settle_sec, stop_check):
-                            return _abort_for_stop()
-                        _focus_window(hwnd)
-                        settled_center = (
-                            _fixed_click_point(hwnd, step) if action == "click_fixed" else center
-                        )
-                        if settled_center is None:
-                            return False, (
-                                f"[{flow_key}] 步骤失败: {name}"
-                                "（等待 App 状态回填期间窗口坐标失效，无法点击）"
-                            )
-                        if settled_center != center:
-                            logger.info(
-                                f"[{flow_key}] 步骤{step_no}等待 {settle_sec:.1f}s 后窗口已移动，"
-                                f"点击点重算: {center} -> {settled_center}"
-                            )
-                        else:
-                            logger.info(f"[{flow_key}] 步骤{step_no}已等待 {settle_sec:.1f}s（App 状态回填），准备点击")
-                        center = settled_center
-                    # 2026-11-04：所有前台点击默认极短按住（见 DEFAULT_CLICK_HOLD_SEC）。
-                    # 未配置 → None 用全局默认；显式 0 → 瞬时；>0 → 指定时长（绝区零 0.08）。
-                    raw_hold = step.get("click_hold_sec", cfg.get("click_hold_sec", None))
-                    try:
-                        hold_sec = None if raw_hold is None else max(0.0, float(raw_hold))
-                    except (TypeError, ValueError):
-                        hold_sec = None
-                    effective_hold = None if use_background else hold_sec
-                    if search_scope == "screen":
-                        _pyautogui_click_guarded(center[0], center[1], clicks=clicks,
-                                                 hold_sec=effective_hold)
-                    else:
-                        clicked = _click_window_local(hwnd, center[0], center[1], clicks=clicks,
-                                                      background=use_background, hold_sec=effective_hold)
-                        if clicked is False:
-                            return False, (
-                                f"[{flow_key}] 步骤失败: {name}"
-                                "（目标窗口不在前台或点击坐标被其他窗口占用，已拒绝点击）"
-                            )
-                    if use_background:
-                        hold_tag = ""
-                    else:
-                        shown = DEFAULT_CLICK_HOLD_SEC if effective_hold is None else effective_hold
-                        hold_tag = f"[按住: {shown:.2f}s]" if shown > 0 else "[瞬时]"
-                    logger.info(f"[{flow_key}] 已点击: ({center[0]}, {center[1]}) "
-                                f"[方式: {match_method}][点击: {'后台' if use_background else '前台'}]{hold_tag}")
-
-                    refreshed_hwnd = _refresh_flow_window(
-                        pid,
-                        current_hwnd=hwnd,
-                        title_keywords=window_title_keywords,
-                        timeout=min(confirm_timeout, 3),
-                    )
-                    if refreshed_hwnd and refreshed_hwnd != hwnd:
-                        logger.info(
-                            f"[{flow_key}] 点击后检测到窗口切换: {hwnd} -> {refreshed_hwnd} "
-                            f"{_window_rect(hwnd)} -> {_window_rect(refreshed_hwnd)}"
-                        )
-                        hwnd = refreshed_hwnd
-                        local_region = None
-                        step_local_region.pop(i, None)
-            elif action == "wait_template":
-                logger.info(f"[{flow_key}] 状态确认通过: {name}")
-            elif action == "wait_process":
-                logger.info(f"[{flow_key}] 目标进程已出现: {process_name}")
-            elif action in _BUILTIN_ACTIONS:
+            if spec.action in ("click_template", "click_fixed"):
+                clicked, click_msg, hwnd, local_region = _click_step_target(
+                    logger,
+                    flow_key,
+                    cfg,
+                    spec,
+                    hwnd=hwnd,
+                    pid=pid,
+                    window_title_keywords=window_title_keywords,
+                    center=center,
+                    match_method=match_method,
+                    local_region=local_region,
+                    step_local_region=step_local_region,
+                    stop_check=stop_check,
+                    abort_for_stop=_abort_for_stop,
+                )
+                if not clicked:
+                    return False, click_msg
+            elif spec.action == "wait_template":
+                logger.info(f"[{flow_key}] 状态确认通过: {spec.name}")
+            elif spec.action == "wait_process":
+                logger.info(f"[{flow_key}] 目标进程已出现: {spec.process_name}")
+            elif spec.action in _BUILTIN_ACTIONS:
                 dispatch_ok, dispatch_msg, hwnd, pid = _dispatch_step_action(
                     logger=logger,
                     flow_key=flow_key,
                     step=step,
-                    name=name,
-                    step_no=step_no,
-                    action=action,
+                    name=spec.name,
+                    step_no=spec.no,
+                    action=spec.action,
                     hwnd=hwnd,
                     pid=pid,
                     scales=scales,
@@ -4670,13 +4945,13 @@ def run_flow(
                     if "用户停止" in str(dispatch_msg):
                         # 用户主动停止不是故障：只留一行日志，不写 flow_failures
                         # （否则每次手动停止都多一条假失败记录）。
-                        logger.info(f"[{flow_key}] 步骤{step_no}由用户停止: {name}")
+                        logger.info(f"[{flow_key}] 步骤{spec.no}由用户停止: {spec.name}")
                         return False, dispatch_msg
                     if is_updating_skip(dispatch_msg):
                         # 客户端/游戏在更新：外部原因，不是失败。不写失败取证、
                         # 不重试，直接把跳过语缀带回上层记 skipped（2026-12-07 #694）。
                         logger.warning(
-                            f"[{flow_key}] 步骤{step_no}因更新跳过: {name} ({dispatch_msg})"
+                            f"[{flow_key}] 步骤{spec.no}因更新跳过: {spec.name} ({dispatch_msg})"
                         )
                         return False, dispatch_msg
                     # 2026-12-10 WorkBuddy #744/#748：wait_for_log 等内建动作的
@@ -4688,95 +4963,97 @@ def run_flow(
                     # 关闭。这里接通回退：未超 max_attempts 时先执行配置的清场
                     # 动作（收残留弹层）再回退上一步，两类形态都能自愈。
                     if _retry_prev_should_backoff(
-                        step, i, step_attempts.get(i, 0), max_attempts
+                        step, i, step_attempts.get(i, 0), spec.max_attempts
                     ):
                         step_attempts[i] = step_attempts.get(i, 0) + 1
                         _run_retry_prev_recover(logger, flow_key, hwnd, step)
                         logger.warning(
-                            f"[{flow_key}] 步骤{step_no}执行失败({dispatch_msg})，"
-                            f"回退到上一步重试 ({step_attempts[i]}/{max_attempts})"
+                            f"[{flow_key}] 步骤{spec.no}执行失败({dispatch_msg})，"
+                            f"回退到上一步重试 ({step_attempts[i]}/{spec.max_attempts})"
                         )
-                        i -= 1
+                        i = spec.index - 1
                         continue
                     # 2026-11-03 实锤（崩铁自塑尘脂）：action 分支失败以前三层都不打日志，
                     # 只留日报一行 ❌，连 flow_failures 都没记录。这里补日志 + 统一取证
                     # （截图 + 当帧 OCR 写库），下次首跑失败能直接看图定位。
                     logger.error(
-                        f"[{flow_key}] 步骤{step_no}执行失败: {name} ({dispatch_msg})"
+                        f"[{flow_key}] 步骤{spec.no}执行失败: {spec.name} ({dispatch_msg})"
                     )
                     _collect_failure_evidence(
                         logger=logger,
                         flow_key=flow_key,
                         step=step,
-                        name=name,
-                        step_no=step_no,
-                        action=action,
-                        target_texts=target_texts,
-                        template=template,
+                        name=spec.name,
+                        step_no=spec.no,
+                        action=spec.action,
+                        target_texts=spec.target_texts,
+                        template=spec.template,
                         hwnd=hwnd,
                         retry_count=step_attempts.get(i, 0),
-                        max_attempts=max_attempts,
-                        step_enable_ocr=step_enable_ocr,
+                        max_attempts=spec.max_attempts,
+                        step_enable_ocr=spec.enable_ocr,
                         error=str(dispatch_msg)[:500],
                     )
                     return False, dispatch_msg
 
-            if action in ("click_template", "click_fixed") and not no_click:
+            if spec.action in ("click_template", "click_fixed") and not spec.no_click:
                 ok, reason = execute_confirm_strategy(
                     logger=logger,
                     hwnd=hwnd,
                     step=step,
                     scales=scales,
                     confidences=confidences,
-                    enable_ocr=step_enable_ocr,
+                    enable_ocr=spec.enable_ocr,
                     local_region=local_region,
                     stop_check=stop_check,
                 )
 
                 if not ok:
-                    step_attempts[i] = step_attempts.get(i, 0) + 1
-                    if step_attempts[i] > max_attempts:
+                    next_i = _next_step_after_failure(
+                        spec,
+                        logger,
+                        flow_key,
+                        step_attempts,
+                        reason=f"确认失败({reason})",
+                    )
+                    if next_i is None:
                         # 2026-11-04 实锤：绝区零「点击进入游戏」三次「元素 10s 未消失」，
                         # 一张失败截图都没有、flow_failures 里也没有 ZZZ_MONTHLY。取证此前
                         # 只覆盖「未匹配模板/OCR」(2456) 与「内建动作失败」(2574) 两条路径，
                         # 确认失败重试耗尽直接 return，事后完全查不出当时窗口长什么样。
                         logger.error(
-                            f"[{flow_key}] 步骤{step_no}确认失败且重试耗尽: {name} ({reason})"
+                            f"[{flow_key}] 步骤{spec.no}确认失败且重试耗尽: {spec.name} ({reason})"
                         )
                         _collect_failure_evidence(
                             logger=logger,
                             flow_key=flow_key,
                             step=step,
-                            name=name,
-                            step_no=step_no,
-                            action=action,
-                            target_texts=target_texts,
-                            template=template,
+                            name=spec.name,
+                            step_no=spec.no,
+                            action=spec.action,
+                            target_texts=spec.target_texts,
+                            template=spec.template,
                             hwnd=hwnd,
                             retry_count=step_attempts[i],
-                            max_attempts=max_attempts,
-                            step_enable_ocr=step_enable_ocr,
+                            max_attempts=spec.max_attempts,
+                            step_enable_ocr=spec.enable_ocr,
                             error=f"确认失败: {reason}"[:500],
                         )
-                        return False, f"[{flow_key}] 步骤失败: {name} ({reason})（超过重试上限）"
-                    if on_fail == "retry_prev" and i > 0:
-                        logger.warning(f"[{flow_key}] 步骤{step_no}确认失败({reason})，回退上一步")
-                        i -= 1
-                    else:
-                        logger.warning(f"[{flow_key}] 步骤{step_no}确认失败({reason})，重试当前步骤")
+                        return False, f"[{flow_key}] 步骤失败: {spec.name} ({reason})（超过重试上限）"
+                    i = next_i
                     continue
-                logger.info(f"[{flow_key}] 步骤{step_no}确认成功 [{reason}]")
+                logger.info(f"[{flow_key}] 步骤{spec.no}确认成功 [{reason}]")
 
             step_attempts[i] = 0
             step_local_region.pop(i, None)
 
-            if stop_after_step and name == stop_after_step:
-                _sleep_interruptible(post_delay, stop_check)
+            if stop_after_step and spec.name == stop_after_step:
+                _sleep_interruptible(spec.post_delay, stop_check)
                 close_on_exit = False
                 logger.info(f"[{flow_key}] 已达到提前返回步骤: {stop_after_step}，保持流程进程继续运行")
                 return True, f"[{flow_key}] 已完成到步骤: {stop_after_step}"
 
-            _sleep_interruptible(post_delay, stop_check)
+            _sleep_interruptible(spec.post_delay, stop_check)
             i += 1
         flow_ok = True
     finally:

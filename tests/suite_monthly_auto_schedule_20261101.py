@@ -132,7 +132,7 @@ def test_monthly_pending_runs():
     for app_key, flow_key in cases:
         calls = []
 
-        def fake_runner(logger, _fk=flow_key):
+        def fake_runner(logger, stop_check=None, _fk=flow_key):
             calls.append(_fk)
             return True, "已购买"
 

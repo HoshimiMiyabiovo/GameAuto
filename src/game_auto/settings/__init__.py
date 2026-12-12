@@ -1,5 +1,6 @@
 import copy
-from typing import Dict, Optional
+import threading
+from typing import Dict, List, Optional
 
 from . import manager as cm
 from .discovery import apply_runtime_discovery
@@ -11,7 +12,7 @@ from .defaults import (
     DEFAULT_SCRIPT_TOOLS,
     GAME_KEYS,
     APP_KEY_TO_GAME_KEY,
-    GAME_KEY_TO_SIGN_SECTION,
+    prune_retired_launcher_options,
 )
 from .paths import LOG_DIR as PROJECT_LOG_DIR, LOG_FILE as PROJECT_LOG_FILE, WORKFLOW_DB_PATH as PROJECT_WORKFLOW_DB_PATH
 from ..services.launch_task_catalog import merge_launch_apps
@@ -38,9 +39,31 @@ QBITTORRENT: Dict[str, str] = copy.deepcopy(DEFAULT_QBITTORRENT)
 SCRIPT_TOOLS: Dict = copy.deepcopy(DEFAULT_SCRIPT_TOOLS)
 APPS: Dict[str, Dict] = copy.deepcopy(DEFAULT_APPS)
 
+# 运行时配置全局的唯一读写锁（2026-12-12 审计收口）：
+# - 写：apply_runtime_config 全程持锁 → GUI / WebUI / 任务线程同时刷新时串行化，
+#   不会再出现 A.clear → B.clear → A.update → B.update 把两次构建结果交叉写进全局；
+# - 读：一律走 get_apps() / get_app_order() / get_app_config()，锁内取快照，
+#   不会读到 clear 与 update 之间的空 dict / 半新 dict。
+# 锁顺序：本锁可包住 settings.manager._CONFIG_LOCK（刷新内调 cm.load），反向不允许
+# ——manager 的读改写 mutator 只操作传入 dict，不回调本模块，不存在逆序路径。
+_RUNTIME_LOCK = threading.RLock()
+
 
 def apply_runtime_config(config: Optional[Dict] = None) -> Dict:
+    """把「模板 + 用户配置 + 插件任务」合并进全局 APPS/APP_ORDER 并返回该配置。
+
+    全程持 _RUNTIME_LOCK：多写者串行化；读方经 get_apps()/get_app_order() 取
+    锁内快照，不会看到构建中间态。
+    """
+    with _RUNTIME_LOCK:
+        return _apply_runtime_config_locked(config)
+
+
+def _apply_runtime_config_locked(config: Optional[Dict] = None) -> Dict:
     runtime_config = copy.deepcopy(config or cm.load())
+    # 调用方显式传入的配置也要收敛一次退役方案（cm.load() 已做，幂等）；
+    # 否则路径向导拿 APPS 展示时会重新冒出空路径的 OneDragonBat。
+    prune_retired_launcher_options(runtime_config)
     runtime_config = apply_runtime_discovery(runtime_config)
     cfg_order = list(runtime_config.get("app_order") or DEFAULT_APP_ORDER)
     cfg_apps = copy.deepcopy(runtime_config.get("apps") or DEFAULT_APPS)
@@ -98,40 +121,71 @@ def apply_runtime_config(config: Optional[Dict] = None) -> Dict:
 
 
 def refresh_runtime_config(force: bool = False) -> Dict:
-    return apply_runtime_config(cm.load(force=force))
+    """从 app_config 重读并刷新全局；force 跳过 manager 缓存。
+
+    整段（load + 合并 + 替换）持 _RUNTIME_LOCK：否则两个刷新线程可能一个拿到
+    新配置、一个拿到旧缓存快照，旧快照后落地会把新配置覆盖回去。
+    """
+    with _RUNTIME_LOCK:
+        return _apply_runtime_config_locked(cm.load(force=force))
 
 
 refresh_runtime_config()
 
 
+def get_apps() -> Dict[str, Dict]:
+    """返回 APPS 的一致性快照（深拷贝）。
+
+    读方改返回值不影响全局；拿到后即使别的线程触发刷新，快照内容也不再变化。
+    """
+    with _RUNTIME_LOCK:
+        return copy.deepcopy(APPS)
+
+
+def get_app_order() -> List[str]:
+    """返回 APP_ORDER 的一致性快照（新列表）。"""
+    with _RUNTIME_LOCK:
+        return list(APP_ORDER)
+
+
+def get_app_config(app_key: str) -> Dict:
+    """返回单个应用的配置快照（深拷贝）；不存在时返回空 dict。"""
+    with _RUNTIME_LOCK:
+        cfg = APPS.get(app_key)
+        return copy.deepcopy(cfg) if isinstance(cfg, dict) else {}
+
+
 def get_app_display_name(app_key: str) -> str:
-    app_key = resolve_app_key(app_key)
-    cfg = APPS.get(app_key, {})
-    return cfg.get("display_name", app_key)
+    with _RUNTIME_LOCK:
+        app_key = resolve_app_key(app_key)
+        cfg = APPS.get(app_key, {})
+        return cfg.get("display_name", app_key)
 
 
 def get_script_display_name(app_key: str, script_choice: Optional[str] = None) -> str:
-    app_key = resolve_app_key(app_key)
-    cfg = APPS.get(app_key, {})
-    if script_choice and "launcher_options" in cfg:
-        opt = next((o for o in cfg["launcher_options"] if o["name"] == script_choice), None)
-        if opt:
-            return opt.get("display_name", opt["name"])
-    return cfg.get("script_name", "默认脚本")
+    with _RUNTIME_LOCK:
+        app_key = resolve_app_key(app_key)
+        cfg = APPS.get(app_key, {})
+        if script_choice and "launcher_options" in cfg:
+            opt = next((o for o in cfg["launcher_options"] if o["name"] == script_choice), None)
+            if opt:
+                return opt.get("display_name", opt["name"])
+        return cfg.get("script_name", "默认脚本")
 
 
 def resolve_app_key(app_key: str) -> str:
     """
     将历史 key / 大小写变体统一解析为当前标准 key。
     """
-    if app_key in APPS:
+    with _RUNTIME_LOCK:
+        if app_key in APPS:
+            return app_key
+        if app_key in APP_KEY_ALIASES:
+            return APP_KEY_ALIASES[app_key]
+        lowered = str(app_key).lower()
+        if lowered in APP_KEY_ALIASES:
+            return APP_KEY_ALIASES[lowered]
         return app_key
-    if app_key in APP_KEY_ALIASES:
-        return APP_KEY_ALIASES[app_key]
-    lowered = str(app_key).lower()
-    if lowered in APP_KEY_ALIASES:
-        return APP_KEY_ALIASES[lowered]
-    return app_key
 
 
 def resolve_game_key(any_key: str) -> str:

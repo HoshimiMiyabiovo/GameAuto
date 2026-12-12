@@ -220,8 +220,8 @@ def _ocr_locate_labeled_in_window(
             # 无法把屏幕坐标换算成窗口局部坐标，此时给坐标必然错位。
             # 返回 None 让上层按"未匹配"重试（步骤会重新 focus/还原窗口）。
             return None
-        l, t, _, _ = rect
-        return (matched, (center[0] - l, center[1] - t))
+        left, top, _, _ = rect
+        return (matched, (center[0] - left, center[1] - top))
     except Exception as e:
         logger.debug(f"OCR定位失败: {str(e)}")
     return None
@@ -285,10 +285,10 @@ def _step_ocr_region(frac, rect) -> Optional[Tuple[int, int, int, int]]:
         return None
     if not rect or len(rect) != 4:
         return None
-    l, t, w, h = rect
+    left, top, w, h = rect
     if w <= 0 or h <= 0:
         return None
-    x0, y0 = l + fx0 * w, t + fy0 * h
+    x0, y0 = left + fx0 * w, top + fy0 * h
     return (
         int(x0), int(y0),
         max(1, int((fx1 - fx0) * w)), max(1, int((fy1 - fy0) * h)),
@@ -320,9 +320,9 @@ def _calc_local_search_region(
         rect = window_rect_fn(hwnd)
         if not rect:
             return None
-        l, t, _, _ = rect
-        screen_x = l + center_local[0]
-        screen_y = t + center_local[1]
+        left, top, _, _ = rect
+        screen_x = left + center_local[0]
+        screen_y = top + center_local[1]
         x1 = max(0, screen_x - region_w // 2)
         y1 = max(0, screen_y - region_h // 2)
         return (x1, y1, region_w, region_h)

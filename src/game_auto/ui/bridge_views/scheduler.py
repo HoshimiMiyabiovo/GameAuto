@@ -1,11 +1,9 @@
 """定时启动（scheduled_tasks）与更新补跑队列。"""
 
 import json
-import logging
-import threading
 import time
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from PySide6.QtCore import Slot
 
@@ -16,7 +14,16 @@ from ...services.game_update_calendar import (
     get_maintenance_state,
     get_update_info,
 )
-from .common import TONE_DANGER, TONE_INFO, TONE_SUCCESS, TONE_WARNING, logger
+# 排队规则（due 计算 / 条目构造 / 读改写）在 services/update_retry_queue，
+# 与 WebUI / CLI 共用一份；这里只负责注入宿主 IO（队列路径、实例锁）。
+from ...services.update_retry_queue import (
+    enqueue_maintenance_retry,
+    load_entries as load_retry_entries,
+    parse_entry_dt as _parse_queue_dt,
+    retry_scheduled_date as _queue_scheduled_date,
+    save_entries as save_retry_entries,
+)
+from .common import logger
 from ...runtime.skip_signals import CLIENT_UPDATING_SKIP
 
 
@@ -278,31 +285,21 @@ class SchedulerView:
             logger.debug("[更新日历] 后台预取失败", exc_info=True)
 
     def _load_update_retries(self) -> List[Dict]:
-        try:
-            if UPDATE_RETRY_FILE.exists():
-                data = json.loads(UPDATE_RETRY_FILE.read_text(encoding="utf-8"))
-                if isinstance(data, list):
-                    return [e for e in data if isinstance(e, dict)]
-        except Exception:
-            logger.warning("[更新补跑] 读取队列失败", exc_info=True)
-        return []
+        """读队列快照；路径用本模块的 ``UPDATE_RETRY_FILE``（套件会 patch 它）。
+
+        读写实现统一在 ``services/update_retry_queue``（与 WebUI / CLI 共用），
+        这里不再自带一份 JSON 解析/原子写。
+        """
+        return load_retry_entries(path=UPDATE_RETRY_FILE)
 
     def _save_update_retries(self, items: List[Dict]) -> None:
-        try:
-            UPDATE_RETRY_FILE.parent.mkdir(parents=True, exist_ok=True)
-            tmp = UPDATE_RETRY_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(UPDATE_RETRY_FILE)
-        except Exception:
-            logger.warning("[更新补跑] 保存队列失败", exc_info=True)
+        """原子写队列（实现见 ``services/update_retry_queue.save_entries``）。"""
+        save_retry_entries(items, path=UPDATE_RETRY_FILE)
 
     @staticmethod
     def _parse_retry_dt(value) -> Optional[datetime]:
-        try:
-            dt = datetime.fromisoformat(str(value or ""))
-            return dt if dt.tzinfo else dt.replace(tzinfo=CN_TZ)
-        except Exception:
-            return None
+        """条目时间串 → 带时区 datetime（实现见 services/update_retry_queue）。"""
+        return _parse_queue_dt(value)
 
     def _retry_scheduled_date(self, entry: Dict) -> str:
         """条目「该在哪天执行」：以 due_at 的日期为准，兼容只有 date 的旧条目。
@@ -311,11 +308,9 @@ class SchedulerView:
         ``due_at`` 常指向公告开服的**次日**。旧代码一律拿 ``date == today``
         过滤，于是跨日条目在创建当天被当成"今天还有补跑没执行"，把日报邮件
         和自动关机无限推迟；到了真正该执行的那天，又因日期不匹配永远不触发。
+        规则本体在 ``services/update_retry_queue.retry_scheduled_date``。
         """
-        due = self._parse_retry_dt(entry.get("due_at"))
-        if due is not None:
-            return due.astimezone(CN_TZ).strftime("%Y-%m-%d")
-        return str(entry.get("date") or "")
+        return _queue_scheduled_date(entry)
 
     def _pending_update_retries(self, now: Optional[datetime] = None) -> List[Dict]:
         now = now or datetime.now(CN_TZ)
@@ -343,39 +338,27 @@ class SchedulerView:
     def _split_maintenance_targets(self, target_apps: List[tuple]) -> tuple:
         """开批前预检：维护中的游戏从本批剔除，并按公告开服时间排队补跑。
 
-        返回 (runnable, deferred)；deferred 元素为
-        {"app_key", "script_choice", "state"}。预检异常时按正常启动处理，
-        避免公告接口故障把整批游戏误判成维护中。
+        规则在 ``services/automation_batch.py``，这里只注入宿主 IO：
+        维护状态用本模块的全局引用（套件会 patch 它），排队写更新补跑队列。
+        返回 (runnable, deferred)；预检异常时按正常启动处理，避免公告接口
+        故障把整批游戏误判成维护中。
         """
-        from ...services.launch_task_catalog import is_standalone_task
+        from ...services.automation_batch import split_maintenance_targets
 
-        runnable: List[tuple] = []
-        deferred: List[Dict] = []
-        for app_key, script_choice in target_apps:
-            if is_standalone_task(app_key):
-                runnable.append((app_key, script_choice))
-                continue
-            try:
-                state = get_maintenance_state(app_key)
-            except Exception:
-                logger.warning(
-                    "[更新预检] 检查 %s 维护状态失败，按正常启动处理",
-                    app_key, exc_info=True,
+        schedule_retry = None
+        if hasattr(self, "_schedule_update_retry"):
+            def schedule_retry(app_key, script_choice, info):
+                self._schedule_update_retry(
+                    app_key, script_choice, info, source="preflight"
                 )
-                state = None
-            if not state:
-                runnable.append((app_key, script_choice))
-                continue
-            try:
-                self._schedule_update_retry(app_key, script_choice, state, source="preflight")
-            except Exception:
-                logger.warning("[更新预检] %s 排队补跑失败", app_key, exc_info=True)
-            deferred.append({
-                "app_key": app_key,
-                "script_choice": script_choice,
-                "state": state,
-            })
-        return runnable, deferred
+
+        result = split_maintenance_targets(
+            target_apps,
+            schedule_retry=schedule_retry,
+            maintenance_state=get_maintenance_state,
+            log=logger,
+        )
+        return result.runnable, result.deferred
 
     def _fallback_update_open(self, app_key: str, now: datetime) -> Optional[datetime]:
         """无公告时按常规维护窗口给出兜底开服时间（窗口来自游戏档案）。"""
@@ -399,52 +382,24 @@ class SchedulerView:
         info: Dict,
         source: str = "",
         now: Optional[datetime] = None,
-    ):
-        """把因维护跳过的游戏排到公告开服时间 + 5 分钟。"""
-        app_key = str(app_key or "")
-        open_at = info.get("open_at_dt") if info else None
-        if not app_key or open_at is None:
-            return
-        now = now or datetime.now(CN_TZ)
-        due = max(open_at + timedelta(minutes=OPEN_BUFFER_MIN), now + timedelta(minutes=5))
-        today = now.strftime("%Y-%m-%d")
-        due_day = due.astimezone(CN_TZ).strftime("%Y-%m-%d")
-        with self._update_retry_lock:
-            # 按「应执行日」清理：过期残留丢弃，今天/未来（含跨日）保留。
-            items = [e for e in self._load_update_retries()
-                     if self._retry_scheduled_date(e) >= today]
-            entry = next(
-                (e for e in items
-                 if str(e.get("app_key") or "") == app_key
-                 and self._retry_scheduled_date(e) == due_day),
-                None,
-            )
-            if entry is None:
-                entry = {
-                    "app_key": app_key,
-                    "script_choice": script_choice,
-                    "date": due_day,
-                    "attempt": 0,
-                    "max_attempts": 3,
-                    "created_at": now.isoformat(timespec="seconds"),
-                }
-                items.append(entry)
-            entry.update({
-                "script_choice": script_choice,
-                # date 统一迁移成「应执行日」；旧条目（存创建日）在这里被纠正
-                "date": due_day,
-                "due_at": due.isoformat(timespec="seconds"),
-                "open_at": open_at.isoformat(timespec="seconds"),
-                "version": str(info.get("version") or ""),
-                "title": str(info.get("title") or ""),
-                "source": source or "maintenance",
-                "last_seen_at": now.isoformat(timespec="seconds"),
-            })
-            self._save_update_retries(items)
-        logger.info(
-            "[更新补跑] %s 已排队：%s 补跑（公告开服 %s，%s）",
-            app_key, due.strftime("%H:%M"), open_at.strftime("%H:%M"),
-            info.get("version") or "",
+    ) -> Optional[Dict]:
+        """把因维护跳过的游戏排到公告开服时间 + 5 分钟。
+
+        规则（due 计算、条目构造、复用/过期清理、原子写盘）全部在
+        ``services/update_retry_queue``，WebUI / CLI 的开批前预检也注入同一份。
+        这里只注入宿主 IO：队列路径用本模块的 ``UPDATE_RETRY_FILE``（套件会
+        patch 这个模块级常量）、锁用实例锁（与 ``_check_update_retries`` 的
+        读改写互斥）。返回实际写入的条目，拿不到开服时间时为 None。
+        """
+        return enqueue_maintenance_retry(
+            app_key,
+            script_choice,
+            info,
+            path=UPDATE_RETRY_FILE,
+            now=now,
+            source=source or "maintenance",
+            lock=self._update_retry_lock,
+            log=logger,
         )
 
     def _schedule_client_update_retry(

@@ -87,7 +87,7 @@ def run_pair():
     """先跑模块任务（写子项），再用同一个 controller 跑独立任务。"""
     controller = FakeController()
     tracker = FakeTracker()
-    with patch.object(tbr, "APPS", MODULE_APP_CFG), \
+    with patch.object(tbr, "get_app_config", lambda key: MODULE_APP_CFG.get(key, {})), \
          patch.object(tbr, "prepare_app_for_runtime", lambda *a, **k: False), \
          patch.object(tbr, "run_wool_flow_background", lambda *a, **k: (True, "已跳过")), \
          patch.object(tbr, "_auto_query_daily_progress", lambda *a, **k: None), \

@@ -14,7 +14,6 @@ BetterGI 执行完毕后会在日志目录下生成形如 `better-genshin-impact
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import time

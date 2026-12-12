@@ -14,14 +14,22 @@ def list_seq():
     for n in player.list_sequences():
         try:
             seq = player.load(n)
-            items.append({"name": n, "steps": len(seq.events), "created_at": seq.created_at or "", "note": seq.note or "", "window": seq.window_title_keyword or "", "protected": n in PROTECTED_CLICK_SEQUENCES})
+            items.append({
+                "name": n,
+                "steps": len(seq.events),
+                "created_at": seq.created_at or "",
+                "note": seq.note or "",
+                "window": seq.window_title_keyword or "",
+                "protected": n in PROTECTED_CLICK_SEQUENCES,
+            })
         except Exception:
             items.append({"name": n, "steps": 0, "created_at": "", "note": "", "window": "", "protected": n in PROTECTED_CLICK_SEQUENCES})
     # 补充缺失的受保护占位
     existing = {it["name"] for it in items}
     for name in PROTECTED_CLICK_SEQUENCES:
         if name not in existing:
-            items.append({"name": name, "steps": 0, "created_at": "", "note": "内置序列缺失，可恢复", "window": "", "protected": True, "missing": True})
+            items.append({"name": name, "steps": 0, "created_at": "", "note": "内置序列缺失，可恢复",
+                          "window": "", "protected": True, "missing": True})
     items.sort(key=lambda it: (not it.get("protected", False), it.get("name","")))
     return {"sequences": items}
 
@@ -43,7 +51,7 @@ def play(name: str, payload: dict = None):
     def _bg():
         try:
             player.play(seq, loop=loop, dry_run=dry)
-        except Exception as exc:
+        except Exception:
             logger.exception("[WebUI] 回放失败 %s", name)
     threading.Thread(target=_bg, daemon=True).start()
     return {"ok": True, "started": name, "loop": loop, "dry": dry}
@@ -81,7 +89,7 @@ def restore():
             try:
                 shutil.copy2(str(src), str(dst))
                 restored.append(name)
-            except Exception as e:
+            except Exception:
                 missing.append(name)
         else:
             missing.append(name)

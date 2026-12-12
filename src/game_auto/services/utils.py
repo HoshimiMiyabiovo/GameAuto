@@ -1,12 +1,11 @@
 import json
 import os
-import sys
 import threading
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from ..settings import APP_ORDER, APPS, WORKFLOW_DB_PATH, get_app_display_name
+from ..settings import WORKFLOW_DB_PATH, get_app_config, get_app_display_name, get_app_order
 from ..storage.workflow_db import WorkflowDB
 
 # read_file_with_timeout 的在途读取登记表：key=(path, offset)。
@@ -49,7 +48,7 @@ def get_saved_script_choice(app_name: str) -> Optional[str]:
     script_choice = str(pref.get("script_choice", "") or "").strip()
     if not script_choice:
         return None
-    options = APPS.get(app_name, {}).get("launcher_options", [])
+    options = get_app_config(app_name).get("launcher_options", [])
     if any(opt.get("name") == script_choice for opt in options):
         return script_choice
     return None
@@ -63,7 +62,7 @@ def get_saved_helper_enabled(app_name: str) -> bool:
 def get_saved_target_apps() -> List[Tuple[str, Optional[str]]]:
     prefs = _load_launch_preferences()
     targets: List[Tuple[str, Optional[str]]] = []
-    for app_name in APP_ORDER:
+    for app_name in get_app_order():
         pref = prefs.get(app_name, {})
         if bool(pref.get("enabled", 0)):
             targets.append((app_name, get_saved_script_choice(app_name)))
@@ -71,9 +70,10 @@ def get_saved_target_apps() -> List[Tuple[str, Optional[str]]]:
 
 def get_user_selection() -> List[Tuple[str, str]]:
     clear_keyboard_buffer()
-    code_len = len(APP_ORDER)
+    order = get_app_order()
+    code_len = len(order)
     print(f"\n请选择要执行的任务（输入{code_len}位数字代码，1表示执行，0表示不执行）：")
-    print("顺序：" + ", ".join(get_app_display_name(app) for app in APP_ORDER))
+    print("顺序：" + ", ".join(get_app_display_name(app) for app in order))
     print("示例：" + "1" * code_len + " - 全部执行")
 
     while True:
@@ -82,7 +82,7 @@ def get_user_selection() -> List[Tuple[str, str]]:
             selected_apps = []
             for i in range(len(code)):
                 if code[i] == '1':
-                    app_name = APP_ORDER[i]
+                    app_name = order[i]
                     selected_apps.append((app_name, get_saved_script_choice(app_name)))
             return selected_apps
         print(f"输入无效，请输入{code_len}位由0和1组成的数字代码")

@@ -57,7 +57,7 @@ def apply_tokens_to_engine(engine) -> None:
     QML views can bind to these values via:
         PaperTheme.colorPrimary, PaperTheme.colorBgBase, etc.
     """
-    from PySide6.QtCore import QObject, Property, Signal
+    from PySide6.QtCore import QObject
 
     class _ThemeObj(QObject):
         def __init__(self, tokens: dict, parent=None):

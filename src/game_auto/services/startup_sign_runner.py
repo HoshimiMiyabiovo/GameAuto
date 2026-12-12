@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Iterable, List, Optional
+from typing import Iterable, List
 
 from ..settings import manager as cm
 from ..clients.mihoyo_sign import (

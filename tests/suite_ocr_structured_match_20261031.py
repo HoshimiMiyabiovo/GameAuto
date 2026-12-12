@@ -375,8 +375,9 @@ def test_runner_wiring():
     check("runner 读取 ocr_ambiguous", 'step.get("ocr_ambiguous", "warn")' in runner_src)
     check("runner 读取 ocr_debug_snapshot",
           'step.get("ocr_debug_snapshot", flow_ocr_debug)' in runner_src)
+    # 2026-12-12：定位轮询抽到 _locate_step_target，字段按 _StepSpec 透传。
     check("runner 把配置传给 OCR 定位",
-          "save_debug=step_ocr_debug" in runner_src and "anchor=step_ocr_anchor" in runner_src)
+          "save_debug=spec.ocr_debug" in runner_src and "anchor=spec.ocr_anchor" in runner_src)
 
     ocr_src = Path(oct.__file__).read_text(encoding="utf-8")
     check("OCR 入口支持 match_mode", 'match_mode: str = "legacy"' in ocr_src)

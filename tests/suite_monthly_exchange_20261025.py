@@ -767,11 +767,16 @@ check("批次执行器改为日常跑完自动补跑",
       "_append_monthly_report" in batch_src and "_MONTHLY_FLOW_BY_APP" in batch_src)
 
 runner_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "foreground_flow_runner.py").read_text(encoding="utf-8")
-check("runner 注册 monthly_exchange", '"monthly_exchange"' in runner_src)
-_builtin_count = runner_src.count('"monthly_exchange"')
-check("runner 内建动作清单与分发包含该动作",
-      "_BUILTIN_ACTIONS = (" in runner_src and _builtin_count >= 2,
-      f"出现 {_builtin_count} 次")
+# 2026-12-12：内建动作清单的实体搬到 runtime/flow_config_schema.py（加载期 schema
+# 校验要用同一份白名单），runner 只保留别名 `_BUILTIN_ACTIONS`。所以这里改查
+# 「runner 有分支 + 引用了 schema 清单 + 清单里有这个名字」，不再找字面量赋值。
+schema_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "flow_config_schema.py").read_text(encoding="utf-8")
+check("runner 注册 monthly_exchange 分发分支", 'action == "monthly_exchange"' in runner_src)
+check("runner 引用 schema 的内建动作清单",
+      "BUILTIN_ACTIONS as _BUILTIN_ACTIONS" in runner_src)
+check("内建动作清单包含该动作",
+      '"monthly_exchange"' in schema_src and '"monthly_exchange"' in runner_src,
+      f"schema {schema_src.count('\"monthly_exchange\"')} 次 / runner {runner_src.count('\"monthly_exchange\"')} 次")
 check("旧 action zzz_signal_exchange 已移除", "zzz_signal_exchange" not in runner_src)
 
 print()

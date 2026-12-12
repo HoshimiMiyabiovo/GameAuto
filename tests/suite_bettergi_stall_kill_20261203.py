@@ -140,29 +140,67 @@ def test_wiring():
     check("_monitor_game 返回 bettergi_stall", '"bettergi_stall"' in monitor_src)
 
     execute_src = inspect.getsource(ac.AutomationController.execute_task)
-    check("execute_task 映射 bettergi_stall 状态", '"bettergi_stall"' in execute_src)
     check("execute_task finally 清理挂载", "active_bettergi_monitor = None" in execute_src)
+    # 状态文案映射自 2026-12-12 execute_task 拆分起在 _settle_task_result 里
+    settle_src = inspect.getsource(ac.AutomationController._settle_task_result)
+    check("结果判定 helper 映射 bettergi_stall 状态", '"bettergi_stall"' in settle_src)
+    check("execute_task 接入结果判定 helper", "_settle_task_result" in execute_src)
 
     init_src = inspect.getsource(ac.AutomationController.__init__)
     check("__init__ 初始化挂载槽", "active_bettergi_monitor" in init_src)
 
+    # 2026-12-12 起常规脚本分支拆进 _run_monitored_stage：挂载/清理锚点跟过去，
+    # _run_single_task 只保留编排，用"调用了执行阶段"的锚点防回退。
     runner_src = inspect.getsource(tbr._run_single_task)
-    check("批次挂载 monitor", "active_bettergi_monitor = bettergi_monitor" in runner_src)
-    check("批次 finally 清理挂载", "active_bettergi_monitor = None" in runner_src)
+    monitor_src = inspect.getsource(tbr._run_monitored_stage)
+    check("单任务入口只做编排（调用 _execute_task_stage）",
+          "_execute_task_stage" in runner_src)
+    check("批次挂载 monitor", "active_bettergi_monitor = bettergi_monitor" in monitor_src)
+    check("批次 finally 清理挂载", "active_bettergi_monitor = None" in monitor_src)
 
     factory_src = inspect.getsource(bm.start_bettergi_log_monitor)
     check("工厂读取 stall_threshold_sec", "stall_threshold_sec" in factory_src)
 
 
+def _replay_log_path(filename):
+    """真实日志回放取路径：BETTERGI_LOG_DIR 环境变量 → app_config 登记的本机日志目录 → None。
+
+    仓库里不写死安装位置：本机在哪装 BetterGI 由用户在 app_config 里登记
+    （apps.GenshinImpact.bettergi_log_monitor.log_dir），换机只改配置。
+    """
+    from pathlib import Path
+
+    log_dir = os.environ.get("BETTERGI_LOG_DIR", "")
+    if not log_dir:
+        try:
+            import json
+
+            from game_auto.settings.paths import APP_CONFIG_PATH
+
+            raw = json.loads(APP_CONFIG_PATH.read_text(encoding="utf-8"))
+            app = (raw.get("apps") or {}).get("GenshinImpact") or {}
+            log_dir = ((app.get("bettergi_log_monitor") or {}).get("log_dir") or "")
+            if not log_dir:
+                # 没配 monitor 的 log_dir 时，按登记的 BetterGI 安装目录推 <root>/log
+                exe = (app.get("_discovery") or {}).get("script_exe_path") or app.get("launcher") or ""
+                cand = Path(exe).parent / "log" if exe else None
+                if cand is not None and cand.is_dir():
+                    log_dir = str(cand)
+        except Exception as exc:  # 配置缺失/损坏只影响本段回放，不影响其余断言
+            print(f"  （读 app_config 取 BetterGI 日志目录失败：{exc}）")
+            log_dir = ""
+    if not log_dir:
+        return None
+    path = Path(log_dir) / filename
+    return path if path.is_file() else None
+
+
 def test_real_incident_log_replay():
     """回放 2026-12-03 真实事故日志：特征行被抓到、停滞可判定、一条龙确实没跑。"""
     print("[7] 真实事故日志回放（better-genshin-impact20261203.log）")
-    from pathlib import Path
-    # BetterGI 装在哪台机器上不同：日志目录走 BETTERGI_LOG_DIR，未配置或文件缺失就 SKIP。
-    log_dir = os.environ.get("BETTERGI_LOG_DIR", "")
-    path = Path(log_dir) / "better-genshin-impact20261203.log" if log_dir else None
-    if path is None or not path.exists():
-        print("  SKIP 未配置 BETTERGI_LOG_DIR 或找不到 12-03 事故日志")
+    path = _replay_log_path("better-genshin-impact20261203.log")
+    if path is None:
+        print("  SKIP 未登记 BetterGI 日志目录（app_config 或 BETTERGI_LOG_DIR）或该日志不存在")
         return
     m = _fresh_monitor()
     m._parse_file_from_offset(path, 0)

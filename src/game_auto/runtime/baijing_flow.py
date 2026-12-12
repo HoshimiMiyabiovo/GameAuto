@@ -27,7 +27,7 @@ import ctypes
 import logging
 import os
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 import psutil
@@ -1220,7 +1220,6 @@ def _resolve_baijing_window(logger: logging.Logger) -> Optional[int]:
 def _prune_old_verify_images(logger: logging.Logger):
     """保留最近 N 天截图，其余删除。"""
     try:
-        import glob as _glob
         import time as _t
         dir_p = BAIJING_VERIFY_DIR
         if not dir_p.exists():
@@ -1250,8 +1249,6 @@ def _capture_and_compress_verify(
 ) -> Optional[str]:
     """WGC 抓取验证画面→压缩→落盘，返回相对路径（供 extra_json）。"""
     try:
-        from pathlib import Path as _P
-        import time as _t
         region = _window_region(hwnd)
         try:
             img = grab_screen(region=region)
@@ -1450,7 +1447,8 @@ def _play_sequence_with_verify_capture(
                 try:
                     _pyautogui_click_guarded(sx, sy, button=getattr(ev, "button", "left") or "left")
                     logger.info(
-                        f"[白荆回廊] 序列 {seq_name} 步骤{idx}/{total}: 点击 ({sx},{sy}) rel=({ev.rel_x},{ev.rel_y}) btn={ev.button} HWND={hwnd}"
+                        f"[白荆回廊] 序列 {seq_name} 步骤{idx}/{total}: 点击 ({sx},{sy}) "
+                        f"rel=({ev.rel_x},{ev.rel_y}) btn={ev.button} HWND={hwnd}"
                     )
                 except Exception as e:
                     logger.warning(f"[白荆回廊] 点击失败 ({sx},{sy}): {e}")

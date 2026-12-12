@@ -61,7 +61,7 @@ venv 3.13 / 内置 3.12 双解释器、.temp / data/cache / 系统 temp 三处�
 详见 [01-workflow.md](docs/conventions/01-workflow.md) 的「工作区卫生」节。
 （2026-11-17 用户拍板，起因：根目录又堆了一堆与项目无关的临时文件。）
 
-**入库文件禁止本机绝对路径**（2026-12-13 起）：`docs/`、`tests/`、本文件与 README 里
+**入库文件禁止本机绝对路径**（2026-12-12 起）：`docs/`、`tests/`、本文件与 README 里
 不写 `E:\...`、`C:/Users/...`、`file:///...` 这类本机路径，改用 `Path(__file__)` 推导、
 环境变量或 `<数据盘>` / `%ProgramFiles%` 占位符。详见
 [01-workflow.md](docs/conventions/01-workflow.md) 的「入库文件禁止本机绝对路径」节。

@@ -1,0 +1,159 @@
+"""白银之城（Silver Palace，乐元素 Happy Elements 官方启动器系，Unreal Engine）。
+
+2026-12-12 **预注册**：只登记身份与启动配置，让 GUI 列表 / 路径配置 / 磁盘
+统计 / 游戏截图前台判定先认得出这款游戏。仓库内没有日常流程、模板点击序列
+或第三方脚本适配，故不设 daily_parser / daily_tool / monthly_flow /
+script_tools（宁缺毋滥，有可靠数据源再补）。本文件的事实全部来自
+**静态取证 + 只读探针，没有实机启动过游戏**——标注「惯例 / 未取证」的地方
+接流程前必须先实机核对。
+
+身份取证：
+- 注册表卸载项 `HKLM\\...\\Uninstall\\SilverPalaceLauncherCN`：DisplayName
+  「白银之城」、Publisher `Happyelements`；开始菜单与公共桌面快捷方式都叫
+  「白银之城」。
+- 启动器各 exe 的 Authenticode 签名有效，签名者「上海乐元素世界科技有限
+  公司」，产品名 `SilverPalace Launcher`（版本信息里没有中文名，中文名只在
+  注册表 / 快捷方式 / 窗口标题里）。海外名 Silver Palace。
+
+启动链（1~3 为静态实锤或实测；4~5 为 UE 打包惯例 + 字符串证据）：
+1. `<安装根>\\Launcher.exe`（**asInvoker**）：只导入 `shell32!ShellExecuteExW`
+   （没有 CreateProcess），内含 `runas` 与 `SilverPalaceLauncherCN.exe` 字符串，
+   还导入 FindFirstFile/FindNextFile——即「枚举版本目录 → runas 拉起真启动器
+   → 自己退出」（实测真启动器的父 PID 已不存在）。官方快捷方式的目标就是它
+   （带 `--from-startmenu` / `--from-shortcut`，参数用途未取证，本档案不带）。
+2. `<安装根>\\<版本>\\SilverPalaceLauncherCN.exe`（取证时是 `1.2.8.2351\\`，
+   **清单 requireAdministrator**，Qt 6.9.3）：整条链必然提权。顶层可见窗口
+   标题「白银之城」（类 `Qt693QWindowOwnDCIcon`）——前台/截图判定可用。
+   真启动器在**版本目录**里，换版本目录名就变，所以本档案的 launcher 指向
+   根 stub，不把版本号写进配置。
+3. `SilverPalaceMonitorCN.exe`：真启动器的子进程（清单 asInvoker，继承提权
+   令牌），角色未取证（同目录有 `launcher_ipc.dll`）。**不是游戏本体**，别把
+   它当游戏进程。
+4. `<安装根>\\Silver Palace\\SilverPalaceClient.exe`：UE 引导程序（PDB 名
+   `BootstrapPackagedGame-Win64-Shipping`），内嵌字符串
+   `SilverPalace\\Binaries\\Win64\\SilverPalaceClient-Win64-Shipping.exe`。
+5. `Silver Palace\\SilverPalace\\Binaries\\Win64\\SilverPalaceClient-Win64-Shipping.exe`
+   （约 222MB）：真正的客户端。进程名按 UE 惯例取它（与白荆
+   `GateMK-Win64-Shipping.exe`、暖暖 `X6Game-Win64-Shipping.exe` 同口径）；
+   引导程序拉起它后即退出（**惯例，未取证**），所以不能拿
+   `SilverPalaceClient.exe` 当游戏进程名。
+
+提权与监控口径（与逆水寒同类）：
+- 提权进程对非提权查询「不可见」：非提权探针下 WMI 的 ExecutablePath /
+  CommandLine 对真启动器及其子进程全空（进程名和 PID 仍可枚举）。进程按
+  **进程名 + PID** 跟踪；GameAuto 非管理员运行时，关闭 / 点击提权的启动器
+  与本体会被访问拒绝 / UIPI 静默吞掉。
+- 取证机的 UAC 是「管理员自动提权」（EnableLUA=1、
+  ConsentPromptBehaviorAdmin=0、PromptOnSecureDesktop=0），stub 的 runas
+  静默升权。**默认策略的机器**会在安全桌面弹 UAC 确认框，自动化点不到，而
+  且安全桌面会把后续任务的点击全部挡住——无人值守请预提权（管理员运行
+  GameAuto / 高权限计划任务）。
+- 启动器 `app.conf.dat` 的 `SilverPalacerPath` 是启动器里可改的项：游戏本体
+  可以装在和启动器不同的盘。磁盘统计因此只信 `_discovery.game_exe_path`
+  （真实进程路径），不要按启动器所在盘推。
+
+磁盘统计（disk_root_up_levels=4，**别照抄逆水寒的 1**）：
+- 扫描根 = `_discovery.game_exe_path` 所在目录上溯 N 层。实跑后
+  `remember_process_snapshot` 回写的是客户端进程路径
+  `<安装根>\\Silver Palace\\SilverPalace\\Binaries\\Win64\\<Shipping>.exe`，
+  从 `Win64` 上溯 4 层正好是安装根（Win64 → Binaries → SilverPalace →
+  Silver Palace → 安装根），把 `<版本>\\` 启动器本体与 `Silver Palace\\`
+  游戏体一并计入。
+- **父目录 `<ProgramFiles>\\Game` 是公共父目录**（原神 / 蓝原 / 逆水寒都在
+  这），上溯到它就会把别的游戏算进来。
+- ⚠️ 缺 `_discovery` 种子时 disk_usage 会回落拿 `apps.SilverPalace.launcher`
+  （根 stub，就在安装根上）再上溯 4 层——一路顶到盘符根，把整个盘算成本游戏。
+  本机 app_config 已种 `_discovery.game_exe_path`；在 GUI 清空自动识别缓存
+  后，先实跑一次让进程快照回填，或在磁盘管理页按游戏覆盖扫描目录。
+
+⚠️ 通用文件名 `Launcher.exe`（逆水寒的根 stub 同名）——2026-12-12 起本档案开
+`cleanup_by_pid_only`，任务全程只按 PID 管本轮进程，不再按名杀启动器：
+- 开关没开时，`automation_controller` 有三处会从 `launcher` 的文件名推导出
+  `launcher.exe` 去按名杀（大小写不敏感、全机通杀）：收尾的「额外终止启动器
+  主进程」与 normal 型脚本名兜底（`_kill_related_processes`）、启动前预清理
+  （同函数 + `_cleanup_stale_script_before_launch` 的 `script_process_name`）、
+  收尾轮询扫杀与任务间隔冷却期扫杀（`_sweep_post_close_launcher_once`）。
+  本机蓝原 / 鸣潮 / 逆水寒的启动器都叫 `launcher.exe`，命中就误杀。
+- `_launch_normal` 原来用**子串**匹配找 `Launcher.exe` 的 PID（会命中同时在跑
+  的 `launcher.exe` / `WuwaLauncher.exe` / `NikkiLauncher.exe` 等，收尾连坐杀
+  整棵树）；PID-only 模式只认 CreateProcess 返回的那个 PID。
+- 开关的契约见 `AutomationController._cleanup_by_pid_only`：只关「由文件名
+  **推导**出来的按名杀」；显式点名的 `cleanup_processes` /
+  `cleanup_cmd_patterns` / `close_launcher_processes` 仍然生效——所以接流程时
+  这些名单**照旧禁入** `launcher.exe` 这种通用名（`close_flow_processes` /
+  `window_process_names` 同理，蓝原 2026-12-03 误杀教训）。
+- 代价是漏杀不补：根 stub 秒退后本轮进程树就断了，真启动器
+  `SilverPalaceLauncherCN.exe` 与 `SilverPalaceMonitorCN.exe` 不在树里（runas
+  提权链的父 PID 不是 stub），也不在游戏 exe 同目录——游戏关闭后它们会留着；
+  提权进程只有管理员 GameAuto 才关得掉。若残留的真启动器会自我激活抢前台
+  （鸣潮 2026-11-15 那种事故），按「明确点名」补
+  `close_launcher_processes: [SilverPalaceLauncherCN.exe]`（名字唯一，不是
+  通用名），别去关 `cleanup_by_pid_only`。
+- 收尾按 PID 杀之前先核对身份（PID + 创建时间 + 进程名）：任务能跑半小时，
+  stub 退出的 PID 可能已被系统分给别的程序。
+- 备选（没采用）：把 `app_config.apps.SilverPalace.launcher` 改成
+  `<安装根>\\<版本>\\SilverPalaceLauncherCN.exe`（路径发现会随版本目录迁移，
+  见 `settings.discovery._resolve_version_dir_launcher`），名字唯一就没有通用
+  名问题。代价是它必须由**管理员** GameAuto 用 CreateProcess 拉起，非管理员会
+  立刻报 WinError 740（快速失败，不弹 UAC）。`app.conf.dat` 的
+  `DirectClose=true` 暗示启动器可能在拉起游戏后自动退出，未取证。
+
+⚠️ 腾讯 ACE 反作弊（AntiCheatExpert）：客户端目录
+`SilverPalace\\Binaries\\Win64\\AntiCheatExpert\\`（ACE-Base64.dll、
+ACE-BASE.sys、ACE-CORE.sys*、ACE-Service64.exe、ACE-Setup64.exe）；
+取证机的系统里已有 ACE 的服务 `AntiCheatExpert Service` 与驱动 `ACE-BASE` /
+`ACE-ADVT` / `ACE-SSC-DRV64`（游戏未运行时 Stopped / Manual）。**预注册只做
+启动与监控，不往游戏里发任何合成输入。** ACE 是带内核驱动的反作弊：合成
+输入、读内存这类自动化手段是否触发检测、是否导致封号**均未取证**——将来
+接模板点击 / OCR 流程前先确认这一点并由使用者自担风险，不要默认照搬其他
+游戏的点击链。
+
+不设 update_window / update_key：game_update_calendar 按游戏逐家适配公告
+解析，乐元素公告源未取样本前不猜；留空走「无官方公告」路径，不影响其他
+游戏补跑。
+"""
+
+from .base import GameProfile
+from .registry import register
+
+PROFILE = GameProfile(
+    game_key="silver_palace",
+    app_key="SilverPalace",
+    display_name="白银之城",
+    # 排在现有 11 个游戏之后（Nshm=11）
+    order=12,
+    # 客户端 exe 在 <安装根>/Silver Palace/SilverPalace/Binaries/Win64/ 下，
+    # 上溯 4 层到安装根；再往上就是公共父目录 <ProgramFiles>\Game，不能去
+    disk_root_up_levels=4,
+    # 海外名 Silver Palace；目录/可执行文件名是无空格的 SilverPalace 写法
+    aliases=("Silver Palace", "silverpalace", "白银之城"),
+    # 暂无任何外部日志源与第三方脚本：不设 daily_parser / daily_tool，
+    # 每日进度里不会出现这张卡片（有日志源后再补，别先塞占位假数据）。
+    hint="白银之城已预注册：启动器链需提权（管理员自动提权或管理员运行 GameAuto），暂无日常脚本，仅支持启动与监控。",
+    default_app={
+        "display_name": "白银之城",
+        "type": "normal",
+        # 模板不带机器路径：本机真实启动器写在 app_config.apps.SilverPalace
+        # （GUI 路径配置页可改）。换机/换盘只改配置不动代码。
+        # 本机值指向安装根的 Launcher.exe stub：它用 runas 拉起版本目录里的
+        # 真启动器（requireAdministrator），自己随即退出。
+        "launcher": "",
+        # 官方快捷方式带 --from-startmenu / --from-shortcut，用途未取证；
+        # 语义不明就不照抄，先留空
+        "launcher_params": [],
+        # 根 stub 叫通用名 Launcher.exe：收尾 / 启动前预清理 / 轮询扫杀一旦按它的
+        # 文件名杀，会连坐蓝原、鸣潮、逆水寒同名的启动器。开了就只按 PID 管本轮
+        # 拉起的进程（见上方 ⚠️ 通用文件名一节与
+        # AutomationController._cleanup_by_pid_only 的契约）。
+        "cleanup_by_pid_only": True,
+        # 进程名取客户端 Shipping exe（UE 引导程序 SilverPalaceClient.exe
+        # 内嵌的目标路径实锤）；引导程序拉起它后退出，不能拿引导程序当本体
+        "game": {"process_name": "SilverPalaceClient-Win64-Shipping.exe"},
+        # launch 600s：启动器可能先做版本检查/资源更新，或停在启动器界面等
+        # 人工点「开始」（未接接管流程）；监控上限 1800s 与其他 normal 型一致
+        "timeouts": {"launch": 600, "monitor": 1800},
+        "initial_wait": 5,
+    },
+)
+
+register(PROFILE)

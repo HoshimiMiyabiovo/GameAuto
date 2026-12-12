@@ -26,7 +26,6 @@
 """
 
 import hashlib
-import json
 import logging
 import os
 import re
@@ -337,9 +336,9 @@ def install_tool(tool_key: str,
     if not (getattr(spec, "asset_patterns", ()) and getattr(spec, "launcher_name", "")):
         raise RuntimeError(f"{spec.label} 未配置自动下载，请按发布页指引手动安装")
 
-    from ..settings import APPS
+    from ..settings import get_app_config
 
-    app_cfg = APPS.get(tool["app_key"]) or {}
+    app_cfg = get_app_config(tool["app_key"])
 
     # 守卫一：进程在跑不动手
     running = describe_running_processes(app_cfg)

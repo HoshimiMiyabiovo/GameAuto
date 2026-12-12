@@ -1329,7 +1329,7 @@ def buy_shop_groups(
     if not groups:
         return False, "shop_groups 配置为空"
 
-    from .foreground_flow_runner import _click_window_local, _focus_window
+    from .foreground_flow_runner import _click_window_local
 
     summaries: List[str] = []
     all_ok = True

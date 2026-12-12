@@ -23,7 +23,6 @@ import re
 import time
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-import pyautogui
 
 from ..settings.paths import BASE_DIR
 

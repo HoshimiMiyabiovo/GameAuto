@@ -189,9 +189,9 @@ def test_timeout_verdict():
 
 
 def test_wiring():
-    print("[5] 调用点接线")
+    print("[5] 调用点接线（2026-12-12 拆分后：三兄弟判定统一在 _apply_post_verdicts）")
     import inspect
-    src = inspect.getsource(tbr._run_single_task)
+    src = inspect.getsource(tbr._apply_post_verdicts)
     check("March7th 分支调用兜底判定",
           "app_key == \"HonkaiStarRail\"" in src and "_apply_starrail_score_verdict" in src)
     check("限制 script=March7th", '(effective_script_choice or "") == "March7th"' in src)

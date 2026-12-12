@@ -21,12 +21,10 @@ from .bridge_views.activities import ActivitiesViewMixin
 from .bridge_views.automation import AutomationView
 from .bridge_views.click_sequence import ClickSequenceView
 from .bridge_views.common import (
-    TONE_DANGER,
     TONE_INFO,
     TONE_MAP,
     TONE_RUNNING,
     TONE_SUCCESS,
-    TONE_WARNING,
     _mask_address,
     logger,
 )
@@ -97,13 +95,13 @@ class UiBridge(
     gachaAnalysisChanged = Signal(str)
     gachaHubChanged = Signal(str)
     gachaRecordsChanged = Signal(str)
-    nikkiGachaChanged = Signal(str)
     wuwaGachaChanged = Signal(str)
     wuwaDailyChanged = Signal(str)
     endfieldGachaChanged = Signal(str)
     credentialsChanged = Signal(str)
     endfieldQueryResultChanged = Signal(str)
     tajiduoDailyChanged = Signal(str)
+    nteProfileChanged = Signal(str)
     webUIStatusChanged = Signal(str)
     scriptVersionsChanged = Signal(str)
     scriptCheckRunningChanged = Signal()
@@ -223,13 +221,13 @@ class UiBridge(
         self._azur_capture_timer = None
         # 采集结果的后台入库是否还在跑（防两轮同时写库）
         self._azur_importing = False
-        self._nikki_gacha_json = "{}"
         self._wuwa_gacha_json = "{}"
         self._wuwa_daily_json = "{}"
         self._endfield_gacha_json = "{}"
         self._credentials_json = "{}"
         self._endfield_query_result_json = "{}"
         self._tajiduo_daily_json = "{}"
+        self._nte_profile_json = "{}"
         self._webui_status_json = "{}"
         self._script_versions_json = "[]"
         self._script_checking = False
@@ -269,6 +267,11 @@ class UiBridge(
         self._endfield_skland_cache = None
         self._endfield_skland_refreshing = False
         self._load_endfield_skland_cache()
+
+        # 异环游戏名片缓存（与终末地同套机制：进页面即时展示，过期后台刷新）
+        self._nte_profile_cache = None
+        self._nte_profile_refreshing = False
+        self._load_nte_profile_cache()
 
         # 鸣潮库街区每日数据缓存（与终末地同套机制）
         self._wuwa_daily_cache = None
@@ -344,7 +347,6 @@ class UiBridge(
     @Slot(result=str)
     def getEmailConfig(self) -> str:
         """返回脱敏后的 email 配置 JSON，供 UI 弹窗回填。password 永远为空。"""
-        from ..services import email_reporter
         from ..services.email_reporter import load_email_config, mask_email_config
         try:
             cfg = load_email_config()
@@ -360,7 +362,6 @@ class UiBridge(
 
         UI 端如果 password 字段为空，则视为"不改密码"，沿用已存在的密文。
         """
-        from ..services import email_reporter
         from ..services.email_reporter import (
             is_dpapi_available,
             load_raw_email_section,
@@ -555,10 +556,6 @@ class UiBridge(
     def gachaRecordsJson(self) -> str:
         return self._gacha_records_json
 
-    @Property(str, notify=nikkiGachaChanged)
-    def nikkiGachaJson(self) -> str:
-        return self._nikki_gacha_json
-
     @Property(str, notify=wuwaGachaChanged)
     def wuwaGachaJson(self) -> str:
         return self._wuwa_gacha_json
@@ -583,6 +580,11 @@ class UiBridge(
     @Property(str, notify=tajiduoDailyChanged)
     def tajiduoDailyJson(self) -> str:
         return self._tajiduo_daily_json
+
+    @Property(str, notify=nteProfileChanged)
+    def nteProfileJson(self) -> str:
+        """异环游戏名片（角色/探索/成就/资产/抽卡）快照 JSON。"""
+        return self._nte_profile_json
 
     @Property(str, notify=azurGachaCaptureChanged)
     def azurCaptureJson(self) -> str:
@@ -707,17 +709,20 @@ class UiBridge(
         """后台加载应用列表。"""
         try:
             from ..settings import (
-                refresh_runtime_config, APP_ORDER, APPS,
-                get_app_display_name, get_script_display_name,
+                refresh_runtime_config, get_app_order, get_apps,
+                get_app_display_name,
             )
-            refresh_runtime_config(force=True)
+            from ..services.app_icons import get_app_icon_uri
+            runtime_config = refresh_runtime_config(force=True)
+            flow_exe_paths = runtime_config.get("flow_exe_paths") or {}
 
             db = self._get_preference_db()
             saved_prefs = db.get_all_app_launch_preferences()
 
             apps_list = []
-            for idx, app_key in enumerate(APP_ORDER):
-                cfg = APPS.get(app_key, {})
+            apps_snapshot = get_apps()
+            for idx, app_key in enumerate(get_app_order()):
+                cfg = apps_snapshot.get(app_key, {})
                 display_name = get_app_display_name(app_key)
                 pref = saved_prefs.get(app_key, {})
                 enabled = bool(pref.get("enabled", False))
@@ -739,6 +744,7 @@ class UiBridge(
                     "launcher_values": launcher_values,
                     "task_type": cfg.get("task_type", "常规任务"),
                     "description": cfg.get("description", ""),
+                    "icon_path": get_app_icon_uri(app_key, cfg, flow_exe_paths),
                 })
 
             self.emit_event("app_list", apps=apps_list)
@@ -973,14 +979,6 @@ class UiBridge(
             )
             self.azurGachaCaptureChanged.emit(self._azur_capture_json)
             return
-        if kind == "nikki_gacha":
-            self._nikki_gacha_json = json.dumps(
-                {"overview": payload.get("overview", {}), "pools": payload.get("pools", []),
-                 "uid": payload.get("uid", "")},
-                ensure_ascii=False, default=str,
-            )
-            self.nikkiGachaChanged.emit(self._nikki_gacha_json)
-            return
         if kind == "wuwa_gacha":
             self._wuwa_gacha_json = json.dumps(
                 {"overview": payload.get("overview", {}), "pools": payload.get("pools", []),
@@ -1026,5 +1024,12 @@ class UiBridge(
                 ensure_ascii=False, default=str,
             )
             self.tajiduoDailyChanged.emit(self._tajiduo_daily_json)
+            return
+        if kind == "nte_profile_result":
+            self._nte_profile_json = json.dumps(
+                payload.get("result", {}),
+                ensure_ascii=False, default=str,
+            )
+            self.nteProfileChanged.emit(self._nte_profile_json)
             return
         logger.debug("[Bridge] Unhandled uiEvent kind=%s", kind)

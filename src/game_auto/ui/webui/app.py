@@ -97,7 +97,7 @@ def logs(limit: int = 100, q: str = "", login_only: bool = False, since: int = 0
         from game_auto.ui.webui.state import get_login_logs
         logs_data = get_login_logs(limit)
         if q:
-            logs_data = [l for l in logs_data if q in l]
+            logs_data = [line for line in logs_data if q in line]
         return {"logs": logs_data}
     # 增量模式：since>0 时仅返回游标之后的新日志
     if since and not q:
@@ -108,7 +108,7 @@ def logs(limit: int = 100, q: str = "", login_only: bool = False, since: int = 0
     data = get_recent_logs(limit)
     if q:
         q = q[:80]
-        data = [l for l in data if q in l]
+        data = [line for line in data if q in line]
         return {"logs": data}
     return {"logs": data, "cursor": get_log_cursor()}
 

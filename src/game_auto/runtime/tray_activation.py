@@ -31,7 +31,8 @@ $root = [System.Windows.Automation.AutomationElement]::RootElement
 $children = [System.Windows.Automation.TreeScope]::Children
 $descendants = [System.Windows.Automation.TreeScope]::Descendants
 $trueCondition = [System.Windows.Automation.Condition]::TrueCondition
-$trayCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Shell_TrayWnd')
+$classNameProp = [System.Windows.Automation.AutomationElement]::ClassNameProperty
+$trayCondition = New-Object System.Windows.Automation.PropertyCondition($classNameProp, 'Shell_TrayWnd')
 $tray = $root.FindFirst($children, $trayCondition)
 if ($null -eq $tray) { exit 3 }
 $items = $tray.FindAll($descendants, $trueCondition)
@@ -48,7 +49,7 @@ if ($null -eq $target) {
     if ($null -eq $hidden) { exit 4 }
     $hidden.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 500
-    $overflowCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'TopLevelWindowForOverflowXamlIsland')
+    $overflowCondition = New-Object System.Windows.Automation.PropertyCondition($classNameProp, 'TopLevelWindowForOverflowXamlIsland')
     $overflow = $root.FindFirst($children, $overflowCondition)
     if ($null -eq $overflow) { exit 5 }
     $overflowItems = $overflow.FindAll($descendants, $trueCondition)

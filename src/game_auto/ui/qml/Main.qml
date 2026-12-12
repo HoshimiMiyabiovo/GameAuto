@@ -24,7 +24,6 @@ HusWindow {
     property bool woolEverLoaded: false
     property bool dailyEverLoaded: false
     property bool gachaEverLoaded: false
-    property bool nikkiEverLoaded: false
     property bool wuwaEverLoaded: false
     property bool tajiduoEverLoaded: false
     property bool activitiesEverLoaded: false
@@ -40,7 +39,7 @@ HusWindow {
     // 视图加载后常驻会累积：实测把 10 个页面切一遍 +142MB 且不回落。
     // 这里在「停止切页 viewReleaseDelayMs」之后，把**非当前**的重页面释放掉
     // （active=false → Loader 销毁 item），切回时重建（0.2~1s，滚动位置会丢）。
-    // 只挑重页面（每日/抽卡/暖暖/鸣潮/刷本配置，实测这五个就 +97MB），
+    // 只挑重页面（每日/抽卡/鸣潮/刷本配置，实测这四个就 +97MB），
     // 轻页面保持常驻，保住切页手感。
     // 任务运行中不释放：DailyView 有轮询、GachaView 可能在导入，销毁会中断。
     //
@@ -65,7 +64,6 @@ HusWindow {
         var cur = bridge.currentView
         if (cur !== "daily") dailyEverLoaded = false
         if (cur !== "gacha") gachaEverLoaded = false
-        if (cur !== "nikki") nikkiEverLoaded = false
         if (cur !== "wuwa") wuwaEverLoaded = false
         if (cur !== "stamina_config") staminaConfigEverLoaded = false
     }
@@ -206,7 +204,6 @@ HusWindow {
                         { key: "wool",             label: "薅羊毛集合",     iconSource: HusIcon.WalletOutlined },
                         { key: "daily",            label: "每日进度",       iconSource: HusIcon.CalendarOutlined },
                         { key: "gacha",            label: "抽卡记录",      iconSource: HusIcon.GiftOutlined },
-                        { key: "nikki",            label: "无限暖暖共鸣",   iconSource: HusIcon.StarOutlined },
                         { key: "wuwa",             label: "鸣潮专项",       iconSource: HusIcon.ThunderboltOutlined },
                         { key: "tajiduo",          label: "塔吉多签到",     iconSource: HusIcon.CheckCircleOutlined },
                         { key: "activities",       label: "活动提醒",       iconSource: HusIcon.BellOutlined },
@@ -288,17 +285,6 @@ HusWindow {
                 visible: bridge.currentView === "gacha"
                 source: "views/GachaView.qml"
                 onLoaded: mainWindow.gachaEverLoaded = true
-                onVisibleChanged: mainWindow.touchViewActivity()   // 切页后延迟释放非当前页
-            }
-            Loader {
-                id: nikkiLoader
-                objectName: "nikkiLoader"
-                anchors.fill: parent
-                asynchronous: true
-                active: bridge.currentView === "nikki" || mainWindow.nikkiEverLoaded
-                visible: bridge.currentView === "nikki"
-                source: "views/NikkiView.qml"
-                onLoaded: mainWindow.nikkiEverLoaded = true
                 onVisibleChanged: mainWindow.touchViewActivity()   // 切页后延迟释放非当前页
             }
             Loader {

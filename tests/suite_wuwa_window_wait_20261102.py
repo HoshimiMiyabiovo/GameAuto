@@ -158,8 +158,10 @@ def test_defaults_and_no_kill_on_failure():
     src = Path(ac.__file__).read_text(encoding="utf-8")
     check("调用点缺省值也是 300",
           'config.get("game_window_wait_sec", 300)' in src)
+    # 切片终点用启动配置选择的调用点（稳定标识符），不拿注释当路标——
+    # 2026-12-12 execute_task 拆分后原注释「# 定义 script_type」已随启动段改写消失
     start = src.index("if window_ready is None:")
-    end = src.index("# 定义 script_type", start)
+    end = src.index("self._select_launch_config(", start)
     branch = src[start:end]
     check("None 分支不再杀游戏进程",
           "_kill_related_processes" not in branch, branch)

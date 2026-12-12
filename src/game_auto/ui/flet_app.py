@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import flet as ft
 
-from ..settings import APP_ORDER, APPS, MIN_RUN_TIME, get_app_display_name, get_script_display_name, refresh_runtime_config
+from ..settings import MIN_RUN_TIME, get_app_display_name, get_script_display_name, refresh_runtime_config
 from ..settings import manager as cm
 from ..runtime.automation_controller import AutomationController
 from ..runtime.process_supervisor import ProcessSupervisor

@@ -172,9 +172,9 @@ def _locate_avatar(logger: logging.Logger, hwnd: int, scales, confidences) -> Op
     rect = _window_rect(hwnd)
     if not rect:
         return None
-    l, t, w, h = rect
-    x0 = l + int(w * AVATAR_REGION_X0_FRAC)
-    region = (x0, t, max(1, l + w - x0), max(1, int(h * AVATAR_REGION_H_FRAC)))
+    left, top, w, h = rect
+    x0 = left + int(w * AVATAR_REGION_X0_FRAC)
+    region = (x0, top, max(1, left + w - x0), max(1, int(h * AVATAR_REGION_H_FRAC)))
     return _locate_template_on_screen(
         AVATAR_TEMPLATE, region, scales, confidences
     )

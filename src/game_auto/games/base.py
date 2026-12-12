@@ -208,6 +208,32 @@ class ScriptToolSpec:
 
 
 @dataclass(frozen=True)
+class ModuleScriptSpec:
+    """module 模式驱动的第三方脚本声明（没有可双击的启动器 exe 的那种）。
+
+    因缘精灵的 ok-hna 是独立 ok-script 工程（源码 + 自己的 `.venv`）：
+    GameAuto 用它的解释器起 ``tools/okww_module/runner.py`` 跑
+    ``DailyActivityTask``，路径配置是「工程根目录 + python.exe」两个值，
+    不是单个 exe —— 塞不进 ``ScriptToolSpec``（那边按 launcher 单路径解析），
+    所以单独在这里声明，由路径向导（``ui/bridge_views/setup.py``）按声明生成
+    可编辑条目，落到 ``apps.<app_key>.module_mode.<键>``。
+    口径见 docs/conventions/08-game-config.md「因缘精灵 ok-hna 模块模式」。
+
+    注意：只声明「路径放哪」，**不参与** module_mode 的启停与超时策略
+    （那些仍在 ``default_app["module_mode"]`` 与本机 app_config 里）。
+    """
+
+    # 展示名（ok-hna）
+    label: str
+    # (apps.<app_key>.module_mode 下的键, 行标签后缀, 路径类型 "file"/"dir")，
+    # 顺序即向导页展示顺序；"dir" 的行用文件夹选择器且按目录校验存在性
+    fields: Tuple[Tuple[str, str, str], ...] = (
+        ("runtime_root", "根目录", "dir"),
+        ("python_exe", "python.exe", "file"),
+    )
+
+
+@dataclass(frozen=True)
 class GameProfile:
     """一个游戏的静态档案。"""
 
@@ -260,6 +286,12 @@ class GameProfile:
     supports_stamina: bool = False
     # 第三方脚本版本检测元数据（空 = 无第三方脚本，如白荆回廊）
     script_tools: Tuple[ScriptToolSpec, ...] = ()
+    # module 模式驱动的脚本（无 exe，如因缘精灵的 ok-hna）：只用于生成
+    # 路径向导里「工程根目录 / python.exe」两个可编辑条目，见 ModuleScriptSpec
+    module_script: Optional[ModuleScriptSpec] = None
+    # 已退役的 launcher_options 项名：配置加载时 launcher 仍为空的旧项直接
+    # 剔除（用户填过路径的保留），避免路径向导/下拉长期挂着永远填不满的必填项
+    retired_launcher_options: Tuple[str, ...] = ()
 
     # ── 磁盘统计 ─────────────────────────────────────────────
     # 磁盘管理页扫描根 = game_exe_path 所在目录上溯 N 层。exe 深度因游戏而异：

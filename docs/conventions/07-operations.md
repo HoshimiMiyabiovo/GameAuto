@@ -415,9 +415,21 @@
   空路径直接跳过（debug 级日志）。要用 qBittorrent 就在设置里配好路径。
 - 2026-10-21 晚已删除 11:05 / 11:35 两条固定兜底，只保留 Qoder 10:01：
   固定时间兜底每天空跑，而各游戏更新日期/开服时间不同，靠时间猜不智能。
-- 维护日改为**开批前预检**：`UiBridge._split_maintenance_targets` 在
-  `run_task_batch` 前逐个 `get_maintenance_state`，维护中的游戏从本批剔除并按
+- 维护日改为**开批前预检**：`services/automation_batch.py::split_maintenance_targets`
+  在 `run_task_batch` 前逐个 `get_maintenance_state`，维护中的游戏从本批剔除并按
   公告开服 +5min 排队补跑，其余游戏照常执行；全部维护中时传空列表（仍执行启动前签到）。
+  GUI / WebUI / CLI 三个入口共用这一份（2026-12-12 前只有 GUI 有预检）。
+  排队规则在 `services/update_retry_queue.py`（2026-12-12 从 bridge 抽出）：
+  `compute_maintenance_due` / `build_maintenance_entry` / `merge_entry` 是纯函数
+  （入参 app_key + script_choice + 维护信息，产出 `due_at` 与队列条目），
+  `enqueue_maintenance_retry` / `make_preflight_scheduler` 负责读改写
+  `update_retries.json`，路径与锁可注入。三个入口各自注入
+  `make_preflight_scheduler(...)`（GUI 另把 `UPDATE_RETRY_FILE` 与实例锁传进去），
+  差别只在 `source` 标记（`preflight` / `webui-preflight` / `cli-preflight`）。
+  **排队 ≠ 触发**：到点起批仍由常开 GUI 的 30s 定时器 `_check_update_retries`
+  负责；WebUI / CLI 落下的条目要等 GUI 在同一应执行日内运行才执行，没有 GUI
+  时条目留着、过期后被清。客户端自身更新的固定延迟重排（`CLIENT_UPDATING_SKIP`）
+  来自任务结果，只在 GUI 宿主里发生。
 - 批次串行：`startAutomation` 在锁内同步置 `_is_running`，同一 30s tick 内
   定时任务/更新补跑不会并发启动；`email/shutdown` 作为批次参数传入，全部任务
   结束后统一发一封日报、只调度一次关机。
@@ -479,8 +491,10 @@
   `build_maintenance_hint`）运行中快速跳过。已知边界：游戏内/微博临时停服公告
   不一定同步到官网，短窗口覆盖不到；停服结束后的强制客户端更新（1.7 PC 约 7GB）
   日历管不到，启动前版本前置检查是独立待办。
-- 维护检测有两层：`UiBridge._split_maintenance_targets` **开批前预检**（维护中的
-  游戏不进入本批，直接排队，避免空跑/半开启动器）；`task_batch_runner._run_single_task`
+- 维护检测有两层：`services/automation_batch.py::split_maintenance_targets` **开批前预检**
+  （维护中的游戏不进入本批，直接排队，避免空跑/半开启动器；GUI/WebUI/CLI 共用，
+  排队落盘规则见 `services/update_retry_queue.py`）；
+  `task_batch_runner._run_single_task`
   **启动前**再查一次（覆盖 GUI 未预检、WebUI/CLI 调用、批次中途进入维护的情况）。
   公告维护窗口内直接 skipped（不启动 launcher/脚本），桥接层按公告开服 +5min 排队；
   `automation_controller` 的 progress_hint 覆盖三款米游 + 鸣潮 + 无限暖暖，

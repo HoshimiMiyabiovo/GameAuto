@@ -10,14 +10,17 @@ except (AttributeError, ValueError):
     # 非标准流（无 reconfigure）或被重定向时不支持行缓冲
     pass
 
-from ..settings import APP_ORDER, get_app_display_name, resolve_app_key
+from ..settings import get_app_display_name, get_app_order, resolve_app_key
 from ..services.dependency_manager import run_full_dependency_check
 from ..services.instance_lock import acquire_instance_lock
 from ..services.mem_reduct_detect import warn_once_at_startup
 from ..runtime.automation_controller import AutomationController
-from ..runtime.task_batch_runner import run_task_batch
+from ..services.automation_batch import BatchRunner
+from ..services.update_retry_queue import (
+    compute_maintenance_due,
+    make_preflight_scheduler,
+)
 from ..services.utils import (
-    clear_keyboard_buffer,
     get_saved_helper_enabled,
     get_saved_target_apps,
     get_user_selection,
@@ -50,6 +53,24 @@ def require_admin():
             0x10,
         )
     sys.exit(0)
+
+class _CliObserver:
+    """CLI 只需要控制台提示；预检/队列/执行由统一批次服务负责。"""
+
+    def on_deferred(self, item):
+        due = compute_maintenance_due(item.get("state"))
+        when = due.strftime("%H:%M") if due else "开服后"
+        print(
+            f"[更新预检] {item['app_key']} 维护中，本次不启动，"
+            f"已排队 {when} 自动补跑（到点由 GUI 定时器触发）"
+        )
+
+    def on_all_deferred(self):
+        print("[更新预检] 全部目标游戏均在维护中，本次不启动游戏脚本（均已排队等开服补跑）")
+
+    def on_app_started(self, app_key, script_choice, display_name):
+        print(f"正在执行: {display_name}")
+
 
 def main():
     require_admin()
@@ -105,10 +126,13 @@ def main():
             raw_key = sys.argv[1]
             resolved = resolve_app_key(raw_key)
             from ..games import registry as _reg
-            if resolved == str(raw_key) and str(raw_key) not in {k.lower() for k in _reg.app_keys()} and str(raw_key) not in _reg.app_keys():
+            known_keys = _reg.app_keys()
+            if (resolved == str(raw_key)
+                    and str(raw_key) not in {k.lower() for k in known_keys}
+                    and str(raw_key) not in known_keys):
                 print(f"未知应用: {raw_key}")
                 print("可用应用: " + ", ".join(
-                    f"{k}({get_app_display_name(k)})" for k in APP_ORDER))
+                    f"{k}({get_app_display_name(k)})" for k in get_app_order()))
                 sys.exit(2)
             script_choice = sys.argv[2] if len(sys.argv) > 2 else None
             target_apps = [(resolved, script_choice)]
@@ -116,15 +140,23 @@ def main():
         if force_rerun:
             print('[强制重跑] 已启用，跳过"今日已完成"检查')
 
-        batch_result = run_task_batch(
+        runner = BatchRunner(
             controller,
+            _CliObserver(),
+            # 维护中的游戏排进补跑队列（2026-12-12）：与 GUI/WebUI 同一份规则，
+            # 此前 CLI 只提示「开服后需补跑」却不落队列。到点执行要靠 GUI 常开。
+            schedule_retry=make_preflight_scheduler(source="cli-preflight"),
+        )
+        outcome = runner.run(
             target_apps,
             xm_enabled=get_saved_helper_enabled("GenshinImpact"),
             cj_enabled=get_saved_helper_enabled("InfinityNikki"),
             force_rerun=force_rerun,
         )
-        report.extend(batch_result.report)
-        report.extend(batch_result.warnings)
+        if outcome.error is not None:
+            raise outcome.error
+        report.extend(outcome.report)
+        report.extend(outcome.warnings)
     except KeyboardInterrupt:
         report.append("!! 操作被中断 !!")
         controller.logger.warning("用户中断操作")

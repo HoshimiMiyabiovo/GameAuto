@@ -2,10 +2,21 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HuskarUI.Basic
+import "../components"
 
 Item {
     id: root
     objectName: "staminaConfigRoot"
+
+    // 本页专用配色：整块纯白卡 + 近黑字太刺眼，改成浅灰卡面 + 深灰字，
+    // 字段各自成块，开关打开的项用浅绿底 + 主色竖条标出来。
+    readonly property color cCard: "#f1f3f5"
+    readonly property color cTile: "#ffffff"
+    readonly property color cTileOn: "#f0fdf4"
+    readonly property color cBorder: "#e2e5ea"
+    readonly property color cTitle: "#27272a"
+    readonly property color cLabel: "#3f3f46"
+    readonly property color cHelp: "#71717a"
 
     property real fs: Math.max(0.8, Math.min(1.25, width / 1400))
     property var configs: []
@@ -152,7 +163,7 @@ Item {
                     text: "脚本刷本配置"
                     font.pixelSize: Math.max(22, Math.round(20 * root.fs))
                     font.bold: true
-                    color: "#18181b"
+                    color: root.cTitle
                 }
                 HusText {
                     text: "支持原神 / 崩铁 / 绝区零 / 鸣潮 / 终末地 / 异环 / 暖暖 / 蓝色星原 / 因缘精灵。保存前自动备份，脚本或游戏运行中禁止写入；绝区零 OneDragon 仅支持单账户（固定 config/01）。脚本内改过配置请点「刷新」同步。"
@@ -186,7 +197,7 @@ Item {
             HusText {
                 text: "选择游戏"
                 font.pixelSize: Math.max(14, Math.round(13 * root.fs))
-                color: "#18181b"
+                color: root.cLabel
                 Layout.alignment: Qt.AlignVCenter
             }
             Flow {
@@ -229,6 +240,8 @@ Item {
                 property int dirtyCount: 0
                 property int visibilityVersion: 0
                 padding: 14
+                colorBg: root.cCard
+                colorBorder: root.cBorder
                         title: (modelData && modelData.display_name) ? modelData.display_name : "未知脚本"
 
                         function refreshDirty() {
@@ -320,16 +333,37 @@ Item {
                                 Layout.fillWidth: true
                             }
 
-                            HusText {
-                                visible: !!(gameCard.gameData && gameCard.gameData.primary_file)
-                                text: ((gameCard.gameData && gameCard.gameData.display_name)
-                                       ? gameCard.gameData.display_name : "当前游戏")
-                                      + " 配置: "
-                                      + (gameCard.gameData ? gameCard.gameData.primary_file : "")
-                                color: "#71717a"
-                                font.pixelSize: Math.max(12, Math.round(11 * root.fs))
-                                wrapMode: Text.Wrap
+                            RowLayout {
                                 Layout.fillWidth: true
+                                spacing: 10
+
+                                Rectangle {
+                                    Layout.preferredWidth: 4
+                                    Layout.preferredHeight: 24
+                                    radius: 2
+                                    color: Theme.accent
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+
+                                    HusText {
+                                        text: (gameCard.gameData && gameCard.gameData.display_name)
+                                              ? gameCard.gameData.display_name : "当前游戏"
+                                        font.pixelSize: Math.max(15, Math.round(14 * root.fs))
+                                        font.bold: true
+                                        color: root.cTitle
+                                    }
+                                    HusText {
+                                        visible: !!(gameCard.gameData && gameCard.gameData.primary_file)
+                                        text: gameCard.gameData ? gameCard.gameData.primary_file : ""
+                                        color: root.cHelp
+                                        font.pixelSize: Math.max(12, Math.round(11 * root.fs))
+                                        elide: Text.ElideMiddle
+                                        Layout.fillWidth: true
+                                    }
+                                }
                             }
 
                             HusText {
@@ -345,13 +379,13 @@ Item {
                                 id: fieldsGrid
                                 Layout.fillWidth: true
                                 columns: root.width >= 1000 ? 2 : 1
-                                columnSpacing: 22
-                                rowSpacing: 14
+                                columnSpacing: 12
+                                rowSpacing: 10
 
                                 Repeater {
                                     model: fieldModel
 
-                                    delegate: ColumnLayout {
+                                    delegate: Rectangle {
                                         id: fieldCell
                                         property int fieldIndex: index
                                         property var fieldOptions: JSON.parse(model.optionsJson || "[]")
@@ -360,9 +394,17 @@ Item {
                                         property bool allowEmpty: model.allowEmpty !== false
                                         property string dependsKey: model.dependsKey || ""
                                         property var dependsValues: JSON.parse(model.dependsValuesJson || "[]")
+                                        readonly property bool isBool: model.kind === "bool"
+                                        readonly property bool isOn: model.boolValue === true
+                                        readonly property bool isDirty: model.dirty === true
                                         Layout.fillWidth: true
+                                        Layout.fillHeight: true
                                         Layout.minimumWidth: Math.round(280 * root.fs)
-                                        spacing: 3
+                                        implicitHeight: cellLayout.implicitHeight + 22
+                                        radius: 10
+                                        color: isBool && isOn ? root.cTileOn : root.cTile
+                                        border.color: isDirty ? Theme.warning : root.cBorder
+                                        border.width: 1
                                         visible: gameCard.visibilityVersion >= 0 && dependencyMet()
 
                                         function dependencyMet() {
@@ -384,18 +426,73 @@ Item {
                                             return out
                                         }
 
-                                        RowLayout {
-                                            visible: model.kind === "bool"
-                                            Layout.fillWidth: true
-                                            spacing: 8
+                                        // 左侧主色竖条：开关打开的项不只靠一个小勾
+                                        Rectangle {
+                                            anchors.left: parent.left
+                                            anchors.leftMargin: 5
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 3
+                                            height: 20
+                                            radius: 2
+                                            color: Theme.accent
+                                            visible: fieldCell.isBool && fieldCell.isOn
+                                        }
+
+                                        ColumnLayout {
+                                            id: cellLayout
+                                            anchors.fill: parent
+                                            anchors.margins: 11
+                                            spacing: 4
+
+                                            RowLayout {
+                                                visible: model.kind === "bool"
+                                                Layout.fillWidth: true
+                                                Layout.alignment: Qt.AlignVCenter
+                                                spacing: 8
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 1
+                                                    HusText {
+                                                        text: model.label || ""
+                                                        font.pixelSize: Math.max(14, Math.round(13 * root.fs))
+                                                        color: root.cLabel
+                                                        wrapMode: Text.Wrap
+                                                        Layout.fillWidth: true
+                                                    }
+                                                    HusText {
+                                                        visible: !!model.help
+                                                        text: model.help || ""
+                                                        font.pixelSize: Math.max(12, Math.round(11 * root.fs))
+                                                        color: root.cHelp
+                                                        wrapMode: Text.Wrap
+                                                        Layout.fillWidth: true
+                                                    }
+                                                }
+
+                                                HusCheckBox {
+                                                    checked: model.boolValue === true
+                                                    enabled: !gameCard.locked
+                                                    onClicked: {
+                                                        fieldModel.setProperty(fieldCell.fieldIndex, "boolValue", checked)
+                                                        fieldModel.setProperty(fieldCell.fieldIndex, "dirty", true)
+                                                        var boolItem = fieldModel.get(fieldCell.fieldIndex)
+                                                        root.setFieldDraft(gameCard.gameKey, boolItem.fieldKey, "", checked, "bool")
+                                                        gameCard.refreshDirty()
+                                                        gameCard.refreshVisibility()
+                                                    }
+                                                }
+                                            }
 
                                             ColumnLayout {
+                                                visible: model.kind !== "bool"
                                                 Layout.fillWidth: true
-                                                spacing: 1
+                                                spacing: 3
+
                                                 HusText {
                                                     text: model.label || ""
                                                     font.pixelSize: Math.max(14, Math.round(13 * root.fs))
-                                                    color: "#18181b"
+                                                    color: root.cLabel
                                                     wrapMode: Text.Wrap
                                                     Layout.fillWidth: true
                                                 }
@@ -403,136 +500,101 @@ Item {
                                                     visible: !!model.help
                                                     text: model.help || ""
                                                     font.pixelSize: Math.max(12, Math.round(11 * root.fs))
-                                                    color: "#71717a"
+                                                    color: root.cHelp
                                                     wrapMode: Text.Wrap
                                                     Layout.fillWidth: true
                                                 }
-                                            }
 
-                                            HusCheckBox {
-                                                checked: model.boolValue === true
-                                                enabled: !gameCard.locked
-                                                onClicked: {
-                                                    fieldModel.setProperty(fieldCell.fieldIndex, "boolValue", checked)
-                                                    fieldModel.setProperty(fieldCell.fieldIndex, "dirty", true)
-                                                    var boolItem = fieldModel.get(fieldCell.fieldIndex)
-                                                    root.setFieldDraft(gameCard.gameKey, boolItem.fieldKey, "", checked, "bool")
-                                                    gameCard.refreshDirty()
-                                                    gameCard.refreshVisibility()
+                                                HusText {
+                                                    visible: model.readonly === true
+                                                    text: model.valueText || "（无）"
+                                                    font.pixelSize: Math.max(13, Math.round(12 * root.fs))
+                                                    color: root.cLabel
+                                                    wrapMode: Text.Wrap
+                                                    Layout.fillWidth: true
                                                 }
-                                            }
-                                        }
 
-                                        ColumnLayout {
-                                            visible: model.kind !== "bool"
-                                            Layout.fillWidth: true
-                                            spacing: 3
+                                                HusSelect {
+                                                    id: fieldSelect
+                                                    visible: !model.readonly && model.kind !== "list" && fieldCell.fieldOptions.length > 0
+                                                    Layout.fillWidth: true
+                                                    enabled: !gameCard.locked
+                                                    clearEnabled: false
+                                                    textRole: "label"
+                                                    model: ListModel { id: optionModel }
+                                                    property bool optionsReady: false
+                                                    property string sourceValue: fieldCell.currentValue
 
-                                            HusText {
-                                                text: model.label || ""
-                                                font.pixelSize: Math.max(14, Math.round(13 * root.fs))
-                                                color: "#18181b"
-                                                wrapMode: Text.Wrap
-                                                Layout.fillWidth: true
-                                            }
-                                            HusText {
-                                                visible: !!model.help
-                                                text: model.help || ""
-                                                font.pixelSize: Math.max(12, Math.round(11 * root.fs))
-                                                color: "#71717a"
-                                                wrapMode: Text.Wrap
-                                                Layout.fillWidth: true
-                                            }
-
-                                            HusText {
-                                                visible: model.readonly === true
-                                                text: model.valueText || "（无）"
-                                                font.pixelSize: Math.max(13, Math.round(12 * root.fs))
-                                                color: "#18181b"
-                                                wrapMode: Text.Wrap
-                                                Layout.fillWidth: true
-                                            }
-
-                                            HusSelect {
-                                                id: fieldSelect
-                                                visible: !model.readonly && model.kind !== "list" && fieldCell.fieldOptions.length > 0
-                                                Layout.fillWidth: true
-                                                enabled: !gameCard.locked
-                                                clearEnabled: false
-                                                textRole: "label"
-                                                model: ListModel { id: optionModel }
-                                                property bool optionsReady: false
-                                                property string sourceValue: fieldCell.currentValue
-
-                                                function syncSelection() {
-                                                    if (!optionsReady) return
-                                                    var cur = String(sourceValue === null || sourceValue === undefined ? "" : sourceValue)
-                                                    var idx = -1
-                                                    for (var j = 0; j < optionModel.count; j++) {
-                                                        if (String(optionModel.get(j).value) === cur) {
-                                                            idx = j
-                                                            break
+                                                    function syncSelection() {
+                                                        if (!optionsReady) return
+                                                        var cur = String(sourceValue === null || sourceValue === undefined ? "" : sourceValue)
+                                                        var idx = -1
+                                                        for (var j = 0; j < optionModel.count; j++) {
+                                                            if (String(optionModel.get(j).value) === cur) {
+                                                                idx = j
+                                                                break
+                                                            }
                                                         }
+                                                        if (idx < 0 && cur.length > 0) {
+                                                            optionModel.append({ label: cur, value: cur })
+                                                            idx = optionModel.count - 1
+                                                        } else if (idx < 0 && fieldCell.allowEmpty === true) {
+                                                            optionModel.append({ label: "(空/保持当前)", value: "" })
+                                                            idx = optionModel.count - 1
+                                                        }
+                                                        currentIndex = idx >= 0 ? idx : (optionModel.count > 0 ? 0 : -1)
                                                     }
-                                                    if (idx < 0 && cur.length > 0) {
-                                                        optionModel.append({ label: cur, value: cur })
-                                                        idx = optionModel.count - 1
-                                                    } else if (idx < 0 && fieldCell.allowEmpty === true) {
-                                                        optionModel.append({ label: "(空/保持当前)", value: "" })
-                                                        idx = optionModel.count - 1
+
+                                                    onSourceValueChanged: {
+                                                        if (optionsReady) syncSelection()
                                                     }
-                                                    currentIndex = idx >= 0 ? idx : (optionModel.count > 0 ? 0 : -1)
+
+                                                    Component.onCompleted: {
+                                                        for (var i = 0; i < fieldCell.fieldOptions.length; i++) {
+                                                            optionModel.append({
+                                                                label: fieldCell.fieldOptions[i].label || fieldCell.fieldOptions[i].value,
+                                                                value: fieldCell.fieldOptions[i].value
+                                                            })
+                                                        }
+                                                        optionsReady = true
+                                                        syncSelection()
+                                                        // delegate 的 model 角色在部分时机比 onCompleted 晚就绪，
+                                                        // 延迟再同步一次，避免回显落到第一项。
+                                                        Qt.callLater(syncSelection)
+                                                    }
+                                                    onActivated: function (index) {
+                                                        var item = optionModel.get(index)
+                                                        var raw = (item.value === undefined ? item.label : item.value)
+                                                        fieldModel.setProperty(fieldCell.fieldIndex, "valueText", raw)
+                                                        fieldModel.setProperty(fieldCell.fieldIndex, "dirty", true)
+                                                        var selectItem = fieldModel.get(fieldCell.fieldIndex)
+                                                        root.setFieldDraft(gameCard.gameKey, selectItem.fieldKey, raw, false, selectItem.kind)
+                                                        gameCard.refreshDirty()
+                                                        gameCard.refreshVisibility()
+                                                    }
                                                 }
 
-                                                onSourceValueChanged: {
-                                                    if (optionsReady) syncSelection()
-                                                }
-
-                                                Component.onCompleted: {
-                                                    for (var i = 0; i < fieldCell.fieldOptions.length; i++) {
-                                                        optionModel.append({
-                                                            label: fieldCell.fieldOptions[i].label || fieldCell.fieldOptions[i].value,
-                                                            value: fieldCell.fieldOptions[i].value
-                                                        })
+                                                HusInput {
+                                                    visible: !model.readonly
+                                                             && (model.kind === "list" || fieldCell.fieldOptions.length === 0)
+                                                    Layout.fillWidth: true
+                                                    enabled: !gameCard.locked
+                                                    placeholderText: model.kind === "int"
+                                                                     ? "整数"
+                                                                     : (model.kind === "list"
+                                                                        ? (fieldCell.fieldOptions.length > 0
+                                                                           ? "逗号分隔；可选: " + fieldCell.optionLabelList().join(" / ")
+                                                                           : "逗号分隔")
+                                                                        : "")
+                                                    Component.onCompleted: text = String(model.valueText === null || model.valueText === undefined ? "" : model.valueText)
+                                                    onTextEdited: {
+                                                        fieldModel.setProperty(fieldCell.fieldIndex, "valueText", text)
+                                                        fieldModel.setProperty(fieldCell.fieldIndex, "dirty", true)
+                                                        var inputItem = fieldModel.get(fieldCell.fieldIndex)
+                                                        root.setFieldDraft(gameCard.gameKey, inputItem.fieldKey, text, false, inputItem.kind)
+                                                        gameCard.refreshDirty()
+                                                        gameCard.refreshVisibility()
                                                     }
-                                                    optionsReady = true
-                                                    syncSelection()
-                                                    // delegate 的 model 角色在部分时机比 onCompleted 晚就绪，
-                                                    // 延迟再同步一次，避免回显落到第一项。
-                                                    Qt.callLater(syncSelection)
-                                                }
-                                                onActivated: function (index) {
-                                                    var item = optionModel.get(index)
-                                                    var raw = (item.value === undefined ? item.label : item.value)
-                                                    fieldModel.setProperty(fieldCell.fieldIndex, "valueText", raw)
-                                                    fieldModel.setProperty(fieldCell.fieldIndex, "dirty", true)
-                                                    var selectItem = fieldModel.get(fieldCell.fieldIndex)
-                                                    root.setFieldDraft(gameCard.gameKey, selectItem.fieldKey, raw, false, selectItem.kind)
-                                                    gameCard.refreshDirty()
-                                                    gameCard.refreshVisibility()
-                                                }
-                                            }
-
-                                            HusInput {
-                                                visible: !model.readonly
-                                                         && (model.kind === "list" || fieldCell.fieldOptions.length === 0)
-                                                Layout.fillWidth: true
-                                                enabled: !gameCard.locked
-                                                placeholderText: model.kind === "int"
-                                                                 ? "整数"
-                                                                 : (model.kind === "list"
-                                                                    ? (fieldCell.fieldOptions.length > 0
-                                                                       ? "逗号分隔；可选: " + fieldCell.optionLabelList().join(" / ")
-                                                                       : "逗号分隔")
-                                                                    : "")
-                                                Component.onCompleted: text = String(model.valueText === null || model.valueText === undefined ? "" : model.valueText)
-                                                onTextEdited: {
-                                                    fieldModel.setProperty(fieldCell.fieldIndex, "valueText", text)
-                                                    fieldModel.setProperty(fieldCell.fieldIndex, "dirty", true)
-                                                    var inputItem = fieldModel.get(fieldCell.fieldIndex)
-                                                    root.setFieldDraft(gameCard.gameKey, inputItem.fieldKey, text, false, inputItem.kind)
-                                                    gameCard.refreshDirty()
-                                                    gameCard.refreshVisibility()
                                                 }
                                             }
                                         }

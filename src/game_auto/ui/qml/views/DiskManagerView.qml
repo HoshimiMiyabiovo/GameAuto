@@ -80,6 +80,15 @@ Item {
         return (root.scanData.items || []).filter(function(it) { return it.group === groupKey })
     }
 
+    // 行副标题只陈述「有路径」或「data 根散文件」两种事实。游戏/脚本没有路径时
+    // 留空，由标题的「路径待发现」与「改目录」按钮交代——2026-12-12 截图里
+    // 白荆行把 data 专用的「（散文件，无目录）」套了上去，语义完全错位。
+    function pathSubtitle(item) {
+        if (!item) return ""
+        if (item.path) return String(item.path)
+        return item.group === "data" ? "（散文件，无目录）" : ""
+    }
+
     function groupMax(groupKey) {
         var m = 0
         var arr = itemsFor(groupKey)
@@ -328,7 +337,9 @@ Item {
                                 }
 
                                 HusText {
-                                    text: rowItem.modelData.path || "（散文件，无目录）"
+                                    objectName: "diskSubtitle_" + rowItem.modelData.key
+                                    text: root.pathSubtitle(rowItem.modelData)
+                                    visible: text !== ""
                                     font.pixelSize: Math.round(11 * root.fs)
                                     color: "#a1a1aa"
                                     elide: Text.ElideMiddle

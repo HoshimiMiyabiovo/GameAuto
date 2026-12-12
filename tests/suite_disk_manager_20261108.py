@@ -10,11 +10,9 @@
 """
 
 import json
-import os
 import sys
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -125,13 +123,25 @@ def test_collect_targets(monkeypatch_like=None):
             # 有第三方脚本的游戏：launcher 不回落（可能是 BetterGI 之类）
             NS(game_key="alpha", app_key="Alpha", display_name="阿尔法",
                disk_root_up_levels=0, script_tools=(NS(),)),
-            # 无第三方脚本的游戏：_discovery 缺 game_exe_path 时回落 launcher（白荆模式）
+            # 无第三方脚本的游戏：正式 launcher 有效，上溯到安装根；覆盖目录优先
             NS(game_key="beta", app_key="Beta", display_name="贝塔",
                disk_root_up_levels=1, script_tools=()),
+            # 无第三方脚本 + 正式 launcher 被清空：回落 _discovery.launcher（白荆实机）
+            NS(game_key="gamma", app_key="Gamma", display_name="伽马",
+               disk_root_up_levels=1, script_tools=()),
+            # 再退一层：只有 _discovery.script_exe_path
+            NS(game_key="epsilon", app_key="Epsilon", display_name="艾普西龙",
+               disk_root_up_levels=1, script_tools=()),
+            # 有第三方脚本：即使 _discovery.launcher 有值也不回落（那是脚本 exe）
+            NS(game_key="delta", app_key="Delta", display_name="德尔塔",
+               disk_root_up_levels=1, script_tools=(NS(),)),
         ]
         fake_apps = {
             "Alpha": {"_discovery": {"game_exe_path": str(exe)}},
-            "Beta": {"launcher": str(exe), "_discovery": {"script_exe_path": str(exe)}},
+            "Beta": {"launcher": str(exe), "_discovery": {}},
+            "Gamma": {"_discovery": {"launcher": str(exe)}},
+            "Epsilon": {"_discovery": {"script_exe_path": str(exe)}},
+            "Delta": {"_discovery": {"launcher": str(exe)}},
         }
 
         from game_auto.games import registry
@@ -152,13 +162,18 @@ def test_collect_targets(monkeypatch_like=None):
               by_key["alpha"]["path"] == str(root / "MyGame" / "bin"), by_key["alpha"]["path"])
         check("script_tools 非空不回落且覆盖优先（beta → override）",
               by_key["beta"]["path"] == str(root / "override"), by_key["beta"]["path"])
-        check("exists 判定", all(t["exists"] for t in targets))
+        check("正式 launcher 为空时回落 _discovery.launcher（白荆实机）",
+              by_key["gamma"]["path"] == str(root / "MyGame"), by_key["gamma"]["path"])
+        check("再回落 _discovery.script_exe_path",
+              by_key["epsilon"]["path"] == str(root / "MyGame"), by_key["epsilon"]["path"])
+        check("有第三方脚本不回落 _discovery.launcher",
+              by_key["delta"]["path"] == "", by_key["delta"]["path"])
+        check("exists 判定", all(by_key[k]["exists"] for k in ("alpha", "beta", "gamma", "epsilon"))
+              and not by_key["delta"]["exists"])
 
 
 def test_script_targets():
     print("[4] 脚本目录：collect_specs + flow_exe_paths 通配 + 去重")
-    from types import SimpleNamespace as NS
-
     from game_auto.services import disk_usage as du
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -239,8 +254,12 @@ def test_qml_load():
 
     items = [
         {"key": "zzz", "group": "games", "name": "绝区零", "path": "E:/Game/ZZZ", "exists": True, "size": 0},
+        # 2026-12-12 截图：白荆行路径待发现，副标题却写成「（散文件，无目录）」
+        {"key": "baijing", "group": "games", "name": "白荆回廊", "path": "", "exists": False, "size": 0},
         {"key": "script:x", "group": "scripts", "name": "ok-ww", "path": "D:/ok-ww", "exists": True, "size": 4096},
         {"key": "data:logs", "group": "data", "name": "logs", "path": "E:/data/logs", "exists": True, "size": 1024},
+        {"key": "data:<root>", "group": "data", "name": "（data 根散文件）", "path": "",
+         "exists": True, "size": 42},
     ]
     data_json = json.dumps({"items": items, "scanned_at": "2026-11-08 09:00:00",
                             "overview": [{"drive": "E:", "total": 100, "free": 40, "used": 60}]},
@@ -267,7 +286,7 @@ def test_qml_load():
             clicks["override"].append((game_key, path))
             return True
 
-    app = QGuiApplication.instance() or QGuiApplication([])
+    QGuiApplication.instance() or QGuiApplication([])
     engine = QQmlApplicationEngine()
     HusApp.initialize(engine)
     bridge = _Bridge()
@@ -301,6 +320,20 @@ Window {
             return val.toVariant() if hasattr(val, "toVariant") else (val or {})
         except Exception:
             return {}
+
+    def subtitle(key):
+        node = obj.findChild(QObject, "diskSubtitle_" + key)
+        return (node.property("text"), node.property("visible")) if node else (None, None)
+
+    baijing_text, baijing_visible = subtitle("baijing")
+    check("游戏空路径副标题不套散文件文案", baijing_text == "" and not baijing_visible,
+          (baijing_text, baijing_visible))
+    root_text, root_visible = subtitle("data:<root>")
+    check("data 根散文件保留原文案", root_text == "（散文件，无目录）" and root_visible,
+          (root_text, root_visible))
+    zzz_text, zzz_visible = subtitle("zzz")
+    check("有路径时副标题就是路径", zzz_text == "E:/Game/ZZZ" and zzz_visible,
+          (zzz_text, zzz_visible))
 
     n_items = len(items)
     data0 = snapshot()

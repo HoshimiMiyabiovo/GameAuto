@@ -111,7 +111,9 @@ def test_find_newer_script_exe():
 def test_swap_index_advances():
     print("[4] 静态断言：换血分支跳过/成功路径都显式 i += 1（裸 continue = 死循环）")
     src = inspect.getsource(ffr.run_flow)
-    swap_start = src.find('if action == "self_update_swap"')
+    # 按动作名定位分支，不锁 `if action ==` 这种变量写法：run_flow 已把步骤字段
+    # 解析成 _StepSpec（spec.action），锁写法会在无关重构时误报。
+    swap_start = src.find('"self_update_swap"')
     check("换血分支存在", swap_start > 0)
     branch = src[swap_start:src.find("refreshed_hwnd = _refresh_flow_window", swap_start)]
     lines = [ln for ln in branch.splitlines() if ln.strip()]

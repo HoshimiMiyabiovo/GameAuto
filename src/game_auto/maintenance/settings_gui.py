@@ -9,10 +9,7 @@ settings_gui.py - 配置管理界面
   - 所有修改实时保存到 app_config.json
 """
 import copy
-import json
-import os
 import tkinter as tk
-from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Optional
 

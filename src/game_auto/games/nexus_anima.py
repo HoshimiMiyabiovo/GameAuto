@@ -23,7 +23,7 @@ ok-hna 的 `.venv` / runtime_root（机器路径不进仓库）。ok-hna 要求�
 （并按 exe 路径前缀 + 窗口标题正则消歧同名启动器）。
 """
 
-from .base import GameProfile
+from .base import GameProfile, ModuleScriptSpec
 from .registry import register
 
 PROFILE = GameProfile(
@@ -36,6 +36,10 @@ PROFILE = GameProfile(
     disk_root_up_levels=2,
     aliases=("崩坏：因缘精灵", "Nexus Anima"),
     hint="因缘精灵使用 ok-hna（启动→日常活跃→福利一条龙），需管理员权限。",
+    # ok-hna 没有打包 exe（独立 ok-script 工程 + 自带 .venv），路径配置是
+    # 「工程根目录 + python.exe」两个值，进不了 script_tools（那边是单 exe
+    # 口径），在这里声明给路径向导生成两条可编辑项（2026-12-12）
+    module_script=ModuleScriptSpec(label="ok-hna"),
     default_app={
         "display_name": "因缘精灵",
         "script_name": "ok-hna",

@@ -139,8 +139,10 @@ def test_config_wiring():
     check("runner 有几何门控函数", "def _template_hit_corroborated(" in runner_src)
     check("run_flow 读取 template_require_near",
           'step.get("template_require_near")' in runner_src)
+    # 步骤字段解析已抽到 _parse_step_spec / 定位轮询抽到 _locate_step_target，
+    # 容差现在按 _StepSpec.require_near 透传（2026-12-12 拆分）。
     check("门控容差已透传给定位函数",
-          "require_template_near_frac=step_template_require_near" in runner_src)
+          "require_template_near_frac=spec.require_near" in runner_src)
 
 
 def test_template_recrop_matrix():

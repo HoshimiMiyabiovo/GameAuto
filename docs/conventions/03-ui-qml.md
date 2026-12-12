@@ -14,7 +14,7 @@
 - `Main.qml` 的所有视图用 `Loader` + `*EverLoaded` 门控：首屏只加载当前视图，其余首次切到才加载
   （`asynchronous: true`）。**不要**改成全部 `active: true`，首屏会白吃上百 MB。
 - **重页面会延迟释放**：距离最后一次切页超过 `viewReleaseDelayMs`（默认 180000 = 3 分钟）后，
-  `releaseInactiveHeavyViews()` 把**非当前页**的 `dailyEverLoaded / gachaEverLoaded / nikkiEverLoaded /
+  `releaseInactiveHeavyViews()` 把**非当前页**的 `dailyEverLoaded / gachaEverLoaded /
   wuwaEverLoaded / staminaConfigEverLoaded` 置 false → Loader 销毁 item，切回时重建。
   每个重页面 Loader 的 `onVisibleChanged` 调 `touchViewActivity()` 重置计时。
 - 释放的三道闸：`viewReleaseDelayMs > 0`（设 0 = 关闭回收）、`!bridge.isRunning`
@@ -22,7 +22,7 @@
 - **实测口径（离屏 2026-11-01，别重复踩）**：逐页加载 +10~29MB/页，10 页切一遍 +142MB 不回落；
   但 **Windows 堆不会把释放的内存立刻还给系统**，所以"切一圈停住"时任务管理器看不出下降；
   频繁切同一页反而更费（反复重建 10 轮 +24MB）。收益在长期不用的页面和后续分配复用，
-  默认只挑 5 个重页面、延迟 3 分钟，就是为了不让正常切页被 1~2 秒的重建拖慢。
+  默认只挑 4 个重页面、延迟 3 分钟，就是为了不让正常切页被 1~2 秒的重建拖慢。
 - 回归：`tests/suite_view_release_20261101.py`（自己设 `QT_QPA_PLATFORM=offscreen`，不弹窗；
   验证延迟窗口、超时释放、切回重建、isRunning 保护、delay=0 关闭）。
 ### PyHuskarUI 兼容性避坑 (重要)
@@ -39,7 +39,7 @@
 
 6. **HusTag 枚举只有 5 个值**: `State_Default / State_Success / State_Processing / State_Error / State_Warning`（见 pyhuskarui 的 HusTag.qml）。**没有 State_Info**，写了不会编译报错，但赋给 `tagState`（int）时是 undefined，控制台报 `Unable to assign [undefined] to int` 且 Tag 落回默认样式。蓝色"信息感"用 `State_Processing`（2026-11-03 已修正 ClickSequenceView 的误用；测试套件离屏跑 QML 时这类错会暴露）。
 
-7. **QtQuick.Dialogs 是「受保护模块」，别让 qrc 抢在磁盘模块前面（2026-12-08）**: 切视图时控制台会刷 `Cannot install element 'MessageDialog' into protected module 'QtQuick.Dialogs' version '6'` + `module "QtQuick.Dialogs" plugin "qtquickdialogsplugin" not found`，每个 import 它的页一组 11 行。该模块的 FileDialog/MessageDialog 等类型只能由 C++ 插件 `qtquickdialogsplugin` 注册；引擎默认 import 路径把 `qrc:/qt-project.org/imports` 排在 `PySide6/qml` 之前，qrc 侧一旦出现 `QtQuick/Dialogs`（模块 QML 编进 `Qt6QuickDialogs2.dll` 的资源，被其它 Qt 组件提前加载就会注册），就会被那份「没有插件」的 qmldir 命中并被拒。`app/gui.py` 已把 `QLibraryInfo.path(QmlImportsPath)` 前插到 import 路径最前（磁盘模块优先）并启动预编译一次。**新增视图时 `import QtQuick.Dialogs` 必须真用到对话框类型**，白导入等于纯刷警告（`ClickSequenceView` / `NikkiView` 已删）。回归：`tests/suite_qml_dialogs_import_20261208.py`。
+7. **QtQuick.Dialogs 是「受保护模块」，别让 qrc 抢在磁盘模块前面（2026-12-08）**: 切视图时控制台会刷 `Cannot install element 'MessageDialog' into protected module 'QtQuick.Dialogs' version '6'` + `module "QtQuick.Dialogs" plugin "qtquickdialogsplugin" not found`，每个 import 它的页一组 11 行。该模块的 FileDialog/MessageDialog 等类型只能由 C++ 插件 `qtquickdialogsplugin` 注册；引擎默认 import 路径把 `qrc:/qt-project.org/imports` 排在 `PySide6/qml` 之前，qrc 侧一旦出现 `QtQuick/Dialogs`（模块 QML 编进 `Qt6QuickDialogs2.dll` 的资源，被其它 Qt 组件提前加载就会注册），就会被那份「没有插件」的 qmldir 命中并被拒。`app/gui.py` 已把 `QLibraryInfo.path(QmlImportsPath)` 前插到 import 路径最前（磁盘模块优先）并启动预编译一次。**新增视图时 `import QtQuick.Dialogs` 必须真用到对话框类型**，白导入等于纯刷警告（`ClickSequenceView` 已删）。回归：`tests/suite_qml_dialogs_import_20261208.py`。
 
 ### QML 签到按钮 + 桥接 (重要)
 
@@ -69,5 +69,11 @@
   同区域 `checkFileExists`/`saveSetupPaths` 同病 → 路径验证恒红叉、保存成功也不跳转。
 - 排查手法：`UiBridge.staticMetaObject` 遍历 method，看 `typeName()` 是否为预期类型；
   或正则扫描「`@Slot(...)` 无 result 但函数带 `-> 类型` 注解」。
+- **两条排查手法已固化成套件（2026-12-12）**：`tests/suite_bridge_slot_result_20261212.py`
+  ①AST 扫 `ui/bridge.py` + `bridge_views/*.py` + `bridge_backends/*.py`，有任何
+  「非 None 返回注解 + `@Slot` 没写 `result=`」直接判红（低依赖、任何环境都跑）；
+  ②读 `UiBridge.staticMetaObject`，比对「Python 有注解、Qt 侧注册成 void」的槽
+  （需要 PySide6，缺包 SKIP，读到 0 个槽也判红防静默空转）；顺带 INFO 列出
+  「源码有 @Slot 但元对象里没有」的僵尸槽。新增 bridge 槽后正常跑回归即可。
 - 注意：**用 stub bridge 做的 QML 实例化测试测不出这类问题**（stub 自己写了正确 result），
-  必须核对真实类的 MetaObject。
+  必须核对真实类的 MetaObject；上面第②条就是冲着这一点写的。

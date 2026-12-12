@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import List, Optional
 
 from ..services.utils import read_file_with_timeout, safe_mtime_key
 
@@ -384,9 +384,11 @@ def format_bettergi_daily_reward_summary(summary: Optional[BetterGIDailyRewardSu
             f"  BetterGI 每日奖励日志：今日委托奖励与探索派遣均已至少完成一次（来源：{source_hint}）",
         ]
 
+    commission_text = '已完成' if summary.commission_completed else '未确认完成'
+    expedition_text = '已完成' if summary.expedition_completed else '未确认完成'
     lines = [
         f"  BetterGI 每日奖励日志：来源 {source_hint}",
-        f"  委托奖励：{'已完成' if summary.commission_completed else '未确认完成'}；探索派遣：{'已完成' if summary.expedition_completed else '未确认完成'}",
+        f"  委托奖励：{commission_text}；探索派遣：{expedition_text}",
         f"  重点提示：今日仍缺少 {'、'.join(summary.missing_items())} 完成记录",
     ]
     if summary.commission_incomplete_seen and not summary.commission_completed:

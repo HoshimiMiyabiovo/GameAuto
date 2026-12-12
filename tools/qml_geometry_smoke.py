@@ -27,9 +27,10 @@ from PySide6.QtCore import QUrl, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickView, QQuickItem
 from pyhuskarui.husapp import HusApp
-import pyhuskarui.qml_rc
-import pyhuskarui.resources_rc
-import pyhuskarui.shaders_rc
+# 编译资源必须在 HusApp 之前导入（纯注册副作用，无符号引用）
+import pyhuskarui.qml_rc  # noqa: F401
+import pyhuskarui.resources_rc  # noqa: F401
+import pyhuskarui.shaders_rc  # noqa: F401
 
 
 # ── 样例数据：按你自己视图的 property 名修改 ──

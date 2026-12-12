@@ -1,18 +1,14 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import HuskarUI.Basic
 import "../components"
 
-// Wuthering Waves — Kujiequ sign + XLSX gacha analysis
+// Wuthering Waves — Kujiequ sign + daily data
+// 抽卡分析已并入统一「抽卡记录」页（GachaView.qml），本页不再重复展示
 Item {
     id: root
     readonly property real fs: Application.window ? Application.window.fontScale : 1
-
-    property var gachaData: ({})
-    property var overview: ({})
-    property var pools: []
 
     // 库街区每日数据（体力/活跃度/周本/深塔等）
     property var dailyData: ({})
@@ -28,9 +24,6 @@ Item {
     property bool tokenConfigured: false
     property bool didConfigured: false
 
-    // 页面激活标志：仅在页面可见时创建 delegate，避免 width=0 时创建后不更新
-    readonly property bool pageActive: bridge.currentView === "wuwa"
-
     function refreshBuiltinOkww() {
         var raw = bridge.getBuiltinOkwwState()
         try { root.okwwGui = JSON.parse(raw || "{}") } catch(e) { root.okwwGui = ({}) }
@@ -43,7 +36,6 @@ Item {
     }
 
     Component.onCompleted: {
-        bridge.loadWuwaGacha()
         bridge.loadCredentials()
         bridge.loadWuwaDailyCache()
         refreshBuiltinOkww()
@@ -76,12 +68,6 @@ Item {
             try { root.dailyData = JSON.parse(jsonStr || "{}") } catch(e) { root.dailyData = ({}) }
             root.dailyLoading = false
         }
-        function onWuwaGachaChanged(jsonStr) {
-            try { root.gachaData = JSON.parse(jsonStr || "{}") } catch(e) { root.gachaData = ({}) }
-            root.overview = root.gachaData.overview || {}
-            root.pools = root.gachaData.pools || []
-            root.updateDisplay()
-        }
         function onCredentialsChanged(jsonStr) {
             try {
                 var creds = JSON.parse(jsonStr || "{}")
@@ -95,30 +81,6 @@ Item {
                 if (wuwa.phone) wuwaPhoneInput.text = wuwa.phone
                 wuwaSourceSelect.currentIndex = String(wuwa.source || "") === "h5" ? 1 : 0
             } catch(e) { /* ignore */ }
-        }
-    }
-
-    function updateDisplay() {
-        var ov = root.overview
-        totalCard.value = ov.total_records || "-"
-        fiveStarCard.value = ov.five_star_count || "-"
-        totalCard.note = ov.latest_time || "等待加载"
-        fiveStarCard.note = ov.earliest_time ? ("从 " + ov.earliest_time) : "等待加载"
-        // UP 歪率 / 大保底 / 保底预测（gacha.luck_analysis headline）
-        var luck = (root.gachaData && root.gachaData.luck) || {}
-        var head = luck.headline || {}
-        if (head.off_rate_text && head.off_rate_text !== "-") {
-            luckCard.value = head.off_rate_text
-            var noteParts = [head.state_text || ""]
-            if (head.expected_pulls != null) {
-                noteParts.push("距下个金期望 " + head.expected_pulls + " 抽 / 最坏 " + head.worst_case + " 抽")
-            }
-            luckCard.note = noteParts.filter(function (s) { return s !== "" }).join(" · ")
-        } else {
-            luckCard.value = "-"
-            luckCard.note = head.expected_pulls != null
-                ? ("限定池暂无五星 · 距下个金期望 " + head.expected_pulls + " 抽")
-                : "等待加载"
         }
     }
 
@@ -430,192 +392,6 @@ Item {
                         Layout.fillWidth: true
                     }
                 }
-            }
-
-            // Gacha analysis section (from DB)
-            HusCard {
-                Layout.fillWidth: true
-                title: "📊 鸣潮抽卡分析"
-                padding: 16
-
-                contentItem: ColumnLayout {
-                    spacing: 10
-
-                    RowLayout {
-                        spacing: 10
-                        GachaMetricCard { id: totalCard; title: "总抽数"; value: "-"; note: "等待加载" }
-                        GachaMetricCard { id: fiveStarCard; title: "5 星数"; value: "-"; note: "等待加载" }
-                        GachaMetricCard { id: luckCard; title: "UP 歪率"; value: "-"; note: "等待加载" }
-                    }
-
-                    HusText {
-                        text: root.pools.length === 0
-                              ? "暂无鸣潮抽卡记录。"
-                              : "UID: " + (root.gachaData.uid || "") + " | 已加载 " + root.pools.length + " 个卡池"
-                        font.pixelSize: Math.round(13 * root.fs)
-                        color: "#71717a"
-                        wrapMode: Text.Wrap
-                        Layout.fillWidth: true
-                    }
-
-                    RowLayout {
-                        spacing: 10
-                        HusButton {
-                            text: "刷新"
-                            type: HusButton.Type_Outlined
-                            enabled: !bridge.isRunning
-                            onClicked: bridge.loadWuwaGacha()
-                        }
-                        HusButton {
-                            text: "导入 pool.json"
-                            type: HusButton.Type_Outlined
-                            enabled: !bridge.isRunning
-                            onClicked: wuwaPoolJsonDialog.open()
-                        }
-                    }
-
-                    Repeater {
-                        model: root.pools
-
-                        HusCard {
-                            Layout.fillWidth: true
-                            title: modelData.pool_name || "未知卡池"
-                            padding: 14
-
-                            contentItem: ColumnLayout {
-                                spacing: 10
-
-                                // 概览：GridLayout 4 列，防文字溢出
-                                GridLayout {
-                                    Layout.fillWidth: true
-                                    columns: 4
-                                    rowSpacing: 6
-                                    columnSpacing: 12
-
-                                    HusText {
-                                        Layout.alignment: Qt.AlignLeft
-                                        text: "总抽数: " + (modelData.total_pulls || 0)
-                                        font.pixelSize: Math.round(13 * root.fs); color: "#27272a"
-                                    }
-                                    HusText {
-                                        Layout.alignment: Qt.AlignLeft
-                                        text: "5★: " + (modelData.five_star_count || 0)
-                                        font.pixelSize: Math.round(13 * root.fs); color: "#dc2626"
-                                    }
-                                    HusText {
-                                        Layout.alignment: Qt.AlignLeft
-                                        text: "出货率: " + (modelData.five_star_rate || "0%")
-                                        font.pixelSize: Math.round(13 * root.fs); color: "#16a34a"
-                                    }
-                                }
-
-                                HusText {
-                                    text: "5★ 出货历史 (最新在前，共 " + (modelData.high_rarity_history || []).length + " 条)"
-                                    font.pixelSize: Math.round(13 * root.fs)
-                                    font.bold: true
-                                    color: "#27272a"
-                                    Layout.topMargin: 6
-                                }
-
-                                // 5★ 历史 — Flet 风格横向行卡片列表
-                                ListView {
-                                    id: wuwaHistoryList
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: Math.min((modelData.high_rarity_history || []).length, 50) * 42 + 10
-                                    visible: root.pageActive && (modelData.high_rarity_history || []).length > 0
-                                    clip: true
-                                    interactive: true
-                                    spacing: 4
-
-                                    // 倒序：最新在前；页面未激活时不创建 delegate
-                                    model: {
-                                        if (!root.pageActive) return []
-                                        var list = (modelData.high_rarity_history || []).slice(0)
-                                        return list.reverse()
-                                    }
-
-                                    delegate: Rectangle {
-                                        width: wuwaHistoryList.width
-                                        height: 38
-                                        required property var modelData
-                                        color: "#fafafa"
-                                        radius: 6
-                                        border.color: "#e4e4e7"
-                                        border.width: 1
-
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 10
-                                            anchors.rightMargin: 10
-                                            spacing: 8
-
-                                            // 时间 (muted, 固定窄宽度)
-                                            HusText {
-                                                text: (modelData.time || "").substring(0, 16)
-                                                font.pixelSize: Math.round(12 * root.fs); color: "#999"
-                                                Layout.preferredWidth: 110
-                                            }
-                                            // 5★ 标签
-                                            HusText {
-                                                text: "5★"
-                                                font.pixelSize: Math.round(12 * root.fs); font.bold: true; color: "#d4a017"
-                                                Layout.preferredWidth: 30
-                                            }
-                                            // 名字 (金色粗体, 可 tooltip, 弹性压缩+elide)
-                                            HusText {
-                                                text: modelData.name || "?"
-                                                font.pixelSize: Math.round(14 * root.fs); font.bold: true; color: "#d4a017"
-                                                Layout.fillWidth: true
-                                                Layout.minimumWidth: 60
-                                                elide: Text.ElideRight
-                                                ToolTip.text: modelData.name || ""
-                                                ToolTip.visible: wuwaItemHover.containsMouse
-                                                ToolTip.delay: 200
-                                                MouseArea {
-                                                    id: wuwaItemHover
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.IBeamCursor
-                                                }
-                                            }
-                                            // 第几抽 (绿色, 固定宽度, 确保优先显示)
-                                            HusText {
-                                                text: modelData.pity ? ("第 " + modelData.pity + " 抽") : ""
-                                                font.pixelSize: Math.round(13 * root.fs); color: "#16a34a"; font.bold: true
-                                                Layout.minimumWidth: 70
-                                                Layout.preferredWidth: 80
-                                                horizontalAlignment: Text.AlignRight
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    HusEmpty {
-                        visible: root.pools.length === 0
-                        description: "暂无鸣潮抽卡数据"
-                    }
-                }
-            }
-        }
-    }
-
-    // 多选 JSON 文件对话框（用于导入 WutheringWavesTool 的 pool.json）
-    FileDialog {
-        id: wuwaPoolJsonDialog
-        title: "选择 pool.json 文件（可多选）"
-        fileMode: FileDialog.OpenFiles
-        defaultSuffix: "json"
-        nameFilters: ["JSON 文件 (*.json)", "所有文件 (*)"]
-        onAccepted: {
-            var paths = []
-            for (var i = 0; i < currentFiles.length; i++) {
-                paths.push(String(currentFiles[i].toString()).replace(/^file:\/\//, ""))
-            }
-            if (paths.length > 0) {
-                bridge.importWuwaGachaFromJson(JSON.stringify(paths))
             }
         }
     }

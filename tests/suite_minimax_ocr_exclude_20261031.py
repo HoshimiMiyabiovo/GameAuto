@@ -71,7 +71,9 @@ def main():
     print("[2] 接线")
     source = Path(ffr.__file__).read_text(encoding="utf-8")
     check("流程读取 ocr_exclude_texts", "step.get(\"ocr_exclude_texts\")" in source)
-    check("流程把排除词传给 OCR", "exclude_texts=step_exclude_texts" in source)
+    # 2026-12-12：字段解析抽到 _parse_step_spec，排除词存在 _StepSpec.exclude_texts，
+    # 定位轮询里再透传给 OCR；两处都要在，链路才完整。
+    check("流程把排除词传给 OCR", "exclude_texts=spec.exclude_texts" in source)
     check("定位函数支持 exclude_texts", "exclude_texts: Optional[List[str]] = None" in source)
 
     print("-" * 60)

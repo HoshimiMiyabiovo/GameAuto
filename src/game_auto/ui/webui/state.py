@@ -6,7 +6,6 @@ import threading
 from collections import deque
 from typing import Deque, Dict, List
 
-from game_auto.settings import manager as cfg_manager
 
 logger = logging.getLogger("GameAutomation.WebUI")
 

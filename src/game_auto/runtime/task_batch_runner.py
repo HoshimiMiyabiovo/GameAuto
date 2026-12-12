@@ -46,8 +46,11 @@ from ..games import iter_profiles
 from .automation_controller import GAME_UPDATING_SKIP
 from .skip_signals import is_updating_skip
 from .background_template_runner import (
+    is_interval_flow_due,
     is_monthly_flow_done,
+    is_periodic_flow_enabled,
     is_weekly_flow_done,
+    mark_interval_flow_done,
     run_azur_monthly_background,
     run_cj_background,
     run_genshin_monthly_background,
@@ -69,7 +72,15 @@ from .network_recovery import recover_network_before_retry
 from .ok_ww_log_monitor import OkScriptAttemptResult, run_ok_script_once
 from .process_supervisor import ProcessSupervisor
 from .whimbox_log_monitor import format_whimbox_task_summary, start_infinity_nikki_log_monitor
-from ..settings import APPS, MIN_RUN_TIME, QBITTORRENT, get_app_display_name, get_script_display_name, refresh_runtime_config, resolve_game_key
+from ..settings import (
+    MIN_RUN_TIME,
+    QBITTORRENT,
+    get_app_config,
+    get_app_display_name,
+    get_script_display_name,
+    refresh_runtime_config,
+    resolve_game_key,
+)
 from ..settings.discovery import prepare_app_for_runtime
 from ..settings.paths import WORKFLOW_DB_PATH
 from ..services.daily_progress_tracker import get_tracker
@@ -83,6 +94,24 @@ def _interruptible_sleep(controller, seconds: float, step: float = 1.0):
     while seconds > 0 and not controller.stop_current_task:
         time.sleep(min(step, seconds))
         seconds -= step
+
+
+def _runner_stop_check(controller):
+    """给月商店/周常/版本商店 runner 的停止回调（2026-12-12）。
+
+    这三类流程过去调 `runner(controller.logger)` 就没了，runner 内部
+    `run_flow(logger, flow_key)` 拿到 stop_check=None —— 流程一旦开始，
+    GUI/WebUI 点停止完全无效，必须等流程自己跑完（月商店要开客户端、
+    走商店、购买、关客户端，几分钟起步），表现为「怎么点都停不了」。
+
+    口径与任务层一致：用户停止（stop_current_task）和心跳看门狗止损
+    都算；测试桩常用 __new__/SimpleNamespace 绕过构造，拿不到方法时
+    退回只读 stop_current_task，绝不让 AttributeError 打断批次。
+    """
+    fn = getattr(controller, "_task_abort_requested", None)
+    if callable(fn):
+        return fn
+    return lambda: bool(getattr(controller, "stop_current_task", False))
 
 
 def _settle_watchdog_abort(controller, success: bool, message: str):
@@ -214,14 +243,9 @@ def _run_pending_monthly_flow(
     # flow_configs 里把该流程设 enabled=false。这里提前跳过：否则 run_flow
     # 会返回「流程已禁用」，被 _append_monthly_report 当成失败写一行 ❌，
     # 且因为不写月度标记，收尾补漏每批次都会再试一次。
-    try:
-        from .foreground_flow_runner import _load_flow_config
-
-        monthly_cfg = _load_flow_config(flow_key)
-    except Exception as exc:  # noqa: BLE001 - 读配置失败不能挡住原有月度流程
-        controller.logger.debug("[%s] 读取月度流程配置失败: %s", label, exc)
-        monthly_cfg = None
-    if monthly_cfg is not None and not monthly_cfg.get("enabled", True):
+    # 2026-12-12：开关升级为 is_periodic_flow_enabled（app_config GUI 开关
+    # 优先，回落 flow_configs.enabled，兼容外部脚本接管语义）。
+    if not is_periodic_flow_enabled(flow_key):
         controller.logger.info("[%s] 流程已禁用，跳过（本月由外部脚本负责）", label)
         return None
     if is_monthly_flow_done(flow_key):
@@ -246,7 +270,7 @@ def _run_pending_monthly_flow(
         controller.logger.warning("[%s] 没有对应的执行入口（flow_key=%s），跳过", label, flow_key)
         return None
     try:
-        ok, msg = runner(controller.logger)
+        ok, msg = runner(controller.logger, stop_check=_runner_stop_check(controller))
     except Exception as exc:  # noqa: BLE001 - 月商店失败不能拖垮当天一条龙
         controller.logger.warning("[%s] 执行异常: %s", label, exc)
         return (f"{label:20} ❌ 执行异常: {exc}", False)
@@ -357,14 +381,8 @@ def _run_pending_weekly_flow(controller, app_key: str) -> Optional[Tuple[str, bo
     # 2026-11-11 起恶名狩猎交回 OneDragon 一条龙，本项目的 ZZZ_NOTORIOUS_HUNT
     # 整段停用。必须在调度层短路：只靠 run_flow 里的 enabled 检查会返回
     # 「流程已禁用」被计成失败，每批次都往报告里塞一条 ❌ 并反复重试。
-    try:
-        from .foreground_flow_runner import _load_flow_config
-
-        weekly_cfg = _load_flow_config(flow_key)
-    except Exception as exc:  # noqa: BLE001 - 读配置失败不能挡住原有每周流程
-        controller.logger.debug("[%s] 读取每周流程配置失败: %s", label, exc)
-        weekly_cfg = None
-    if weekly_cfg is not None and not weekly_cfg.get("enabled", True):
+    # 2026-12-12：开关升级为 is_periodic_flow_enabled（GUI 开关优先）。
+    if not is_periodic_flow_enabled(flow_key):
         controller.logger.info("[%s] 流程已禁用，跳过（本周由外部脚本负责）", label)
         return None
 
@@ -388,7 +406,7 @@ def _run_pending_weekly_flow(controller, app_key: str) -> Optional[Tuple[str, bo
         controller.logger.warning("[%s] 没有对应的执行入口（flow_key=%s），跳过", label, flow_key)
         return None
     try:
-        ok, msg = runner(controller.logger)
+        ok, msg = runner(controller.logger, stop_check=_runner_stop_check(controller))
     except Exception as exc:  # noqa: BLE001 - 每周流程失败不能拖垮当天一条龙
         controller.logger.warning("[%s] 执行异常: %s", label, exc)
         return (f"{label:20} ❌ 执行异常: {exc}", False)
@@ -437,14 +455,8 @@ def _run_pending_version_cycle_flow(
         return None
     # enabled=false 在调度层短路（恶名狩猎同款）：只靠 run_flow 的检查会把
     # 「流程已禁用」计成失败写 ❌，且不写标记导致每批次重试。
-    try:
-        from .foreground_flow_runner import _load_flow_config
-
-        cycle_cfg = _load_flow_config(flow_key)
-    except Exception as exc:  # noqa: BLE001 - 读配置失败不能挡住原有调度
-        controller.logger.debug("[%s] 读取版本周期流程配置失败: %s", label, exc)
-        cycle_cfg = None
-    if cycle_cfg is not None and not cycle_cfg.get("enabled", True):
+    # 2026-12-12：开关升级为 is_periodic_flow_enabled（GUI 开关优先）。
+    if not is_periodic_flow_enabled(flow_key):
         controller.logger.info("[%s] 流程已禁用，跳过", label)
         return None
     # 维护/更新窗口内不启动客户端（镜像月商店口径）：新版本的采购顺延到
@@ -465,7 +477,7 @@ def _run_pending_version_cycle_flow(
         controller.logger.warning("[%s] 没有对应的执行入口（flow_key=%s），跳过", label, flow_key)
         return None
     try:
-        ok, msg = runner(controller.logger)
+        ok, msg = runner(controller.logger, stop_check=_runner_stop_check(controller))
     except Exception as exc:  # noqa: BLE001 - 版本商店失败不能拖垮当天一条龙
         controller.logger.warning("[%s] 执行异常: %s", label, exc)
         return (f"{label:20} ❌ 执行异常: {exc}", False)
@@ -514,6 +526,137 @@ def _sweep_pending_version_cycle_flows(
         _run_extra_version_cycle_flows(controller, app_key, report, warnings)
 
 
+# ── N 天周期流程（2026-12-12）：终末地战争回响两档 ─────────────────────────
+# 与月度/每周/版本周期同构，门控是「距上次成功 ≥ N 天」（background_template_runner
+# 的 interval_flow 纯函数）。战争回响每 14 天轮换一期，任务内部按星级跳过已
+# 通关的档，重复执行无副作用；执行走 ok-ef 的 launcher_options 方案
+# WarEchoDirect（ok-ef.exe -t WarEchoBothTask -e，类名匹配对任务列表排序免疫），
+# 成功后写 interval_flow:<KEY>=YYYY-MM-DD；失败不写标记，下次批次自动重试。
+_INTERVAL_FLOW_BY_APP: Dict[str, Tuple[str, str, int, str]] = {
+    "ArknightsEndfield": ("EF_WAR_ECHO", "终末地战争回响两档", 14, "WarEchoDirect"),
+}
+
+# 本批次已检查过周期流程的游戏（批次开始时清空，收尾补漏不再重复触发）。
+_INTERVAL_CHECKED: set = set()
+
+
+def iter_periodic_flows() -> List[Dict[str, str]]:
+    """聚合全部周期门控流程（GUI「随日常自动执行」开关列表的数据源）。
+
+    顺序固定：主月度 → 附加月度 → 每周 → 版本周期 → N 天周期；每条带
+    flow_key / label / cycle / game（display_name）。新增周期流程只要挂进
+    对应映射，这里自动收录，GUI 不用改。
+    """
+    from ..settings import get_app_display_name
+
+    rows: List[Dict[str, str]] = []
+    for app_key, (flow_key, label) in _MONTHLY_FLOW_BY_APP.items():
+        rows.append({
+            "flow_key": flow_key, "label": label, "cycle": "每月",
+            "game": get_app_display_name(app_key),
+        })
+    for app_key, extras in _EXTRA_MONTHLY_FLOWS.items():
+        game = get_app_display_name(app_key)
+        for flow_key, label in extras:
+            rows.append({
+                "flow_key": flow_key, "label": label, "cycle": "每月",
+                "game": game,
+            })
+    for app_key, (flow_key, label) in _WEEKLY_FLOW_BY_APP.items():
+        rows.append({
+            "flow_key": flow_key, "label": label, "cycle": "每周",
+            "game": get_app_display_name(app_key),
+        })
+    for app_key, extras in _EXTRA_VERSION_CYCLE_FLOWS.items():
+        game = get_app_display_name(app_key)
+        for flow_key, label in extras:
+            rows.append({
+                "flow_key": flow_key, "label": label, "cycle": "版本",
+                "game": game,
+            })
+    for app_key, (flow_key, label, days, _choice) in _INTERVAL_FLOW_BY_APP.items():
+        rows.append({
+            "flow_key": flow_key, "label": label, "cycle": f"每{days}天",
+            "game": get_app_display_name(app_key),
+        })
+    return rows
+
+
+def _run_pending_interval_flow(
+    controller, app_key: str
+) -> Optional[Tuple[str, bool]]:
+    """该游戏的 N 天周期流程到期时补跑一次，返回 (报告行, 是否成功)。
+
+    未到期、无映射、用户请求停止、维护窗口内都返回 None（零窗口操作）。
+    """
+    if controller.stop_current_task:
+        return None
+    entry = _INTERVAL_FLOW_BY_APP.get(app_key)
+    if entry is None:
+        return None
+    flow_key, label, interval_days, script_choice = entry
+    # GUI 开关（is_periodic_flow_enabled）优先，回落 flow_configs（战回无
+    # flow_configs 条目时按 default=True）。
+    if not is_periodic_flow_enabled(flow_key):
+        controller.logger.info("[%s] 流程已禁用，跳过", label)
+        return None
+    if not is_interval_flow_due(flow_key, interval_days):
+        return None
+
+    # 维护/更新窗口内不启动客户端（镜像月商店口径）：顺延到开服后的下一次
+    # 批次，标记不写、自动重试。
+    try:
+        from ..services.game_update_calendar import get_maintenance_state
+
+        maintenance = get_maintenance_state(app_key)
+    except Exception as exc:  # noqa: BLE001 - 日历模块不可用就当没维护
+        controller.logger.debug("[%s] 维护状态检查失败: %s", label, exc)
+        maintenance = None
+    if maintenance:
+        controller.logger.info("[%s] 游戏维护中，周期流程顺延到下次批次", label)
+        return None
+
+    controller.logger.info(
+        "[%s] 周期已到，随日常自动补跑一次（启动方案 %s）", label, script_choice
+    )
+    try:
+        ok, msg, _duration = controller.execute_task(app_key, script_choice)
+    except Exception as exc:  # noqa: BLE001 - 周期流程失败不能拖垮当天一条龙
+        controller.logger.warning("[%s] 执行异常: %s", label, exc)
+        return (f"{label:20} ❌ 执行异常: {exc}", False)
+    if ok:
+        mark_interval_flow_done(flow_key)
+        return (f"{label:20} ✅ {msg}", True)
+    return (f"{label:20} ❌ {msg}（下次运行重试）", False)
+
+
+def _append_interval_report(
+    controller, app_key: str, report: List[str], warnings: List[str]
+) -> None:
+    """跑 N 天周期流程并把结果写进批次报告/警告（两条出口共用）。"""
+    _INTERVAL_CHECKED.add(app_key)
+    one = _run_pending_interval_flow(controller, app_key)
+    if one is not None:
+        _emit_monthly_line(controller, one, report, warnings)
+
+
+def _sweep_pending_interval_flows(
+    controller, report: List[str], warnings: List[str]
+) -> None:
+    """批次收尾补漏：当天没进批次的游戏，周期到期也要补跑（同月商店补漏口径）。"""
+    if controller.stop_current_task:
+        return
+    pending = [k for k in _INTERVAL_FLOW_BY_APP if k not in _INTERVAL_CHECKED]
+    if not pending:
+        return
+    controller.logger.info("[一条龙] 收尾补跑到期的周期流程：%s", "、".join(pending))
+    for app_key in pending:
+        if controller.stop_current_task:
+            controller.logger.info("[一条龙] 收尾补跑周期流程期间用户已请求停止，中止")
+            return
+        _append_interval_report(controller, app_key, report, warnings)
+
+
 @dataclass
 class TaskAppResult:
     """单个应用的执行结果（_run_single_task 产出，run_task_batch 汇总上报）。
@@ -539,6 +682,23 @@ class TaskAppResult:
     bettergi_summary: Optional[BetterGIDailyRewardSummary] = None
     whimbox_lines: List[str] = field(default_factory=list)
     should_stop_batch: bool = False
+
+
+@dataclass
+class _TaskExecution:
+    """单任务"执行"阶段的产物（`_execute_task_stage` 返回，内部用）。
+
+    把"跑"和"判定/落库"分开：本结构只承载执行期产物，不含任何结论性归约。
+    abort_result 非空表示 FailSafeAborted 已在此收口成"终止整批"的结果行，
+    主流程应立即原样返回它，不再往后走判定与落库。
+    """
+    success: bool = False
+    message: str = ""
+    duration: int = 0
+    ok_script_attempt: Optional[OkScriptAttemptResult] = None
+    bettergi_summary: Optional[BetterGIDailyRewardSummary] = None
+    whimbox_lines: List[str] = field(default_factory=list)
+    abort_result: Optional[TaskAppResult] = None
 
 
 @dataclass
@@ -914,131 +1074,219 @@ def _all_wool_subflows_skipped(message: str) -> bool:
     return "⏭" in text
 
 
-def _run_single_task(
+def _is_module_mode(app_config: Dict[str, Any]) -> bool:
+    """是否模块模式脚本（ok-ww / ok-hna）。
+
+    模块模式（ok-ww / ok-hna runner）的结论来自 runner 的 task 返回值，
+    所以既不用日志标记复核，也不吃 MIN_RUN_TIME 的短时长 warning。
+    ok-ef/ok-nte 等走日志标记的脚本不在此列（script_name 不在白名单里）。
+    """
+    _module_mode_cfg = app_config.get("module_mode")
+    return (
+        isinstance(_module_mode_cfg, dict)
+        and bool(_module_mode_cfg.get("enabled"))
+        and str(app_config.get("script_name") or "") in ("ok-ww", "ok-hna")
+    )
+
+
+def _maintenance_skip_result(
     controller,
     app_key: str,
     script_choice: Optional[str],
-    *,
-    cj_should_run: bool,
-    before_ok_retry: Optional[
-        Callable[[str, str, str, int, float, OkScriptAttemptResult], None]
-    ] = None,
-) -> TaskAppResult:
-    """执行单个应用并产出结果行（run_task_batch 的核心，承担全部 per-app 分支）。
+    effective_script_choice: Optional[str],
+) -> Optional[TaskAppResult]:
+    """官方公告维护窗口内先别启动：返回 skipped 结果，否则返回 None。
 
-    分支结构（按 app_key 分派，读时自上而下）：
-    - standalone 任务（WoolFlow/QoderFlow/HsrMonthly/ZzzMonthly/XM/CJ）→
-      对应 background/flow runner；
-    - ok 系脚本（ok-ww/ok-ef/ok-nte）→ run_ok_script_once（只跑一次，
-      重试交给 run_task_batch 的统一重试）；
-    - 其余（原神 BetterGI/崩铁 March7th/绝区零 OneDragon/暖暖 whimbox）→
-      controller.execute_task + 各自的日志监控器。
-    收尾统一做：事后判定三兄弟 → 日志复核改判 → record_script_run 落库 →
-    _auto_query_daily_progress 补便笺数据。任何分支都不允许抛异常穿透
-    （FailSafeAborted 在此收口为 should_stop_batch）。
+    快速记 skipped，桥接层会按公告开服时间自动补跑。比让 launcher/脚本白等
+    5~60 分钟再失败更稳，也不会留下半开的启动器。standalone 任务没有维护窗口
+    概念，直接放过。
     """
-    # 模块任务子项快照（ok-hna DailyItems）只对本次任务有效：execute_task 只在
-    # 模块模式下写它、从不清理，残留值会让后面每个任务把上一个游戏的子项写到
-    # 自己的 game_key 下（2026-12-07 实锤：因缘精灵 6 条子项复制到 6 个游戏）。
-    controller.last_module_task_info = {}
-    effective_script_choice = script_choice or get_saved_script_choice(app_key)
-    # 官方公告维护窗口内先别启动：快速记 skipped，桥接层会按公告开服时间自动补跑。
-    # 比让 launcher/脚本白等 5~60 分钟再失败更稳，也不会留下半开的启动器。
-    if not is_standalone_task(app_key):
-        try:
-            from ..services.game_update_calendar import get_maintenance_state
-            _maint = get_maintenance_state(app_key)
-        except Exception:
-            _maint = None
-        if _maint:
-            display_name = get_app_display_name(app_key)
-            script_name = get_script_display_name(app_key, effective_script_choice)
-            label = f"{display_name}({script_name})"
-            open_dt = _maint.get("open_at_dt")
-            open_txt = open_dt.strftime("%H:%M") if open_dt else "?"
-            message = f"游戏维护中，预计 {open_txt} 开服（{_maint.get('version') or '版本更新'}）"
-            controller.logger.info("[%s] %s，跳过本次启动并安排补跑", display_name, message)
-            return TaskAppResult(
-                app_key=app_key,
-                script_choice=script_choice,
-                effective_script_choice=effective_script_choice,
-                display_name=display_name,
-                script_name=script_name,
-                label=label,
-                success=False,
-                message=message,
-                duration=0,
-                time_str="0秒",
-                state="skipped",
-                report_lines=[f"{label:20} ⏭️ {message}"],
-                should_stop_batch=False,
-            )
-    if not is_standalone_task(app_key) and prepare_app_for_runtime(app_key, effective_script_choice, controller.logger):
-        refresh_runtime_config(force=True)
-
-    app_config = APPS.get(app_key, {})
+    if is_standalone_task(app_key):
+        return None
+    try:
+        from ..services.game_update_calendar import get_maintenance_state
+        _maint = get_maintenance_state(app_key)
+    except Exception:
+        _maint = None
+    if not _maint:
+        return None
     display_name = get_app_display_name(app_key)
     script_name = get_script_display_name(app_key, effective_script_choice)
     label = f"{display_name}({script_name})"
+    open_dt = _maint.get("open_at_dt")
+    open_txt = open_dt.strftime("%H:%M") if open_dt else "?"
+    message = f"游戏维护中，预计 {open_txt} 开服（{_maint.get('version') or '版本更新'}）"
+    controller.logger.info("[%s] %s，跳过本次启动并安排补跑", display_name, message)
+    return TaskAppResult(
+        app_key=app_key,
+        script_choice=script_choice,
+        effective_script_choice=effective_script_choice,
+        display_name=display_name,
+        script_name=script_name,
+        label=label,
+        success=False,
+        message=message,
+        duration=0,
+        time_str="0秒",
+        state="skipped",
+        report_lines=[f"{label:20} ⏭️ {message}"],
+        should_stop_batch=False,
+    )
 
-    ok_script_attempt = None
+
+def _dispatch_standalone_flow(controller, app_key: str) -> Tuple[bool, str]:
+    """跑 standalone 集合类任务（XMFlow/WoolFlow/QoderFlow/CJFlow）。
+
+    停止回调一律走 controller.stop_current_task，保证用户点停止能立刻透进
+    流程内部（2026-12-11 事故：wool 集合内部此前不响应停止）。
+    FailSafeAborted 不在这里接：由 `_execute_task_stage` 收口成"终止整批"。
+    """
+    if app_key == "XMFlow":
+        return run_xm_background(
+            controller.logger,
+            stop_check=lambda: controller.stop_current_task,
+        )
+    if app_key == "WoolFlow":
+        # skip_done_today（2026-12-12）：批次统一重试再进集合时只补跑
+        # 没跑成的项——当日已经 ✅ 的子流程不再重签一遍。
+        return run_wool_background(
+            controller.logger,
+            stop_check=lambda: controller.stop_current_task,
+            skip_done_today=True,
+        )
+    if app_key == "QoderFlow":
+        return run_wool_flow_background(
+            controller.logger,
+            ["QODER"],
+            stop_check=lambda: controller.stop_current_task,
+        )
+    # 只剩 CJFlow；每月商店已改为随对应游戏自动补跑，不再有独立任务
+    return run_cj_background(
+        controller.logger,
+        stop_check=lambda: controller.stop_current_task,
+    )
+
+
+def _failsafe_task_result(
+    controller,
+    app_key: str,
+    script_choice: Optional[str],
+    display_name: str,
+    exc: BaseException,
+    duration: int,
+) -> TaskAppResult:
+    """pyautogui 紧急停止（鼠标被放到屏幕角落）的收口结果。
+
+    视为用户想停：优雅失败 + should_stop_batch=True，让 run_task_batch 不重试、
+    不跑后续任务，绝不裸抛 traceback。
+    """
+    controller.logger.warning("[%s] %s", display_name, exc)
+    return TaskAppResult(
+        app_key=app_key,
+        script_choice=script_choice,
+        effective_script_choice=script_choice,
+        display_name=display_name,
+        script_name=app_key,
+        label=display_name,
+        success=False,
+        message=str(exc),
+        duration=duration,
+        time_str=time.strftime("%H:%M:%S"),
+        state="failed",
+        report_lines=[f"⏹ {exc}"],
+        should_stop_batch=True,
+    )
+
+
+def _run_monitored_stage(
+    controller, app_key: str, app_config: Dict[str, Any], script_choice: Optional[str]
+) -> _TaskExecution:
+    """常规脚本（原神 BetterGI/崩铁 March7th/绝区零 OneDragon/暖暖 whimbox）。
+
+    监控 start() 含初始化（读现有日志/建快照），异常绝不能穿透烧掉整批
+    ——旧代码这两处裸露在 try 外，_matching_files 竞态炸掉就是整批不跑
+    （2026-11-09 审计 P2-1）。启动失败降级为"监控不可用"：原神走
+    fail-closed 判定（log_found=False），暖暖走 monitor 超时兜底。
+    """
     bettergi_monitor = None
     nikki_completion_monitor = None
+    if app_key == "GenshinImpact":
+        try:
+            bettergi_monitor = start_bettergi_log_monitor(app_config, controller.logger)
+        except Exception as exc:
+            controller.logger.error(f"[GI监控] BetterGI 日志监控启动失败（按监控不可用处理）: {exc}", exc_info=True)
+            bettergi_monitor = None
+        # 挂载给 execute_task/_monitor_game：每轮 poll_stall() 轮询
+        # "等待主界面 + 日志停滞"，命中即提前强杀（2026-12-03 #629）。
+        controller.active_bettergi_monitor = bettergi_monitor
+    if app_key == "InfinityNikki":
+        try:
+            nikki_completion_monitor = start_infinity_nikki_log_monitor(
+                app_config,
+                controller.logger,
+                stop_game_on_completion=True,
+            )
+        except Exception as exc:
+            controller.logger.error(f"[CJ流程] 奇想盒日志监控启动失败（完成回调不可用）: {exc}", exc_info=True)
+            nikki_completion_monitor = None
 
+    try:
+        success, message, duration = controller.execute_task(app_key, script_choice)
+    finally:
+        # 先清挂载再停监控：execute_task 的 finally 也会清一次，这里兜底
+        # 重试轮次/下一个任务不误读旧 monitor
+        controller.active_bettergi_monitor = None
+        if bettergi_monitor is not None:
+            bettergi_monitor.stop()
+        if nikki_completion_monitor is not None:
+            nikki_completion_monitor.wait_for_task_results(timeout=3.5)
+            nikki_completion_monitor.stop()
+
+    # 摘要必须在 monitor.stop() 之后取（超时路径先 stop 再读标记才拿得到）；
+    # 暖暖的子流程行依赖 wait_for_task_results，上面 finally 已经等过。
+    bettergi_summary = None
+    if app_key == "GenshinImpact":
+        bettergi_summary = bettergi_monitor.build_summary() if bettergi_monitor is not None else None
+    whimbox_lines: List[str] = []
+    if app_key == "InfinityNikki":
+        whimbox_lines = format_whimbox_task_summary(nikki_completion_monitor)
+    return _TaskExecution(
+        success=success,
+        message=message,
+        duration=duration,
+        bettergi_summary=bettergi_summary,
+        whimbox_lines=whimbox_lines,
+    )
+
+
+def _execute_task_stage(
+    controller,
+    app_key: str,
+    app_config: Dict[str, Any],
+    script_choice: Optional[str],
+    display_name: str,
+) -> _TaskExecution:
+    """单任务的"执行"阶段：standalone / ok 脚本 / 常规脚本三选一。
+
+    只负责跑，不做判定也不落库（那些在 `_apply_post_verdicts` /
+    `_classify_task_state` / `_persist_task_outcome` 里）。FailSafeAborted 只在
+    standalone 分支收口——其余分支原本就不接它，保持语义不变。
+    """
     if is_standalone_task(app_key):
         started_at = time.time()
         try:
-            if app_key == "XMFlow":
-                success, message = run_xm_background(
-                    controller.logger,
-                    stop_check=lambda: controller.stop_current_task,
-                )
-            elif app_key == "WoolFlow":
-                # 停止链路（2026-12-11 事故）：wool 集合内部此前不响应停止，
-                # 一旦进入集合，点停止要等全部子流程跑完才生效。
-                # skip_done_today（2026-12-12）：批次统一重试再进集合时只补跑
-                # 没跑成的项——当日已经 ✅ 的子流程不再重签一遍。
-                success, message = run_wool_background(
-                    controller.logger,
-                    stop_check=lambda: controller.stop_current_task,
-                    skip_done_today=True,
-                )
-            elif app_key == "QoderFlow":
-                success, message = run_wool_flow_background(
-                    controller.logger,
-                    ["QODER"],
-                    stop_check=lambda: controller.stop_current_task,
-                )
-            else:
-                # 只剩 CJFlow；每月商店已改为随对应游戏自动补跑，不再有独立任务
-                success, message = run_cj_background(
-                    controller.logger,
-                    stop_check=lambda: controller.stop_current_task,
-                )
+            success, message = _dispatch_standalone_flow(controller, app_key)
         except FailSafeAborted as exc:
-            # 鼠标被放在屏幕左上角触发 pyautogui 紧急停止。
-            # 视为用户想停：优雅失败 + 停止整批（不重试、不跑后续任务）。
-            duration = max(int(time.time() - started_at), 1)
-            controller.logger.warning("[%s] %s", display_name, exc)
-            return TaskAppResult(
-                app_key=app_key,
-                script_choice=script_choice,
-                effective_script_choice=script_choice,
-                display_name=display_name,
-                script_name=app_key,
-                label=display_name,
-                success=False,
-                message=str(exc),
-                duration=duration,
-                time_str=time.strftime("%H:%M:%S"),
-                state="failed",
-                report_lines=[f"⏹ {exc}"],
-                should_stop_batch=True,
-            )
+            return _TaskExecution(abort_result=_failsafe_task_result(
+                controller, app_key, script_choice, display_name, exc,
+                max(int(time.time() - started_at), 1),
+            ))
         duration = max(int(time.time() - started_at), 1)
         if not message:
             message = f"{display_name}执行完成"
-    elif app_config.get("ok_script_log_monitor") or app_config.get("ok_ww_log_monitor"):
+        return _TaskExecution(success=success, message=message, duration=duration)
+
+    if app_config.get("ok_script_log_monitor") or app_config.get("ok_ww_log_monitor"):
         # OK 系列（ok-ww / ok-ef）：只跑一次，不内部重试。
         # 重试统一由 run_task_batch 的失败重试逻辑处理。
         ok_script_attempt = run_ok_script_once(
@@ -1047,103 +1295,62 @@ def _run_single_task(
             script_choice=script_choice,
             app_key=app_key,
         )
-        success, message, duration = ok_script_attempt.success, ok_script_attempt.message, ok_script_attempt.duration
-    else:
-        # 监控 start() 含初始化（读现有日志/建快照），异常绝不能穿透烧掉整批
-        # ——旧代码这两处裸露在 try 外，_matching_files 竞态炸掉就是整批不跑
-        # （2026-11-09 审计 P2-1）。启动失败降级为"监控不可用"：原神走
-        # fail-closed 判定（log_found=False），暖暖走 monitor 超时兜底。
-        if app_key == "GenshinImpact":
-            try:
-                bettergi_monitor = start_bettergi_log_monitor(app_config, controller.logger)
-            except Exception as exc:
-                controller.logger.error(f"[GI监控] BetterGI 日志监控启动失败（按监控不可用处理）: {exc}", exc_info=True)
-                bettergi_monitor = None
-            # 挂载给 execute_task/_monitor_game：每轮 poll_stall() 轮询
-            # "等待主界面 + 日志停滞"，命中即提前强杀（2026-12-03 #629）。
-            controller.active_bettergi_monitor = bettergi_monitor
-        if app_key == "InfinityNikki":
-            try:
-                nikki_completion_monitor = start_infinity_nikki_log_monitor(
-                    app_config,
-                    controller.logger,
-                    stop_game_on_completion=True,
-                )
-            except Exception as exc:
-                controller.logger.error(f"[CJ流程] 奇想盒日志监控启动失败（完成回调不可用）: {exc}", exc_info=True)
-                nikki_completion_monitor = None
+        return _TaskExecution(
+            success=ok_script_attempt.success,
+            message=ok_script_attempt.message,
+            duration=ok_script_attempt.duration,
+            ok_script_attempt=ok_script_attempt,
+        )
 
-        try:
-            success, message, duration = controller.execute_task(app_key, script_choice)
-        finally:
-            # 先清挂载再停监控：execute_task 的 finally 也会清一次，这里兜底
-            # 重试轮次/下一个任务不误读旧 monitor
-            controller.active_bettergi_monitor = None
-            if bettergi_monitor is not None:
-                bettergi_monitor.stop()
-            if nikki_completion_monitor is not None:
-                nikki_completion_monitor.wait_for_task_results(timeout=3.5)
-                nikki_completion_monitor.stop()
+    return _run_monitored_stage(controller, app_key, app_config, script_choice)
 
-    # 看门狗止损在单任务层收口：ok 脚本分支和常规分支都会走到这里。
-    # 清掉任务级中止标志、本任务判失败；stop_current_task（用户停止整批）不动。
+
+def _apply_post_verdicts(
+    controller,
+    app_key: str,
+    effective_script_choice: Optional[str],
+    success: bool,
+    message: str,
+    bettergi_summary: Optional[BetterGIDailyRewardSummary],
+) -> Tuple[bool, str]:
+    """跑完后的事后判定三兄弟 + 看门狗收口（只改判，不落库）。
+
+    看门狗止损在单任务层收口：ok 脚本分支和常规分支都会走到这里。清掉任务级
+    中止标志、本任务判失败；stop_current_task（用户停止整批）不动——见
+    `_settle_watchdog_abort` 的 2026-11-16 事故记录。
+    """
     success, message = _settle_watchdog_abort(controller, success, message)
-
-    bettergi_summary = None
+    _stopped = bool(controller.stop_current_task)
     if app_key == "GenshinImpact":
-        bettergi_summary = bettergi_monitor.build_summary() if bettergi_monitor is not None else None
         success, message = _apply_bettergi_verdict(
-            success, message, bettergi_summary, bool(controller.stop_current_task))
-
+            success, message, bettergi_summary, _stopped)
     if (app_key == "HonkaiStarRail"
             and (effective_script_choice or "") == "March7th"):
         success, message = _apply_starrail_score_verdict(
-            success, message, controller.logger, bool(controller.stop_current_task))
-
+            success, message, controller.logger, _stopped)
     if app_key == "ZenlessZoneZero":
         success, message = _apply_zzz_activity_verdict(
-            success, message, controller.logger, bool(controller.stop_current_task))
+            success, message, controller.logger, _stopped)
+    return success, message
 
-    whimbox_lines: List[str] = []
-    if app_key == "InfinityNikki":
-        whimbox_lines = format_whimbox_task_summary(nikki_completion_monitor)
 
-    # 官方 API 是每日完成的核心口径：在日志复核之前先查一次，确保
-    # _load_api_key_progress_tasks 拿到的是当天最新活跃度，而不是空库。
-    # 这样鸣潮/终末地/异环 API 已满时，日志里的边角失败不会把整轮判死。
-    _resolved_game_key = resolve_game_key(app_key)
-    _api_progress_queried = False
-    if (
-        _resolved_game_key in API_PROGRESS_GAMES
-        and message != GAME_UPDATING_SKIP
-        and not controller.stop_current_task
-    ):
-        _auto_query_daily_progress(controller, _resolved_game_key, display_name)
-        _api_progress_queried = True
+def _classify_task_state(
+    *,
+    label: str,
+    success: bool,
+    message: str,
+    duration: int,
+    time_str: str,
+    app_config: Dict[str, Any],
+    module_mode: bool,
+    stopped: bool,
+) -> Tuple[str, List[str]]:
+    """把执行结果归约成 state + 报告行（纯判定，无副作用）。
 
-    # 事后日志复核（绝区零/星铁March7th/鸣潮/终末地/异环）：日志显示没跑完则改判失败；
-    # 无当日日志时保持原判。只做 success→failed，不做反向。放在全部分支之后，
-    # ok 脚本分支（elif）和常规分支（else）都能覆盖到。
-    # 模块模式（ok-ww / ok-hna runner）的结论来自 runner 的 task 返回值，
-    # 不再用日志标记复核。
-    _module_mode_cfg = app_config.get("module_mode")
-    _module_mode = (
-        isinstance(_module_mode_cfg, dict)
-        and bool(_module_mode_cfg.get("enabled"))
-        and str(app_config.get("script_name") or "") in ("ok-ww", "ok-hna")
-    )
-    if success and not controller.stop_current_task and not _module_mode:
-        _verify_msg = _verify_script_log_result(
-            app_key, effective_script_choice, display_name, controller.logger)
-        if _verify_msg:
-            success = False
-            message = _verify_msg
-            controller.logger.warning("[%s] 日志复核不通过，改判失败: %s", display_name, message)
-
-    time_str = format_duration(duration)
+    优先级就是 if/elif 的顺序，改之前先想清楚：
+    用户停止 > 游戏更新跳过 > 薅羊毛整批更新跳过 > 失败 > 短时长 warning > 成功。
+    """
     report_lines: List[str] = []
-
-    stopped = controller.stop_current_task or "用户终止" in message or "快捷键" in message
     if stopped:
         state = "stopped"
         report_lines.append(f"{label:20} ⚠️ {message} (运行: {time_str})")
@@ -1158,8 +1365,6 @@ def _run_single_task(
         # 部分子流程改天再补，不能因为一个 ⏭ 把整批刷成失败。
         state = "skipped"
         report_lines.append(f"{label:20} ⏭️ {message}")
-        if success:
-            success = True
     elif not success:
         state = "failed"
         if "超时" in message:
@@ -1169,23 +1374,32 @@ def _run_single_task(
     elif (
         duration < MIN_RUN_TIME
         and not app_config.get("skip_min_run_warning")
-        and not _module_mode
+        and not module_mode
     ):
         state = "warning"
         report_lines.append(f"{label:20} ⚠️ 警告: {message} (仅运行: {time_str})")
     else:
         state = "success"
         report_lines.append(f"{label:20} ✅ 成功 (运行: {time_str})")
+    return state, report_lines
 
-    if ok_script_attempt is not None and not success and ok_script_attempt.failure_reason:
-        report_lines.append(f"  失败原因：{ok_script_attempt.failure_reason}")
 
-    if app_key == "GenshinImpact":
-        report_lines.extend(format_bettergi_daily_reward_summary(bettergi_summary))
+def _persist_task_outcome(
+    controller,
+    *,
+    app_key: str,
+    script_name: str,
+    display_name: str,
+    state: str,
+    message: str,
+    duration: int,
+    ok_script_attempt: Optional[OkScriptAttemptResult],
+) -> None:
+    """失败取证 + 每日进度落库（CLI/QML/Flet 通用，避免只在 Flet 里记录）。
 
-    if app_key == "InfinityNikki":
-        report_lines.extend(whimbox_lines)
-
+    两段都自带 try/except：取证和落库是旁路，绝不能因为 SQLite 忙或诊断模块
+    出错把已经跑完的任务判死。
+    """
     # 失败取证（结构化落库，供事后聚合分析"哪一步最常失败"）。
     # 这里拿不到窗口句柄（脚本层失败多在进程/接口层），所以不抓截图，只记文字证据。
     if state == "failed":
@@ -1209,7 +1423,7 @@ def _run_single_task(
         except Exception as exc:
             controller.logger.debug("[%s] 记录脚本失败诊断异常: %s", script_name, exc)
 
-    # 记录脚本执行结果到每日进度表（CLI/QML/Flet 通用，避免只在 Flet 里记录）
+    # 记录脚本执行结果到每日进度表
     try:
         from ..services.daily_progress_tracker import get_tracker
         from ..settings.paths import WORKFLOW_DB_PATH
@@ -1221,6 +1435,7 @@ def _run_single_task(
             "failed": "failed",
             "stopped": "skipped",
             "warning": "skipped",  # 运行时间过短，记为跳过
+            "skipped": "skipped",  # 游戏更新中 / 薅羊毛整批更新跳过（外部原因，非失败）
         }
         _progress_status = _progress_status_map.get(state, "failed")
         _tracker.record_script_run(
@@ -1242,6 +1457,124 @@ def _run_single_task(
                                    display_name, _recorded, len(_module_items))
     except Exception as _exc:
         controller.logger.warning("[任务] 记录每日进度失败: %s", _exc)
+
+
+def _run_single_task(
+    controller,
+    app_key: str,
+    script_choice: Optional[str],
+) -> TaskAppResult:
+    """执行单个应用并产出结果行（run_task_batch 的核心编排点）。
+
+    本函数只负责**顺序**，各阶段细节在对应 helper 里：
+      1. 预检：维护窗口 → `_maintenance_skip_result`（skipped 直接返回）；
+      2. 名字解析 + prepare_app_for_runtime；
+      3. 执行：`_execute_task_stage`
+         ——standalone 集合类 / ok 系脚本（只跑一次）/ 常规脚本（monitor +
+         execute_task），FailSafeAborted 在那里收口成 should_stop_batch；
+      4. 事后判定：`_apply_post_verdicts`（看门狗收口 + 三兄弟改判）；
+      5. 前置 API 查询 → 日志复核 → `_classify_task_state` 归约 → 报告明细行；
+      6. 落库：`_persist_task_outcome`（失败取证 + record_script_run）；
+      7. 补查 API → 组装 TaskAppResult。
+
+    两条顺序约束不可调换：前置 API 查询必须在日志复核之前（复核要拿当天最新
+    活跃度，否则鸣潮/终末地/异环的边角失败会把整轮判死）；补查必须靠
+    `_api_progress_queried` 去重。任何分支都不允许抛异常穿透整批。
+
+    本函数只管单个任务：重聚（CJ）前台流程、统一重试、月商店/周常/版本商店
+    补跑全在 `run_task_batch` 里，别在这里加回"单任务内触发别的流程"。
+    """
+    # 模块任务子项快照（ok-hna DailyItems）只对本次任务有效：execute_task 只在
+    # 模块模式下写它、从不清理，残留值会让后面每个任务把上一个游戏的子项写到
+    # 自己的 game_key 下（2026-12-07 实锤：因缘精灵 6 条子项复制到 6 个游戏）。
+    controller.last_module_task_info = {}
+    effective_script_choice = script_choice or get_saved_script_choice(app_key)
+    _maintenance_result = _maintenance_skip_result(
+        controller, app_key, script_choice, effective_script_choice)
+    if _maintenance_result is not None:
+        return _maintenance_result
+
+    if not is_standalone_task(app_key) and prepare_app_for_runtime(app_key, effective_script_choice, controller.logger):
+        refresh_runtime_config(force=True)
+
+    app_config = get_app_config(app_key)
+    display_name = get_app_display_name(app_key)
+    script_name = get_script_display_name(app_key, effective_script_choice)
+    label = f"{display_name}({script_name})"
+
+    _execution = _execute_task_stage(
+        controller, app_key, app_config, script_choice, display_name)
+    if _execution.abort_result is not None:
+        return _execution.abort_result
+    success, message, duration = _execution.success, _execution.message, _execution.duration
+    ok_script_attempt = _execution.ok_script_attempt
+    bettergi_summary = _execution.bettergi_summary
+    whimbox_lines = _execution.whimbox_lines
+
+    success, message = _apply_post_verdicts(
+        controller, app_key, effective_script_choice, success, message, bettergi_summary)
+
+    # 官方 API 是每日完成的核心口径：在日志复核之前先查一次，确保
+    # _load_api_key_progress_tasks 拿到的是当天最新活跃度，而不是空库。
+    # 这样鸣潮/终末地/异环 API 已满时，日志里的边角失败不会把整轮判死。
+    _resolved_game_key = resolve_game_key(app_key)
+    _api_progress_queried = False
+    if (
+        _resolved_game_key in API_PROGRESS_GAMES
+        and message != GAME_UPDATING_SKIP
+        and not controller.stop_current_task
+    ):
+        _auto_query_daily_progress(controller, _resolved_game_key, display_name)
+        _api_progress_queried = True
+
+    # 事后日志复核（绝区零/星铁March7th/鸣潮/终末地/异环）：日志显示没跑完则改判失败；
+    # 无当日日志时保持原判。只做 success→failed，不做反向。放在全部分支之后，
+    # ok 脚本分支（elif）和常规分支（else）都能覆盖到。
+    # 模块模式（ok-ww / ok-hna runner）的结论来自 runner 的 task 返回值，
+    # 不再用日志标记复核。
+    _module_mode = _is_module_mode(app_config)
+    if success and not controller.stop_current_task and not _module_mode:
+        _verify_msg = _verify_script_log_result(
+            app_key, effective_script_choice, display_name, controller.logger)
+        if _verify_msg:
+            success = False
+            message = _verify_msg
+            controller.logger.warning("[%s] 日志复核不通过，改判失败: %s", display_name, message)
+
+    time_str = format_duration(duration)
+    stopped = controller.stop_current_task or "用户终止" in message or "快捷键" in message
+    state, report_lines = _classify_task_state(
+        label=label,
+        success=success,
+        message=message,
+        duration=duration,
+        time_str=time_str,
+        app_config=app_config,
+        module_mode=_module_mode,
+        stopped=stopped,
+    )
+
+    # 报告明细行：脚本失败原因（ok 系脚本带结构化原因）、原神每日奖励摘要、
+    # 暖暖子流程行——都只影响报告文本，不影响 state。
+    if ok_script_attempt is not None and not success and ok_script_attempt.failure_reason:
+        report_lines.append(f"  失败原因：{ok_script_attempt.failure_reason}")
+
+    if app_key == "GenshinImpact":
+        report_lines.extend(format_bettergi_daily_reward_summary(bettergi_summary))
+
+    if app_key == "InfinityNikki":
+        report_lines.extend(whimbox_lines)
+
+    _persist_task_outcome(
+        controller,
+        app_key=app_key,
+        script_name=script_name,
+        display_name=display_name,
+        state=state,
+        message=message,
+        duration=duration,
+        ok_script_attempt=ok_script_attempt,
+    )
 
     # 脚本状态与 API 进度分开看：成功必查；鸣潮/终末地/异环即使脚本
     # 失败或短时长 warning 也要查，否则真实活跃度会整天空白。
@@ -1370,6 +1703,8 @@ def run_task_batch(
             _append_weekly_report(controller, app_key, report, warnings)
             # 版本周期流程（崩铁戏言成真）同理：版本刚更新时日常往往已完成。
             _run_extra_version_cycle_flows(controller, app_key, report, warnings)
+            # N 天周期流程（终末地战争回响两档）同理：日常已跳过也可能周期已到。
+            _append_interval_report(controller, app_key, report, warnings)
             if index < len(target_apps) - 1:
                 _interruptible_sleep(controller, inter_task_delay_sec)
             continue
@@ -1387,13 +1722,7 @@ def run_task_batch(
             # 与同文件 _interruptible_sleep 口径一致：停止时不再硬睡 5s
             _interruptible_sleep(controller, 5)
 
-        result = _run_single_task(
-            controller,
-            app_key,
-            script_choice,
-            cj_should_run=cj_should_run,
-            before_ok_retry=hooks.on_before_ok_retry,
-        )
+        result = _run_single_task(controller, app_key, script_choice)
         # 首轮只记录不重试：失败项统一在批量结束后重试一次（见下方统一重试）
         app_results.append(result)
         report.extend(result.report_lines)
@@ -1411,6 +1740,8 @@ def run_task_batch(
         _append_weekly_report(controller, app_key, report, warnings)
         # 版本周期流程（崩铁戏言成真）：版本刚更新、日常照常跑完之后顺手买。
         _run_extra_version_cycle_flows(controller, app_key, report, warnings)
+        # N 天周期流程（终末地战争回响两档）：14 天轮换，到期随日常补跑。
+        _append_interval_report(controller, app_key, report, warnings)
 
         if index < len(target_apps) - 1:
             # 任务间隔冷却：期间持续清理刚结束任务弹出的残留启动器，避免干扰下一个脚本
@@ -1472,13 +1803,7 @@ def run_task_batch(
             controller.logger.info("[%s] 统一重试开始", r.display_name)
             if hooks.on_before_app is not None:
                 hooks.on_before_app(r.app_key, r.display_name, r.script_name)
-            new_result = _run_single_task(
-                controller,
-                r.app_key,
-                r.script_choice,
-                cj_should_run=False,
-                before_ok_retry=hooks.on_before_ok_retry,
-            )
+            new_result = _run_single_task(controller, r.app_key, r.script_choice)
             if new_result.state == "success":
                 new_result.report_lines.insert(0, f"{r.display_name:20} ℹ️ 首次失败后重试成功")
             report.extend(new_result.report_lines)
@@ -1496,6 +1821,8 @@ def run_task_batch(
     _sweep_pending_monthly_flows(controller, report, warnings)
     # 收尾补跑版本周期流程（崩铁戏言成真）：同口径，当天没进批次也要补。
     _sweep_pending_version_cycle_flows(controller, report, warnings)
+    # 收尾补跑 N 天周期流程（终末地战争回响两档）：同口径，当天没进批次也要补。
+    _sweep_pending_interval_flows(controller, report, warnings)
 
     # 批次结束卸载 OCR 引擎归还显存：与 ok-ww（鸣潮）/ok-ef 等独立 GPU 进程
     # 错峰，避免两个 CUDA 进程叠加撞显存墙。下次批次首次 OCR 自动重建。

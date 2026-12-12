@@ -233,10 +233,21 @@ def test_heartbeat_wiring():
          "_wait_window_by_pid 每轮心跳"),
         ("if _stop_requested(stop_check):\n            return \"\"\n        _heartbeat_beat()",
          "_wait_script_update_exe 每轮心跳"),
-        ("return False, f\"[{flow_key}] 用户已请求停止\"\n                # 每轮匹配续命", "run_flow 步骤匹配循环每轮心跳"),
         ("def _wait_any_template", "_wait_any_template 存在"),
     ]:
         check(label, anchor in fff_src)
+
+    # 2026-12-12：步骤匹配循环抽到 _locate_step_target，心跳仍要排在每轮
+    # 「停止检查」之后（被强杀判定兜住的前提：活着的循环每轮都续命）。
+    import inspect
+
+    from game_auto.runtime import foreground_flow_runner as _fff
+
+    locate_src = inspect.getsource(_fff._locate_step_target)
+    stop_at = locate_src.find("_stop_requested(stop_check)")
+    beat_at = locate_src.find("_heartbeat_beat()")
+    check("步骤定位轮询每轮心跳（排在停止检查之后）",
+          stop_at >= 0 and beat_at > stop_at, (stop_at, beat_at))
 
     # 2026-11-10：确认策略同时接了 stop_check（审计 P2 批），心跳仍在
     # stop 检查之后每轮执行

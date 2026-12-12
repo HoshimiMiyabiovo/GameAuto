@@ -104,6 +104,56 @@ DEFAULT_APPS: Dict[str, Dict] = {
 }
 
 
+def prune_retired_launcher_options(config: Dict) -> bool:
+    """就地剔除已退役且 launcher 为空的启动方案；返回是否有改动。
+
+    背景（2026-12-12）：绝区零 OneDragonBat 自 2026-11-07 直连方案上线后
+    已无调用方，模板里 launcher 一直为空；但老 app_config 的 launcher_options
+    列表会被整体保留，路径配置向导仍把它当必填项列出，永远显示「未配置」。
+    模板删项只能影响新装，所以在配置加载/保存时再按各游戏档案的
+    ``retired_launcher_options`` 收一次口。
+
+    契约：
+    - 只剔除 launcher 为空的项；用户填过路径的旧方案保留，不误删可用配置；
+    - 同步清掉 ``_discovery.launcher_options`` 下对应缓存，避免脚本管理页
+      仍按旧方案解析到路径；
+    - 幂等；config/apps 结构不符时原样返回 False。
+    """
+    apps = config.get("apps")
+    if not isinstance(apps, dict):
+        return False
+    changed = False
+    for profile in iter_profiles():
+        retired = set(profile.retired_launcher_options)
+        if not retired:
+            continue
+        app_cfg = apps.get(profile.app_key)
+        if not isinstance(app_cfg, dict):
+            continue
+        options = app_cfg.get("launcher_options")
+        if not isinstance(options, list):
+            continue
+        kept = [
+            option for option in options
+            if not (
+                isinstance(option, dict)
+                and option.get("name") in retired
+                and not str(option.get("launcher") or "").strip()
+            )
+        ]
+        if len(kept) == len(options):
+            continue
+        app_cfg["launcher_options"] = kept
+        discovery = app_cfg.get("_discovery")
+        if isinstance(discovery, dict):
+            cached = discovery.get("launcher_options")
+            if isinstance(cached, dict):
+                for name in retired:
+                    cached.pop(name, None)
+        changed = True
+    return changed
+
+
 # 全局热键游戏截图（2026-11-10）：GUI 启动即常驻待命，按热键截当前前台窗口。
 # hotkey 用用户可读写法（services/game_shot_service.to_pynput_hotkey 转 pynput）；
 # 默认 Ctrl+Alt+S 而不是 Win+Alt+PrtSc —— 后者被 Xbox Game Bar 自己占着，注册会失败。

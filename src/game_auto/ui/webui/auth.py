@@ -5,7 +5,6 @@ import base64
 import hashlib
 import hmac
 import logging
-import os
 import secrets
 import time
 from typing import Dict, Optional
@@ -15,7 +14,7 @@ LOGGER = logging.getLogger("GameAutomation.WebUI")
 from fastapi import HTTPException, Request
 
 from game_auto.settings import manager as cfg_manager
-from game_auto.services.secure_store import is_available as sec_available, protect, unprotect, is_encrypted
+from game_auto.services.secure_store import is_available as sec_available, protect, unprotect
 
 # 存储键
 WEBUI_SECTION = "webui_auth"

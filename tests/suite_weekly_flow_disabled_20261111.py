@@ -4,7 +4,6 @@
 不写周标记），以及 enabled=true 时原有周常行为不受影响。
 """
 
-import json
 import logging
 import sys
 from pathlib import Path
@@ -41,7 +40,7 @@ def test_disabled_short_circuit():
 
     ffr._load_flow_config = lambda key: {"enabled": False}
     tbr._WEEKLY_RUNNERS = {
-        "ZZZ_NOTORIOUS_HUNT": lambda logger: (calls.append("runner"), (True, "不该跑到"))[1]
+        "ZZZ_NOTORIOUS_HUNT": lambda logger, **kwargs: (calls.append("runner"), (True, "不该跑到"))[1]
     }
     tbr.is_weekly_flow_done = lambda key: calls.append("is_done") or False
     try:
@@ -65,7 +64,7 @@ def test_enabled_still_runs():
 
     ffr._load_flow_config = lambda key: {"enabled": True}
     tbr._WEEKLY_RUNNERS = {
-        "ZZZ_NOTORIOUS_HUNT": lambda logger: (calls.append("runner"), (True, "本周已打"))[1]
+        "ZZZ_NOTORIOUS_HUNT": lambda logger, **kwargs: (calls.append("runner"), (True, "本周已打"))[1]
     }
     tbr.is_weekly_flow_done = lambda key: False
     try:

@@ -1,20 +1,15 @@
 """固定点击序列（录制 / 回放）视图的 QML 槽与后台实现。"""
 
 import json
-import logging
 import os
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Dict, List
 
 from PySide6.QtCore import Slot
 
-from ...settings.paths import CACHE_DIR, PROTECTED_CLICK_SEQUENCES
+from ...settings.paths import PROTECTED_CLICK_SEQUENCES
 from .common import (
-    TONE_DANGER,
-    TONE_INFO,
-    TONE_SUCCESS,
-    TONE_WARNING,
     _make_ui_click_recorder_class,
     logger,
 )

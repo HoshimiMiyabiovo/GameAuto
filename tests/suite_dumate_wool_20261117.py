@@ -52,7 +52,8 @@ def test_wiring():
     check("GUI 显示名 meta 含 DUMATE",
           AutomationView._WOOL_FLOW_META.get("DUMATE") == "DuMate 每日福利")
     webui_src = (PROJECT_ROOT / "src/game_auto/ui/webui/api/wool.py").read_text(encoding="utf-8")
-    check("WebUI meta 含 DUMATE", '"DUMATE":"DuMate 每日福利"' in webui_src)
+    # 折叠空白后再比：只锁「键与显示名都在」，不锁冒号后的空格/换行排版
+    check("WebUI meta 含 DUMATE", '"DUMATE": "DuMate 每日福利"' in " ".join(webui_src.split()))
     note = str(catalog.STANDALONE_TASK_APPS.get("WoolFlow", {}).get("friendly_note") or "")
     check("WoolFlow friendly_note 提及 DuMate", "DuMate" in note)
     check("内建动作已登记", "dumate_claim_daily" in _BUILTIN_ACTIONS)

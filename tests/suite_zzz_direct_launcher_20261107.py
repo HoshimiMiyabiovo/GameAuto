@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""绝区零直连 OneDragon 选项回归（2026-11-07）。
+"""绝区零启动方案回归（OneDragonDirect 直连 + OneDragonBat 退役）。
 
 背景：2026-11-07 把 ZZZ 日常一条龙从 ScriptChainer 中间壳改为直拉
 OneDragon-Launcher.exe -o -c（OneDragon 原生 CLI 一条龙模式）。首次只改了
@@ -7,14 +7,22 @@ OneDragon-Launcher.exe -o -c（OneDragon 原生 CLI 一条龙模式）。首次�
 default_app 模板里没有这个选项 → GUI 下拉只有 Bat/ScriptChainer 两项，
 左右脑不一致。本 suite 锁住「模板层也有 OneDragonDirect」，防回退。
 
+2026-12-12 补：OneDragonBat 自直连上线后无人使用、launcher 一直为空，
+却仍被路径配置向导按必填项列出（只差它一项，永远显示 10/11）。模板删除该项，
+配置加载/保存时再按 GameProfile.retired_launcher_options 剔除老配置里的
+空路径项；用户真填过 bat 路径的保留。
+
 覆盖：
-1. games/zzz.py default_app.launcher_options 含 OneDragonDirect，结构完整
-   （type=normal、params=[-o,-c]、script_process_name=pythonw.exe）；
+1. games/zzz.py default_app 模板含 OneDragonDirect，且不再含 OneDragonBat；
+   结构完整（type=normal、params=[-o,-c]、script_process_name=pythonw.exe）；
 2. pythonw.exe 在 automation_controller.WRAPPER_PROCESS_NAMES（收尾按包装器
    处理，不误杀其他 pythonw）；
 3. -o / -c 是 OneDragon 原生参数（exe_launcher.py 的 argparse 定义）；
-4. 本机 app_config.json（若存在）的 launcher_options 顺序与模板一致，
-   防止 _merge_defaults 列表整体覆盖后顺序分叉。
+4. 本机 app_config.json 经 manager.load() 后与模板一致（空路径 Bat 被剔除，
+   填过路径的才保留）；
+5. 退役清理只删空路径项，同步清 discovery 缓存，且幂等；
+6. apply_runtime_config 给旧配置补回 Direct，同时收敛退役项；
+7. 路径配置向导不再输出 OneDragon Bat 行（无 PySide6 时 SKIP）。
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_zzz_direct_launcher_20261107.py
 """
@@ -38,13 +46,13 @@ def check(label, ok, detail=None):
 
 
 def test_template_has_direct_option():
-    print("[1] games/zzz.py default_app 模板含 OneDragonDirect")
+    print("[1] games/zzz.py default_app 模板含 OneDragonDirect、不含退役 Bat")
     from game_auto.games.zzz import PROFILE
 
     opts = {o["name"]: o for o in PROFILE.default_app["launcher_options"]}
-    check("模板含 OneDragonBat（原有）", "OneDragonBat" in opts)
-    check("模板含 OneDragonScriptChainer（原有）", "OneDragonScriptChainer" in opts)
-    check("模板含 OneDragonDirect（新增）", "OneDragonDirect" in opts, list(opts))
+    check("模板不含已退役 OneDragonBat", "OneDragonBat" not in opts, list(opts))
+    check("模板含 OneDragonScriptChainer（保留）", "OneDragonScriptChainer" in opts)
+    check("模板含 OneDragonDirect", "OneDragonDirect" in opts, list(opts))
     if "OneDragonDirect" not in opts:
         return
     d = opts["OneDragonDirect"]
@@ -77,70 +85,124 @@ def test_onedragon_native_args():
     check("launcher_base 定义 -c/--close-game", '"--close-game"' in text and '"-c"' in text)
 
 
-def test_local_config_order_matches_template():
-    print("[4] 本机 app_config.json 与模板顺序一致（若本机文件存在）")
+def test_local_config_loads_without_retired_option():
+    print("[4] 本机 app_config.json 加载后与模板一致（空路径 Bat 被剔除）")
     from game_auto.games.zzz import PROFILE
+    from game_auto.settings import manager as cm
 
     cfg_path = PROJECT_ROOT / "app_config.json"
     if not cfg_path.exists():
         print("  SKIP 本机无 app_config.json（干净 clone 场景）")
         return
-    local = json.loads(cfg_path.read_text(encoding="utf-8"))
-    z = (local.get("apps") or {}).get("ZenlessZoneZero") or {}
-    local_names = [o["name"] for o in z.get("launcher_options", [])]
+    cfg = cm.load(force=True)
+    z = (cfg.get("apps") or {}).get("ZenlessZoneZero") or {}
+    opts = z.get("launcher_options") or []
+    names = [o.get("name") for o in opts]
     tmpl_names = [o["name"] for o in PROFILE.default_app["launcher_options"]]
-    check("本机选项顺序与模板一致", local_names == tmpl_names,
-          f"本机={local_names} 模板={tmpl_names}")
-    if "OneDragonDirect" in local_names:
-        d = next(o for o in z["launcher_options"] if o["name"] == "OneDragonDirect")
+    bat = next((o for o in opts if o.get("name") == "OneDragonBat"), None)
+    if bat is None:
+        print("  PASS 空路径 OneDragonBat 已被剔除")
+    else:
+        check("只保留填过路径的 OneDragonBat", bool(bat.get("launcher")), bat.get("launcher"))
+    check("模板内选项齐全（Chainer/Direct）",
+          all(name in names for name in tmpl_names), names)
+    if "OneDragonDirect" in names:
+        d = next(o for o in opts if o.get("name") == "OneDragonDirect")
         check("本机 Direct 已填 launcher 路径", bool(d.get("launcher")), d.get("launcher"))
 
 
-def test_apply_runtime_config_backfills_new_options():
-    print("[5] apply_runtime_config 给旧配置补新 launcher_options 项")
-    # _merge_defaults 对 list 整体覆盖：旧配置只有 2 项时模板新增的 Direct 会丢。
-    # apply_runtime_config 的按 name 合并必须把它补回来，且不碰用户已填路径。
-    import copy
+def test_prune_only_empty_retired_options():
+    print("[5] 退役清理：空路径剔除、填过路径保留、缓存同步")
+    from game_auto.settings import manager as cm
+    from game_auto.settings.defaults import prune_retired_launcher_options
 
-    from game_auto.games.zzz import PROFILE
+    cfg = copy.deepcopy(cm._default_config())
+    z = cfg["apps"]["ZenlessZoneZero"]
+    z["launcher_options"] = [
+        {"name": "OneDragonBat", "launcher": "", "launcher_params": []},
+        {"name": "OneDragonScriptChainer", "launcher": r"E:\labs\chain\Runner.exe",
+         "launcher_params": ["--chain", "1"]},
+    ]
+    z["_discovery"] = {
+        "launcher_options": {
+            "OneDragonBat": {"launcher": ""},
+            "OneDragonScriptChainer": {"launcher": r"E:\labs\chain\Runner.exe"},
+        }
+    }
+    changed = prune_retired_launcher_options(cfg)
+    names = [o["name"] for o in z["launcher_options"]]
+    check("空路径 Bat 被剔除", changed and "OneDragonBat" not in names, names)
+    check("Chainer 保留", names == ["OneDragonScriptChainer"], names)
+    check("Bat 的 discovery 缓存清掉",
+          "OneDragonBat" not in z["_discovery"]["launcher_options"],
+          z["_discovery"]["launcher_options"])
+    check("Chainer 的 discovery 缓存保留",
+          "OneDragonScriptChainer" in z["_discovery"]["launcher_options"])
+    check("幂等（再跑无改动）", prune_retired_launcher_options(cfg) is False)
+
+    cfg2 = copy.deepcopy(cm._default_config())
+    z2 = cfg2["apps"]["ZenlessZoneZero"]
+    z2["launcher_options"] = [
+        {"name": "OneDragonBat", "launcher": r"E:\labs\onedragon.bat", "launcher_params": []},
+    ]
+    changed2 = prune_retired_launcher_options(cfg2)
+    check("填过路径的 Bat 保留",
+          not changed2 and [o["name"] for o in z2["launcher_options"]] == ["OneDragonBat"],
+          z2["launcher_options"])
+
+
+def test_apply_runtime_config_backfills_new_options():
+    print("[6] apply_runtime_config 给旧配置补回 Direct 并收敛退役项")
+    from game_auto.settings import apply_runtime_config, refresh_runtime_config
     from game_auto.settings import manager as cm
 
     old_cfg = copy.deepcopy(cm._default_config())
     old_cfg["apps"]["ZenlessZoneZero"]["launcher_options"] = [
-        {"name": "OneDragonBat", "launcher": r"E:\bat.exe", "launcher_params": []},
-        {"name": "OneDragonScriptChainer", "launcher": r"E:\chain.exe",
+        {"name": "OneDragonBat", "launcher": "", "launcher_params": []},
+        {"name": "OneDragonScriptChainer", "launcher": r"E:\labs\chain\Runner.exe",
          "launcher_params": ["--chain", "1"]},
     ]
-    runtime = cm._merge_defaults(cm._default_config(), old_cfg)
-    merged_names = [o["name"] for o in runtime["apps"]["ZenlessZoneZero"]["launcher_options"]]
+    merged = cm._merge_defaults(cm._default_config(), old_cfg)
+    merged_names = [o["name"] for o in merged["apps"]["ZenlessZoneZero"]["launcher_options"]]
     check("裸 _merge_defaults 会丢 Direct（复现盲区）",
           "OneDragonDirect" not in merged_names, merged_names)
 
-    # 走 apply_runtime_config 的补项路径（与 settings/__init__.py 同逻辑）
-    cfg_apps = runtime["apps"]
-    from game_auto.settings import defaults as _d
-    for app_key, app_cfg in _d.DEFAULT_APPS.items():
-        tmpl_opts = app_cfg.get("launcher_options")
-        if not tmpl_opts:
-            continue
-        cfg_opts = cfg_apps.setdefault(app_key, {}).setdefault("launcher_options", [])
-        cfg_names = {o.get("name") for o in cfg_opts if isinstance(o, dict)}
-        for tmpl_opt in tmpl_opts:
-            if isinstance(tmpl_opt, dict) and tmpl_opt.get("name") not in cfg_names:
-                cfg_opts.append(copy.deepcopy(tmpl_opt))
-    final = [o["name"] for o in cfg_apps["ZenlessZoneZero"]["launcher_options"]]
-    check("补项后 Direct 回来", "OneDragonDirect" in final, final)
-    check("旧路径保留（Bat/Chainer 不被模板空 launcher 覆盖）",
-          cfg_apps["ZenlessZoneZero"]["launcher_options"][0]["launcher"] == r"E:\bat.exe"
-          and cfg_apps["ZenlessZoneZero"]["launcher_options"][1]["launcher"] == r"E:\chain.exe")
-    check("不重复补（项数=模板项数）", len(final) == len(PROFILE.default_app["launcher_options"]), final)
+    try:
+        runtime = apply_runtime_config(old_cfg)
+        opts = runtime["apps"]["ZenlessZoneZero"]["launcher_options"]
+        names = [o["name"] for o in opts]
+        check("补回 OneDragonDirect", "OneDragonDirect" in names, names)
+        check("空路径 Bat 被剔除", "OneDragonBat" not in names, names)
+        chain = next(o for o in opts if o["name"] == "OneDragonScriptChainer")
+        check("旧路径保留（不被模板空 launcher 覆盖）",
+              chain.get("launcher") == r"E:\labs\chain\Runner.exe", chain.get("launcher"))
+    finally:
+        # apply_runtime_config 会原地替换全局 APPS，测完恢复本机配置
+        refresh_runtime_config(force=True)
+
+
+def test_setup_wizard_hides_retired_option():
+    print("[7] 路径配置向导不再输出 OneDragonBat")
+    try:
+        from game_auto.ui.bridge_views.setup import SetupWizardView
+    except ImportError as exc:
+        print(f"  SKIP 没有 PySide6（{exc}）")
+        return
+    items = json.loads(SetupWizardView().getSetupItems())
+    zzz = [it for it in items if it.get("app_key") == "ZenlessZoneZero"]
+    labels = [it.get("label") for it in zzz]
+    check("向导含直连方案", "OneDragon 一条龙（直连）" in labels, labels)
+    check("向导不含 Bat", "OneDragon Bat" not in labels, labels)
 
 
 def main():
     test_template_has_direct_option()
     test_pythonw_is_wrapper()
     test_onedragon_native_args()
-    test_local_config_order_matches_template()
+    test_local_config_loads_without_retired_option()
+    test_prune_only_empty_retired_options()
+    test_apply_runtime_config_backfills_new_options()
+    test_setup_wizard_hides_retired_option()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

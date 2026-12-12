@@ -189,7 +189,6 @@ class AzurCaptureJob:
         if not script.is_file():
             raise AzurCaptureJobError(f"采集脚本缺失：{script}")
 
-        directory = self.directory
         # 上一轮的残留必须清干净：否则第一次 poll 会直接读到上次的 done，
         # 把旧结果当成本次采集（真机上表现为"一点就完成、记录还是旧的"）。
         for stale in (self.state_path, self.stop_path):

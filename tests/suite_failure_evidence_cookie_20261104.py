@@ -40,14 +40,21 @@ def check(name, cond, detail=""):
         FAILURES.append(name)
 
 
-def _run_flow_source() -> str:
+def _func_source(name: str) -> str:
+    text = Path(ff.__file__).read_text(encoding="utf-8")
     return ast.get_source_segment(
-        Path(ff.__file__).read_text(encoding="utf-8"),
+        text,
         next(
-            n for n in ast.parse(Path(ff.__file__).read_text(encoding="utf-8")).body
-            if isinstance(n, ast.FunctionDef) and n.name == "run_flow"
+            n for n in ast.parse(text).body
+            if isinstance(n, ast.FunctionDef) and n.name == name
         ),
     ) or ""
+
+
+def _run_flow_source() -> str:
+    # 2026-12-12：步骤内层定位轮询抽到 _locate_step_target，窗口可用性止损
+    # 逻辑随之搬过去；两段拼起来看，接线断言才不会因拆分误报。
+    return _func_source("run_flow") + "\n" + _func_source("_locate_step_target")
 
 
 def test_confirm_failure_evidence():

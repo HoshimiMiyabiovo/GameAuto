@@ -62,7 +62,7 @@ from datetime import datetime
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .azur_promilia_kcp import GachaRecord
-from .azur_promilia_sync import format_gacha_time, load_mapping
+from .azur_promilia_sync import load_mapping
 
 LOGGER = logging.getLogger("GameAutomation")
 

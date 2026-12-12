@@ -36,7 +36,6 @@ from .baijing_common import (
     _ensure_window,
     _ocr_best_match,
     _pick_result,
-    _ratio_point,
     _record_step_failure,
     _scene_results,
     _stopped,
@@ -46,7 +45,7 @@ from .baijing_common import (
 from .baijing_scene import _ensure_main_ui
 from .baijing_flow import _focus_game_window, detect_baijing_main_ui
 from .foreground_flow_runner import _pyautogui_click_guarded
-from .ocr_click_tester import _normalize_text, grab_screen, ocr_window_content
+from .ocr_click_tester import _normalize_text
 
 
 # ── 俱乐部每日任务（2026-10-18 截图实测） ──

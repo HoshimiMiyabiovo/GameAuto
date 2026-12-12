@@ -113,6 +113,38 @@ QML 迁移后凭据获取按钮一度是死的（有按钮无 onClicked），只
 `mihoyo_sign` 的 `stoken_cookie` 在浏览器抓取未带回 stoken 时保留旧值，避免把扫码得到的
 便笺登录态覆盖掉。
 
+### 森空岛 zonai 数据端点事实（2026-12-12 实测 + 上游源码核对）
+
+- **终末地在 zonai 上只有 3 个端点**：`/game/player/binding`（角色绑定）、
+  `/game/endfield/card/detail`（全部游戏数据）、`/game/endfield/attendance`
+  （GET 查签到日历 / POST 签到）。`card/assist`、`spaceship`、`domain`、`char`、
+  `achievement`、`gacha` 这些看起来该有的路径**不存在**（全库检索 0 命中，实测 404），
+  想加字段先看 card/detail 是不是已经有了。
+- `card/detail` 的 `data.detail` 一次给 17 个块：`base` / `chars[]` / `achieve` /
+  `spaceShip` / `domain[]` / `dungeon` / `bpSystem` / `dailyMission` /
+  `weeklyMission` / `credit` / `warEchoes` / `indieHard` / `seekSuspicion` 等。
+  **体力 `dungeon` 与基建 `spaceShip` 是 `detail` 的直接子键**——skland-kit 的
+  `types/player.ts` 把它们错挂在 `domain[]` 元素下，照抄类型声明会取不到体力。
+- 签名串是 `path + query + body + timestamp + headerJson`，**query 段不能漏**
+  （`skendfield_sign._generate_sign` 只拼 path+body，带 query 的接口要用
+  `skendfield_data._sign_with_query`，否则 `code=10000`）。headerJson 的键序固定
+  `platform,timestamp,dId,vName`。
+- 业务码：`10000` cred/token 过期或签名不匹配、`10001` 需重新登录/未绑定、
+  `10002` 未登录、`10003` 签名或本地时间异常。`skendfield_data._RESPONSE_CODE_HINTS`
+  把这几个码翻成"下一步该干什么"写进返回 message。
+- `attendance` 的 `data` 除 `calendar[]` 外还有 `hasToday`（今天签没签）与
+  `resourceInfoMap{awardId:{name,count,icon}}`（奖励名靠它翻译，别自己编）。
+  `calendar[]` 是按天推进的前缀（前 N 格 done），第 N 格即最近奖励、第 N+1 格是下一格；
+  前缀不连续时不要猜。
+- card/detail 整包约 1.2MB（28 名干员 × 4 技能 × 12 级参数表），展示/缓存前先过
+  `slim_card_detail_raw` 裁掉长描述（约降到 0.35MB），键结构保留便于排查。
+- **帝江号舱室不给干员名**：`spaceShip.rooms[].chars[].charId` 只有 `chr_0005_chen`
+  这类代号 + 头像。名字不用维护 id→名 静态表——同一个响应里 `detail.chars[]` 的
+  天赋/技能节点 id（`talent.attrNodes`、`latestSpaceshipSkillNodes`、
+  `charData.{ability,combat,cultivation}Talents[].id`）都是 `<charId>_<后缀>`，
+  按前缀认领即可（`_resolve_space_char_names`，实测 15/15 命中）。注意只接受
+  "完全相等"或"charId + '_' 开头"，否则 `chr_0001_tes` 会误吞 `chr_0001_test`。
+
 ### 塔吉多协议事实（2026-11-29 实测，抽卡在线直拉时逆向确认）
 
 - **请求头风格决定 token 权限范围**：`/usercenter/api/login` 换 BBS token 时，iOS/

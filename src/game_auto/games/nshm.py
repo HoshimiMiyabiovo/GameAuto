@@ -1,12 +1,17 @@
 """逆水寒手游（NetEase，网易官方启动器系）。
 
 2026-12-05 **预注册**：只登记身份与启动配置，让 GUI 列表 / 路径配置 / 磁盘
-统计 / 游戏截图前台判定先认得出这款游戏。仓库内没有日常流程、模板点击序列
-或第三方脚本适配，故不设 daily_parser / daily_tool / monthly_flow /
-script_tools（宁缺毋滥，有可靠数据源再补）。
+统计 / 游戏截图前台判定先认得出这款游戏。没有第三方脚本，也没有可解析的
+脚本日志，故不设 daily_parser / daily_tool / monthly_flow / script_tools
+（宁缺毋滥，有可靠数据源再补）。
 
 2026-12-07 补上**启动+登录接管**（`runtime/nshm_launcher.py`，仅 OCR 点击，
 无模板/无日常）：管理员下可自动走完「启动器 → 壳 → 登录页 → 主世界入口」。
+
+2026-12-12 补上第一条游戏内日常**战令领取**（`runtime/nshm_battle_pass.py`）：
+进主世界后 F4 打开战令 →「任务」「琳琅奖励」两个页签各把「一键领取」点到
+消失 → ESC 回主世界；`post_launch_ingame_flow="nshm"` 时由控制器在登录接管
+之后调用，跑完整条任务就地收口。
 
 启动链路（2026-12-06 提权实机走通；12-05 只到安装根启动器）：
 
@@ -82,6 +87,26 @@ disk_root_up_levels=1：exe 在 `<安装根>/game/` 下，上溯 1 层到安装�
 close_flow_processes / window_process_names 之类的按名清理名单——蓝原
 2026-12-03 探针实锤按名兜底会误杀本机其他游戏的启动器；只按 PID 管理本轮
 启动的进程树。
+
+2026-12-14 补上**日课「游历」日常**（`runtime/nshm_youli.py`，内建动作
+`nshm_youli`，流程键 `NSHM_DAILY`）：主世界 → F1 青崖书 → 推荐区「游历」卡 →
+点任务标记 → 任务卡「前往」→ 屏幕中心连点（出现选项或「点击空白」提示即停）→
+「奖励领取」→ 左下「小镇」F2 收菜 → ESC 回大世界。纯 OCR 认页 + 认词点击，
+**不是**写死坐标的序列；三处熔断（最大点击数 / 总超时 / ESC 连按不动即失败）。
+两点注意：①任务标记优先配 `marker_templates`（彩色模板，use_color=True）或
+`marker_point_fracs`（逐个验证的候选比例坐标）；两样都没配时走模块内的
+`DEFAULT_MARKER_TEMPLATES`（12-14 从实机裁的两张蓝档模板），仍命不中则如实失败；
+②未实机跑过，首次实跑要按页确认（F1 是否开青崖书 / 「游历」卡是否进对页 /
+标记是否命中 / 连点是否在「点击空白」处收手）。
+
+2026-12-16 **接进一条龙**（用户口径：游历是日课的一个分支，排在战令之前）：
+`post_launch_ingame_flow="nshm"` 的钩子现在是「登录接管 → 日课游历 → 战令领取」
+串跑，两条都在 `automation_controller._run_post_launch_hooks` 里直接调模块入口
+（不走 run_flow：游戏已在主世界，run_flow 会重复拉进程撞单实例锁）。步骤参数
+仍从 `flow_configs.json` 的 `NSHM_DAILY` 读（`nshm_youli.load_daily_step`），
+手动跑与一条龙同源；该流程未配置/被禁用时**跳过游历、战令照领**（缺配置不连带
+丢掉战令收益，日志会写明跳过原因）。游历失败不阻断战令，状态行写成
+「游历失败(原因)；战令已领」这种逐条归因。
 """
 
 from .base import GameProfile
@@ -102,7 +127,10 @@ PROFILE = GameProfile(
     # 每日进度里不会出现这张卡片（有日志源后再补，别先塞占位假数据）。
     # 提示里点明「管理员」：壳是 requireAdministrator，非提权启动时会卡在 UAC
     # 安全桌面，用户需要知道这不是脚本 bug（2026-12-06 实机）
-    hint="逆水寒手游已注册（启动+登录接管）：需用管理员运行 GameAuto；暂无日常脚本。",
+    hint=(
+        "逆水寒手游已注册（启动+登录接管+日课游历+战令领取，游历已进一条龙）："
+        "需用管理员运行 GameAuto。"
+    ),
     default_app={
         "display_name": "逆水寒手游",
         "type": "normal",
@@ -121,8 +149,24 @@ PROFILE = GameProfile(
         # 12-08 实测：启动器 → 主世界约 324s（登录点击到主世界就占 3 分 12 秒），
         # 300s 会卡线；480s 仍在模块上限 540s / 任务心跳 600s 之内。
         "post_launch_ensure_main_timeout": 480,
+        # 进主世界后由钩子串两条流程（2026-12-16 起顺序固定，见档案 docstring）：
+        # ① runtime/nshm_youli.py 日课「游历」——F1 青崖书 → 游历 → 任务 → 领奖 →
+        #   小镇收菜 → ESC 回大世界（预算默认 CHAIN_TIMEOUT_SEC=300s，可在
+        #   flow_configs 的 NSHM_DAILY 步骤里写 timeout_sec 覆盖）；
+        # ② runtime/nshm_battle_pass.py 战令领取——F4 →「任务」/「琳琅奖励」两个
+        #   页签各把「一键领取」点到消失 → ESC 回主世界（HUD 双帧确认才算到）。
+        # 两条跑完整条任务就地收口，不再进监控长轮询。
+        "post_launch_ingame_flow": "nshm",
+        # 战令预算：开页 8s + 两个页签各领一轮 + 回主世界，正常半分钟左右；180s
+        # 是给首跑取证留的余量（模块上限 540s，低于任务心跳看门狗 600s）。
+        # 游历单独用 CHAIN_TIMEOUT_SEC 或流程配置里的 timeout_sec，不共用这个值。
+        "post_launch_ingame_flow_timeout": 180,
+        # 结论以「游历 + 战令」两条流程的到达态为准，不看运行时长：冷启动登录本身
+        # 就占 5 分钟上下，登录快的那天会被 MIN_RUN_TIME 刷成「运行时间过短」假警告
+        "skip_min_run_warning": True,
         # launch 600s：壳启动会先跑 nshm_patcher 版本检查，还可能弹「启动器可
-        # 更新」，等人工点掉；监控上限 1800s 与其他 normal 型游戏一致
+        # 更新」，等人工点掉。monitor 自 2026-12-12 起不再用到（启动后钩子就地
+        # 收口），数值与其他 normal 型游戏保持一致
         "timeouts": {"launch": 600, "monitor": 1800},
         "initial_wait": 5,
     },

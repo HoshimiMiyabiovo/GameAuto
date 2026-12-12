@@ -18,6 +18,7 @@ Item {
     property bool emailAfterFinish: false     // 一条龙：完成后发送每日进度邮件
     property bool forceRerun: false           // 强制重跑：跳过"今日已完成"检查
     property var schedTasks: []               // 定时启动任务列表（bridge.scheduledTasksJson）
+    property var periodicFlows: []            // 周期门控流程开关（bridge.getPeriodicFlows，2026-12-12）
     property int enabledCount: 0              // 已勾选任务数（状态卡进度条用）
     property int totalCount: 0                // 任务总数
 
@@ -120,6 +121,7 @@ Item {
                     launcherValuesJson: JSON.stringify(app.launcher_values || []),
                     taskType: app.task_type || "常规任务",
                     description: app.description || "",
+                    iconPath: app.icon_path || "",
                     orderNum: app.order
                 })
             }
@@ -206,6 +208,7 @@ Item {
             root.emailAfterFinish = !!prefs.email
             root.shutdownAfterFinish = !!prefs.shutdown
         } catch(e) {}
+        try { root.periodicFlows = JSON.parse(bridge.getPeriodicFlows() || "[]") } catch(e) { root.periodicFlows = [] }
         try { root.schedTasks = JSON.parse(bridge.getScheduledTasks() || "[]") } catch(e) { root.schedTasks = [] }
         // 定时启动的小时/分钟下拉：默认选中当前时间，不用手填
         try {
@@ -440,7 +443,7 @@ Item {
                                             }
                                         }
 
-                                        // 首字徽标 + 任务名（说明并入第二行，避免一整列空白）
+                                        // 游戏图标（由 Python 侧从本机 exe 抽好并圆角化）；抽不到才退回首字徽标
                                         RowLayout {
                                             Layout.fillWidth: true
                                             Layout.minimumWidth: 140
@@ -448,17 +451,30 @@ Item {
                                             spacing: 10
 
                                             Rectangle {
-                                                Layout.preferredWidth: 28
-                                                Layout.preferredHeight: 28
+                                                Layout.preferredWidth: 32
+                                                Layout.preferredHeight: 32
                                                 radius: 8
                                                 color: delegateRect.isEnabled ? Theme.bgSelected : Theme.bgSubtle
 
                                                 HusText {
                                                     anchors.centerIn: parent
+                                                    visible: (model.iconPath || "") === ""
                                                     text: (model.taskName || "?").charAt(0)
                                                     font.pixelSize: root.fsPx(13)
                                                     font.bold: true
                                                     color: delegateRect.isEnabled ? Theme.accent : Theme.textTertiary
+                                                }
+
+                                                Image {
+                                                    anchors.fill: parent
+                                                    source: model.iconPath || ""
+                                                    visible: (model.iconPath || "") !== ""
+                                                    fillMode: Image.PreserveAspectCrop
+                                                    asynchronous: true
+                                                    cache: true
+                                                    smooth: true
+                                                    mipmap: true
+                                                    opacity: delegateRect.isEnabled ? 1 : 0.45
                                                 }
                                             }
 
@@ -645,6 +661,16 @@ Item {
                                 Layout.fillWidth: true
                             }
                         }
+                    }
+
+                    // ── 随日常自动执行（周期门控流程开关，2026-12-12）─────────────
+                    PeriodicFlowSwitchesCard {
+                        Layout.fillWidth: true
+                        visible: root.periodicFlows.length > 0
+                        uiScale: root.fs
+                        running: bridge.isRunning
+                        flows: root.periodicFlows
+                        onSwitchesChanged: (payload) => bridge.savePeriodicSwitches(payload)
                     }
 
                     // ── 定时启动 / 本轮顺序 / 工具箱（选项卡，按内容高度收缩，剩余高度给日志）──

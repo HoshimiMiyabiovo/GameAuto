@@ -24,7 +24,10 @@ def run_cj_background(
 
 
 # 薅羊毛集合：依次执行的子流程 key（flow_configs.json），新增羊毛任务在此追加
-WOOL_FLOW_KEYS: List[str] = ["MINIMAX", "WORKBUDDY", "TRAE", "QODER", "TELEAGENT", "CODEARTS", "ASTUDIO", "DUMATE", "RACCOON", "DOUBAOWORK", "LINGXI"]
+WOOL_FLOW_KEYS: List[str] = [
+    "MINIMAX", "WORKBUDDY", "TRAE", "QODER", "TELEAGENT", "CODEARTS",
+    "ASTUDIO", "DUMATE", "RACCOON", "DOUBAOWORK", "LINGXI",
+]
 
 
 def _start_ocr_warmup(logger: logging.Logger):
@@ -232,6 +235,37 @@ def run_wool_background(
     )
 
 
+def is_periodic_flow_enabled(flow_key: str, default: bool = True) -> bool:
+    """周期流程（每月/每周/版本/N 天）调度层开关，三级回落：
+
+    1. ``app_config.periodic_flow_switches[flow_key]`` 显式配置（GUI「随日常
+       自动执行」卡片写入）优先；
+    2. 未配置回落 ``flow_configs.json`` 该流程的 ``enabled``（外部脚本接管
+       语义，2026-11-04 崩铁交三月七的口径，既有套件与手工配置兼容）；
+    3. 都没有按 ``default``（恒 True，即历史上没有开关时的行为）。
+
+    读配置任何异常都回落 default（宁可多跑一次，失败也是一次正常的
+    「流程已禁用」短路之外的诚实执行）。
+    """
+    try:
+        from ..settings import manager as cfg_manager
+
+        switches = (cfg_manager.load().get("periodic_flow_switches") or {})
+        if flow_key in switches:
+            return bool(switches[flow_key])
+    except Exception as exc:  # noqa: BLE001 - 开关读失败不能挡住调度层
+        LOGGER.debug("[周期] 读取开关配置失败(%s): %s", flow_key, exc)
+    try:
+        from .foreground_flow_runner import _load_flow_config
+
+        flow_cfg = _load_flow_config(flow_key)
+        if flow_cfg is not None and "enabled" in flow_cfg:
+            return bool(flow_cfg.get("enabled", True))
+    except Exception as exc:  # noqa: BLE001 - 同上
+        LOGGER.debug("[周期] 读取流程配置失败(%s): %s", flow_key, exc)
+    return default
+
+
 def monthly_flow_meta_key(flow_key: str) -> str:
     """每月流程的门控键（workflow.sqlite3 的 task_meta）。"""
     return f"monthly_flow:{flow_key}"
@@ -255,8 +289,34 @@ def is_monthly_flow_done(flow_key: str, month_key: Optional[str] = None) -> bool
         return False
 
 
-def _run_monthly_flow(logger: logging.Logger, flow_key: str, label: str) -> Tuple[bool, str]:
-    """每月流程通用门控：自然月记录在 workflow.sqlite3，本月已执行则跳过。"""
+def _stopped_by_user(stop_check: Optional[Callable[[], bool]], ok: bool) -> bool:
+    """流程失败且此刻确实处于停止请求中 → 是"用户中止"，不是流程失败。
+
+    口径：用户点停止导致的 run_flow 失败不该在批次报告里写成 ❌ 失败项
+    （月/周/版本商店中止后都不写标记，下次批次自动重试）。回调自身异常一律
+    按"不是停止"处理，绝不改变原有的失败判定。
+    """
+    if ok or stop_check is None:
+        return False
+    try:
+        return bool(stop_check())
+    except Exception:  # noqa: BLE001 - 停止回调异常不影响失败判定
+        return False
+
+
+def _run_monthly_flow(
+    logger: logging.Logger,
+    flow_key: str,
+    label: str,
+    *,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Tuple[bool, str]:
+    """每月流程通用门控：自然月记录在 workflow.sqlite3，本月已执行则跳过。
+
+    `stop_check`（2026-12-12）：月商店流程过去不收停止回调，run_flow 拿到的
+    是 None → GUI/WebUI 点停止完全无效，整条流程要跑到自然结束。批次层现在
+    透传 `AutomationController._task_abort_requested`（用户停止 + 看门狗）。
+    """
     from ..storage.workflow_db import WorkflowDB
     from ..settings.paths import WORKFLOW_DB_PATH
 
@@ -267,13 +327,16 @@ def _run_monthly_flow(logger: logging.Logger, flow_key: str, label: str) -> Tupl
         logger.info("[%s] 本月已执行，跳过", label)
         return True, "本月已执行，跳过"
 
-    ok, msg = run_flow(logger, flow_key)
+    ok, msg = run_flow(logger, flow_key, stop_check=stop_check)
     if ok:
         db.set_task_meta(meta_key, month_key)
         # 2026-11-04：月商店成败以前只进邮件日报，runner 日志里查不到；
         # 至少这里要落一行，`_run_pending_monthly_flow` 的报告行才会跟着进日志。
         logger.info("[%s] ✅ %s（本月已记录，下月再执行）", label, msg)
         return True, f"✅ {msg}（本月已记录，下月再执行）"
+    if _stopped_by_user(stop_check, ok):
+        logger.info("[%s] 已按停止请求中止（不写本月标记，下次批次重试）", label)
+        return False, "已按停止请求中止（本月标记未写，下次批次重试）"
     logger.warning("[%s] ❌ %s（下次运行重试）", label, msg)
     return False, f"❌ {msg}（下次运行重试）"
 
@@ -310,7 +373,13 @@ def is_weekly_flow_done(flow_key: str, week_key: Optional[str] = None) -> bool:
         return False
 
 
-def _run_weekly_flow(logger: logging.Logger, flow_key: str, label: str) -> Tuple[bool, str]:
+def _run_weekly_flow(
+    logger: logging.Logger,
+    flow_key: str,
+    label: str,
+    *,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Tuple[bool, str]:
     """每周流程通用门控：ISO 周（周一 04:00 刷新）记录，本周已跑过则跳过。
 
     注意「本周已打完」有两种情况都算成功：
@@ -328,42 +397,135 @@ def _run_weekly_flow(logger: logging.Logger, flow_key: str, label: str) -> Tuple
         logger.info("[%s] 本周已执行，跳过", label)
         return True, "本周已执行，跳过"
 
-    ok, msg = run_flow(logger, flow_key)
+    ok, msg = run_flow(logger, flow_key, stop_check=stop_check)
     if ok:
         db.set_task_meta(meta_key, week_key)
         return True, f"✅ {msg}（本周已记录，下周再执行）"
+    if _stopped_by_user(stop_check, ok):
+        logger.info("[%s] 已按停止请求中止（不写本周标记，下次批次重试）", label)
+        return False, "已按停止请求中止（本周标记未写，下次批次重试）"
     return False, f"❌ {msg}（下次运行重试）"
 
 
-def run_zzz_notorious_hunt_background(logger: logging.Logger) -> Tuple[bool, str]:
+def run_zzz_notorious_hunt_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
     """绝区零恶名狩猎（每周三次）：_run_weekly_flow 门控 + run_flow。"""
-    return _run_weekly_flow(logger, "ZZZ_NOTORIOUS_HUNT", "绝区零恶名狩猎")
+    return _run_weekly_flow(
+        logger, "ZZZ_NOTORIOUS_HUNT", "绝区零恶名狩猎", stop_check=stop_check
+    )
+
+
+# ── N 天周期流程（2026-12-12）：终末地战争回响两档 ──────────────────────────
+# 与月度/每周/版本周期同一套思路，门控口径是「距上次成功 ≥ N 天」：
+# 战争回响每 14 天轮换一期（三关 × 普通/困难），任务内部按星级跳过已通关的
+# 档，重复执行无副作用。只要两次成功之间隔了 ≥14 天，就不可能漏掉任何一个
+# 轮换期（连续两次执行之间至少横跨一个 14 天轮换边界）。标记存
+# interval_flow:<KEY> = 上次成功日期（YYYY-MM-DD），失败不写、下次批次重试。
+def interval_flow_meta_key(flow_key: str) -> str:
+    """N 天周期流程的门控键（workflow.sqlite3 的 task_meta）。"""
+    return f"interval_flow:{flow_key}"
+
+
+def parse_interval_flow_stored(stored) -> Optional[date]:
+    """解析存储的上次成功日期（YYYY-MM-DD）；空值/坏格式返回 None。"""
+    if not stored:
+        return None
+    try:
+        return date.fromisoformat(str(stored).strip()[:10])
+    except ValueError:
+        return None
+
+
+def interval_flow_due(
+    stored, today: date, interval_days: int = 14
+) -> Tuple[bool, str]:
+    """N 天周期到期判断（纯函数）。
+
+    无记录（首次执行）或标记解析失败都按到期处理（宁可多跑一次）；时钟回拨
+    （today < last）保守视为未到期，不计负天数。
+    """
+    last = parse_interval_flow_stored(stored)
+    if last is None:
+        reason = (
+            "无成功记录（首次执行）"
+            if not stored
+            else f"标记解析失败（{stored!r}），按未执行处理"
+        )
+        return True, reason
+    elapsed = (today - last).days
+    if elapsed < 0:
+        return False, f"上次成功日期 {last.isoformat()} 在未来（时钟回拨？），保守跳过"
+    if elapsed >= interval_days:
+        return True, f"距上次成功 {elapsed} 天，已满 {interval_days} 天周期"
+    return False, f"距上次成功 {elapsed} 天，未满 {interval_days} 天周期"
+
+
+def is_interval_flow_due(
+    flow_key: str, interval_days: int = 14, today: Optional[date] = None
+) -> bool:
+    """该周期流程当前是否到期。读库失败按到期处理（宁可多跑一次）。"""
+    from ..storage.workflow_db import WorkflowDB
+    from ..settings.paths import WORKFLOW_DB_PATH
+
+    today = today or date.today()
+    try:
+        db = WorkflowDB(str(WORKFLOW_DB_PATH))
+        stored = db.get_task_meta(interval_flow_meta_key(flow_key))
+    except Exception as exc:  # noqa: BLE001 - 读不到标记就当到期，不影响主流程
+        LOGGER.warning("[周期] 读取间隔标记失败(%s): %s", flow_key, exc)
+        return True
+    due, _ = interval_flow_due(stored, today, interval_days)
+    return due
+
+
+def mark_interval_flow_done(flow_key: str, day: Optional[date] = None) -> None:
+    """记录周期流程本次成功日期（成功才写，失败留给下次批次重试）。"""
+    from ..storage.workflow_db import WorkflowDB
+    from ..settings.paths import WORKFLOW_DB_PATH
+
+    db = WorkflowDB(str(WORKFLOW_DB_PATH))
+    db.set_task_meta(
+        interval_flow_meta_key(flow_key), (day or date.today()).isoformat()
+    )
 
 
 
-def run_hsr_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
-    return _run_monthly_flow(logger, "HSR_MONTHLY", "崩铁每月")
+def run_hsr_monthly_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
+    return _run_monthly_flow(logger, "HSR_MONTHLY", "崩铁每月", stop_check=stop_check)
 
 
-def run_genshin_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
-    return _run_monthly_flow(logger, "GENSHIN_MONTHLY", "原神每月")
+def run_genshin_monthly_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
+    return _run_monthly_flow(logger, "GENSHIN_MONTHLY", "原神每月", stop_check=stop_check)
 
 
-def run_zzz_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
-    return _run_monthly_flow(logger, "ZZZ_MONTHLY", "绝区零每月")
+def run_zzz_monthly_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
+    return _run_monthly_flow(logger, "ZZZ_MONTHLY", "绝区零每月", stop_check=stop_check)
 
 
-def run_zzz_logistics_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
+def run_zzz_logistics_monthly_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
     """绝区零后勤商店：与「信号残响」互相独立的第二条月流程。
 
     2026-11-06 定案：两个商店都是每月刷新，不该串在一条 run_flow 里共用
     一个 `monthly_flow:ZZZ_MONTHLY` 标记 —— 信号残响失败会直接 return False，
     后勤商店连跑都跑不到。拆开后各自一个标记、各自成败、各自重试。
     """
-    return _run_monthly_flow(logger, "ZZZ_LOGISTICS_MONTHLY", "绝区零后勤商店")
+    return _run_monthly_flow(
+        logger, "ZZZ_LOGISTICS_MONTHLY", "绝区零后勤商店", stop_check=stop_check
+    )
 
 
-def run_zzz_bangboo_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
+def run_zzz_bangboo_monthly_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
     """绝区零邦布币商店（信源清单→邦布币，买满邦布券）：第三条独立月流程。
 
     2026-11-15 实测复盘：邦布券买满后卡片整卡消失（同母带口径），若与信号残响
@@ -371,16 +533,24 @@ def run_zzz_bangboo_monthly_background(logger: logging.Logger) -> Tuple[bool, st
     后一步永远轮不到。独立 flow_key / 独立 `monthly_flow:ZZZ_BANGBOO_MONTHLY`
     门控，与主流程、后勤流程互不阻断。
     """
-    return _run_monthly_flow(logger, "ZZZ_BANGBOO_MONTHLY", "绝区零邦布币商店")
+    return _run_monthly_flow(
+        logger, "ZZZ_BANGBOO_MONTHLY", "绝区零邦布币商店", stop_check=stop_check
+    )
 
 
-def run_nte_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
-    return _run_monthly_flow(logger, "NTE_MONTHLY", "异环每月")
+def run_nte_monthly_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
+    return _run_monthly_flow(logger, "NTE_MONTHLY", "异环每月", stop_check=stop_check)
 
 
-def run_azur_monthly_background(logger: logging.Logger) -> Tuple[bool, str]:
+def run_azur_monthly_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
     """蓝色星原每月商店（星轨兑换→星轨回归：璀璨/析光忆痕买满；纯粹忆痕不买）。"""
-    return _run_monthly_flow(logger, "AZUR_MONTHLY", "蓝色星原每月")
+    return _run_monthly_flow(
+        logger, "AZUR_MONTHLY", "蓝色星原每月", stop_check=stop_check
+    )
 
 
 # ── 版本周期流程（崩铁 42 天/版本更新对齐，2026-11-12）────────────────
@@ -506,13 +676,14 @@ def _run_version_cycle_flow(
     update_info: Optional[dict] = None,
     now: Optional[datetime] = None,
     app_key: str = "HonkaiStarRail",
+    stop_check: Optional[Callable[[], bool]] = None,
 ) -> Tuple[bool, str]:
     """版本周期流程通用门控 + 执行：到期才 run_flow，成功才写标记。
 
     `update_info`/`now` 可注入（测试用）；不注入时按 `app_key` 读真实日历与时钟。
     `app_key` 默认崩铁（该函数原先只服务崩铁），鸣潮等新流程显式传入。
     """
-    from datetime import date as _date, datetime as _dt
+    from datetime import datetime as _dt
 
     from ..storage.workflow_db import WorkflowDB
     from ..settings.paths import WORKFLOW_DB_PATH
@@ -530,26 +701,35 @@ def _run_version_cycle_flow(
     if not _version_shop_open(info or {}, now=now_dt if isinstance(now_dt, _dt) else None):
         logger.info("[%s] 新版本未开服，顺延（open_at=%s）", label, (info or {}).get("open_at"))
         return True, "新版本未开服，顺延"
-    ok, msg = run_flow(logger, flow_key)
+    ok, msg = run_flow(logger, flow_key, stop_check=stop_check)
     if ok:
         ver = str((info or {}).get("version") or "")
         db.set_task_meta(meta_key, f"{ver}|{today.isoformat()}")
         logger.info("[%s] ✅ %s（已记录版本 %s|%s）", label, msg, ver or "?", today.isoformat())
         return True, f"✅ {msg}"
+    if _stopped_by_user(stop_check, ok):
+        logger.info("[%s] 已按停止请求中止（不写版本标记，下次批次重试）", label)
+        return False, "已按停止请求中止（版本标记未写，下次批次重试）"
     logger.warning("[%s] ❌ %s（下次运行重试）", label, msg)
     return False, f"❌ {msg}（下次运行重试）"
 
 
-def run_hsr_version_shop_background(logger: logging.Logger) -> Tuple[bool, str]:
+def run_hsr_version_shop_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
     """崩铁戏言成真版本商店（金品质三件，随版本重置）。
 
     门控：更新日历版本号变化 → 跑（开服后才跑）；同版本 → 跳过；
     日历不可用 → 42 天 CD 兜底。清单与导航在 flow_configs 的 HSR_VERSION_SHOP。
     """
-    return _run_version_cycle_flow(logger, "HSR_VERSION_SHOP", "崩铁戏言成真商店")
+    return _run_version_cycle_flow(
+        logger, "HSR_VERSION_SHOP", "崩铁戏言成真商店", stop_check=stop_check
+    )
 
 
-def run_wuwa_version_shop_background(logger: logging.Logger) -> Tuple[bool, str]:
+def run_wuwa_version_shop_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
     """鸣潮「海市兑换 → 残振珊瑚」随版本买满折扣抽卡道具（2026-12-06）。
 
     口径（实机截图 + 实测定标）：残振珊瑚页里 -46% 的三件中，只买两件**金色限定**
@@ -566,4 +746,5 @@ def run_wuwa_version_shop_background(logger: logging.Logger) -> Tuple[bool, str]
         "WUWA_VERSION_SHOP",
         "鸣潮海市兑换",
         app_key="WutheringWaves",
+        stop_check=stop_check,
     )

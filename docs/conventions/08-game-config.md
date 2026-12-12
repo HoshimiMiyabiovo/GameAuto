@@ -63,6 +63,15 @@
   `tools/okww_module/runner.py`，按 runner 的 task 结果判定。旧链路裸启动游戏
   后只能等游戏退出，无脚本完成信号，必然 30 分钟监控超时并把游戏杀掉
   （11-28 #537 实锤，还打断了 ok-hna 正在盯的游戏）。
+- **路径向导里的编辑入口（2026-12-12）**：ok-hna 没有打包 exe，路径是「工程根
+  目录 + python.exe」两个值，塞不进 `ScriptToolSpec`（那边按单 launcher 路径
+  解析），所以此前只能手改 `app_config.json`。现在由档案字段
+  `GameProfile.module_script = ModuleScriptSpec(label="ok-hna")` 声明，路径向导
+  按声明自动生成两行（`apps.<app_key>.module_mode.runtime_root` / `python_exe`），
+  根目录那行走文件夹选择器并按目录校验存在性（`bridge.checkPathExists(path, true)`）。
+  `module_script` 只声明「路径放哪」，**不参与** module_mode 的启停/超时；
+  填了路径不会自动把 `enabled` 打开。以后再接 module 模式的脚本，在对应
+  `games/*.py` 加一行 `module_script=...` 即可，不用改 bridge。
 - **runner 泛化**：同一份 runner 现支持 ok-ww 的 `main.py` 与 ok-hna 的
   `config.py` 入口；`--runtime-name` 区分工程（成功标记
   `Successfully Executed Task...` 只给 ok-ww 写）；`stall_log_sec /
@@ -198,6 +207,47 @@
   非法枚举 / 越界 int / 运行中拒绝 / 缺 runtime_root 报错 / 注册表 9 个）；
   同时更新 `suite_stamina_configs_phase2_20261029` 与
   `suite_stamina_view_perf_20261031` 里写死的 7 适配器/7 按钮断言。
+
+## flow_configs 加载期 schema 校验（2026-12-12）
+
+- **为什么**：步骤全是**字符串分发**的隐式契约——`run_flow` 的 `if/elif` 链 +
+  `_BUILTIN_ACTIONS` + `_dispatch_step_action` 只按字符串比对，没有枚举类型兜底。
+  写错的后果分四种，都不在加载时报：
+  1. `action` 拼错且配了模板：模板照样匹配、`matched` 判真，只因
+     `action in ("click_template","click_fixed")` 不成立而不点击、不确认 ——
+     **整条流程报成功，实际一次点击都没发**；
+  2. `action` 拼错且没配模板：耗满 `timeout_sec` 才报「未匹配模板/OCR」，
+     看着像界面没出现；
+  3. `confirm_type` 写错：`execute_confirm_strategy` 静默降级成「无确认」；
+  4. 模板路径不存在 / `press_key` 键名写错（`_scancode_vk` 抛 ValueError）/
+     日志核验 `source` 不在白名单：跑到那一步才炸。
+- **落点**：`runtime/flow_config_schema.py`（纯逻辑、不执行流程、不碰窗口输入）。
+  `BUILTIN_ACTIONS` 由它持有，`foreground_flow_runner._BUILTIN_ACTIONS` 直接引用
+  ——加内建动作只改这一处；`_dispatch_step_action` 的分支与清单由
+  `tests/suite_flow_config_schema_20261212.py` 扫 AST 锁定（加分支忘登记会红）。
+- **拦什么（error，拒绝启动）**：未知 `action`；模板类动作（`click_template`/
+  `wait_template`）既无 `template` 也无 `target_text`；`click_fixed` 的
+  `x_frac`/`y_frac` 缺失或不在 0~1；`wait_process` 无 `process_name`；日志核验
+  `source` ∉ {MINIMAX, TRAE, WORKBUDDY}、`pattern` 配了但不是合法正则；
+  `press_key` 键名映射不了；`confirm_type`/`on_fail`/`search_scope` 不在白名单；
+  数值字段非数字或为负（`max_attempts`/`presses`/`max_rounds` 必须 ≥1）；
+  `*_frac` 比例越界（2 个点或 4 个框）；步骤名重复；`since_step`/`require_step_hit`
+  引用不存在的步骤；**模板文件不存在**（递归进 `items[]`/`shop_groups[i].items[j]`）。
+- **只告警（warning）**：步骤缺 `name`（只能用 stepN 指代，`since_step` 也引用不到）；
+  流程同时没配 `window_title_keywords` 与 `window_process_names`；
+  `run_flow` 的 `stop_after_step` 指错名字（本次会跑到底）。
+- **不拦的合法写法**（写校验规则时踩过）：`clicks: 0` 表示"只等不点"（XM/CJ 的
+  确认步）；`wait_for_log` 不带 `pattern` 走 source 自己的领取证据核验；
+  `press_key` 不写 `key` = 默认 ESC；`monthly_exchange` 的空 `items` 清单
+  （月度清单待定，属有意留空）。
+- **时机**：`run_flow` 在解析 exe / 启动进程**之前**校验，error 直接返回
+  「流程配置校验未通过，已拒绝启动：…（前 3 条）」，不再拉一次游戏/客户端白跑；
+  完整清单进日志（error 用 `logger.error`、warning 用 `logger.warning`）。
+- **口径**：校验器自身绝不抛异常（畸形配置也返回 error 清单）——它是保险丝，
+  崩掉会把本来能跑的流程一起拦死。
+- **回归**：`tests/suite_flow_config_schema_20261212.py`（合成配置，不读仓库里的
+  `flow_configs.json`：合法配置零结论、各类错写、畸形输入、启动前拦截、
+  清单与 dispatch 分支一一对应）。
 
 ## 第三方脚本版本检测与更新提示（2026-11-03）
 
@@ -401,3 +451,44 @@
   fail-fast 语义不变。改前备份 `BaseWWTask.py.bak_20261128`；
   **重装/换血会冲掉，按此重打**；锚点 + 4 个行为桩测由
   `tests/suite_okww_treasure_f_timeout_20261128.py` 锁住。
+
+### v3.8.26 换血（2026-12-12）
+
+- **上游事实**：v3.8.3（11-15）→ v3.8.26（12-11）连发 23 版。此间上游**删光了自定义角色代码引擎**：
+  `CharFactory.apply_team_char_classes`（31 行）、`src/char/CustomCharLoader.py`、
+  `src/gui/CharacterCodeTab.py`、`src/task/CharacterCodeTask.py`、`BaseCombatTask.load_chars` 的
+  apply 调用点、ok-script 的 WebCustomTab/task_tab_* API 全部移除；`custom_tabs` 消费机制
+  （MainWindow `init_class_by_name(tab[0], tab[1])`）与 `CustomTab.add_after_default_tabs` 仍在。
+  移植口径：运行时链路（CustomCharLoader + CharFactory 挂钩 + load_chars 接线）+ GUI 工坊 tab
+  （CharacterCodeTab.py 原样回植 + config custom_tabs 注册）照 v3.8.3 原文恢复；
+  `CharacterCodeTask`（Web tab 变体，依赖已删的 WebCustomTab）**不移植**，桌面 Qt tab 不受影响。
+- **换血步骤**（可复用）：repo 拉新 tag → 旧 working 整目录改名 `working_v383_backup_<日期>` 留回退 →
+  `git archive <tag> | tar -x` 展开纯源码 → 从备份拷回用户数据（configs 含 custom_teams/workshop_mirror、
+  ok_tasks、ok_templates、cache；logs/screenshots 留在备份不拷）。**沙箱坑**：robocopy 大文件会被
+  FS 过滤驱动卡死（30MB 拷 6 分钟无产出），改 `Copy-Item -Recurse` 秒过；拷完必须按「备份 vs 现树」
+  文件数复核（本轮 robocopy 被杀后 configs 只到了 35/56，靠复核发现补齐）。
+- **补丁重打**（改前备份 `*.bak_20261212`，锚点与 v3.8.3 版完全一致）：①战斗边界 4 文件
+  （CombatCheck 类常量/状态字段/新方法/mark_liberation 免判/进战斗重建/in_combat 时戳/熊回声探针防误触
+  + TaskExecutor 节拍钩子 + BaseChar 演出通报 + BaseCombatTask 深塔重建与探针静默）；
+  ②宝箱 F `walk_until_f(time_out=4, backward_time=2)`；③config.py `gui_title='python'` +
+  MainWindow setWindowTitle 只传 title；④config.py custom_tabs + CharacterCodeTab 回植。
+  v3.8.26 锚点区域全部健在（esc_count 分支、in_liberation、chars_loaded 上下文、
+  walk_until_f 签名、check_enabled 结构），重打为逐字回放。
+- **依赖增量**：requirements 仅新增 playwright==1.65.2 / greenlet==3.5.6 / opencc==1.2.0
+  （playwright 元数据只依赖 greenlet，无 pyee）。装法：uv 直连 PyPI 会卡死（11 分钟无产出），
+  pip 本机走镜像会挂 CloseWait，定案**阿里云镜像下 wheel + `pip --no-index --no-deps` 本地装**；
+  playwright 浏览器二进制不装（仅云游戏 capture 用，`ok/device/capture_methods/browser.py` 惰性导入）。
+- **目录与配置**：安装目录改名 `ok-ww-v3.8.3` → `ok-ww-v3.8.26`（app.json current_version 同步）；
+  app_config 五字段翻转（module_mode.runtime_root + _discovery 的 launcher/script_exe_path/两个 monitors
+  log_dir），文本级替换保留原格式，双备份 `app_config.json.bak_20261212_pre_okww3826` +
+  `data/backups/app_config_before_okww3826_20261212.json`。改名前全仓扫描确认零运行时硬编码
+  （tool_manager 按目录扫描，套件走动态解析）。
+- **套件口径**：`suite_okww_battle_boundary_20261121` / `suite_okww_treasure_f_timeout_20261128` 的
+  working 路径改「app_config module_mode.runtime_root → data/okww/ok-ww-v* 扫描」动态解析
+  （对齐「入库文件禁止本机绝对路径」口径），备份存在性断言接受
+  `bak_20261121/bak_20261128`（v3.8.3 原打）与 `bak_20261212`（v3.8.26 重打）两代后缀。
+- **回退预案**：`ok-ww-v3.8.26` 目录改名回 `ok-ww-v3.8.3` + `working_v383_backup_20261212` 改名回
+  `working` + app_config 双备份还原；repo 内 v3.8.3 tag 未删，源码可随时重新 archive。
+- **验证状态**：battle/treasure 15 项、persona 50+ 项、module/okhna/builtin_gui/pythonpath/
+  idle_exit/stall_focus 六套全绿；runner 套件外直拉 ready 正常。**未实机验证**：待一轮真实任务
+  看 `new battle #N` / persona 抖动日志 / 任务完成标记（下一轮鸣潮批次即验收）。

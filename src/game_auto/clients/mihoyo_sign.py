@@ -890,7 +890,8 @@ def login_by_mobile_captcha(mobile: str, captcha: str) -> Dict[str, Any]:
     if retcode and retcode != 0:
         raise MihoyoSignError(str(response.get("message") or f"手机验证码登录失败，返回码：{retcode}"))
     resp_data = response.get("data") or {}
-    LOGGER.info("[米游社] SMS 登录 response data 字段: %s", sorted(resp_data.keys()) if isinstance(resp_data, dict) else type(resp_data).__name__)
+    data_fields = sorted(resp_data.keys()) if isinstance(resp_data, dict) else type(resp_data).__name__
+    LOGGER.info("[米游社] SMS 登录 response data 字段: %s", data_fields)
     _apply_login_response_data(cookies, resp_data)
     stoken_extracted = False
     if isinstance(resp_data, dict):
@@ -1622,7 +1623,6 @@ def complete_qrcode_login(*, browser_name: str = "") -> Dict[str, Any]:
 
     stoken = str(cookies.get("stoken") or cookies.get("stoken_v2") or "").strip()
     account_id = str(cookies.get("account_id") or cookies.get("stuid") or "").strip()
-    mid = str(cookies.get("mid") or "").strip()
 
     LOGGER.info("[米游社] 扫码完成: stoken=%s, account_id=%s", bool(stoken), account_id)
 

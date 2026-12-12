@@ -1,16 +1,13 @@
 """每日进度 / 失败诊断 / 签到详情视图的后台逻辑。"""
 
 import json
-import logging
 import os
 import threading
 import time
-from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import Slot
 
-from ...settings.paths import WORKFLOW_DB_PATH
 from .common import logger
 
 

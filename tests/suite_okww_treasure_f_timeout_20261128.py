@@ -17,16 +17,42 @@ from pathlib import Path
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-WORKING = (
-    PROJECT_ROOT
-    / "data"
-    / "okww"
-    / "ok-ww-v3.8.3"
-    / "data"
-    / "apps"
-    / "ok-ww"
-    / "working"
-)
+
+
+def _resolve_working() -> Path:
+    """内置 ok-ww working 树：app_config 的 module_mode.runtime_root 优先，
+    其次扫描 data/okww/ok-ww-v*/…/working（升级换版本目录后不写死版本号）。"""
+    import json
+
+    candidates = []
+    try:
+        cfg = json.loads((PROJECT_ROOT / "app_config.json").read_text(encoding="utf-8"))
+        raw = str(
+            (((cfg.get("apps") or {}).get("WutheringWaves") or {}).get("module_mode") or {})
+            .get("runtime_root")
+            or ""
+        ).strip()
+        if raw:
+            candidates.append(Path(raw))
+    except (OSError, ValueError):
+        pass
+    data_okww = PROJECT_ROOT / "data" / "okww"
+    if data_okww.is_dir():
+        candidates.extend(
+            app_root / "data" / "apps" / "ok-ww" / "working"
+            for app_root in sorted(data_okww.glob("ok-ww-v*"))
+        )
+    for candidate in candidates:
+        try:
+            candidate = candidate.resolve()
+        except OSError:
+            continue
+        if (candidate / "src" / "combat" / "CombatCheck.py").is_file():
+            return candidate
+    return PROJECT_ROOT / "data" / "okww" / "ok-ww-v3.8.3" / "data" / "apps" / "ok-ww" / "working"
+
+
+WORKING = _resolve_working()
 BASE_WW_TASK = "src/task/BaseWWTask.py"
 
 
@@ -90,7 +116,9 @@ def test_patch_anchors():
     src = _read(BASE_WW_TASK)
     assert "self.walk_until_f(time_out=4, backward_time=2, raise_if_not_found=raise_if_not_found)" in src
     assert "self.walk_until_f(time_out=2, backward_time=0" not in src
-    assert (WORKING / (BASE_WW_TASK + ".bak_20261128")).is_file()
+    assert (WORKING / (BASE_WW_TASK + ".bak_20261128")).is_file() or (
+        WORKING / (BASE_WW_TASK + ".bak_20261212")
+    ).is_file(), "缺改前备份（bak_20261128 或 v3.8.26 重打的 bak_20261212）"
 
 
 def test_default_waits_four_seconds_and_steps_back():

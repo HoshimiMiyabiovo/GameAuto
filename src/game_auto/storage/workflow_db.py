@@ -529,7 +529,10 @@ class WorkflowDB:
 
             cur = conn.execute(
                 """
-                INSERT INTO workflows(name, enabled, exe_path, work_dir, args_json, window_title_keyword, startup_delay, wait_window_timeout, notes)
+                INSERT INTO workflows(
+                    name, enabled, exe_path, work_dir, args_json,
+                    window_title_keyword, startup_delay, wait_window_timeout, notes
+                )
                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (

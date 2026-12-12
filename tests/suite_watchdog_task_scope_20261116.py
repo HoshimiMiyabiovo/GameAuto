@@ -224,14 +224,16 @@ def test_real_single_task_settles_watchdog_abort():
     patches.update(
         get_saved_script_choice=lambda app_key: None,
         prepare_app_for_runtime=lambda *a, **k: False,
-        APPS={"WutheringWaves": {"ok_ww_log_monitor": {"log_dir": "fake"}}},
+        get_app_config=lambda app_key: (
+            {"ok_ww_log_monitor": {"log_dir": "fake"}} if app_key == "WutheringWaves" else {}
+        ),
         run_ok_script_once=fake_run_ok_script,
         _auto_query_daily_progress=lambda *a, **k: None,
         _verify_script_log_result=lambda *a, **k: None,
         get_tracker=lambda *a, **k: FakeTracker(),
     )
     with Patch(tbr, **patches), Patch(flow_diagnostics, record_failure=lambda *a, **k: None):
-        result = tbr._run_single_task(controller, "WutheringWaves", None, cj_should_run=False)
+        result = tbr._run_single_task(controller, "WutheringWaves", None)
 
     check("本任务判失败", result.state == "failed", result.state)
     check("不带用户终止字样", "用户终止" not in result.message, result.message)

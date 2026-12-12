@@ -128,6 +128,8 @@ SCRIPT_TOOLS_DEFAULT_DIR = DATA_DIR / "script_tools"
 CONFIG_BACKUP_DIR = CACHE_DIR / "config_backups"
 # 终末地森空岛查询结果的本地缓存（进页面即时展示，过期后后台刷新）
 ENDFIELD_SKLAND_CACHE = CACHE_DIR / "endfield_skland.json"
+# 异环「游戏名片」查询结果的本地缓存（塔吉多页角色数据分区；同套即时展示机制）
+NTE_PROFILE_CACHE = CACHE_DIR / "nte_profile.json"
 # 鸣潮库街区每日数据的本地缓存（进页面即时展示，过期后后台刷新）
 WUWA_DAILY_CACHE = CACHE_DIR / "wuwa_daily.json"
 # 各游戏官方公告活动时间的本地缓存（services/game_activities.py 读写，

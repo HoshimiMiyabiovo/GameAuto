@@ -79,6 +79,15 @@ REGISTRY = {
     # 判页必须排在 battle 之前，见 TRIAL_PAGE_CHECKS 首位）
     ("baijing_trial.py", "_is_trial_result_page"): "试玩结算面板：「任务完成」AND「获得战利品」双证据（标题+战利品区块；当帧另带 关卡目标/守卫战术终端/击败所有敌人/执行官等级，TRIAL_PAGE_CHECKS 排在 battle 之前防被战斗判据抢走）",
     ("baijing_trial.py", "_is_trait_intro_page"): "角色特性介绍弹窗（#704）：职业名「游徒」AND 特性机制词（异核/元素反应/输出·爆发）≥1，排除词（作战开始/编队队长/开始试玩/体验角色/异核技能）任一在场即让路；与 #664 技能浮层（「异核技能」判据）互斥，判据唯一定义点在 baijing_scene._trait_intro_hit",
+# 2026-12-14 逆水寒手游 日课「游历」（runtime/nshm_youli.py）：每页都要 ≥2 专属
+    # 标记或「标题 + 内容」双证据。特别记一笔：「游历」「小镇」两词既出现在青崖书的
+    # 推荐卡上、也出现在游历页/小镇页左下那双页签上，单词裸判必然串页，所以
+    # `_is_youli_page` 先排除青崖书、`_is_town_page` 先排除游历页，且小镇词表刻意
+    # 不收「小镇」本身。
+    ("nshm_youli.py", "_is_main_world"): "主世界 HUD 锚点 ≥2（跳跃/冲刺/上马/承影；与 runtime/nshm_launcher.py 主世界双帧确认同源）",
+    ("nshm_youli.py", "_is_qingyashu_page"): "标题「青崖书」AND 内容标记 ≥1（活力/推荐/日课点进度/本周风云宝箱）；「风云令」不作标题证据",
+    ("nshm_youli.py", "_is_youli_page"): "『游历』字样 AND 专属标记 ≥2（行囊设置/奖励领取/游历收益/风雅宋/离线交互），并先排除青崖书（该页推荐卡上同样写着「游历」且同屏有「领取」）",
+    ("nshm_youli.py", "_is_town_page"): "专属标记 ≥2（总览/拜访好友/可招募/小镇生产效率/居民心事/集珍），并先排除游历页；词表刻意不含「小镇」（游历页左下也有同名页签）",
 }
 
 FAILURES = []
