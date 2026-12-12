@@ -2710,21 +2710,29 @@
       0.8
     ],
     "close_process_on_finish": true,
-    "_comment": "逆水寒手游日课「游历」（见 docs/conventions/04-game-flows.md 逆水寒条目）：F1 青崖书 → 推荐区「游历」卡 → 任务标记 → 屏幕中心连点（出现选项或「点击空白」提示即停）→「奖励领取」→ 小镇 F2 收菜 → ESC 回大世界。任务标记默认走蓝档彩色模板（assets/templates/逆水寒-游历-任务标记-蓝.png / -蓝2.png，实机裁片，灰度互相关本页 1.000 / 小镇 0.404 / 青崖书 0.465）；也可改配 marker_point_fracs（候选比例坐标，每个候选点完必须等到任务卡「前往」才认命中）。两样都没有时该步如实失败，不会盲点。window_title_keywords 用本体标题「逆水寒手游桌面版」。",
+    "_comment": "逆水寒手游日课「青崖书看板」（见 docs/conventions/04-game-flows.md 逆水寒条目）：主世界 → F1 青崖书 → 推荐区五卡（卡状态用像素亮度判可领/已领）→ ①可领的先领 ②卡名「游历」→ 游历子流程（任务标记 → 中心连点 → 奖励领取 → 小镇 F2 收菜）③卡名「朋友圈」→ 点赞（全服点不动就切本服）④不认识的卡点右上角刷新换掉 ⑤收尾统一领一轮 ⑥点左下「日课点进度」100 节点 → ESC 回大世界。子任务没有固定先后：每轮重新读板再挑，先刷到哪个做哪个。游历子任务的参数写在 `youli` 里（模板/连点/小镇口径与旧的 nshm_youli 步骤完全一致）；只想单跑游历时把 steps 换成旧写法 `{\"action\": \"nshm_youli\", ...}` 即可，钩子会自动退回「只跑游历」。window_title_keywords 用本体标题「逆水寒手游桌面版」。",
     "steps": [
       {
-        "name": "日课游历",
-        "action": "nshm_youli",
+        "name": "日课看板",
+        "action": "nshm_daily",
         "timeout_sec": 600,
-        "step_timeout_sec": 20,
-        "max_clicks": 120,
-        "click_interval_sec": 0.8,
-        "marker_templates": [
-          "assets/templates/逆水寒-游历-任务标记-蓝.png",
-          "assets/templates/逆水寒-游历-任务标记-蓝2.png"
-        ],
-        "marker_point_fracs": [],
-        "skip_town": false
+        "max_rounds": 12,
+        "max_claim_rounds": 5,
+        "moments_timeout_sec": 120,
+        "refresh_unknown_cards": true,
+        "_comment": "refresh_unknown_cards=true 表示不认识的卡（竞技/好感度/副本/探索…）会点右上角刷新换任务，判据是「这张卡的卡名变了」；换不掉就记进摘要不再空点。max_rounds 是看板轮次上限（每轮只做一个动作：领一张 / 跑一个子任务 / 刷一张），12 轮够把五卡走完两遍。",
+        "youli": {
+          "timeout_sec": 300,
+          "step_timeout_sec": 20,
+          "max_clicks": 120,
+          "click_interval_sec": 0.8,
+          "marker_templates": [
+            "assets/templates/逆水寒-游历-任务标记-蓝.png",
+            "assets/templates/逆水寒-游历-任务标记-蓝2.png"
+          ],
+          "marker_point_fracs": [],
+          "skip_town": false
+        }
       }
     ]
   },

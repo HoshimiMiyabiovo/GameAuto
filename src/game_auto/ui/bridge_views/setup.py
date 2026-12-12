@@ -270,66 +270,70 @@ class SetupWizardView:
             return False
 
         from ...settings import manager as cm
-        config = cm.load()
-        apps = config.setdefault("apps", {})
 
-        for item in items:
-            app_key = item.get("app_key", "")
-            field = item.get("field", "")
-            value = item.get("value", "").strip()
+        def _mutate(config: Dict) -> None:
+            apps = config.setdefault("apps", {})
 
-            if not field:
-                continue
+            for item in items:
+                app_key = item.get("app_key", "")
+                field = item.get("field", "")
+                value = item.get("value", "").strip()
 
-            if field == "qbittorrent.path":
-                config.setdefault("qbittorrent", {})["path"] = value
-                continue
+                if not field:
+                    continue
 
-            if field.startswith("flow_exe."):
-                # 独立/每月流程的 exe 路径（GUI 覆盖 flow_configs.json 默认值）
-                flow_key = field.split(".", 1)[1]
-                if flow_key:
-                    config.setdefault("flow_exe_paths", {})[flow_key] = value
-                continue
+                if field == "qbittorrent.path":
+                    config.setdefault("qbittorrent", {})["path"] = value
+                    continue
 
-            if not app_key:
-                continue
+                if field.startswith("flow_exe."):
+                    # 独立/每月流程的 exe 路径（GUI 覆盖 flow_configs.json 默认值）
+                    flow_key = field.split(".", 1)[1]
+                    if flow_key:
+                        config.setdefault("flow_exe_paths", {})[flow_key] = value
+                    continue
 
-            app_cfg = apps.setdefault(app_key, {})
+                if not app_key:
+                    continue
 
-            if field.startswith("module_mode."):
-                # module 模式脚本（ok-hna）的工程根目录 / python.exe：只落
-                # apps.<key>.module_mode.<键>，不碰 _discovery（那是启动器探测
-                # 缓存）；也不动 enabled——是否启用 module 模式是另一件事，
-                # 不因为填了路径就悄悄改运行方式。
-                mode_key = field.split(".", 1)[1]
-                if mode_key:
-                    app_cfg.setdefault("module_mode", {})[mode_key] = value
-                continue
+                app_cfg = apps.setdefault(app_key, {})
 
-            discovery = app_cfg.setdefault("_discovery", {})
+                if field.startswith("module_mode."):
+                    # module 模式脚本（ok-hna）的工程根目录 / python.exe：只落
+                    # apps.<key>.module_mode.<键>，不碰 _discovery（那是启动器探测
+                    # 缓存）；也不动 enabled——是否启用 module 模式是另一件事，
+                    # 不因为填了路径就悄悄改运行方式。
+                    mode_key = field.split(".", 1)[1]
+                    if mode_key:
+                        app_cfg.setdefault("module_mode", {})[mode_key] = value
+                    continue
 
-            if field == "launcher":
-                # 同时写 apps 顶层覆盖与 _discovery 缓存：
-                # 顶层覆盖保证 defaults 里有写死路径的游戏（白荆回廊）
-                # 在 GUI 修改后也能生效；清空时两者同空，回落 defaults。
-                app_cfg["launcher"] = value
-                discovery["launcher"] = value
-            elif field.startswith("launcher_options["):
-                import re
-                m = re.match(r"launcher_options\[(\d+)\]\.launcher", field)
-                if m:
-                    idx = int(m.group(1))
-                    opts = app_cfg.setdefault("launcher_options", [])
-                    while len(opts) <= idx:
-                        opts.append({})
-                    opts[idx]["launcher"] = value
-                    opt_name = opts[idx].get("name", f"option_{idx}")
-                    discovery.setdefault("launcher_options", {})
-                    discovery["launcher_options"][opt_name] = {"launcher": value}
+                discovery = app_cfg.setdefault("_discovery", {})
 
-        config["setup_completed"] = True
-        cm.save(config)
+                if field == "launcher":
+                    # 同时写 apps 顶层覆盖与 _discovery 缓存：
+                    # 顶层覆盖保证 defaults 里有写死路径的游戏（白荆回廊）
+                    # 在 GUI 修改后也能生效；清空时两者同空，回落 defaults。
+                    app_cfg["launcher"] = value
+                    discovery["launcher"] = value
+                elif field.startswith("launcher_options["):
+                    import re
+                    m = re.match(r"launcher_options\[(\d+)\]\.launcher", field)
+                    if m:
+                        idx = int(m.group(1))
+                        opts = app_cfg.setdefault("launcher_options", [])
+                        while len(opts) <= idx:
+                            opts.append({})
+                        opts[idx]["launcher"] = value
+                        opt_name = opts[idx].get("name", f"option_{idx}")
+                        discovery.setdefault("launcher_options", {})
+                        discovery["launcher_options"][opt_name] = {"launcher": value}
+
+            config["setup_completed"] = True
+
+        # 向导保存与后台安装/发现线程并发写 app_config：整段读-改-写必须在
+        # manager 锁内，不能 load→save 两段式整文档覆盖别人的写入。
+        cm.update_config(_mutate)
 
         from ...settings import refresh_runtime_config
         refresh_runtime_config(force=True)

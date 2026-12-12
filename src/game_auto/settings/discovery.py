@@ -28,6 +28,7 @@ exe 路径写回缓存，越用越准。**包装器识别**：第三方脚本常
 
 from __future__ import annotations
 
+import copy
 import os
 import time
 from pathlib import Path
@@ -715,10 +716,194 @@ def apply_runtime_discovery(runtime_config: Dict) -> Dict:
     return runtime_config
 
 
+# ── 探测结果写回（锁外探测 → 锁内合并） ──────────────────────────────
+#
+# 发现流程要扫盘/枚举进程（慢），不能整段持有 manager 锁；但读完快照后直接
+# save 又是两段式，会整文档覆盖探测期间 GUI/安装线程写进去的其它段。做法是
+# 在快照上照常探测，然后只把「发现流程会改写的字段」按叶子合并进
+# update_config 的锁内最新配置（2026-12-13 审计 P1）。
+
+# 发现流程可能改写的字段白名单。新增回写字段时必须同步登记，否则只在快照里
+# 生效、不会落盘。
+_APP_DISCOVERY_KEYS = ("launcher", "script_process_name")
+_GAME_DISCOVERY_KEYS = ("process_name", "exe_path")
+_OPTION_DISCOVERY_KEYS = ("launcher", "script_process_name", "script_exe_path")
+_DISCOVERY_SCALAR_KEYS = (
+    "launcher",
+    "script_process_name",
+    "script_exe_path",
+    "game_process_name",
+    "game_exe_path",
+)
+
+
+def _changed_fields(before: object, after: object, keys: Iterable[str]) -> Dict:
+    """取 after 中相对 before 发生变化的白名单字段；缺失/非 dict 按空处理。"""
+    if not isinstance(after, dict):
+        return {}
+    before_dict = before if isinstance(before, dict) else {}
+    return {
+        key: copy.deepcopy(after[key])
+        for key in keys
+        if key in after and after.get(key) != before_dict.get(key)
+    }
+
+
+def _options_by_name(app_cfg: Dict) -> Dict[str, Dict]:
+    """launcher_options 按 name 建索引；未命名项不参与发现回写。"""
+    options = app_cfg.get("launcher_options")
+    if not isinstance(options, list):
+        return {}
+    return {
+        _as_str(option.get("name")): option
+        for option in options
+        if isinstance(option, dict) and _as_str(option.get("name"))
+    }
+
+
+def _collect_discovery_patch(before_app: Dict, after_app: Dict) -> Dict:
+    """对比探测前后的应用配置，返回只含发现流程改写字段的补丁。
+
+    补丁按目标位置分组（app / game / monitors / options / discovery…），
+    写回时逐叶子合并，避免用探测期的旧快照整段覆盖并发写入。
+    """
+    patch: Dict = {}
+
+    app_fields = _changed_fields(before_app, after_app, _APP_DISCOVERY_KEYS)
+    if app_fields:
+        patch["app"] = app_fields
+
+    game_fields = _changed_fields(
+        before_app.get("game"), after_app.get("game"), _GAME_DISCOVERY_KEYS
+    )
+    if game_fields:
+        patch["game"] = game_fields
+
+    for monitor_key in MONITOR_CONFIG_KEYS:
+        fields = _changed_fields(
+            before_app.get(monitor_key), after_app.get(monitor_key), ("log_dir",)
+        )
+        if fields:
+            patch.setdefault("monitors", {})[monitor_key] = fields
+
+    before_options = _options_by_name(before_app)
+    option_fields: Dict[str, Dict] = {}
+    for name, option in _options_by_name(after_app).items():
+        fields = _changed_fields(before_options.get(name), option, _OPTION_DISCOVERY_KEYS)
+        if fields:
+            option_fields[name] = fields
+    if option_fields:
+        patch["options"] = option_fields
+
+    before_discovery = before_app.get(DISCOVERY_KEY)
+    after_discovery = after_app.get(DISCOVERY_KEY)
+    discovery_fields = _changed_fields(
+        before_discovery, after_discovery, _DISCOVERY_SCALAR_KEYS
+    )
+    if discovery_fields:
+        patch["discovery"] = discovery_fields
+
+    if isinstance(after_discovery, dict):
+        before_option_map = (
+            before_discovery.get("launcher_options")
+            if isinstance(before_discovery, dict)
+            else None
+        )
+        after_option_map = after_discovery.get("launcher_options")
+        option_map_fields: Dict[str, Dict] = {}
+        if isinstance(after_option_map, dict):
+            for name, cache in after_option_map.items():
+                before_cache = (
+                    before_option_map.get(name)
+                    if isinstance(before_option_map, dict)
+                    else None
+                )
+                fields = _changed_fields(before_cache, cache, _OPTION_DISCOVERY_KEYS)
+                if fields:
+                    option_map_fields[str(name)] = fields
+        if option_map_fields:
+            patch["discovery_options"] = option_map_fields
+
+        before_monitors = (
+            before_discovery.get("monitors")
+            if isinstance(before_discovery, dict)
+            else None
+        )
+        after_monitors = after_discovery.get("monitors")
+        monitor_cache_fields: Dict[str, Dict] = {}
+        if isinstance(after_monitors, dict):
+            for monitor_key, cache in after_monitors.items():
+                before_cache = (
+                    before_monitors.get(monitor_key)
+                    if isinstance(before_monitors, dict)
+                    else None
+                )
+                fields = _changed_fields(before_cache, cache, ("log_dir",))
+                if fields:
+                    monitor_cache_fields[str(monitor_key)] = fields
+        if monitor_cache_fields:
+            patch["discovery_monitors"] = monitor_cache_fields
+
+    return patch
+
+
+def _ensure_dict(parent: Dict, key: str) -> Dict:
+    """取/建子字典；值不是 dict 时替换成空 dict（与发现流程的 create 语义一致）。"""
+    value = parent.get(key)
+    if not isinstance(value, dict):
+        value = {}
+        parent[key] = value
+    return value
+
+
+def _apply_discovery_patch(app_cfg: Dict, patch: Dict) -> None:
+    """把 _collect_discovery_patch 的补丁合并进锁内最新配置（只动白名单叶子）。"""
+    app_fields = patch.get("app")
+    if isinstance(app_fields, dict):
+        app_cfg.update(app_fields)
+
+    game_fields = patch.get("game")
+    if isinstance(game_fields, dict):
+        _ensure_dict(app_cfg, "game").update(game_fields)
+
+    monitor_fields = patch.get("monitors")
+    if isinstance(monitor_fields, dict):
+        for monitor_key, fields in monitor_fields.items():
+            if isinstance(fields, dict):
+                _ensure_dict(app_cfg, str(monitor_key)).update(fields)
+
+    option_fields = patch.get("options")
+    if isinstance(option_fields, dict):
+        # 按 name 重新定位：探测期间 launcher_options 可能被 GUI 增删/重排
+        options = _options_by_name(app_cfg)
+        for name, fields in option_fields.items():
+            option = options.get(str(name))
+            if isinstance(option, dict) and isinstance(fields, dict):
+                option.update(fields)
+
+    discovery_fields = patch.get("discovery")
+    if isinstance(discovery_fields, dict):
+        _ensure_dict(app_cfg, DISCOVERY_KEY).update(discovery_fields)
+
+    option_map_fields = patch.get("discovery_options")
+    if isinstance(option_map_fields, dict):
+        option_map = _ensure_dict(_ensure_dict(app_cfg, DISCOVERY_KEY), "launcher_options")
+        for name, fields in option_map_fields.items():
+            if isinstance(fields, dict):
+                _ensure_dict(option_map, str(name)).update(fields)
+
+    monitor_cache_fields = patch.get("discovery_monitors")
+    if isinstance(monitor_cache_fields, dict):
+        monitors = _ensure_dict(_ensure_dict(app_cfg, DISCOVERY_KEY), "monitors")
+        for monitor_key, fields in monitor_cache_fields.items():
+            if isinstance(fields, dict):
+                _ensure_dict(monitors, str(monitor_key)).update(fields)
+
+
 def prepare_app_for_runtime(app_key: str, script_choice: Optional[str] = None, logger=None) -> bool:
     """任务启动前的总入口：解析启动器路径 + 补齐日志目录（automation_controller 调用）。
 
-    返回是否有任何配置变更（有则已顺手 cm.save 落盘）。
+    返回是否有任何配置变更（有则已锁内合并落盘）。
     抛异常或 app 不存在返回 False——调用方按"路径未变"继续，不应因此中断任务。
     """
     config = cm.load(force=True)
@@ -730,18 +915,67 @@ def prepare_app_for_runtime(app_key: str, script_choice: Optional[str] = None, l
     if not isinstance(app_cfg, dict):
         return False
 
+    # before 只用于对比"这次探测改了什么"，不参与落盘
+    before_app = copy.deepcopy(app_cfg)
     _apply_cached_discovery(app_cfg)
     option_cfg = _resolve_launcher_option(app_cfg, script_choice)
     option_name = _as_str(option_cfg.get("name")) if isinstance(option_cfg, dict) else None
     target_cfg = option_cfg if isinstance(option_cfg, dict) else app_cfg
 
-    changed = False
-    launcher_path, launcher_changed = _discover_launcher_path(app_key, app_cfg, target_cfg, option_name, logger)
-    changed |= launcher_changed
-    changed |= _ensure_monitor_log_dirs(app_key, app_cfg, [launcher_path], logger)
+    launcher_path = _discover_launcher_path(
+        app_key, app_cfg, target_cfg, option_name, logger
+    )[0]
+    _ensure_monitor_log_dirs(app_key, app_cfg, [launcher_path], logger)
 
-    if changed:
-        cm.save(config)
+    patch = _collect_discovery_patch(before_app, app_cfg)
+    if not patch:
+        return False
+
+    def _mutate(cfg: Dict) -> None:
+        fresh_apps = cfg.get("apps")
+        if not isinstance(fresh_apps, dict):
+            return
+        fresh_app = fresh_apps.get(app_key)
+        if isinstance(fresh_app, dict):
+            _apply_discovery_patch(fresh_app, patch)
+
+    # 上面的扫盘/进程枚举都在锁外；只有补丁合并这一段进 manager 锁，
+    # 不会覆盖探测期间其它线程/安装器写入的配置段。
+    cm.update_config(_mutate)
+    return True
+
+
+def _apply_process_snapshot(
+    app_cfg: Dict,
+    role: str,
+    snapshot: ProcessSnapshot,
+    option_name: Optional[str],
+) -> bool:
+    """把进程快照写进 app_cfg 的正式字段与 _discovery 缓存，返回缓存是否有变化。
+
+    同一份逻辑先在探测快照上跑一遍判断"有没有值得落盘的变更"，再在
+    update_config 的锁内最新配置上重放——不能把探测期的整份配置写回去。
+    """
+    changed = False
+    if role == "game":
+        cache = _target_discovery_cache(app_cfg, None, create=True)
+        changed |= _set_if_changed(cache, "game_process_name", snapshot.name)
+        if snapshot.exe_path:
+            changed |= _set_if_changed(cache, "game_exe_path", snapshot.exe_path)
+        game_cfg = app_cfg.get("game")
+        if isinstance(game_cfg, dict):
+            game_cfg["process_name"] = snapshot.name
+    else:
+        cache = _target_discovery_cache(app_cfg, option_name, create=True)
+        changed |= _set_if_changed(cache, "script_process_name", snapshot.name)
+        if snapshot.exe_path:
+            changed |= _set_if_changed(cache, "script_exe_path", snapshot.exe_path)
+            if Path(snapshot.exe_path).name.lower() not in WRAPPER_PROCESS_NAMES:
+                changed |= _set_if_changed(cache, "launcher", snapshot.exe_path)
+
+        option_cfg = _resolve_launcher_option(app_cfg, option_name)
+        target_cfg = option_cfg if isinstance(option_cfg, dict) else app_cfg
+        target_cfg["script_process_name"] = snapshot.name
     return changed
 
 
@@ -771,37 +1005,38 @@ def remember_process_snapshot(
     if not isinstance(app_cfg, dict):
         return False
 
-    changed = False
-    if role == "game":
-        if _is_wrapper_process_name(snapshot.name) or _is_wrapper_process_path(snapshot.exe_path):
-            _log(logger, "warning", f"[路径发现] {app_key} 忽略包装器game进程缓存: {ProcessSupervisor.describe_process(snapshot)}")
-            return False
-        cache = _target_discovery_cache(app_cfg, None, create=True)
-        changed |= _set_if_changed(cache, "game_process_name", snapshot.name)
-        if snapshot.exe_path:
-            changed |= _set_if_changed(cache, "game_exe_path", snapshot.exe_path)
-        game_cfg = app_cfg.get("game")
-        if isinstance(game_cfg, dict):
-            game_cfg["process_name"] = snapshot.name
-    else:
-        if _is_wrapper_process_name(snapshot.name) or _is_wrapper_process_path(snapshot.exe_path):
-            _log(logger, "warning", f"[路径发现] {app_key} 忽略包装器script进程缓存: {ProcessSupervisor.describe_process(snapshot)}")
-            return False
-        option_cfg = _resolve_launcher_option(app_cfg, script_choice)
-        option_name = _as_str(option_cfg.get("name")) if isinstance(option_cfg, dict) else None
-        cache = _target_discovery_cache(app_cfg, option_name, create=True)
-        changed |= _set_if_changed(cache, "script_process_name", snapshot.name)
-        if snapshot.exe_path:
-            changed |= _set_if_changed(cache, "script_exe_path", snapshot.exe_path)
-            if Path(snapshot.exe_path).name.lower() not in WRAPPER_PROCESS_NAMES:
-                changed |= _set_if_changed(cache, "launcher", snapshot.exe_path)
-
-        target_cfg = option_cfg if isinstance(option_cfg, dict) else app_cfg
-        target_cfg["script_process_name"] = snapshot.name
-
-    if not changed:
+    if _is_wrapper_process_name(snapshot.name) or _is_wrapper_process_path(snapshot.exe_path):
+        _log(
+            logger,
+            "warning",
+            f"[路径发现] {app_key} 忽略包装器{role}进程缓存: "
+            f"{ProcessSupervisor.describe_process(snapshot)}",
+        )
         return False
 
-    cm.save(config)
-    _log(logger, "info", f"[路径发现] {app_key} 已回写{role}进程缓存: {ProcessSupervisor.describe_process(snapshot)}")
+    option_name: Optional[str] = None
+    if role != "game":
+        option_cfg = _resolve_launcher_option(app_cfg, script_choice)
+        option_name = _as_str(option_cfg.get("name")) if isinstance(option_cfg, dict) else None
+
+    # 先在探测快照上判断是否有缓存变化：没有就不写盘（与旧口径一致）
+    if not _apply_process_snapshot(app_cfg, role, snapshot, option_name):
+        return False
+
+    def _mutate(cfg: Dict) -> None:
+        fresh_apps = cfg.get("apps")
+        if not isinstance(fresh_apps, dict):
+            return
+        fresh_app = fresh_apps.get(app_key)
+        if isinstance(fresh_app, dict):
+            _apply_process_snapshot(fresh_app, role, snapshot, option_name)
+
+    # 锁内只重放这一次快照写入，不整文档覆盖并发写者
+    cm.update_config(_mutate)
+    _log(
+        logger,
+        "info",
+        f"[路径发现] {app_key} 已回写{role}进程缓存: "
+        f"{ProcessSupervisor.describe_process(snapshot)}",
+    )
     return True

@@ -292,23 +292,26 @@ def register_launcher_path(app_key: str, option_name: str, launcher: str) -> Non
     """
     from ..settings import manager as cm
 
-    config = cm.load()
-    apps = config.setdefault("apps", {})
-    app_cfg = apps.setdefault(app_key, {})
-    discovery = app_cfg.setdefault("_discovery", {})
-    if option_name:
-        opts = app_cfg.setdefault("launcher_options", [])
-        idx = next((i for i, o in enumerate(opts) if o.get("name") == option_name), None)
-        if idx is None:
-            opts.append({"name": option_name})
-            idx = len(opts) - 1
-        opts[idx]["launcher"] = launcher
-        discovery.setdefault("launcher_options", {})
-        discovery["launcher_options"][option_name] = {"launcher": launcher}
-    else:
-        app_cfg["launcher"] = launcher
-        discovery["launcher"] = launcher
-    cm.save(config)
+    def _mutate(config: Dict) -> None:
+        apps = config.setdefault("apps", {})
+        app_cfg = apps.setdefault(app_key, {})
+        discovery = app_cfg.setdefault("_discovery", {})
+        if option_name:
+            opts = app_cfg.setdefault("launcher_options", [])
+            idx = next((i for i, o in enumerate(opts) if o.get("name") == option_name), None)
+            if idx is None:
+                opts.append({"name": option_name})
+                idx = len(opts) - 1
+            opts[idx]["launcher"] = launcher
+            discovery.setdefault("launcher_options", {})
+            discovery["launcher_options"][option_name] = {"launcher": launcher}
+        else:
+            app_cfg["launcher"] = launcher
+            discovery["launcher"] = launcher
+
+    # 安装线程与 GUI/启动流程并发写 app_config：读-改-写必须在 manager 锁内，
+    # 两段式 load→save 会整文档覆盖掉安装期间 GUI 写入的其它段。
+    cm.update_config(_mutate)
 
     from ..settings import refresh_runtime_config
 

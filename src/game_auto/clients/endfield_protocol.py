@@ -6,9 +6,10 @@ api_key 从 https://end.shallow.ink/ 获取。
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -197,6 +198,155 @@ class EndfieldProtocolClient:
         )
 
 
+@dataclass(frozen=True)
+class _QuerySpec:
+    """终末地协议查询分发规格。"""
+
+    handler: Callable[[EndfieldProtocolClient, Optional[str], Optional[str], Dict[str, Any]], Any]
+    required: Tuple[str, ...] = ()
+    missing_label: str = ""
+
+
+def _role_server_spec(method: str) -> _QuerySpec:
+    def _call(
+        client: EndfieldProtocolClient,
+        role_id: Optional[str],
+        server_id: Optional[str],
+        _kwargs: Dict[str, Any],
+    ) -> Any:
+        return getattr(client, method)(role_id or "", server_id or "")
+
+    return _QuerySpec(
+        handler=_call,
+        required=("role_id", "server_id"),
+        missing_label="role_id 或 server_id",
+    )
+
+
+def _bare_spec(method: str) -> _QuerySpec:
+    def _call(
+        client: EndfieldProtocolClient,
+        _role_id: Optional[str],
+        _server_id: Optional[str],
+        _kwargs: Dict[str, Any],
+    ) -> Any:
+        return getattr(client, method)()
+
+    return _QuerySpec(handler=_call)
+
+
+def _query_card_detail(
+    client: EndfieldProtocolClient,
+    role_id: Optional[str],
+    server_id: Optional[str],
+    kwargs: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    return client.card_detail(role_id or "", server_id or "", kwargs.get("user_id", ""))
+
+
+def _query_card_char(
+    client: EndfieldProtocolClient,
+    role_id: Optional[str],
+    server_id: Optional[str],
+    kwargs: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    return client.card_char(
+        role_id or "",
+        server_id or "",
+        inst_id=kwargs.get("inst_id"),
+        operator_id=kwargs.get("operator_id"),
+        char_id=kwargs.get("char_id"),
+    )
+
+
+def _query_gacha_fetch(
+    client: EndfieldProtocolClient,
+    role_id: Optional[str],
+    _server_id: Optional[str],
+    _kwargs: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    return client.gacha_fetch(role_id or "")
+
+
+def _query_gacha_records(
+    client: EndfieldProtocolClient,
+    _role_id: Optional[str],
+    _server_id: Optional[str],
+    kwargs: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    return client.gacha_records(
+        pools=kwargs.get("pools", ""),
+        page=int(kwargs.get("page", 1)),
+        limit=int(kwargs.get("limit", 500)),
+    )
+
+
+def _query_gacha_global_stats(
+    client: EndfieldProtocolClient,
+    _role_id: Optional[str],
+    _server_id: Optional[str],
+    kwargs: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    return client.gacha_global_stats(
+        pool_period=kwargs.get("pool_period"),
+        provider=kwargs.get("provider"),
+    )
+
+
+def _query_all_gacha_records(
+    client: EndfieldProtocolClient,
+    _role_id: Optional[str],
+    _server_id: Optional[str],
+    kwargs: Dict[str, Any],
+) -> Optional[List[Dict[str, Any]]]:
+    return client.all_gacha_records(pools=kwargs.get("pools", ""))
+
+
+def _query_bindings(
+    client: EndfieldProtocolClient,
+    _role_id: Optional[str],
+    _server_id: Optional[str],
+    kwargs: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    return client.bindings(
+        kwargs.get("user_identifier", ""),
+        kwargs.get("client_type", ""),
+        kwargs.get("provider", ""),
+    )
+
+
+_QUERY_SPECS: Dict[str, _QuerySpec] = {
+    "attendance": _role_server_spec("attendance"),
+    "note": _role_server_spec("note"),
+    "stamina": _role_server_spec("stamina"),
+    "card_detail": _QuerySpec(
+        handler=_query_card_detail,
+        required=("role_id", "server_id", "user_id"),
+        missing_label="role_id/server_id/user_id",
+    ),
+    "card_char": _QuerySpec(
+        handler=_query_card_char,
+        required=("role_id", "server_id"),
+        missing_label="role_id 或 server_id",
+    ),
+    "spaceship": _role_server_spec("spaceship"),
+    "domain": _role_server_spec("domain"),
+    "achieve": _role_server_spec("achieve"),
+    "search_chars": _bare_spec("search_chars"),
+    "gacha_accounts": _bare_spec("gacha_accounts"),
+    "gacha_fetch": _QuerySpec(
+        handler=_query_gacha_fetch,
+        required=("role_id",),
+        missing_label="role_id",
+    ),
+    "gacha_records": _QuerySpec(handler=_query_gacha_records),
+    "gacha_stats": _bare_spec("gacha_stats"),
+    "gacha_global_stats": _QuerySpec(handler=_query_gacha_global_stats),
+    "all_gacha_records": _QuerySpec(handler=_query_all_gacha_records),
+    "bindings": _QuerySpec(handler=_query_bindings),
+}
+
+
 def perform_query(
     api_key: Optional[str],
     framework_token: Optional[str],
@@ -205,79 +355,20 @@ def perform_query(
     query_type: str,
     **kwargs: Any,
 ) -> Optional[Dict[str, Any]]:
+    """按 query_type 查表分发并执行 Endfield Protocol 接口请求。"""
+    spec = _QUERY_SPECS.get(query_type)
+    if spec is None:
+        LOGGER.warning("[EndfieldProtocol] 未知查询类型: %s", query_type)
+        return None
+
+    values: Dict[str, Any] = {
+        "role_id": role_id,
+        "server_id": server_id,
+        "user_id": kwargs.get("user_id", ""),
+    }
+    if spec.required and any(not values.get(key) for key in spec.required):
+        LOGGER.warning("[EndfieldProtocol] %s 缺少 %s", query_type, spec.missing_label)
+        return None
+
     client = EndfieldProtocolClient(api_key=api_key, framework_token=framework_token)
-
-    def _require_role_server() -> bool:
-        if not role_id or not server_id:
-            LOGGER.warning("[EndfieldProtocol] %s 缺少 role_id 或 server_id", query_type)
-            return False
-        return True
-
-    if query_type == "attendance":
-        if not _require_role_server():
-            return None
-        return client.attendance(role_id, server_id)  # type: ignore[arg-type]
-    elif query_type == "note":
-        if not _require_role_server():
-            return None
-        return client.note(role_id, server_id)  # type: ignore[arg-type]
-    elif query_type == "stamina":
-        if not _require_role_server():
-            return None
-        return client.stamina(role_id, server_id)  # type: ignore[arg-type]
-    elif query_type == "card_detail":
-        user_id = kwargs.get("user_id", "")
-        if not role_id or not server_id or not user_id:
-            LOGGER.warning("[EndfieldProtocol] %s 缺少 role_id/server_id/user_id", query_type)
-            return None
-        return client.card_detail(role_id, server_id, user_id)  # type: ignore[arg-type]
-    elif query_type == "card_char":
-        inst_id = kwargs.get("inst_id")
-        operator_id = kwargs.get("operator_id")
-        char_id = kwargs.get("char_id")
-        if not _require_role_server():
-            return None
-        return client.card_char(role_id, server_id,  # type: ignore[arg-type]
-                                inst_id=inst_id, operator_id=operator_id, char_id=char_id)
-    elif query_type == "spaceship":
-        if not _require_role_server():
-            return None
-        return client.spaceship(role_id, server_id)  # type: ignore[arg-type]
-    elif query_type == "domain":
-        if not _require_role_server():
-            return None
-        return client.domain(role_id, server_id)  # type: ignore[arg-type]
-    elif query_type == "achieve":
-        if not _require_role_server():
-            return None
-        return client.achieve(role_id, server_id)  # type: ignore[arg-type]
-    elif query_type == "search_chars":
-        return client.search_chars()
-    elif query_type == "gacha_accounts":
-        return client.gacha_accounts()
-    elif query_type == "gacha_fetch":
-        if not role_id:
-            LOGGER.warning("[EndfieldProtocol] %s 缺少 role_id", query_type)
-            return None
-        return client.gacha_fetch(role_id)
-    elif query_type == "gacha_records":
-        pools = kwargs.get("pools", "")
-        page = int(kwargs.get("page", 1))
-        limit = int(kwargs.get("limit", 500))
-        return client.gacha_records(pools=pools, page=page, limit=limit)
-    elif query_type == "gacha_stats":
-        return client.gacha_stats()
-    elif query_type == "gacha_global_stats":
-        return client.gacha_global_stats(
-            pool_period=kwargs.get("pool_period"), provider=kwargs.get("provider"))
-    elif query_type == "all_gacha_records":
-        pools = kwargs.get("pools", "")
-        return client.all_gacha_records(pools=pools)
-    elif query_type == "bindings":
-        user_identifier = kwargs.get("user_identifier", "")
-        client_type = kwargs.get("client_type", "")
-        provider = kwargs.get("provider", "")
-        return client.bindings(user_identifier, client_type, provider)
-
-    LOGGER.warning("[EndfieldProtocol] 未知查询类型: %s", query_type)
-    return None
+    return spec.handler(client, role_id, server_id, kwargs)

@@ -1391,8 +1391,10 @@ def _resolve_step_template(step_text: str) -> Optional[str]:
 
 
 def _get_template_path_from_db(template_key: str) -> Optional[str]:
+    """按 template_key 从工作流模板库读取存在的本地图片路径。"""
     if not template_key or not os.path.exists(WORKFLOW_DB_PATH):
         return None
+    conn: Optional[sqlite3.Connection] = None
     try:
         conn = sqlite3.connect(WORKFLOW_DB_PATH)
         conn.row_factory = sqlite3.Row
@@ -1400,13 +1402,16 @@ def _get_template_path_from_db(template_key: str) -> Optional[str]:
             "SELECT image_path FROM image_templates WHERE template_key = ? LIMIT 1",
             (template_key,),
         ).fetchone()
-        conn.close()
         if not row:
             return None
         image_path = row["image_path"]
         return image_path if image_path and os.path.exists(image_path) else None
-    except Exception:
+    except Exception as exc:
+        _LOGGER.debug("[OCR] 读取模板库路径失败 (%s): %s", template_key, exc)
         return None
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _find_text_center(target_text: str, region: Optional[Tuple[int, int, int, int]] = None) -> Optional[Tuple[int, int]]:

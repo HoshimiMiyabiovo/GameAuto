@@ -2938,6 +2938,11 @@ _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
     # 逐个验证的候选比例坐标，两样都没配就诚实失败（见 runtime/nshm_youli.py）。
     "nshm_youli": _module_action(
         ".nshm_youli", "run_youli_daily", "游历完成"),
+    # 逆水寒手游：日课「青崖书看板」——推荐区五卡状态（亮度判可领/已领 + OCR 认卡名）
+    # → 逐个领取 → 游历 / 朋友圈子任务（无固定先后，每轮重新读板再挑）→ 不认识的卡
+    # 点右上角刷新 → 点左下 100 进度节点 → ESC 回大世界。见 runtime/nshm_daily.py。
+    "nshm_daily": _module_action(
+        ".nshm_daily", "run_daily_board", "日课完成"),
     # 脚本任务清单同步：点标签页 → 滚动扫描 → 勾选新出现条目（XM/CJ）
     "script_checklist_sync": _custom_action(_act_script_checklist_sync, "清单同步完成"),
     # 通用扫描码按键（内部自带 OCR 复验与重按循环，成功日志由实现自己打）

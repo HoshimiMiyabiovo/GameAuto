@@ -601,10 +601,14 @@ class DailyView:
                 logger.warning("[Bridge] 读取 mihoyo_sign tracker 状态失败: %s", exc)
 
             # tracker 里没有 → 兜底显示"尚未签到"
+            # 读配置走 settings.manager.load()（与写侧 _update_sign_status 同口径）：
+            # 返回值已做 DPAPI 解密，解密失败为空串会正确落入"未配置"分支。
+            # 裸读盘上文件拿到的是 "dpapi:..." 密文，bool() 恒为 True，会误判"已配置"；
+            # 且绕过主文件损坏时的 .bak 恢复逻辑。
             try:
-                from ...settings.paths import APP_CONFIG_PATH
-                cfg = json.loads(APP_CONFIG_PATH.read_text(encoding="utf-8"))
-            except (FileNotFoundError, json.JSONDecodeError):
+                from ...settings import manager as cfg_manager
+                cfg = cfg_manager.load()
+            except Exception:
                 cfg = {}
             ms = cfg.get("mihoyo_sign") or {}
             cookie = str(ms.get("cookie") or ms.get("stoken_cookie") or "").strip()
@@ -626,11 +630,11 @@ class DailyView:
                 "sign_source": "mihoyo_sign",
             }
 
-        # 其余来源：状态在 app_config.json 的 last_sign_*
+        # 其余来源：状态在 app_config.json 的 last_sign_*（走 manager.load() 解密，理由同上）
         try:
-            from ...settings.paths import APP_CONFIG_PATH
-            cfg = json.loads(APP_CONFIG_PATH.read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError):
+            from ...settings import manager as cfg_manager
+            cfg = cfg_manager.load()
+        except Exception:
             return None
         section = cfg.get(section_name) or {}
         if not isinstance(section, dict):

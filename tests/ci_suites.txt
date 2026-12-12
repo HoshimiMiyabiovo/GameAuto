@@ -43,6 +43,7 @@ suite_cj_start_verify_20261206.py
 suite_click_fixed_rect_20261211.py
 suite_click_guard_20261117.py
 suite_config_lock_robustness_20261109.py
+suite_config_write_atomic_20261213.py
 suite_confirm_button_guard_20261107.py
 suite_confirm_disappear_poll_20261021.py
 suite_daily_api_query_gate_20261031.py
@@ -238,3 +239,4 @@ suite_nte_profile_20261212.py
 suite_endfield_war_echo_20261212.py
 suite_periodic_flow_switches_20261212.py
 suite_nshm_youli_chain_20261216.py
+suite_nshm_daily_20261216.py

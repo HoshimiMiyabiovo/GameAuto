@@ -61,6 +61,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -103,6 +104,9 @@ LIKE_ICON_DX_FRAC = -0.011
 LIKE_ICON_HALF_FRAC = (0.012, 0.014)
 LIKE_BRIGHT_DELTA = 10.0
 LIKE_MAX_ANCHORS = 2
+# 计数文案：纯数字，带千分位/万/千/亿后缀或 + 号（实帧见过 157 与 5.4万 两种形态；
+# 「10分钟前」这类时间文案含中文单位，天然被这里排除）
+COUNT_TEXT_RE = re.compile(r"^\d+(?:[.,]\d+)?[万千亿]?\+?$")
 
 # ── 预算与熔断 ──────────────────────────────────────────────────────────────
 DEFAULT_TIMEOUT_SEC = 600.0
@@ -363,24 +367,32 @@ def plan_next_action(
     3. `refresh`：不认识的卡（且没试过刷新）→ 点右上角换任务；
     4. `done`：没有可做的事。
     """
-    done = {str(t or "") for t in done_titles}
+    done = {_norm(str(t)) for t in done_titles if str(t or "").strip()}
     tried = {int(s) for s in tried_refresh}
+    youli_key = _norm(YOULI_CARD_TEXTS[0])
+    moments_key = _norm(MOMENTS_CARD_TEXTS[0])
     for card in cards:
         if card.get("claimable"):
             return "claim", int(card["slot"])
     for card in cards:
         title = str(card.get("title") or "")
-        if not title or title in done or card.get("claimable"):
+        if not title or card.get("claimable"):
             continue
-        if any(_norm(w) in title for w in YOULI_CARD_TEXTS):
+        # 卡名可能带版本噪声（「游历（1）」/「朋友圈·新」），所以「做过没」按关键词比，
+        # 不按整串比——否则同一张卡每天会被重复跑一遍子任务，白烧预算。
+        if youli_key in title:
+            if youli_key in done:
+                continue
             return "youli", int(card["slot"])
-        if any(_norm(w) in title for w in MOMENTS_CARD_TEXTS):
+        if moments_key in title:
+            if moments_key in done:
+                continue
             return "moments", int(card["slot"])
     if allow_refresh:
         for card in cards:
             slot = int(card["slot"])
-            title = str(card.get("title") or "")
-            if card.get("claimable") or title in done or slot in tried:
+            title = _norm(str(card.get("title") or ""))
+            if card.get("claimable") or (title and title in done) or slot in tried:
                 continue
             return "refresh", slot
     return "done", None
@@ -532,7 +544,7 @@ def like_anchors(results: Sequence[Dict], region, limit: int = LIKE_MAX_ANCHORS)
         if conf < 0.5:
             continue
         text = _norm(str(item.get("text") or ""))
-        if not text or len(text) > 6 or not text.isdigit():
+        if not text or len(text) > 6 or not COUNT_TEXT_RE.match(text):
             continue
         fb = _local_frac_box(item, region)
         if fb is None:

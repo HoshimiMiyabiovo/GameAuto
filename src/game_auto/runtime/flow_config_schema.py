@@ -67,6 +67,10 @@ BUILTIN_ACTIONS: Tuple[str, ...] = (
     # 逆水寒手游：日课 → 游历 → 小镇收菜（OCR 驱动，任务标记走 color_match 或
     # 逐一验证的候选比例坐标，见 runtime/nshm_youli.py）
     "nshm_youli",
+    # 逆水寒手游：日课「青崖书看板」——读推荐区五卡状态 → 逐个领取 → 游历/朋友圈
+    # 子任务（无固定先后）→ 不认识的卡点右上角刷新 → 点 100 进度节点
+    # （见 runtime/nshm_daily.py；它是游历的上层，单跑游历仍用 nshm_youli）
+    "nshm_daily",
     "press_key",
     "wait_for_log",
 )

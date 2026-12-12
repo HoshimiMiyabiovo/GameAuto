@@ -64,6 +64,7 @@ def _install(*, youli_step=None, youli_result=None, pass_result=None, hwnd=777):
     youli_result / pass_result 传 Exception 时对应桩会抛出，用来验异常收口。
     """
     from game_auto.runtime import nshm_battle_pass as bp
+    from game_auto.runtime import nshm_daily as nd
     from game_auto.runtime import nshm_launcher as nl
 
     youli_result = (True, "游历完成：小镇收菜完成") if youli_result is None else youli_result
@@ -96,14 +97,20 @@ def _install(*, youli_step=None, youli_result=None, pass_result=None, hwnd=777):
             raise pass_result
         return pass_result
 
-    orig = (yo.load_daily_step, yo.run_youli_daily, bp.claim_battle_pass, nl.find_game_window)
+    orig = (yo.load_daily_step, yo.run_youli_daily, bp.claim_battle_pass,
+            nl.find_game_window, nd.load_daily_step)
     yo.load_daily_step = fake_load
     yo.run_youli_daily = fake_youli
     bp.claim_battle_pass = fake_pass
     nl.find_game_window = lambda: hwnd
+    # 2026-12-16 起钩子先问「日课看板」（nshm_daily）配置；本套件只回归「游历 → 战令」
+    # 这条链，把看板步骤打成未配置，走 else 分支的旧路径，也避免真读 flow_configs.json
+    # 触发 OCR。
+    nd.load_daily_step = lambda logger=None: None
 
     def restore():
-        yo.load_daily_step, yo.run_youli_daily, bp.claim_battle_pass, nl.find_game_window = orig
+        (yo.load_daily_step, yo.run_youli_daily, bp.claim_battle_pass,
+         nl.find_game_window, nd.load_daily_step) = orig
 
     return calls, restore
 
