@@ -166,7 +166,10 @@ def _rebuild_log_queue(logger: logging.Logger) -> None:
         if old_listener is not None:
             try:
                 old_listener.stop()
-            except Exception:
+            except Exception:  # noqa: BLE001 - 日志设施自身失败
+                # 旧 listener 线程可能已自行结束/队列已关；失败不影响下面重挂
+                # （移除 handler + close 旧流 + 起新 listener）。这里不写日志：
+                # 拆件期间 logger 状态未就绪，写入可能丢失或再次抛错。
                 pass
         for h in logger.handlers[:]:
             if h.__class__.__name__ in ("WebLogHandler", "UILogHandler"):
@@ -176,7 +179,10 @@ def _rebuild_log_queue(logger: logging.Logger) -> None:
             for h in getattr(old_listener, "handlers", []) or []:
                 try:
                     h.close()
-                except Exception:
+                except Exception:  # noqa: BLE001 - 日志设施自身失败
+                    # 流可能已被 listener 线程关过或已断开，close 抛错无影响：
+                    # 旧句柄不再被引用，会随 GC 释放。这里同样不写日志：旧件已拆、
+                    # 新 logger 还没挂上，写了也可能丢或再抛。
                     pass
         logger.addHandler(new_qh)
         new_listener.start()
@@ -231,7 +237,9 @@ def _log_guard_loop(logger: logging.Logger) -> None:
         except Exception as exc:  # noqa: BLE001 - 哨兵绝不能死
             try:
                 print(f"[日志哨兵] 重挂失败: {exc}", file=sys.stderr, flush=True)
-            except Exception:
+            except Exception:  # noqa: BLE001 - 最后一层输出通道也失败
+                # pythonw 下 sys.stderr 可能是 None、或控制台句柄已关闭；此时既没有
+                # logger（正在修的就是它）也没有 stderr，唯一正确动作是什么都不做。
                 pass
 
 
@@ -247,7 +255,7 @@ def _stop_log_listener():
         try:
             listener.stop()
         except Exception:
-            # 日志监听器正在退出，不能再写日志，否则可能递归
+            # 日志监听器正在退出，不能再写日志：此时写入可能丢失或再抛
             pass
 
 
@@ -1624,12 +1632,14 @@ class AutomationController:
             if session is not None:
                 try:
                     self.logger.error("[%s] runner 日志尾部:\n%s", self._module_display, session.log_tail(30))
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 取证失败不能覆盖真正的启动错误
+                    # 读日志尾部只是附加证据，失败（文件被删/编码坏）不该让上面那条
+                    # "启动失败" 变成另一条无关异常。
+                    self.logger.debug("[%s] runner 日志尾部读取失败: %s", self._module_display, exc)
                 try:
                     session.stop()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 启动失败后的清理兜底
+                    self.logger.debug("[%s] 启动失败后停止 runner 会话失败: %s", self._module_display, exc)
             return False, None
 
         self._module_session = session
@@ -1657,8 +1667,8 @@ class AutomationController:
                     self.logger.info("[%s] 模块 runner 初始化等待中收到停止请求", game_display)
                     try:
                         session.stop()
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001 - 收到停止请求后的清理兜底
+                        self.logger.debug("[%s] 初始化等待中停止 runner 会话失败: %s", game_display, exc)
                     self._module_session = None
                     return False, None
                 time.sleep(min(0.5, max(0.0, deadline - time.time())))
@@ -1869,8 +1879,10 @@ class AutomationController:
                 if session is not None:
                     try:
                         session.stop_task()
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001 - 超时后仍要继续强杀收尾
+                        # 停任务请求失败不影响下面 _stop_module_session 的强杀；
+                        # 但要留痕，否则「超时了但任务还活着」查不出是这步没生效。
+                        self.logger.debug("[%s] 超时后停止任务请求失败: %s", game_display, exc)
                 self._wait_module_thread(30)
                 self._stop_module_session()
                 self._kill_related_processes(
@@ -2202,6 +2214,52 @@ class AutomationController:
                 # 取证自身失败不能影响强杀主流程，静默兜底
                 pass
 
+    def _record_launch_failure_evidence(self, app_name: str, message: str) -> None:
+        """启动后接管失败时趁窗口还在取证（OCR 全量 + 截图）。永不抛异常。
+
+        2026-12-13 逆水寒登录接管两轮失败各白等 480s，事后 flow_failures 里
+        image_path / ocr_texts / hwnd 全空（批次层 _persist_task_outcome 走
+        save_image=False、且调用时机在进程已被杀之后），只能靠日志里 5 条 OCR
+        摘要猜页面。取证必须放在 _kill_related_processes 之前——这是唯一还能看到
+        失败界面的时机。
+
+        会额外落一条 kind=launch_hook 的失败记录；批次层的 script_task 行照旧
+        保留（两行同属一次失败，前者带图/全量 OCR，后者带脚本层原因）。
+        """
+        if not app_name:
+            return
+        try:
+            from . import nshm_launcher
+            from .flow_diagnostics import record_failure
+
+            hwnd = int(nshm_launcher.find_game_window() or 0)
+            items = nshm_launcher.scan_window(self.logger, hwnd) if hwnd else []
+            page = nshm_launcher.detect_stage(items) if items else "unknown"
+            record_failure(
+                self.logger,
+                flow_key=app_name,
+                step="登录接管",
+                error=message,
+                hwnd=hwnd,
+                game_key=resolve_game_key(app_name),
+                ocr_sample=[
+                    str(item.get("text") or "").strip()
+                    for item in items
+                    if str(item.get("text") or "").strip()
+                ],
+                # 没有窗口句柄时不抓图：record_failure 对 hwnd=None 走全屏，
+                # 非管理员失败那种场景会把用户桌面存进证据目录（口径见
+                # flow_diagnostics.record_failure 的注释）。
+                save_image=bool(hwnd),
+                extra={"kind": "launch_hook", "page": page},
+            )
+        except Exception as exc:
+            try:
+                self.logger.debug(f"[启动接管取证] 异常（已忽略）: {exc}")
+            except Exception:
+                # 取证旁路自身失败时再写日志可能递归，静默兜底
+                pass
+
     def _kill_related_processes(
         self,
         config: dict,
@@ -2491,6 +2549,7 @@ class AutomationController:
         *,
         launch_started_at: float,
         runtime_processes: Dict[str, ProcessSnapshot],
+        app_name: str = "",
     ) -> Optional[Tuple[bool, str, int]]:
         """脚本拉起后按 launch_config 的 post_launch_* 键执行专用接管。
 
@@ -2540,10 +2599,14 @@ class AutomationController:
                 entered, enter_msg = False, f"NGP 启动/登录接管异常: {exc}"
             if not entered:
                 self.logger.error(f"[{game_display}] {enter_msg}")
+                # 取证必须在杀进程之前：12-13 两轮各白等 480s，事后 flow_failures 里
+                # image_path / ocr_texts / hwnd 全空，只能靠日志摘要猜页面。
+                self._record_launch_failure_evidence(app_name, enter_msg)
                 self._kill_related_processes(
                     config, include_script=True, runtime_processes=runtime_processes
                 )
-                return False, enter_msg, 0
+                # 时长要如实带回：以前这里固定 0，日报/进度表里的运行时间全是 0。
+                return False, enter_msg, int(time.time() - launch_started_at)
             self.logger.info(f"[{game_display}] {enter_msg}")
 
         if launch_config.get("post_launch_ocr_flow") == "nte_start":
@@ -2972,6 +3035,7 @@ class AutomationController:
                 script_pid,
                 launch_started_at=launch_started_at,
                 runtime_processes=runtime_processes,
+                app_name=app_name,
             )
             if settled is not None:
                 return settled

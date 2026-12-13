@@ -23,6 +23,9 @@
   行内的 `领取3轮 / 领取12轮` 是逐条领取，不含「一键」，精确匹配不会误点。
 - **领取后会叠两层**：`恭喜获得 … 点击空白处关闭界面`（模态，背景压暗）与
   `琳琅等级提升`（居中横幅，底下的页面文字仍读得到）。不清掉就点不到按钮。
+- **页面还可能被「提示」确认框挡住**：`提示 / 您的邮箱邮件积压过多，请尽快处理 /
+  空格 / 确定`（2026-12-13 16:54 实机 #783 截图），它盖在战令页上时点页签/按钮
+  全部无效。按第三种遮罩处理：点它自己的「确定」关掉再继续（不点空白、不按 ESC）。
 
 口径（沿用 docs/conventions/06-robustness.md 的既有约定）：
 
@@ -74,6 +77,7 @@ PAGE_UNKNOWN = "unknown"
 OVERLAY_NONE = ""
 OVERLAY_REWARD = "reward_popup"     # 「恭喜获得」模态
 OVERLAY_LEVELUP = "levelup"         # 「琳琅等级提升」横幅
+OVERLAY_NOTICE = "notice_popup"     # 「提示 + 确定」确认框（邮箱积压等）
 
 PASS_PAGES = (PAGE_PASS_TASKS, PAGE_PASS_REWARD, PAGE_PASS_OTHER)
 
@@ -87,6 +91,7 @@ PAGE_LABELS = {
 OVERLAY_LABELS = {
     OVERLAY_REWARD: "「恭喜获得」弹窗",
     OVERLAY_LEVELUP: "「琳琅等级提升」横幅",
+    OVERLAY_NOTICE: "「提示」确认框",
 }
 
 # 战令页外壳：两个锚点双证据，或其一 + 任一页签内容特征（见 detect_page）
@@ -97,6 +102,13 @@ REWARD_PAGE_ANCHORS = ("倒计时", "琳琅进阶")
 # 遮罩优先于页面判定：横幅压在页面上时，底下的页签特征照样读得到
 REWARD_OVERLAY_ANCHORS = ("恭喜获得", "点击空白")
 LEVELUP_OVERLAY_ANCHORS = ("琳琅等级提升",)
+# 「提示 + 确定」确认框：2026-12-13 16:54 实机，邮箱积压提示挡住战令页，
+# 点「任务」页签 3 次全被弹窗吃掉（flow_failures #783 截图）。
+NOTICE_TITLE = "提示"
+NOTICE_CONFIRM = "确定"
+# 正文只认邮箱积压这组强特征（OCR 可能把一行拆开，给三个片段）；不认「请尽快处理」
+# 这类通用词，避免对别的「提示 + 确定」弹窗盲点确定。
+NOTICE_BODY_ANCHORS = ("邮箱邮件积压", "邮箱邮件", "邮件积压")
 
 # ── 文字目标（全部精确匹配，4 字标签容忍 OCR 认错 1 个字）─────────────────
 PASS_KEY = "f4"
@@ -106,6 +118,8 @@ TAB_LABELS = {PAGE_PASS_TASKS: "任务", PAGE_PASS_REWARD: "琳琅奖励"}
 # 任务页页脚「今日青崖书推荐任务奖励获取数：2/5」——分子追平分母 = 今日推荐奖励
 # 已达上限，此时「一键领取」可能还挂着但点了也没东西可领
 DAILY_CAP_RE = re.compile(r"获取数[：:](\d+)/(\d+)")
+# 同一行的「周经验上限33200/35000」：满了以后任务奖励不再产出琳琅经验
+WEEKLY_EXP_RE = re.compile(r"周经验上限[：:]?(\d+)/(\d+)")
 
 # ── 几何（窗口比例，只用来划语义边界，不用来定点击点）────────────────────
 # 页签标题在顶栏；主世界顶栏图标文字在右上角条带；「一键领取」在面板底部
@@ -124,7 +138,9 @@ MAX_TIMEOUT_SEC = 540.0
 POLL_SEC = 1.0
 PRECHECK_WAIT_SEC = 10.0
 OPEN_ATTEMPTS = 3
-OPEN_WAIT_SEC = 8.0
+# F4 是 toggle：开页动画实测可超过 8s（2026-12-13 17:02/17:05/17:18），
+# 窗口给足再判「F4 被吞」，避免重按把刚渲染出来的面板关掉
+OPEN_WAIT_SEC = 12.0
 TAB_CLICK_LIMIT = 3
 TAB_WAIT_SEC = 6.0
 # 单个页签最多点几次「一键领取」：正常 1~2 次，再多是界面没按预期走
@@ -166,6 +182,8 @@ def detect_page(items: Sequence[Dict[str, Any]]) -> Tuple[str, str]:
     - 页签：两个页签标题常驻，只能比页签特征的命中个数（任务页 本周/赛季/任务进度/
       奖励获取数，琳琅奖励页 倒计时/琳琅进阶），多者为当前页；打平说明是过渡帧或
       开在「月卡」页签，判 PAGE_PASS_OTHER——不认就重点页签，不贸然点按钮。
+    - 「提示 + 确定」确认框：标题/按钮 + 正文含邮箱积压特征才认（2026-12-13 16:54
+      实机 #783），不对任意提示弹窗盲点确定——那可能是在确认购买/退出。
     - 主世界：HUD 锚点 ≥2（`nshm_launcher.detect_stage`，与登录接管同源）。
     """
     joined = "\n".join(_launcher._stage_texts(items))
@@ -174,6 +192,14 @@ def detect_page(items: Sequence[Dict[str, Any]]) -> Tuple[str, str]:
         overlay = OVERLAY_REWARD
     elif any(anchor in joined for anchor in LEVELUP_OVERLAY_ANCHORS):
         overlay = OVERLAY_LEVELUP
+    elif (
+        NOTICE_TITLE in joined
+        and NOTICE_CONFIRM in joined
+        and any(anchor in joined for anchor in NOTICE_BODY_ANCHORS)
+    ):
+        # 通用「提示 + 确定」确认框（邮箱积压等）。只认带正文证据的，
+        # 不对任意「提示」弹窗盲点确定——那可能是在确认购买/退出。
+        overlay = OVERLAY_NOTICE
     if not joined:
         return PAGE_UNKNOWN, overlay
     shell_hits = sum(1 for anchor in PASS_SHELL_ANCHORS if anchor in joined)
@@ -229,10 +255,38 @@ def find_label(
     return int(best["point"][0]), int(best["point"][1])
 
 
-def daily_cap_reached(items: Sequence[Dict[str, Any]]) -> bool:
-    """任务页页脚「奖励获取数：N/N」是否已满（分子 ≥ 分母且分母 > 0）。"""
+def daily_reward_progress(items: Sequence[Dict[str, Any]]) -> Optional[Tuple[int, int]]:
+    """任务页页脚「今日青崖书推荐任务奖励获取数：N/M」→ (已领数, 上限)；读不到返回 None。
+
+    N=0 是「今天一条都还没领到」——日课没跑时推荐任务本身没完成，这个按钮就挂着
+    不做事（2026-12-13 实机取证：日课未启用 → 0/5，点两次零反馈）。调用方拿它区分
+    「没货可领的空态」与「有货却点不动」两种零反馈。
+    """
     for text in _launcher._stage_texts(items):
         match = DAILY_CAP_RE.search(text)
+        if match:
+            return int(match.group(1)), int(match.group(2))
+    return None
+
+
+def daily_cap_reached(items: Sequence[Dict[str, Any]]) -> bool:
+    """任务页页脚「奖励获取数：N/N」是否已满（分子 ≥ 分母且分母 > 0）。"""
+    progress = daily_reward_progress(items)
+    if not progress:
+        return False
+    done, total = progress
+    return total > 0 and done >= total
+
+
+def weekly_exp_capped(items: Sequence[Dict[str, Any]]) -> bool:
+    """页脚「周经验上限 N/M」是否已满（分子 ≥ 分母且分母 > 0）。
+
+    满了以后战令任务奖励不再产出琳琅经验，游戏对「一键领取」不响应
+    （2026-12-13 用户口径：「周经验满了当然领不了了」）。这是零反馈时判
+    「没货可领」的主判据，不只是说明文案。
+    """
+    for text in _launcher._stage_texts(items):
+        match = WEEKLY_EXP_RE.search(text)
         if match and int(match.group(2)) > 0 and int(match.group(1)) >= int(match.group(2)):
             return True
     return False
@@ -418,6 +472,9 @@ class _Run:
     items: List[Dict[str, Any]] = field(default_factory=list)
     raw: List[Dict[str, Any]] = field(default_factory=list)
     claims: Dict[str, int] = field(default_factory=lambda: {PAGE_PASS_TASKS: 0, PAGE_PASS_REWARD: 0})
+    # 判定为「按钮在但没货可领」的页签 → 点了几下：算点击次数，但不算领到东西，
+    # 汇总时从 claims 里扣掉（否则「空点两次」会被写成「战令领取完成」）。
+    inert: Dict[str, int] = field(default_factory=dict)
     overlays: int = 0
     dead_streak: int = 0
     aborted: str = ""
@@ -561,7 +618,9 @@ class _Run:
         """清掉调用方刚在当帧识别到的一层遮罩；返回 False = 清不掉或已中止。
 
         升级横幅是播片动画，先等它自己淡出，不消失才点一次空白；「恭喜获得」
-        是模态弹窗，直接按它自己的提示点空白。两者都只认「遮罩文字消失」。
+        是模态弹窗，直接按它自己的提示点空白；「提示 + 确定」确认框（邮箱积压
+        等）点它自己的「确定」——这一格点空白没用（空白在模态外），ESC 又会
+        退出战令页。三者都只认「遮罩文字消失」。
         """
         self.overlays += 1
         label = OVERLAY_LABELS.get(kind, kind)
@@ -579,6 +638,22 @@ class _Run:
             if self.halted():
                 return False
             self.logger.warning("%s %s %.0fs 内未自行消失，点一次空白", LOG_PREFIX, label, LEVELUP_WAIT_SEC)
+        if kind == OVERLAY_NOTICE:
+            point = find_label(self.items, NOTICE_CONFIRM)
+            if not point:
+                self.logger.warning(
+                    "%s %s 上未定位到「%s」按钮", LOG_PREFIX, label, NOTICE_CONFIRM
+                )
+                return False
+            if not self.click(point, f"关闭{label}"):
+                return False
+            if self.wait_for(gone, POPUP_WAIT_SEC):
+                return True
+            if not self.halted():
+                self.logger.warning(
+                    "%s 点「%s」后 %s 仍未消失", LOG_PREFIX, NOTICE_CONFIRM, label
+                )
+            return False
         if not self.click_blank(f"关闭{label}"):
             return False
         if self.wait_for(gone, POPUP_WAIT_SEC):
@@ -589,7 +664,14 @@ class _Run:
 
     # ── 阶段 1：打开战令 ────────────────────────────────────────────────
     def open_pass(self) -> Optional[str]:
-        """主世界按 F4 打开战令页；返回 None = 已打开，否则是失败原因。"""
+        """主世界按 F4 打开战令页；返回 None = 已打开，否则是失败原因。
+
+        F4 是 **toggle**：面板正在打开或已经打开时再按一次会把它关掉。2026-12-13
+        17:02/17:05/17:18 实机里开页比旧的 8s 等待窗口慢，旧逻辑每 8s 重按一次，
+        正好把刚渲染出来的面板关掉，直到第三次才碰巧留住——每轮白等约 30s。
+        现在：等待窗口放到 12s；超时后先看当前页面，只有仍在主世界（F4 确实被吞）
+        才重按；过渡/未知页面继续等，不在开页途中盲按 toggle。
+        """
 
         for attempt in range(1, OPEN_ATTEMPTS + 1):
             if not self.press(PASS_KEY, f"打开战令，第 {attempt}/{OPEN_ATTEMPTS} 次"):
@@ -599,6 +681,32 @@ class _Run:
                 return None
             if self.halted():
                 return ""
+            page, _overlay = self.scan()
+            if self.halted():
+                return ""
+            if page in PASS_PAGES:
+                # 等待窗口刚过、面板才渲染出来：直接接着用，别再按一次关掉它
+                self.logger.info("%s 战令页在等待窗口后出现，跳过重按 F4", LOG_PREFIX)
+                return None
+            if page != PAGE_MAIN:
+                # 过渡帧 / 未知页面：面板可能正在打开，F4 再按会把 toggle 关掉，等它出来
+                self.logger.info(
+                    "%s 按 F4 后页面仍在过渡（%s），继续等而不重按",
+                    LOG_PREFIX, PAGE_LABELS.get(page, page),
+                )
+                if self.wait_page(PASS_PAGES, OPEN_WAIT_SEC):
+                    return None
+                if self.halted():
+                    return ""
+                page, _overlay = self.scan()
+                if page in PASS_PAGES:
+                    return None
+                if self.halted():
+                    return ""
+                return (
+                    "按 F4 后出现的不是战令页"
+                    f"（当前页面：{PAGE_LABELS.get(page, page)}）"
+                )
             self.logger.warning(
                 "%s 按 F4 后 %.0fs 内未出现战令页（第 %d/%d 次）",
                 LOG_PREFIX, OPEN_WAIT_SEC, attempt, OPEN_ATTEMPTS,
@@ -676,8 +784,10 @@ class _Run:
         """在当前页签反复点「一键领取」直到按钮消失。
 
         返回 (失败原因或 None, 说明)。「领完」只认按钮消失；点了没任何反馈
-        （不出弹层、按钮也不走）连续两次就停手报失败——分不清是点击被吞还是
-        别的状态，宁可留下证据也不空点。
+        （不出弹层、按钮也不走）连续两次就停手——分不清是点击被吞还是别的状态，
+        宁可留证据也不空点。唯一的例外是页面上有「没货可领」的空态证据：
+        周经验上限已满（任务奖励不再产出琳琅经验）或页脚获取数 0/M（日课没跑），
+        按跳过收口而不是失败（见 `_inert_claim_reason`）。
         """
         label = PAGE_LABELS[tab]
         clicks = 0
@@ -723,6 +833,9 @@ class _Run:
             if clicks >= CLAIM_LIMIT:
                 return f"「一键领取」点了 {clicks} 次后按钮仍在", ""
             if idle >= NO_PROGRESS_LIMIT:
+                inert = self._inert_claim_reason(tab)
+                if inert:
+                    return None, inert
                 return f"「一键领取」连续 {idle} 次点击没有任何反馈，按钮仍在", ""
             if not self.click(button, f"{label}「{CLAIM_TEXT}」"):
                 return f"{label}「{CLAIM_TEXT}」点击被前台闸拦下", ""
@@ -734,6 +847,45 @@ class _Run:
                 if self.halted():
                     return "", ""
                 idle += 1
+
+    def _inert_claim_reason(self, tab: str) -> str:
+        """零反馈的容错判定：返回非空 = 判为「按钮在但没货可领」，按跳过收口。
+
+        2026-12-13 实机（#786/#788/#791/#793）：周经验上限 35000/35000 已满，
+        战令任务奖励不再产出琳琅经验，游戏对「一键领取」不响应（用户口径：
+        「周经验满了当然领不了了」）；当天日课又没跑（`NSHM_DAILY` 还是
+        `enabled:false`），页脚「今日青崖书推荐任务奖励获取数：0/5」。按旧的
+        「两次没反馈就失败」口径，整条一条龙连坐失败：杀游戏 → 8s 后统一重试
+        → 再失败一次，每轮白烧 3 分钟游戏启动。
+
+        判据（都只在**连续两次零反馈之后**才用）：
+        ① 「周经验上限 N/M」已满——本周经验到顶，任务奖励领不了（主判据，
+           不依赖页脚获取数是否读得到）；
+        ② 页脚「今日青崖书推荐任务奖励获取数 0/M」——日课没跑的空态。
+        两条都不成立（页脚读不到、周经验也没满）时保守判失败——宁可留证据，
+        不静默跳过。N>0 且周经验未满仍按原口径失败：那说明按钮该有货，点不动
+        是真异常。
+        """
+        if tab != PAGE_PASS_TASKS:
+            return ""
+        progress = daily_reward_progress(self.items)
+        capped = weekly_exp_capped(self.items)
+        empty = bool(progress and progress[1] > 0 and progress[0] == 0)
+        if not capped and not empty:
+            return ""
+        parts = [f"「一键领取」点了 {self.claims.get(tab, 0)} 次没有任何反馈"]
+        if capped:
+            parts.append("周经验上限已满（本周琳琅经验也已到上限，任务奖励领不了）")
+        if progress:
+            parts.append(
+                f"页脚「今日青崖书推荐任务奖励获取数：{progress[0]}/{progress[1]}」"
+                + ("说明今天还没有可领的推荐奖励" if empty else "")
+            )
+        parts.append("判为暂无可领并跳过该页签（日课没跑/周经验已满时属正常空态）")
+        note = "，".join(parts)
+        self.inert[tab] = self.claims.get(tab, 0)
+        self.logger.warning("%s %s", LOG_PREFIX, note)
+        return note
 
     # ── 阶段 4：ESC 回主世界 ────────────────────────────────────────────
     def back_to_main(self) -> Optional[str]:
@@ -790,7 +942,13 @@ class _Run:
 
 
 def _start_verdict(page: str, overlay: str) -> Optional[str]:
-    """前置检查的判据：战令页已开 → "pass"；主世界 → "main"（还要双帧确认）。"""
+    """前置检查的判据：战令页已开 → "pass"；主世界 → "main"（还要双帧确认）。
+
+    「提示 + 确定」确认框挡在前面时先返回 "notice"，由调用方点「确定」清掉再重判
+    起点；否则会在弹窗上干等 10s 判「既不在主世界也不是战令页」。
+    """
+    if overlay == OVERLAY_NOTICE:
+        return "notice"
     if overlay:
         return None
     if page in PASS_PAGES:
@@ -803,6 +961,10 @@ def _start_verdict(page: str, overlay: str) -> Optional[str]:
 def _run_flow(run: _Run) -> Tuple[bool, str]:
     # ── 0. 前置：确认起点 ──
     start = run.wait_for(_start_verdict, PRECHECK_WAIT_SEC)
+    if start == "notice":
+        if not run.clear_overlays(OVERLAY_NOTICE):
+            return run.stop_or_fail("前置检查", "「提示」确认框关不掉")
+        start = run.wait_for(_start_verdict, PRECHECK_WAIT_SEC)
     if start == "main" and not run.wait_main(PRECHECK_WAIT_SEC):
         start = None
     if run.stopped():
@@ -835,8 +997,17 @@ def _run_flow(run: _Run) -> Tuple[bool, str]:
     if reason is not None:
         return run.stop_or_fail("回主世界", reason)
 
-    total = sum(run.claims.values())
-    msg = ("战令领取完成" if total else "战令今日无可领取") + "：" + "；".join(notes) + "；已回主世界"
+    # 空点（按钮在但没货）不算领到东西：`claims` 记的是点击次数，取证要用；
+    # 汇总口径扣掉 inert 那部分，别把「点了两次没反应」写成「战令领取完成」。
+    clicked = sum(run.claims.values())
+    inert = sum(run.inert.values())
+    if clicked > inert:
+        head = "战令领取完成"
+    elif inert:
+        head = "战令今日无可领取（「一键领取」挂着但没货可领，已跳过）"
+    else:
+        head = "战令今日无可领取"
+    msg = head + "：" + "；".join(notes) + "；已回主世界"
     run.logger.info("%s %s", LOG_PREFIX, msg)
     return True, msg
 

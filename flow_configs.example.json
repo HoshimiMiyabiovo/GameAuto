@@ -2540,8 +2540,8 @@
       0.86,
       0.82
     ],
-    "close_process_on_finish": false,
-    "close_process_on_fail": false,
+    "close_process_on_finish": true,
+    "close_process_on_fail": true,
     "steps": [
       {
         "name": "启动器点击启动游戏",
@@ -2687,7 +2687,7 @@
     ],
     "_comment": "蓝色星原每月商店（2026-11-29 用户截图流程）：官方启动器 → 启动游戏 → 进主世界 → ESC 菜单点「商城」→ 把底部横向分类条向左拖一屏 → 星轨兑换 → 星轨回归页签 → 璀璨忆痕/析光忆痕各买满本月限购（纯粹忆痕不买，2026-11-29 拍板）。**2026-12-03 用户口径：必须用官方启动器启动，禁止直拉 AzurPromilia.exe**（直拉只跑到 renderer 初始化就 MJUnionSDK: game quitting，AZUR_MONTHLY 当场「游戏进程已退出」失败）。页签用专属商品内容强校验（星辉重聚页也有同名忆痕，不能只靠页签高亮）；商品只认彩色模板/OCR 商品名，禁止固定坐标盲点。弹窗数量先点 MAX 再「兑换」，以卡片「本月限购」剩余数归零为买满依据。",
     "_comment_window_process_names": "launcher.exe 是通用启动器进程名，**禁止**写进 window_process_names：close_flow_processes 会按名兜底清理，把本机其他游戏的启动器一起杀掉（2026-12-03 探针实锤误杀 5 个）。启动器窗口靠启动 PID 直接定位，游戏窗口靠 AzurPromilia.exe 接管（步骤2 wait_process 会切换）。",
-    "_comment_close_process": "close_process_on_fail/finish 必须为 false：window_process_names 一旦含通用的 launcher.exe，close_flow_processes 的按名兜底会把本机其他游戏的启动器一并杀掉（2026-12-03 探针实锤误杀 5 个 launcher.exe）。蓝原本体与启动器由 AzurPromilia.exe / 启动 PID 精确定位，不靠按名清理。"
+    "_comment_close_process": "2026-12-13 改回 true/true：月商店跑成没跑成都必须把游戏与官方启动器收掉。**按本轮启动 PID 树 + 精确进程名关闭是安全的；禁止再把通用名（launcher.exe）加回 window_process_names**——误杀风险的唯一来源就是通用名进那份名单（现为且只允许 AzurPromilia.exe，close_flow_processes 的按名兜底只认这份精确名单）；启动器那棵树由本轮启动 PID 兜底关，用户自己手开的窗口由 close_reused_window=false 保护。历史：2026-12-03 为防误杀把两个开关设成 false，代价是 12-12（18:14/18:46/20:38 三轮）/12-13（12:20 一轮）月商店跑完全程不关，AzurPromilia.exe 与 launcher.exe 一直留着。"
   },
   "NSHM_DAILY": {
     "enabled": true,

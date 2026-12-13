@@ -188,6 +188,7 @@ def open_close_app_once(
     reused_window: bool = False,
     launched_after: float = 0.0,
     step: Optional[Dict[str, Any]] = None,
+    stop_check: Optional[Callable[[], bool]] = None,
 ) -> Tuple[bool, str]:
     """停留若干秒后关闭本轮拉起的客户端；复用已有实例时原样保留。
 
@@ -211,15 +212,16 @@ def open_close_app_once(
     app_label = str(step.get("app_label") or flow_key).strip()
 
     if reused_window:
+        if pid and _created_before_today(int(pid)):
+            logger.warning(
+                f"[{flow_key}] 该 {app_label} 实例是今天 0 点前启动的（跨天未关），"
+                "「打开一次」型奖励无法确认今日已入账，拒绝假成功并保留进程"
+            )
+            return False, f"复用的 {app_label} 实例跨天未重启（今天未重新打开，无法确认入账）"
         logger.info(
             f"[{flow_key}] 执行前已有 {app_label} 实例（今日已打开过），"
             "按需保留、不做打开/关闭动作"
         )
-        if pid and _created_before_today(int(pid)):
-            logger.warning(
-                f"[{flow_key}] 该 {app_label} 实例是今天 0 点前启动的（跨天未关），"
-                "「打开一次」型奖励可能未入账；需要时请手动重启一次客户端"
-            )
         return True, f"复用已开启的 {app_label}，无需打开"
 
     if not pid:
@@ -249,7 +251,9 @@ def open_close_app_once(
         return True, f"{app_label} 为既有实例，跳过关闭"
 
     logger.info(f"[{flow_key}] {app_label} 已打开，停留 {hold_sec:.0f}s 等待奖励入账后关闭")
-    still_running = _sleep_watch(hold_sec, pid)
+    still_running = _sleep_watch(hold_sec, pid, stop_check=stop_check)
+    if stop_check is not None and stop_check():
+        return False, "用户请求停止"
     if not still_running:
         logger.info(f"[{flow_key}] 停留期间 {app_label} 已自行退出（单实例交接/启动即退），不再关闭")
         return True, f"{app_label} 已打开（停留期间自行退出）"

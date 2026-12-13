@@ -21,9 +21,11 @@ import win32process
 from . import flow_vision as _flow_vision
 from .flow_config_schema import (
     BUILTIN_ACTIONS as _BUILTIN_ACTIONS,
+    WOOL_FLOW_KEYS as _WOOL_FLOW_KEYS,
     errors as _config_errors,
     format_issues as _format_config_issues,
     validate_flow_config as _validate_flow_config,
+    wool_required_verify_indices as _wool_required_verify_indices,
 )
 from .skip_signals import is_updating_skip
 from ..settings.paths import BASE_DIR, CACHE_DIR, ensure_flow_config_path
@@ -751,8 +753,10 @@ def _window_wait_diagnostics(
                     continue
                 if any(k in low or low in k for k in keywords):
                     similar.append(f"{name}(pid={proc.pid})")
-        except Exception:
-            pass
+        except psutil.Error as exc:
+            # 进程表枚举本身可能被权限拒绝（NoSuchProcess/AccessDenied 都是 psutil.Error）；
+            # 相似进程只是诊断线索，缺了不影响 pid_alive / 窗口计数的结论。
+            _LOGGER.debug("[窗口等待诊断] 相似进程枚举失败: %s", exc)
     similar = list(dict.fromkeys(similar))[:8]
 
     visible = 0
@@ -762,13 +766,16 @@ def _window_wait_diagnostics(
         try:
             if win32gui.IsWindowVisible(hwnd) and _matches_window_keywords(hwnd, title_keywords):
                 visible += 1
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - 单个窗口查询失败就跳过它
+            # 窗口可能在这两条 win32 调用之间被销毁（GetWindowText 抛 pywintypes.error），
+            # 枚举回调里绝不能抛：回调抛异常会让 EnumWindows 提前中断，后面的窗口不再计数，
+            # 于是 visible 偏小、诊断结论不可信（只有第一个窗口就失败才会是 0）。
+            _LOGGER.debug("[窗口等待诊断] 单窗口可见性判定失败 (hwnd=%s): %s", hwnd, exc)
 
     try:
         win32gui.EnumWindows(_count_visible, None)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - 枚举失败只影响诊断里的可见窗口数
+        _LOGGER.debug("[窗口等待诊断] EnumWindows 枚举失败: %s", exc)
 
     hint = ""
     if similar and not pid_alive:
@@ -2701,6 +2708,7 @@ def _act_wool_open_close_app(ctx: _StepActionContext) -> _StepActionResult:
         reused_window=bool(ctx.reused_window),
         launched_after=float(ctx.launched_after or 0.0),
         step=ctx.step,
+        stop_check=ctx.stop_check,
     )
     return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
 
@@ -4405,6 +4413,42 @@ def _next_step_after_failure(
     return index
 
 
+def _capture_wool_success_evidence(logger, flow_key: str, hwnd, spec, cfg=None) -> None:
+    """薅羊毛领取/核验步骤成功后落一帧 + 当帧 OCR 原文。
+
+    只在 `should_capture_wool_success` 认可的动作/终验步上执行；异常一律吞掉——
+    取证是旁路，不能把已经判成功的步骤反过来搞成失败。
+    """
+    try:
+        from .flow_diagnostics import capture_wool_success, should_capture_wool_success
+
+        if not should_capture_wool_success(
+            flow_key,
+            getattr(spec, "action", ""),
+            step_index=getattr(spec, "index", None),
+            cfg=cfg,
+        ):
+            return
+        path, texts = capture_wool_success(
+            logger,
+            hwnd,
+            flow_key,
+            str(getattr(spec, "name", "") or "verify"),
+        )
+        shown = " | ".join(texts[:12]) or "<OCR 空>"
+        logger.info(
+            "[%s] 成功取证: %s（当帧 OCR: %s）",
+            flow_key,
+            path or "落帧失败",
+            shown,
+        )
+    except Exception as exc:  # noqa: BLE001 - 旁路取证，失败只记 debug
+        try:
+            logger.debug("[%s] 成功取证异常（忽略）: %s", flow_key, exc)
+        except Exception:  # noqa: BLE001 - logger 自身异常时静默
+            pass
+
+
 def run_flow(
     logger: logging.Logger,
     flow_key: str,
@@ -4670,6 +4714,7 @@ def run_flow(
     overlay_state: Dict[str, int] = {"count": 0}  # overlay_guard 已尝试关闭的次数
     steps_hit: set = set()  # 本轮已成功命中的步骤名（供 self_update_swap 等联动步骤判断）
     steps_hit_ts: Dict[str, float] = {}  # 命中时刻（换血以「更新点击时刻」为 mtime 锚点）
+    verified_step_indices: set = set()  # 本轮真实通过（非 optional 跳过）的步骤下标
     i = start_index
     flow_ok = False
     try:
@@ -5049,6 +5094,12 @@ def run_flow(
                     continue
                 logger.info(f"[{flow_key}] 步骤{spec.no}确认成功 [{reason}]")
 
+            # 薅羊毛成功取证（2026-12-13）：判成功也要留帧 + 当帧 OCR 原文，
+            # 否则"领到了"同样只是一句自证。只对领取/核验动作生效，失败不影响流程。
+            _capture_wool_success_evidence(logger, flow_key, hwnd, spec, cfg)
+
+            if not spec.optional_if_missing:
+                verified_step_indices.add(i)
             step_attempts[i] = 0
             step_local_region.pop(i, None)
 
@@ -5060,6 +5111,36 @@ def run_flow(
 
             _sleep_interruptible(spec.post_delay, stop_check)
             i += 1
+
+        # ── 薅羊毛结束强制成败判定（2026-12-13）────────────────────────
+        # 无论前置步骤如何跳转/跳过，薅羊毛流程到达终点前必须确认其结束判定
+        # 步骤在本轮真实执行并通过，未通过强制判红并留取证，绝不放行假成功。
+        if str(flow_key or "").strip().upper() in _WOOL_FLOW_KEYS:
+            required_indices = _wool_required_verify_indices(cfg, flow_key)
+            missing_indices = [idx for idx in required_indices if idx not in verified_step_indices]
+            if not required_indices or missing_indices:
+                err_msg = (
+                    f"[{flow_key}] 薅羊毛流程未通过强制结束成败判定"
+                    f"（终验步骤未执行或被跳过：required={required_indices}, verified={sorted(verified_step_indices)}）"
+                )
+                logger.error(err_msg)
+                _collect_failure_evidence(
+                    logger=logger,
+                    flow_key=flow_key,
+                    step=steps[-1] if isinstance(steps[-1], dict) else {},
+                    name=str((steps[-1] if isinstance(steps[-1], dict) else {}).get("name") or "结束成败判定"),
+                    step_no=len(steps),
+                    action=str((steps[-1] if isinstance(steps[-1], dict) else {}).get("action") or ""),
+                    target_texts=[],
+                    template="",
+                    hwnd=hwnd,
+                    retry_count=0,
+                    max_attempts=0,
+                    step_enable_ocr=False,
+                    error=err_msg[:500],
+                )
+                return False, err_msg
+
         flow_ok = True
     finally:
         # 2026-11-05：复用用户已经开着的游戏窗口时，进程不是本流程拉起来的，

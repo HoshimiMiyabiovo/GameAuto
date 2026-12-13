@@ -19,7 +19,7 @@
 - Prefer logs at user action boundaries and IO boundaries: start, key step, success summary, failure reason.
 - Do not write full secrets such as cookies or tokens into logs. Use masked account identifiers or short summaries instead.
 - **日志长期保留，不自动删除**：`logs/auto_runner.log` 按天轮转，`log.backup_count=0` 表示永久保留历史文件；禁止把默认值改回正数或新增日志清理逻辑。看门狗 dump 超过 5MB 只归档为带时间戳的副本，不覆盖旧内容。
-- **禁止无说明的 `except Exception: pass`**：预期异常用窄类型并写明原因；非预期异常至少记 `logger.debug`；只有日志/信号基础设施自身失败才允许静默，且必须注释说明（2026-10-28 已清理 123 处）。
+- **禁止无说明的 `except Exception: pass`**：预期异常用窄类型并写明原因；非预期异常至少记 `logger.debug`；只有日志/信号基础设施自身失败才允许静默，且必须注释说明（2026-10-28 已清理 123 处）。2026-12-17 二次复核 `src/game_auto`：`except` 体只有 `pass` 的处理点 65 处（AST 扫描，含窄类型），其中宽口径（`Exception`/`BaseException`）27 处。高风险吞业务异常的一律补 `logger.debug`/`exception`（事件回调、DB 计数、会话收尾），基础设施自身的保留 `pass` 但写清"为什么不能记日志（递归）"，防御性枚举/清理按调用面窄化成 `psutil.Error`/`OSError` 或补 debug。**残留口径**：这 27 处不要求一次性全补注释（历史遗留集中在抽卡缓存解码、Qt 对象生命周期、日志桥接这类"到这儿也没别的可做"的面），按「改到哪清到哪」处理；新增或本次改动到的点必须带原因注释或已窄化。审计口径提醒：搜索工具对含空格的短语（`except Exception`）返回空，用 `Exception:` 查行号再本地复核。
 ## Scope Notes
 
 - Startup sign behavior should be shared through startup_sign_runner.py rather than duplicated separately in QML and CLI flows.

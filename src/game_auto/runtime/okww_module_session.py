@@ -8,6 +8,7 @@ process lifecycle and the loopback JSON-lines control channel.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import socket
@@ -20,6 +21,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from ..settings.paths import DATA_DIR, LOG_DIR, TOOLS_DIR
+
+# 走 GameAutomation 这个根 logger 才能落进 logs/auto_runner.log；本模块原先
+# 只在诊断字符串里回传错误，进程收尾/回调阶段的异常完全无日志（2026-12 审计）。
+_LOGGER = logging.getLogger("GameAutomation")
 
 
 class OkwwModuleError(RuntimeError):
@@ -179,6 +184,8 @@ class OkwwModuleSession:
         self._send_lock = threading.Lock()
         self._next_id = 0
         self._closed = threading.Event()
+        # 事件回调失败只在首条打完整栈：事件按 tick 到达，回调持续坏会刷爆日志。
+        self._event_cb_error_logged = False
         self.ready: Dict[str, Any] = {}
 
     # ------------------------------------------------------------------ build
@@ -335,8 +342,10 @@ class OkwwModuleSession:
         if self._sock is not None and not self._closed.is_set():
             try:
                 self.request("shutdown", timeout=5)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - 关停握手失败仍要本地收尾
+                # 关停是尽力而为：runner 可能已经崩了/管道已断，下面照样断 socket、
+                # 等进程退出、超时强杀。这里不能抛，否则 stop() 的收尾全被跳过。
+                _LOGGER.debug("ok-ww runner shutdown 握手失败（继续本地收尾）: %s", exc)
         self._closed.set()
         if self._sock is not None:
             try:
@@ -378,11 +387,12 @@ class OkwwModuleSession:
                     except psutil.Error:
                         pass
                 parent.kill()
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - 进程树收尾兜底，失败不能再抛
+            _LOGGER.debug("ok-ww runner 进程树终止失败，退回 proc.kill(): %s", exc)
             try:
                 proc.kill()
-            except Exception:
-                pass
+            except Exception as kill_exc:  # noqa: BLE001 - 进程已死时 kill 也会失败
+                _LOGGER.debug("ok-ww runner proc.kill() 失败（进程可能已退出）: %s", kill_exc)
 
     @property
     def pid(self) -> Optional[int]:
@@ -418,8 +428,18 @@ class OkwwModuleSession:
                 if self.event_callback is not None:
                     try:
                         self.event_callback(message)
-                    except Exception:
-                        pass
+                    except Exception:  # noqa: BLE001 - 回调是外部代码，异常不能杀死读线程
+                        # 读线程是控制通道唯一消费者：回调异常一旦逸出就会静默结束读循环；
+                        # finally 会置 _closed 并唤醒在途请求，控制通道/事件流随即整体停摆
+                        # （新 request() 立即报连接关闭，不必等到请求超时）。
+                        # 所以这里既要吞、又要留完整栈——否则事件处理出错完全无迹可循。
+                        # 但事件是按 tick 来的，回调持续坏会每事件刷一遍栈：同会话只记首条。
+                        if not self._event_cb_error_logged:
+                            self._event_cb_error_logged = True
+                            _LOGGER.exception(
+                                "ok-ww runner 事件回调执行失败"
+                                "（同会话后续失败不再记录完整栈，回调消息已丢弃）"
+                            )
         except (OSError, ValueError):
             pass
         finally:

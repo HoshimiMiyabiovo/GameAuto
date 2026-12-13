@@ -146,6 +146,10 @@ BAIJING_VERIFY_DIR = ARTIFACTS_DIR / "baijing_verify"
 FLOW_FAILURE_DIR = ARTIFACTS_DIR / "flow_failures"
 # 失败截图保留天数（写入时顺手按 mtime 清理，避免无限堆积）
 FLOW_FAILURE_KEEP_DAYS = 14
+# 薅羊毛「成功」取证目录（2026-12-13）：判成功那一刻的窗口帧，文件名
+# <日期>_<流程>_<步骤>.jpg，同日重跑覆盖为最新。与失败取证分开，不参与 14 天清理
+# ——它要回答的是"今天到底领到了没有"，属于结论证据，按日累积体积可控（几 MB/天）。
+WOOL_SUCCESS_DIR = ARTIFACTS_DIR / "wool_success"
 # 每月商店采购证据（采购前/后各一张 + index.jsonl），长期保留不自动清理：
 # 每月只跑一次、单张 40~80KB，"看不到商品算已买过"的判定要靠它事后复核。
 MONTHLY_SHOP_EVIDENCE_DIR = ARTIFACTS_DIR / "monthly_shop"

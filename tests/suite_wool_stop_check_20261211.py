@@ -29,6 +29,12 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 from sandbox_temp import install as _install_sandbox_temp
 
 _install_sandbox_temp()
+
+# 羊毛账本隔离（2026-12-13）：run_wool_flow_background 会就地落生产账本，
+# 不隔离时 pytest 会把 data/cache/wool_daily_state.json 写脏（17:41:47 实锤）。
+from isolate_wool_state import install as _install_wool_state  # noqa: E402
+
+_install_wool_state()
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 import game_auto.runtime.background_template_runner as btr  # noqa: E402

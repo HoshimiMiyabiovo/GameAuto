@@ -247,8 +247,13 @@ def _game_counts(db) -> List[Dict[str, Any]]:
         for account in accounts:
             try:
                 record_count += int(db.get_gacha_record_count(code, str(account.get("uid") or "")))
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - 单账号计数失败不该让整张游戏卡消失
+                # 读不出来就少算这个账号的抽数（KPI 偏小），必须留 debug 线索，
+                # 否则「记录数对不上」只能翻 DB 猜。
+                LOGGER.debug(
+                    "[GachaHub] 抽卡记录数读取失败: game=%s uid=%s err=%s",
+                    code, account.get("uid"), exc,
+                )
         rows.append({
             "code": code,
             "label": GACHA_GAME_DEFS[code]["label"],
@@ -1551,8 +1556,8 @@ def build_hub_payload(
                     "updated_at": int(meta.get("updated_at") or 0),
                     "errors": list(meta.get("errors") or [])[:8],
                 }
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - 图鉴元信息缺失不该让空态页报错
+                LOGGER.debug("[GachaHub] 图鉴元信息读取失败: game=%s err=%s", game_code, exc)
         return payload
     try:
         if game_code in ("hk4e", "hkrpg", "nap"):

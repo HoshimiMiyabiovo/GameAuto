@@ -158,9 +158,21 @@ def test_manifest_covers_all_suites() -> None:
     assert not stale, f"ci_suites.txt 里有已不存在的套件，请删掉这些行: {stale}"
 
 
+def _wool_state_path(suite: str) -> Path:
+    """每个套件子进程一个独立羊毛账本，放在 .temp（gitignore），绝不碰生产文件。
+
+    2026-12-13：不用 pytest 的 tmp_path——本机 TEMP 目录 ACL 只读，
+    TempPathFactory 建 pytest-of-* 直接 WinError 5；.temp 在仓库内、可写。
+    """
+    root = SUITE_DIR.parent / ".temp" / "pytest_wool_state"
+    root.mkdir(parents=True, exist_ok=True)
+    return root / f"{Path(suite).stem}_{os.getpid()}.json"
+
+
 @pytest.mark.parametrize("suite", PARAMS)
 def test_legacy_suite(suite: str) -> None:
     path = SUITE_DIR / suite
+    wool_state = _wool_state_path(suite)
     # 套件里有 ✅ 等 GBK 不可编码字符；子进程被管道捕获时 stdout 默认 cp936，
     # 打 PASS/FAIL 行会 UnicodeEncodeError（2026-11-02 全套跑失败实锤）。
     # 统一让子进程用 UTF-8，包装层按 UTF-8 解码，中文输出也不再乱码。
@@ -175,6 +187,10 @@ def test_legacy_suite(suite: str) -> None:
         # FakeSession 等测试日志会写进 data/logs/auto_runner.log。统一关掉，
         # 生产 GUI/CLI 不受影响（默认不开这个变量）。
         "GAMEAUTO_LOG_FILE_DISABLED": "1",
+        # 2026-12-13：套件会直接调 run_wool_flow_background（内部落羊毛账本），
+        # 不隔离就会把生产 data/cache/wool_daily_state.json 写脏（16:02:40、
+        # 17:41:47 两次实锤）。每个套件子进程一个独立账本，绝不碰生产文件。
+        "GAMEAUTO_WOOL_STATE_PATH": str(wool_state),
         # src 布局：套件脚本即使没自己插 sys.path，也能导入 game_auto
         "PYTHONPATH": str(SUITE_DIR.parent / "src") + os.pathsep + os.environ.get("PYTHONPATH", ""),
     }
@@ -187,5 +203,9 @@ def test_legacy_suite(suite: str) -> None:
         env=env,
     )
     SUITE_DURATIONS[suite] = time.perf_counter() - started
+    try:
+        wool_state.unlink()
+    except OSError:
+        pass
     output = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
     assert proc.returncode == 0, f"{suite} 退出码 {proc.returncode}\n{output[-4000:]}"

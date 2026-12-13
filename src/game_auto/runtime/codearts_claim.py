@@ -284,15 +284,16 @@ def claim_daily(
     if stopped():
         return False, "用户请求停止"
     found = _wait_for(logger, hwnd, popup_wait_judge, budgeted(POPUP_WAIT_SEC), 1.0, stop_check)
+    if stopped():
+        return False, "用户请求停止"
     if not found:
-        # 浮层没弹：看面板「待领取」副标题区分「今日已领」与「悬停失效」。
-        # 副标题泛指整个权益区、签到领完仍在（见 PENDING_SUBTITLE 注释），
-        # 这里 fail-closed 判失败交给 retry_step——重试会重新悬停，若浮层
-        # 弹出且已领，由 popup_wait_judge 的已领态出口兜底。
+        # 2026-12-13 强制 fail-closed：浮层没弹出来（悬停失效/UI 改版/OCR 异常）
+        # 绝不能拿「面板没看到待领取」假定成「今日已领」（当天 12:44 实锤假成功）。
+        # 已领态悬停仍会弹出「每日签到领… + 今日已领」浮层，拿不到浮层一律失败。
         results = _ocr(logger, hwnd)
         if pending_subtitle_visible(results):
             return False, "悬停「活动福利」后签到浮层未弹出（面板仍显示待领取）"
-        return True, "未弹出签到浮层且面板无待领取权益（视为今日已领，幂等通过）"
+        return False, "悬停「活动福利」后未弹出签到浮层，无法确认是否已领取"
 
     point, blk = found
     if point == "claimed":
@@ -311,7 +312,12 @@ def claim_daily(
     logger.info("[CodeArts] 已点击「%s」 @ (%d, %d) [块: %s]",
                 CLAIM_BUTTON_TEXT, pt2[0], pt2[1], str(blk2.get("text"))[:40])
 
-    # ── 核验（fail-closed）：已领文字 或 按钮消失 才算成功 ──
+    # ── 核验（强制 fail-closed）：必须看到明确已领文字，否则失败 ──
+    # 2026-12-13：旧口径把 state == "absent" 直接当「浮层收起=成功」，若 OCR
+    # 漏读按钮字样或悬停浮层意外滑脱收起，就会假成功。现在要求：
+    # 1) 直接出现已领态文字（已领取/今日已领/已签到/明日再来）才算成功；
+    # 2) 若浮层确实收起（无按钮且无浮层标签），重新悬停「活动福利」复核一次，
+    #    只有复核浮层显示已领态才算成功；仍可领或仍无证据一律判失败。
     def verify_judge(ocr_results):
         if not ocr_results:
             # OCR 全空（窗口被挡/引擎故障）≠ 浮层已收起：继续轮询，否则会把
@@ -320,16 +326,32 @@ def claim_daily(
         state = popup_state(ocr_results)
         if state == "claimed":
             return "claimed"
-        if state == "absent":
+        if state == "absent" and find_block(ocr_results, POPUP_LABEL_TEXT) is None:
             return "closed"
         return None
 
     verdict = _wait_for(logger, hwnd, verify_judge, budgeted(VERIFY_POLL_SEC), 1.5, stop_check)
+    if stopped():
+        return False, "用户请求停止"
     if verdict == "claimed":
         msg = "浮层出现已领态文字"
-    elif verdict == "closed":
-        msg = "点击后「每日领取」已消失（浮层收起）"
-    else:
-        return False, "点击每日领取后浮层状态未变化（按钮仍在、无已领文字）"
-    logger.info("[CodeArts] 领取核验通过: %s", msg)
-    return True, msg
+        logger.info("[CodeArts] 领取核验通过: %s", msg)
+        return True, msg
+    if verdict == "closed":
+        logger.info("[CodeArts] 点击后浮层收起，重新悬停「%s」复核已领态", BENEFIT_ROW_TEXT)
+        if avatar:
+            ax_l, ay_l = _to_local(rect, avatar)
+            _hover(hwnd, ax_l, ay_l, duration=0.2)
+            _hover(hwnd, ax_l, ay_l + 60, duration=0.15)
+        _hover(hwnd, bx_l, by_l, duration=0.3)
+        recheck = _wait_for(logger, hwnd, popup_wait_judge, budgeted(min(POPUP_WAIT_SEC, 6.0)), 1.0, stop_check)
+        if stopped():
+            return False, "用户请求停止"
+        if recheck and recheck[0] == "claimed":
+            msg = "点击后浮层收起，重悬停复核显示已领态"
+            logger.info("[CodeArts] 领取核验通过: %s", msg)
+            return True, msg
+        if recheck:
+            return False, "点击每日领取后浮层曾收起，但重悬停复核仍显示「每日领取」（未生效）"
+        return False, "点击每日领取后浮层收起，重悬停未能确认已领态"
+    return False, "点击每日领取后浮层状态未变化（按钮仍在、无已领文字）"

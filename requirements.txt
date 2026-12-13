@@ -24,6 +24,8 @@ fastapi>=0.110
 uvicorn[standard]>=0.29
 websockets>=12.0
 pydantic>=2.0
+# 子会话（runtime/child_session）：mstscax ActiveX 控件的 COM 自动化承载
+comtypes>=1.4
 # OCR / 屏幕采集
 # 注意：必须用 GPU 版 onnxruntime。装 CPU 版 onnxruntime 会让 onnxocr
 # 静默退回 CPU（2026-10 实测过），锁文件与 setup_deps 都按 --no-deps 安装。

@@ -347,8 +347,10 @@ def _click_minimax_sign_button(
                         hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
                         win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - finally 里绝不能覆盖返回值
+                    # 还原置顶只是恢复观感：窗口可能已关闭或被别的程序改了样式，
+                    # 失败最多让窗口继续保持置顶，不影响签到结果。
+                    logger.debug("[MiniMax] 还原窗口置顶状态失败: %s", exc)
     except Exception as exc:
         logger.debug("[MiniMax] 重试点签到按钮失败: %s", exc)
         return False

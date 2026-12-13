@@ -109,6 +109,15 @@ ENTRY_CLICK_LIMIT = 3
 MAIN_CONFIRM_FRAMES = 2
 # 登录页出现但没有「进入游戏」（未记住账号/需要验证码）时，等这么久就诚实失败。
 LOGIN_NO_ENTRY_WAIT_SEC = 60.0
+# 2026-12-13 实机校正（UniSDK 日志证伪了「登录态失效」的猜想）：13:14:29 本体
+# LOGIN SUCCESS、13:14:31 roleEnter——**登录是成功的**。之后本体停在「账号 / 公告 /
+# 协议 / 修复 / 设备 / 新世界 + 闯荡江湖」的开始页，真正该点的就是「闯荡江湖」
+# （旧文档记过：登录页上的「闯荡江湖」是装饰位，点了不动——所以多点几下也没有
+# 副作用）。旧逻辑把这一屏判成壳主界面后只等不点，两轮各白等 480s。
+# 现在：本体窗口进入 shell 阶段就按入口点，最多 ENTRY_CLICK_LIMIT 次。
+# 开始页没有任何可点入口（既不是登录/加载，也找不到「闯荡江湖/进入游戏」）时的
+# 止损秒数：这种多是被遮挡/改版，继续等只是空烧预算。
+SHELL_NO_ENTRY_WAIT_SEC = 45.0
 MIN_TIMEOUT_SEC = 30.0
 # 任务心跳看门狗默认 600s 无心跳止损：本模块全程在任务线程里等，预算不能贴着它。
 MAX_TIMEOUT_SEC = 540.0
@@ -408,6 +417,16 @@ def detect_stage(items: Sequence[Dict[str, Any]]) -> str:
         return STAGE_LOADING
     if "登录展示" in joined and ("资讯" in joined or "进入游戏" in joined):
         return STAGE_CHARACTER_SELECT
+    # 登录成功后的开始页（选服条「更换」+ 主按钮「闯荡江湖」）：这组 UI 只在
+    # 这一屏同帧出现——登录页的「闯荡江湖」是装饰位、没有服务器条；壳主窗与
+    # 选角页都没有「更换」。必须排在登录页兜底之前：开始页偶发混出「进入游戏」
+    # 字样（公告弹窗正文/按钮高光误读），撞上「进入游戏+退出」兜底会把这一屏
+    # 误判成登录页，对着能点的「闯荡江湖」空等 60s（13:52/13:56 两轮路径）。
+    # 也不能依赖既有「闯荡江湖+新世界」判壳：右侧栏「修复+新世界」竖排常被
+    # 连读成「手遮新世界/手遮新貰界」，「新世界」锚点时有时无（13:04/13:58
+    # 两轮 480s 白等的根因之一），「更换」conf 长期 1.00，才是稳锚点。
+    if "闯荡江湖" in joined and "更换" in joined:
+        return STAGE_SHELL
     if "使用其他账号登录" in joined and "退出" in joined:
         return STAGE_LOGIN
     # 兜底：登录页右侧栏偶发漏识「退出」，但「使用其他账号登录」+「进入游戏」
@@ -416,6 +435,9 @@ def detect_stage(items: Sequence[Dict[str, Any]]) -> str:
         return STAGE_LOGIN
     if "进入游戏" in joined and "退出" in joined:
         return STAGE_LOGIN
+    # 2026-12-13：不要在这里按「账号/找回/更换/退出」判「未登录」——UniSDK 日志证明
+    # 本体当时已经 LOGIN SUCCESS + roleEnter，这一屏是登录后的开始页（带「闯荡江湖」）。
+    # 把它判成登录页只会让流程对着能点的按钮空等。
     if "闯荡江湖" in joined and any(anchor in joined for anchor in SHELL_ANCHORS):
         return STAGE_SHELL
     return STAGE_UNKNOWN
@@ -467,6 +489,23 @@ def _ocr_excerpt(items: Sequence[Dict[str, Any]], limit: int = 8) -> str:
     if len(texts) > limit:
         texts = texts[:limit] + ["…"]
     return " / ".join(texts)
+
+
+def _ocr_full(items: Sequence[Dict[str, Any]], limit: int = 40) -> str:
+    """整帧 OCR 文本（置信度降序、去重）——失败时写日志，截图不再是唯一证据。
+
+    2026-12-13 逆水寒两轮失败只留下 8 条摘要，页面到底长什么样只能靠猜；以后
+    失败帧把整屏文字打全，配合 flow_failures 的 ocr_texts 就能复盘。
+    """
+    texts: List[str] = []
+    ordered = sorted(items or [], key=lambda it: float(it.get("conf") or 0.0), reverse=True)
+    for item in ordered:
+        text = str(item.get("text") or "").strip()
+        if text and text not in texts:
+            texts.append(text)
+        if len(texts) >= limit:
+            break
+    return " / ".join(texts) if texts else "无文字"
 
 
 # ---------------------------------------------------------------------------
@@ -602,12 +641,14 @@ def _drive_to_main(
 
     login_clicks = 0
     character_clicks = 0
+    shell_clicks = 0
     main_frames = 0
     last_click = 0.0
     login_seen_at: Optional[float] = None
     last_stage = STAGE_UNKNOWN
     last_items: List[Dict[str, Any]] = []
     logged_stage = ""
+    shell_since: Optional[float] = None
 
     while time.time() < deadline:
         if _stop(stop_check):
@@ -643,6 +684,60 @@ def _drive_to_main(
             continue
 
         now = time.time()
+        if stage != STAGE_SHELL:
+            shell_since = None
+        if stage == STAGE_SHELL:
+            # 登录后的开始页（账号 / 公告 / 协议 / 修复 / 设备 / 新世界 + 闯荡江湖）。
+            # 12-13 四轮失败就是卡在这一屏：判成壳只等不点（旧逻辑），或被公告
+            # 正文混出的「进入游戏」误判成登录页（13:52/13:56 路径）。这一屏的
+            # 「闯荡江湖」正是要点的入口（登录页上的同名文案是装饰位，多点几下
+            # 也不会误进别的页面）。入口必须「闯荡江湖」优先：公告弹窗正文/按钮
+            # 会混出「进入游戏」，优先点它等于点公告（13:52 轮点 (959,608) 无
+            # 反应的教训）；SHELL_ENTRY_TEXTS 恰好按「闯荡江湖 → 进入游戏（旧版
+            # 壳文案）」排列，与 find_entry 的 conf 择优叠加后主入口稳赢。
+            point = find_entry(
+                items, SHELL_ENTRY_TEXTS, min_y=int(height * ENTRY_REGION_TOP_FRAC)
+            )
+            if point:
+                shell_since = None
+                if shell_clicks >= ENTRY_CLICK_LIMIT:
+                    logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
+                    return False, (
+                        f"开始页「闯荡江湖/进入游戏」已点击 {shell_clicks} 次仍停在开始页"
+                        f"（OCR: {_ocr_full(items, 12)}）"
+                    )
+                if now - last_click >= CLICK_RETRY_SEC:
+                    if not click_at(logger, game_hwnd, point):
+                        return False, "开始页入口点击被前台闸拦下（检查管理员/前台）"
+                    shell_clicks += 1
+                    last_click = now
+                    logger.info(
+                        "[逆水寒] 已点击开始页入口 @ %s（第 %d 次；OCR: %s）",
+                        point,
+                        shell_clicks,
+                        _ocr_excerpt(items, 6),
+                    )
+                _sleep(poll_sec)
+                continue
+            # 没有可点入口：过渡帧/被遮挡/界面改版都可能，给止损窗口并留全量 OCR。
+            if shell_since is None:
+                shell_since = now
+                logger.warning(
+                    "[逆水寒] 本体页面既不是登录/加载、也没有可点入口（%ds 内不推进就收口；"
+                    "OCR: %s）",
+                    int(SHELL_NO_ENTRY_WAIT_SEC),
+                    _ocr_full(items, 12),
+                )
+            elif now - shell_since >= SHELL_NO_ENTRY_WAIT_SEC:
+                logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
+                return False, (
+                    f"本体页面连续 {int(SHELL_NO_ENTRY_WAIT_SEC)}s 找不到可点的"
+                    "「进入游戏/闯荡江湖」（疑似窗口被遮挡或界面改版；"
+                    f"OCR: {_ocr_full(items, 12)}）"
+                )
+            _sleep(poll_sec)
+            continue
+
         if stage == STAGE_CHARACTER_SELECT:
             if character_clicks >= ENTRY_CLICK_LIMIT:
                 return False, (
@@ -699,10 +794,12 @@ def _drive_to_main(
                         login_clicks,
                     )
             elif now - login_seen_at >= LOGIN_NO_ENTRY_WAIT_SEC:
+                logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
                 return False, (
                     "登录页没有可点的「进入游戏」按钮"
-                    f"（{int(LOGIN_NO_ENTRY_WAIT_SEC)}s 未出现，可能需要手机号/验证码登录；"
-                    f"OCR: {_ocr_excerpt(last_items)}）"
+                    f"（{int(LOGIN_NO_ENTRY_WAIT_SEC)}s 未出现，通常是登录态失效/未登录："
+                    "请人工登录一次并勾选记住账号，或补「账号/找回/更换/退出」面板的自动登录；"
+                    f"OCR: {_ocr_full(items, 12)}）"
                 )
             _sleep(poll_sec)
             continue
@@ -710,9 +807,10 @@ def _drive_to_main(
         # 过渡页/黑屏/登录页残影：继续等下一帧，不盲点。
         _sleep(poll_sec)
 
+    logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(last_items))
     return False, (
         f"等待主世界超时（当前页面：{STAGE_LABELS.get(last_stage, last_stage)}；"
-        f"OCR: {_ocr_excerpt(last_items)}）"
+        f"OCR: {_ocr_full(last_items, 12)}）"
     )
 
 

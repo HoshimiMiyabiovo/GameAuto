@@ -3,19 +3,30 @@ import QtQuick.Layouts
 import HuskarUI.Basic
 
 // 「随日常自动执行」卡片（2026-12-12）：周期门控流程的可视化开关。
-// 数据由父级传入（flows），开关点击只发 switchesChanged(payload) 信号、
-// 不直接调 bridge——组件可独立离屏实例化测试，持久化由父级接线。
+// 数据由父级传入（flows），开关点击只发 switchesChanged / closeSwitchesChanged
+// 信号、不直接调 bridge——组件可独立离屏实例化测试，持久化由父级接线。
+//
+// 每行两个开关（2026-12-13）：
+//   左：是否随日常自动执行（flow_configs.enabled 回落 app_config 显式开关）
+//   右：「跑完关游戏」——该流程结束后（成功或失败）是否把游戏收掉，对应
+//       flow_configs 的 close_process_on_finish + close_process_on_fail。
+// 为什么要把它摆到界面上：这两个键此前只存在于 flow_configs.json 和代码默认值里，
+// GUI 完全看不到，结果蓝原月商店两个键都是 false、每天跑完游戏和官方启动器都留着
+// （2026-12-13 复盘）。开关必须在用户看得见的地方，而不是 JSON 注释里。
 HusCard {
     id: root
     padding: 14
 
-    // [{flow_key, label, cycle, game, enabled}]，来自 bridge.getPeriodicFlows()
+    // [{flow_key, label, cycle, game, enabled, close_on_finish}]
+    // 来自 bridge.getPeriodicFlows()
     property var flows: []
     property bool running: false      // 一条龙运行中禁止改动
     property real uiScale: 1.0        // 窗口字号缩放（AutomationView root.fs）
 
-    // 用户切换任一开关后发出：payload = JSON 数组 [{flow_key, enabled}]
+    // 用户切换启用开关后发出：payload = JSON 数组 [{flow_key, enabled}]
     signal switchesChanged(string payload)
+    // 用户切换「跑完关游戏」后发出：payload = JSON 数组 [{flow_key, close_on_finish}]
+    signal closeSwitchesChanged(string payload)
 
     // 已渲染的开关行数（测试锚定：离屏实例化后断言 == flows.length）
     readonly property int renderedCount: rep.count
@@ -30,6 +41,17 @@ HusCard {
             rows.push({
                 flow_key: root.flows[i].flow_key,
                 enabled: root.flows[i].enabled,
+            })
+        }
+        return JSON.stringify(rows)
+    }
+
+    function _collectClosePayload() {
+        var rows = []
+        for (var i = 0; i < root.flows.length; i++) {
+            rows.push({
+                flow_key: root.flows[i].flow_key,
+                close_on_finish: root.flows[i].close_on_finish === true,
             })
         }
         return JSON.stringify(rows)
@@ -56,6 +78,25 @@ HusCard {
         return hit
     }
 
+    // 程序化设置某个流程的「跑完关游戏」（同上：整体重建数组）
+    function setCloseSwitch(flowKey, closeOnFinish) {
+        var next = []
+        var hit = false
+        for (var i = 0; i < root.flows.length; i++) {
+            var row = root.flows[i]
+            if (row.flow_key === flowKey) {
+                hit = true
+                row.close_on_finish = closeOnFinish
+            }
+            next.push(row)
+        }
+        if (hit) {
+            root.flows = next
+            root.closeSwitchesChanged(root._collectClosePayload())
+        }
+        return hit
+    }
+
     contentItem: ColumnLayout {
         spacing: 8
 
@@ -67,7 +108,7 @@ HusCard {
         }
 
         HusText {
-            text: "对应游戏的日常跑完后自动补跑的月度/每周/版本/周期任务；关闭后调度层直接跳过，不会计失败，已跑过的周期记录不受影响。"
+            text: "对应游戏的日常跑完后自动补跑的月度/每周/版本/周期任务；关闭后调度层直接跳过，不会计失败，已跑过的周期记录不受影响。右侧「跑完关游戏」= 该流程结束后（成功或失败）把游戏与启动器一起收掉；关掉则保留进程。"
             font.pixelSize: root.fsPx(12)
             color: Theme.textSecondary
             wrapMode: Text.Wrap
@@ -78,26 +119,51 @@ HusCard {
             id: rep
             model: root.flows
 
-            HusCheckBox {
+            RowLayout {
+                id: rowDelegate
                 required property var modelData
-                objectName: "periodicSwitch_" + modelData.flow_key
                 Layout.fillWidth: true
-                elide: Text.ElideRight
-                text: "[" + modelData.cycle + "] " + modelData.label + "（" + modelData.game + "）"
-                checked: modelData.enabled
-                enabled: !root.running
-                onClicked: {
-                    // QVariantList 元素值语义：必须整体重建数组（同 setSwitch）
-                    var next = []
-                    for (var i = 0; i < root.flows.length; i++) {
-                        var row = root.flows[i]
-                        if (row.flow_key === modelData.flow_key) {
-                            row.enabled = checked
+                spacing: 10
+
+                HusCheckBox {
+                    objectName: "periodicSwitch_" + rowDelegate.modelData.flow_key
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: "[" + rowDelegate.modelData.cycle + "] " + rowDelegate.modelData.label + "（" + rowDelegate.modelData.game + "）"
+                    checked: rowDelegate.modelData.enabled
+                    enabled: !root.running
+                    onClicked: {
+                        // QVariantList 元素值语义：必须整体重建数组（同 setSwitch）
+                        var next = []
+                        for (var i = 0; i < root.flows.length; i++) {
+                            var row = root.flows[i]
+                            if (row.flow_key === rowDelegate.modelData.flow_key) {
+                                row.enabled = checked
+                            }
+                            next.push(row)
                         }
-                        next.push(row)
+                        root.flows = next
+                        root.switchesChanged(root._collectPayload())
                     }
-                    root.flows = next
-                    root.switchesChanged(root._collectPayload())
+                }
+
+                HusCheckBox {
+                    objectName: "periodicCloseSwitch_" + rowDelegate.modelData.flow_key
+                    text: "跑完关游戏"
+                    checked: rowDelegate.modelData.close_on_finish === true
+                    enabled: !root.running
+                    onClicked: {
+                        var next = []
+                        for (var i = 0; i < root.flows.length; i++) {
+                            var row = root.flows[i]
+                            if (row.flow_key === rowDelegate.modelData.flow_key) {
+                                row.close_on_finish = checked
+                            }
+                            next.push(row)
+                        }
+                        root.flows = next
+                        root.closeSwitchesChanged(root._collectClosePayload())
+                    }
                 }
             }
         }

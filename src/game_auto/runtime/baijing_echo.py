@@ -186,7 +186,9 @@ ECHO_PHASE_MAX_RESTARTS = 1
 
 # ── 中央 boss「不协和音·鱼叉将军」+ 奖励领取（2026-11-14 提权会话实测） ──
 # boss 是计分战不是胜负战：按钮叫「开始降噪」非「开始收录」，产出「有效分贝/
-# 总分贝」计入个人声量；面板左侧「个人声量奖励」阶梯 1000~9000 按档领取。
+# 总分贝」计入个人声量；面板左侧「个人声量奖励」阶梯按档领取。档位金额随期次
+# 变化（11 月 1000~9000，12 月 40000~60000），2026-12-13 #773 起改读面板实际
+# 数字，不再写死档位表与顶档。
 ECHO_BOSS_TITLE = "不协和音"          # boss 名：地图标签与面板标题同名（禁单标题判页）
 
 
@@ -201,9 +203,6 @@ ECHO_BOSS_FIGHT_TEXTS = ("开始降噪",)
 ECHO_BOSS_FIGHT_DONE_MARKS = ("重新降噪", "快速降噪")  # 在场 = 本期已打过，跳过战斗
 
 
-ECHO_BOSS_SCORE_TOP_TIER = 9000       # 声量阶梯顶档；本期最高分贝达标 → 战斗无收益跳过
-
-
 # boss 图标比例（点标题只弹「已收录」条时点图标开面板；实测中心 (842,430)）
 ECHO_BOSS_ICON_FALLBACK = (0.439, 0.398)
 
@@ -214,11 +213,17 @@ ECHO_BOSS_FIGHT_FALLBACK = (0.725, 0.876)   # 「开始降噪」按钮（实测 
 ECHO_BOSS_BACK_FALLBACK = (0.101, 0.047)    # boss 面板/总结页左上「返回」（实测 (193,51)）
 
 
-# 声量阶梯金额列：纯数字 9000~1000 限 x<0.20（避开右侧本期/今日分贝与排名数值）
-ECHO_BOSS_LADDER_REGION = (0.0, 0.28, 0.20, 0.88)
+# 声量阶梯金额列：4~6 位纯数字、限最左金额列（x<0.10 窗宽）。右侧 120/60 是
+# 奖励数量（实测 x≈264）、右下「当前：71489」是累计值（y≈915），都不能按档位
+# 点。2026-12-13 #773 帧实测：档位金额中心 x≈139~144、五档 y≈324~818。
+ECHO_BOSS_LADDER_AMOUNT_REGION = (0.0, 0.28, 0.10, 0.84)
 
 
-ECHO_BOSS_LADDER_TIERS = ("9000", "7000", "5000", "3000", "1000")
+ECHO_BOSS_LADDER_REGION = (0.0, 0.28, 0.20, 0.88)   # 整块阶梯（失败取证里写说明用）
+
+
+# 分数闸门至少读到 3 档才敢认「顶档」：5 档漏一两档时宁可开打，不误判已满
+ECHO_BOSS_LADDER_MIN_TIERS = 3
 
 
 # 金额 → 奖励图标点击偏移（实测「7000」(145,477) → 图标 (263,497)）
@@ -818,6 +823,60 @@ def _echo_read_top_score(items: List[Dict]) -> Optional[int]:
 
 
 
+def _echo_read_ladder_tiers(
+    items: List[Dict], region: Optional[Tuple[int, int, int, int]] = None
+) -> List[Tuple[int, int, int]]:
+    """读 boss 面板「个人声量奖励」档位金额，返回 [(金额, x, y)] 按 y 升序。
+
+    档位金额随期次变化（11 月 9000~1000，12 月 60000~40000，2026-12-13 #773），
+    不能再按固定元组匹配。约束：4~6 位纯数字且中心落在 region；调用方传
+    `_abs_region(hwnd, ECHO_BOSS_LADDER_AMOUNT_REGION)`（x<0.10 窗宽），把右侧
+    奖励数量（120/60）和右侧分贝数值挡在外面。「当前：71489」整条不是纯数字；
+    若 OCR 把「当前」与数字拆成两条，则按「当前」标签同高 ±45px、横向 ±240px
+    的邻近条目剔除（实测当前行 y≈915，最低档 y≈818）。region=None（窗口失效）
+    直接返回 []——宁可不点，也不在没区域约束的全窗里猜金额。
+    """
+    if not region:
+        return []
+    ax, ay, aw, ah = region
+    current_marks: List[Tuple[int, int]] = []
+    for it in items or []:
+        t = _normalize_text(str(it.get("text") or ""))
+        if "当前" not in t:
+            continue
+        cx, cy = it.get("center") or (0, 0)
+        current_marks.append((int(cx), int(cy)))
+    out: List[Tuple[int, int, int]] = []
+    for it in items or []:
+        # 千分位逗号（60,000）在 OCR 里偶尔出现，先去掉再判纯数字
+        t = _normalize_text(str(it.get("text") or "")).replace(",", "").replace("，", "")
+        if not t.isdigit() or not (4 <= len(t) <= 6):
+            continue
+        cx, cy = it.get("center") or (0, 0)
+        if not (ax <= cx <= ax + aw and ay <= cy <= ay + ah):
+            continue
+        if any(abs(cy - oy) <= 45 and abs(cx - ox) <= 240 for ox, oy in current_marks):
+            continue
+        out.append((int(t), int(cx), int(cy)))
+    out.sort(key=lambda p: p[2])
+    return out
+
+
+
+
+def _echo_boss_top_tier(tiers: List[Tuple[int, int, int]]) -> Optional[int]:
+    """从阶梯档位里取顶档金额；读到的档位不足 ECHO_BOSS_LADDER_MIN_TIERS 返回 None。
+
+    只读到一两档时可能是 OCR 漏了最高的那档，按顶档判「已满」会少打一期；
+    宁可沿用旧行为开打（战斗无收益只是多花几分钟，漏奖励才是真损失）。
+    """
+    if len(tiers) < ECHO_BOSS_LADDER_MIN_TIERS:
+        return None
+    return max(t[0] for t in tiers)
+
+
+
+
 def _echo_boss_open_panel(logger: logging.Logger, hwnd, stop_check=None) -> bool:
     """从猎区地图打开 boss 面板：点 OCR 标签 → 面板双证据；未开再点图标兜底。
 
@@ -905,14 +964,42 @@ def _echo_boss_wait_settled(
 
 
 
+def _echo_confirm_autoteam(logger: logging.Logger, hwnd, items: List[Dict]) -> None:
+    """点「编队成员数量不足，是否自动编队？」弹窗的「确认」自动编队。
+
+    只在调用方已确认弹窗文案在场时调用（本函数不重复判页）；「确认」走 OCR
+    精确匹配 + 弹窗区域过滤（正文同帧也有「确认」意象，禁模糊匹配），认不到
+    才用 11-14 实测比例兜底。点击动作统一走 guarded 点击，不抛异常。
+    """
+    confirm = _pick_result(
+        logger, hwnd, items, ("确认",),
+        frac_region=(0.45, 0.55, 0.90, 0.80), min_conf=0.6, exact_only=True,
+    )
+    if confirm:
+        _pyautogui_click_guarded(*confirm["center"])
+        logger.info(
+            f"[白荆回廊·俱乐部] 回声猎区 boss：编队成员不足 → 点「确认」自动编队 "
+            f"@ {confirm['center']}"
+        )
+        return
+    _click_ratio(
+        logger, hwnd, ECHO_AUTOFORM_CONFIRM_FALLBACK, "回声猎区 boss 自动编队确认(比例兜底)"
+    )
+
+
+
+
 def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str, str]:
     """中央 boss 计分战：地图 → boss 面板 → 战斗闸门 → 开始降噪 → 收敛。
 
     战斗闸门（计分战无重复收益，别天天白打）：面板出现「重新降噪/快速降噪」
-    （本期已打过）或「本期最高分贝」≥ 顶档 9000 → 跳过战斗只领奖励；重置期
-    后分数归零闸门自动重开。编队页可能为空 → 「编队成员数量不足，是否自动
-    编队？」弹窗点「确认」（OCR 精确匹配 + 比例兜底）后重等编队页。
-    返回 (status, detail)，status ∈ fought / skipped / failed。
+    （本期已打过）或「本期最高分贝」≥ 面板左侧阶梯实际顶档 → 跳过战斗只领奖励；
+    重置期后分数归零闸门自动重开。顶档从当帧 OCR 读（11 月 9000 / 12 月 60000，
+    见 #773），读不到足够档位就不启用分数闸门、按开打处理。编队页可能为空 →
+    「编队成员数量不足，是否自动编队？」弹窗点「确认」（OCR 精确匹配 + 比例
+    兜底）后重等编队页；该弹窗也可能在点「作战开始」之后才弹（2026-12-13
+    实锤），开打等待里同样兜住。返回 (status, detail)，status ∈ fought /
+    skipped / failed。
     """
     from .baijing_fitting import (  # 延迟导入：fitting 懒引用本模块，防环
         _click,
@@ -940,10 +1027,21 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
         logger.info("[白荆回廊·俱乐部] 回声猎区 boss：本期已打过（重新降噪/快速降噪在场）")
         return "skipped", "boss：本期已打过，只领奖励"
     top = _echo_read_top_score(items)
-    if top is not None and top >= ECHO_BOSS_SCORE_TOP_TIER:
+    tiers = _echo_read_ladder_tiers(
+        items, _abs_region(hwnd, ECHO_BOSS_LADDER_AMOUNT_REGION)
+    )
+    top_tier = _echo_boss_top_tier(tiers)
+    if top is not None and top_tier is not None and top >= top_tier:
         logger.info(
-            f"[白荆回廊·俱乐部] 回声猎区 boss：本期最高分贝 {top} 已达顶档，跳过战斗")
-        return "skipped", f"boss：本期最高分贝 {top} 已达顶档，只领奖励"
+            f"[白荆回廊·俱乐部] 回声猎区 boss：本期最高分贝 {top} 已达面板顶档 "
+            f"{top_tier}（读到 {len(tiers)} 档），跳过战斗"
+        )
+        return "skipped", f"boss：本期最高分贝 {top} 已达顶档 {top_tier}，只领奖励"
+    if top_tier is None:
+        logger.info(
+            f"[白荆回廊·俱乐部] 回声猎区 boss：阶梯只读到 {len(tiers)} 档，"
+            "分数闸门不启用，按开打处理"
+        )
     fight = _ocr_best_match(
         logger, ECHO_BOSS_FIGHT_TEXTS, hwnd,
         frac_region=(0.55, 0.80, 1.0, 1.0), min_conf=0.55,
@@ -961,15 +1059,7 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
         texts = [_normalize_text(str(it.get("text") or "")) for it in items]
         if not any(ECHO_AUTOFORM_TEXTS[0] in t for t in texts if t):
             return "failed", f"boss：编队页未就绪（{page}）"
-        confirm = _pick_result(
-            logger, hwnd, items, ("确认",),
-            frac_region=(0.45, 0.55, 0.90, 0.80), min_conf=0.6, exact_only=True,
-        )
-        if confirm:
-            _pyautogui_click_guarded(*confirm["center"])
-        else:
-            _click_ratio(
-                logger, hwnd, ECHO_AUTOFORM_CONFIRM_FALLBACK, "回声猎区 boss 自动编队确认")
+        _echo_confirm_autoteam(logger, hwnd, items)
         logger.info("[白荆回廊·俱乐部] 回声猎区 boss：编队成员不足，已确认自动编队")
         time.sleep(2.5)
         ok, page, _items = _wait_page(logger, hwnd, "team", WAIT_TEAM, stop_check)
@@ -979,16 +1069,55 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
         return "failed", "boss：「作战开始」点击失败"
     deadline = time.time() + max(WAIT_DEPLOY, 10.0)
     entered, page = False, "unknown"
+    wait_items: List[Dict] = []
+    autoteam_confirmed = False
+    restart_clicked = False
     while time.time() < deadline:
         if _stopped(stop_check):
             return "failed", "boss：用户停止"
-        page, _items = _page_now(logger, hwnd)
+        page, wait_items = _page_now(logger, hwnd)
         if page in ("deploy", "battle"):
             entered = True
             break
+        wait_texts = [
+            _normalize_text(str(it.get("text") or "")) for it in wait_items or []
+        ]
+        dialog_up = any(ECHO_AUTOFORM_TEXTS[0] in t for t in wait_texts if t)
+        if dialog_up and not autoteam_confirmed:
+            # 2026-12-13 #773 实锤：空编队确认框是在点「作战开始」之后才弹的
+            # （不是编队页入口）。旧代码只在「等编队页失败」分支处理，于是
+            # 12-04~12-12 每天干等 20~30s 报 unknown、一次都没真正开打。
+            # 这里补点「确认」并重给一次等待预算；只确认一次，防弹窗反复时死循环。
+            _echo_confirm_autoteam(logger, hwnd, wait_items)
+            autoteam_confirmed = True
+            deadline = max(deadline, time.time() + max(WAIT_DEPLOY, 10.0))
+            logger.info(
+                "[白荆回廊·俱乐部] 回声猎区 boss：作战开始后弹自动编队，"
+                "已点「确认」，继续等布阵/战斗"
+            )
+            time.sleep(1.0)
+            continue
+        if (
+            autoteam_confirmed
+            and not restart_clicked
+            and page == "team"
+            and not dialog_up
+        ):
+            # 确认自动编队后若退回编队页：补点一次「作战开始」（只补一次）
+            _click(logger, hwnd, P_TEAM_START, "作战开始（自动编队后补点）")
+            restart_clicked = True
+            logger.info(
+                "[白荆回廊·俱乐部] 回声猎区 boss：自动编队后回编队页，已补点「作战开始」"
+            )
+            time.sleep(1.0)
+            continue
         time.sleep(1.0)
     if not entered:
-        return "failed", f"boss：作战开始后未进布阵/战斗（{page}）"
+        reason = f"boss：作战开始后未进布阵/战斗（{page}）"
+        _record_step_failure(
+            logger, hwnd, "俱乐部回声猎区:boss开打", reason, ocr_results=wait_items
+        )
+        return "failed", reason
     if page == "deploy":
         # 布阵稳定等待 + 「开始战斗」补点，与节点链同款（#283：点完当帧离开
         # 布阵页即算开打，战斗过程本身不检测）
@@ -1022,11 +1151,12 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
 def _echo_boss_claim_ladder(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[int, str]:
     """领 boss 面板左侧「个人声量奖励」阶梯：OCR 档位金额 → 点右侧奖励图标。
 
-    金额→图标实测偏移 (+118,+20)（「7000」(145,477) → 图标 (263,497)）；金额列
-    限 x<0.20 避开右侧分贝/排名数值。OCR 认不出档位（布局改版）→ **不盲点写死
-    比例坐标**，直接返回未领取并落当帧证据（2026-12-02 口径）。已领档图标置灰，
-    点击为无操作（幂等）。点击间隙处理「点击屏幕继续/新物品已存入」弹窗。
-    返回 (点击档位数, detail)。
+    金额→图标实测偏移 (+118,+20)（「7000」(145,477) → 图标 (263,497)）；金额
+    限最左金额列（ECHO_BOSS_LADDER_AMOUNT_REGION，x<0.10 窗宽），档位数值本身
+    按当帧 OCR 读（11 月 9000~1000 / 12 月 60000~40000，2026-12-13 #773）。
+    OCR 认不出档位（布局改版）→ **不盲点写死比例坐标**，直接返回未领取并落
+    当帧证据（2026-12-02 口径）。已领档图标置灰，点击为无操作（幂等）。点击
+    间隙处理「点击屏幕继续/新物品已存入」弹窗。返回 (点击档位数, detail)。
     """
     from .baijing_fitting import P_RESULT_CONTINUE  # 延迟导入，防环
 
@@ -1034,27 +1164,20 @@ def _echo_boss_claim_ladder(logger: logging.Logger, hwnd, stop_check=None) -> Tu
     if not _echo_boss_panel_confirmed(items):
         return 0, "阶梯领取：不在 boss 面板"
     region = _abs_region(hwnd, ECHO_BOSS_LADDER_REGION)
-    targets: List[Tuple[int, int]] = []
-    for it in items or []:
-        t = _normalize_text(str(it.get("text") or ""))
-        if t not in ECHO_BOSS_LADDER_TIERS:
-            continue
-        cx, cy = it.get("center") or (0, 0)
-        if region:
-            ax, ay, aw, ah = region
-            if not (ax <= cx <= ax + aw and ay <= cy <= ay + ah):
-                continue
-        targets.append((int(cx), int(cy)))
-    targets.sort(key=lambda p: p[1])
+    tiers = _echo_read_ladder_tiers(
+        items, _abs_region(hwnd, ECHO_BOSS_LADDER_AMOUNT_REGION)
+    )
     clicked = 0
-    if targets:
-        for tx, ty in targets:
+    if tiers:
+        for value, tx, ty in tiers:
             if _stopped(stop_check):
                 break
             _pyautogui_click_guarded(
                 tx + ECHO_BOSS_LADDER_CLICK_OFFSET[0], ty + ECHO_BOSS_LADDER_CLICK_OFFSET[1])
             clicked += 1
-            logger.info(f"[白荆回廊·俱乐部] 回声猎区 boss：点击声量阶梯档位 @ ({tx},{ty})")
+            logger.info(
+                f"[白荆回廊·俱乐部] 回声猎区 boss：点击声量阶梯档位 {value} @ ({tx},{ty})"
+            )
             time.sleep(1.5)
             for _ in range(3):  # 奖励弹窗收尾（新物品已存入 + 点击屏幕继续）
                 items = _scene_results(logger, hwnd)

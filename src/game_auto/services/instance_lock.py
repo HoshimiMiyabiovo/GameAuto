@@ -144,7 +144,7 @@ def acquire_aux_lock(name: str) -> bool:
         try:
             if "handle" in dir():
                 handle.close()
-        except Exception:
+        except OSError:  # 句柄可能已半开/被系统回收，close 失败不影响"没拿到锁"的结论
             pass
         return False
     _AUX_HANDLES[key] = handle

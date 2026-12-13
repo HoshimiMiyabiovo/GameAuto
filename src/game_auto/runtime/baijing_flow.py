@@ -254,8 +254,10 @@ def _point_covered_by_other_window(point: Tuple[int, int], hwnd: Optional[int]) 
     try:
         if win32gui.GetParent(top) == hwnd:
             return False  # 目标窗口自己的子窗口
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - 判定不了就按被遮挡处理
+        # GetParent 在窗口正在销毁时会抛 pywintypes.error。此时无法证明命中的是
+        # 自己人，保守按"被遮挡"返回 True——多一次窗口置前，好过点到别人窗口上。
+        _LOGGER.debug("[白荆回廊] 命中窗口父子关系判定失败 (hwnd=%s): %s", top, exc)
     return True
 
 
@@ -322,8 +324,10 @@ def _resolve_launcher_window(logger: logging.Logger) -> Optional[int]:
                 _, pid = win32process.GetWindowThreadProcessId(h)
                 if psutil.Process(pid).name().lower() == GAME_PROCESS.lower():
                     return  # 游戏本体窗口，不是启动器
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - 进程已退出/pywin32 错误都按"非游戏进程"
+                # 拿不到进程名就无法排除这是游戏本体窗口；按候选收下，外层还会按
+                # 面积取最大，且调用方只把它当"启动器窗口"用一次，误选代价可控。
+                _LOGGER.debug("[白荆回廊] 回退枚举里进程名判定失败 (hwnd=%s): %s", h, exc)
             found.append(h)
 
         win32gui.EnumWindows(_cb, None)

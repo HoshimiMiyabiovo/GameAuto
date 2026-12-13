@@ -126,7 +126,7 @@
 - **回归**：`artifacts/test_flow_config_split_20261028.py`（缺失复制/已有不覆盖/
   加载器回退/GUI 只写本地/example 安全默认/接线）。
 - **套件判定口径（2026-12-03 补）**：仓库套件**不得**用本机 `flow_configs.json` 的个人开关值（`enabled` / `close_process_on_finish` / `close_process_on_fail`）判红——这三个字段是 GUI「薅羊毛」页写本机文件的（`saveWoolFlowEnabled` / `saveWoolFlowCloseOnFinish` / WebUI `/flows/{key}/toggle`），用户随时可改；本机 9 个羊毛流程里 8 个是 `close_process_on_finish=true`（长期一致的个人偏好）。口径：`flow_configs.example.json`（入库）= 仓库契约，默认安全值**继续严格断言**；`flow_configs.json`（本机）= 个人偏好，**只锁「开关字段存在」**，值不判红，改为打印当前值 + 后果 WARN（收尾按进程名批量清理会关掉该程序**全部实例**，祖先链由 `_protected_pids` 兜底、用户自己开的实例不兜底）。共享实现见 `tests/wool_config_contract.py`（DUMATE / RACCOON 套件已接）。
-  **例外**：宿主类应用（豆包工作 DoubaoWork）那里 close 开关是**安全闸**不是偏好——置 true 会让收尾按进程名把宿主一起杀——套件继续对本机值严格断言。
+  **例外**：宿主类应用（豆包工作 DoubaoWork）那里 close 开关是**安全闸**不是偏好——置 true 会让收尾按进程名把宿主一起杀——套件继续对本机值严格断言。**GUI 入口（2026-12-13）**：自动化页「随日常自动执行」卡片每行右侧新增「跑完关游戏」，一个开关同时写 `close_process_on_finish` 与 `close_process_on_fail`（语义是「这条流程结束后关不关游戏」，成功/失败分开配只会配出「成功关了、失败留着」的半吊子状态）；bridge 槽 `getPeriodicFlows`（回显 `close_on_finish`，读不到按 False 与 `run_flow` 代码默认一致）/ `savePeriodicCloseSwitches`（`FLOW_CONFIG_LOCK` 内原子读改写本地文件，未知 flow_key 只告警跳过），QML 侧 `components/PeriodicFlowSwitchesCard.qml`。上面的「只锁字段存在、值不判红」口径对这两个键**不变**；回归 `tests/suite_periodic_close_switch_20261213.py`。
 ## 刷本配置第二期（YAML：崩铁 March7th / 绝区零 OneDragon，2026-10-29）
 
 - **适配器**：`services/stamina_configs/march7th.py`（`game_key=honkai_sr`）与

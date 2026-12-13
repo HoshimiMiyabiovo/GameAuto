@@ -39,6 +39,8 @@ except ImportError:  # pragma: no cover - 非 Windows 环境导入不炸
 
 DEFAULT_CLOSE_OFFSET = (0.93, 0.24)
 
+LOGGER = logging.getLogger("GameAutomation")
+
 
 def _title_hits(title: str, keywords: Sequence[str]) -> bool:
     low = (title or "").lower()
@@ -82,8 +84,10 @@ def find_popup_windows(rules: Iterable[Dict[str, Any]]) -> List[Tuple[int, str, 
 
     try:
         win32gui.EnumWindows(_cb, None)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - 枚举失败最多漏掉遮挡窗
+        # 清弹窗是锦上添花：枚举本身失败（桌面未就绪/句柄失效）就按"没找到弹窗"
+        # 继续，绝不阻断任务；留 debug 线索便于排查"为什么没清掉"。
+        LOGGER.debug("[弹窗清理] EnumWindows 枚举失败: %s", exc)
     return hits
 
 
@@ -98,8 +102,11 @@ def click_popup_close(hwnd: int, rect: Tuple[int, int, int, int], offset: Sequen
         try:
             win32gui.SetForegroundWindow(hwnd)
             time.sleep(0.2)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - 抢不到前台也要继续点
+            # SetForegroundWindow 在"当前前台属于别的进程"时会被系统拒绝（返回 False
+            # 或抛 pywintypes.error）。点击坐标是窗口矩形换算的，抢不到焦点照样能点，
+            # 所以这里只降级不放弃。
+            LOGGER.debug("[弹窗清理] 置前失败，仍按窗口矩形点击 (hwnd=%s): %s", hwnd, exc)
         win32api.SetCursorPos((x, y))
         time.sleep(0.05)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)

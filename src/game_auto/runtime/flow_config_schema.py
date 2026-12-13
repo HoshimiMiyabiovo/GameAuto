@@ -127,6 +127,76 @@ PROCESS_REQUIRED_ACTIONS: Tuple[str, ...] = ("wait_process",)
 # 需要 source（且必须在白名单里）的动作
 LOG_SOURCE_ACTIONS: Tuple[str, ...] = ("wool_verify_log", "wait_for_log")
 
+# 薅羊毛流程集合（与 background_template_runner.WOOL_FLOW_KEYS 同源）
+WOOL_FLOW_KEYS: Tuple[str, ...] = (
+    "MINIMAX",
+    "WORKBUDDY",
+    "TRAE",
+    "QODER",
+    "TELEAGENT",
+    "CODEARTS",
+    "ASTUDIO",
+    "DUMATE",
+    "RACCOON",
+    "DOUBAOWORK",
+    "LINGXI",
+)
+
+# 薅羊毛「领取/签到成败核验」动作（非 optional 终验）
+WOOL_CLAIM_VERIFY_ACTIONS: Tuple[str, ...] = (
+    "wool_verify_log",
+    "wait_for_log",
+    "qoder_verify_claim",
+    "codearts_claim_daily",
+    "astudio_claim_daily",
+    "dumate_claim_daily",
+    "lingxi_claim_daily",
+    "raccoon_claim_daily",
+    "wait_template",
+)
+
+# 允许作为薅羊毛最后一步收尾的动作（含「打开即关闭」收尾）
+WOOL_TERMINAL_VERIFY_ACTIONS: Tuple[str, ...] = (
+    *WOOL_CLAIM_VERIFY_ACTIONS,
+    "wool_open_close_app",
+)
+
+
+def wool_required_verify_indices(cfg: Any, flow_key: str) -> List[int]:
+    """返回薅羊毛流程必须真实通过（不可 optional 跳过）的结束判定步骤下标。
+
+    非薅羊毛流程返回空列表。若某羊毛流程缺少合格的结束判定（例如最后一步不是
+    终验动作、或标记了 optional_if_missing=true、或以 wool_open_close_app 收尾却
+    缺少前置领取核验步），返回空列表，由校验器与运行期守卫共同拦截。
+    """
+    key = str(flow_key or "").strip().upper()
+    if key not in WOOL_FLOW_KEYS or not isinstance(cfg, dict):
+        return []
+    steps = cfg.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return []
+    last_idx = len(steps) - 1
+    last_step = steps[last_idx]
+    if not isinstance(last_step, dict):
+        return []
+    last_action = str(last_step.get("action", "click_template")).strip()
+    if bool(last_step.get("optional_if_missing", False)):
+        return []
+    if last_action not in WOOL_TERMINAL_VERIFY_ACTIONS:
+        return []
+    if last_action == "wool_open_close_app" and key != "DOUBAOWORK":
+        claim_indices = [
+            idx
+            for idx, s in enumerate(steps[:last_idx])
+            if isinstance(s, dict)
+            and not bool(s.get("optional_if_missing", False))
+            and str(s.get("action", "click_template")).strip() in WOOL_CLAIM_VERIFY_ACTIONS
+        ]
+        if not claim_indices:
+            return []
+        return [claim_indices[-1], last_idx]
+    return [last_idx]
+
 # 数值型字段：值必须能转成数字，且不能为负（毫秒级误写会变成"永远等不到"）
 NUMERIC_FIELDS: Tuple[str, ...] = (
     "timeout_sec",
@@ -624,6 +694,46 @@ def validate_flow_config(
                     display,
                     f"{field}={ref!r} 在本流程里找不到同名步骤（名字必须逐字一致）",
                 )
+
+    # ── 薅羊毛强制结束成败判定（2026-12-13）────────────────────────────
+    # 防止任何薅羊毛流程最后一步写成 optional / 未核验点击 / 仅关闭进程，导致
+    # 没领到也静默报「流程执行成功」（假成功）。
+    upper_key = str(flow_key or "").strip().upper()
+    if upper_key in WOOL_FLOW_KEYS:
+        last_idx = len(steps) - 1
+        last_step = steps[last_idx]
+        if isinstance(last_step, dict):
+            last_name = str(last_step.get("name") or "").strip() or f"step{last_idx + 1}"
+            last_action = str(last_step.get("action", "click_template")).strip()
+            if bool(last_step.get("optional_if_missing", False)):
+                add(
+                    LEVEL_ERROR,
+                    last_idx + 1,
+                    last_name,
+                    "薅羊毛流程结束判定步骤不允许设为 optional_if_missing=true（必须强制核验成败）",
+                )
+            elif last_action not in WOOL_TERMINAL_VERIFY_ACTIONS:
+                add(
+                    LEVEL_ERROR,
+                    last_idx + 1,
+                    last_name,
+                    f"薅羊毛流程最后一步动作 {last_action!r} 不能作为强制结束成败判定"
+                    f"（允许：{', '.join(WOOL_TERMINAL_VERIFY_ACTIONS)}）",
+                )
+            elif last_action == "wool_open_close_app" and upper_key != "DOUBAOWORK":
+                has_claim_verify = any(
+                    isinstance(s, dict)
+                    and not bool(s.get("optional_if_missing", False))
+                    and str(s.get("action", "click_template")).strip() in WOOL_CLAIM_VERIFY_ACTIONS
+                    for s in steps[:last_idx]
+                )
+                if not has_claim_verify:
+                    add(
+                        LEVEL_ERROR,
+                        last_idx + 1,
+                        last_name,
+                        "薅羊毛流程以 wool_open_close_app 收尾时，前面必须有非 optional 的领取/签到核验步骤",
+                    )
 
     return issues
 

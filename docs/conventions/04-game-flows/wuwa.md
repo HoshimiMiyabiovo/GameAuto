@@ -1,0 +1,121 @@
+# 鸣潮（Wuthering Waves） — 进入 / 日常 / 月度流程
+
+> 从 [../04-game-flows.md](../04-game-flows.md) 按游戏拆出（原文搬移，未改语义；只把标题层级降了一级以便归入下面两节）。
+
+## 现行口径
+
+### 鸣潮启动器更新流程 (重要, 2026-10-16)
+
+- 鸣潮官方启动器**有游戏更新时右下角按钮从「进入游戏」变为「更新」**（同位置青色渐变按钮，只文字不同）。`flow_configs.json` 的 `WuwaLauncher` 流程已加 4 步：①「游戏更新」click_template `assets/templates\鸣潮-更新.png` + `optional_if_missing: true`（无更新跳过，timeout 8s）②「等待更新完成」wait_template `鸣潮-进入游戏.png`（timeout 3600s，下载完按钮变回进入游戏）③「进入游戏」④ wait_process
+- 两个按钮模板**灰度互不混淆**（同场景匹配 1.0，交叉 0.625 < 阈值 0.8），裁模板用 HSV 青色分割定位右下角按钮
+- `optional_if_missing` 的语义是 **timeout 到点才跳过**（循环内搜到即 break），所以"检测某状态不存在"的步骤 timeout 要短（8s），否则无更新时每次空等
+- 下载中按钮若变「更新中 xx%」导致更新模板失配 → optional 跳过 → wait_template 等「进入游戏」回来即可，流程不会卡死
+
+### 鸣潮启动链 (重要)
+
+- `apps.WutheringWaves.prelaunch_flow = "WuwaLauncher"`：跑鸣潮任务时先执行
+  `flow_configs.json` 的 `WuwaLauncher` 流程（启动官方启动器 launcher.exe →
+  模板/OCR 点击「进入游戏」→ wait_process 等 `Wuthering Waves.exe` 出现），
+  **完成后才启动 ok-ww**。机制由 `automation_controller._run_prelaunch_flow` 提供。
+- 启动器进程：launcher.exe 启动后主进程是 `launcher_main.exe`（PID 不同），
+  窗口跟随靠 `window_title_keywords`（['wuthering','waves','鸣潮','launcher']），
+  不要只依赖启动 PID。
+- launcher 最小化到托盘时 `ShowWindow(SW_RESTORE)` 需要**同完整性级别**（GUI 以管理员
+  运行才能恢复管理员的启动器窗口）。非管理员进程恢复无效会表现为"模板一直匹配不到"。
+- WuwaLauncher 开了 `enable_ocr_fallback=true`（OCR 找「进入游戏」兜底），
+  模板分辨率与实际屏幕不符时靠它救。
+- **2026-11-04 起可选模块模式**：`apps.WutheringWaves.module_mode.enabled=true`
+  时，WuwaLauncher 之后不再启动 `ok-ww.exe`，而是启动常驻 headless runner
+  （`tools/okww_module/runner.py`，ok-ww bundled python）并调度 `DailyTask`。
+  运行时固定 `data/okww/src`（v3.7.17），`configs` 用 junction 指向现有安装；
+  旧链路保留，改回 false 即回滚。输入节流和验收口径见
+  `docs/鸣潮自动战斗脚本编写流程.md` 第 13 节。
+  **退出回收（2026-11-17 补，11-16 深夜漏杀实锤）**：runner 常驻等待重连、
+  控制端退出不自杀——GUI 退出钩子原来只置停止标志，空闲 runner 会以无窗口
+  后台 python 形态一直挂着。现 `AutomationController.shutdown_module_runtime()`
+  （停当前会话 + 扫杀孤儿）由 `gui._cleanup_on_quit` 显式调用；回归
+  `tests/suite_module_runtime_shutdown_20261117.py`。
+  **runner 空闲自杀（2026-11-28 补）**：退出钩子只在 GUI 正常退出时跑，GUI 被强杀/
+  崩溃时孤儿扫杀也不执行——11-28 实锤 PID 8448 在客户端断开、任务停掉后还挂了一整晚。
+  现 runner 自己判断「无控制端连接 + 无任务在跑 + 空闲 ≥ `IDLE_EXIT_SEC`（默认 120s，
+  环境变量 `GAMEAUTO_OKWW_IDLE_EXIT_SEC` 可调）」就收摊；有任务时永不触发。回归
+  `tests/suite_okww_runner_idle_exit_20261128.py`。
+- **GUI 内置 ok-ww 开关（2026-11-19）**：鸣潮专项页顶部「内置 ok-ww」开关用内置副本的
+  `data/apps/ok-ww/python/pythonw.exe main.py` 直启 GUI 引擎（同 `start-ok-ww-direct.bat`，
+  不走 ok-ww.exe 管理器、不触发 UAC/自动更新），关闭开关结束该 pythonw 进程。只认
+  项目 `data/` 下的副本（当前 `data/okww/ok-ww-v3.8.3`；外置安装被忽略）；一条龙运行中禁用；子进程
+  PYTHONPATH 剥离项目 `src`（沿用 2026-11-16 的 onnxocr 坑护栏）。回归
+  `tests/suite_builtin_okww_gui_20261119.py`。
+- **收尾必须清理官方启动器（2026-11-15 事故固化）**：官方启动器 launcher.exe
+  （主进程 launcher_main.exe，装**独立目录**）在鸣潮任务收尾后残留，会自我
+  激活拉到前台遮挡下一个游戏——09:27 鸣潮收尾杀漏 → 09:35:20 暖暖启动时
+  「窗口归属不符已跳过: launcher_main.exe 标题=鸣潮」→ 09:35:38 暖暖游戏窗口
+  「被遮挡约 100%」失败（11:08 重试成功只是启动器已被关掉的时序运气）。
+  根因：`_kill_related_processes` 清单来源里 config["launcher"]（鸣潮没配）、
+  `cleanup_processes`（没配）；`_sweep_post_close_launcher_once` 三路候选
+  （launcher 键 / `close_launcher_processes` / **游戏目录扫 \*launcher\*.exe**）
+  全空——启动器不在游戏目录，第三路天生扫不到；`_cooldown_before_next_task`
+  的冷却期扫杀是死代码无调用点。修法：`games/wuwa.py` default_app 配
+  `cleanup_processes` + `close_launcher_processes` 双键（launcher.exe /
+  launcher_main.exe）——前者任务各杀点（含启动前预清理，时序在 prelaunch
+  之前安全）立即杀，后者收尾 4s 轮询扫杀覆盖延迟弹出。回归
+  `tests/suite_wuwa_launcher_cleanup_20261115.py`。**同款排查提示**：其它
+  用独立目录官方启动器的游戏（暖暖 xstarter.exe 等）如有同类遮挡事故，
+  照此配两个键即可。
+
+### 鸣潮海市兑换（残振珊瑚）随版本买满（2026-12-06）
+
+- **导航**：主世界 ESC → 终端（图标网格）「商城」→ 左侧「海市兑换」→ 顶部「残振珊瑚」。
+- **买什么（口径）**：三件 -46% 里只买两件金色限定——浮金波纹（角色活动唤取）
+  + 铸潮波纹（武器活动唤取），各限购 7、单价 70（原价 128），买满共 980 残振珊瑚；
+  唤声涡纹是常驻唤取道具，不买。注意「余波珊瑚」页还有同名的 8 珊瑚常规兑换，
+  页签点错就会买错东西。
+- **刷新节奏：随版本重置，不是自然月**（页面底部「部分商品限购次数将随新版本
+  更新重置」）。故走 version_cycle 门控 `version_cycle:WUWA_VERSION_SHOP`，
+  不接 `monthly_flow`——月度标记在「一个月跨一个版本」时会把新版本份额误判成
+  本月已买。4.0「永明的烬焰」2026-12-22 开服；商店里那批 -46% 的下架倒计时
+  （截图 14天20小时）约 12-21 中午，比开服早一天，别等到版本日才买。
+- **引擎细节**：页签用内容强校验（调频仪/高级共鸣促剂/中频蚀语声核），
+  **不能**用浮金波纹/铸潮波纹当判据（两个页签同名）；不配 `tab_template`（截图只有
+  选中态，引擎协议要未选中态）；导航区 `y` 下限 0.30 排除左上角同名「海市兑换」标题；
+  弹窗先点 MAX 再「确认」，剩余数用「限购：x/7」口径（`_REMAIN_PATTERNS` 里排在
+  「本月限购」之后，「不限购」不会误命中）；`window_process_names` 禁止写通用
+  `launcher.exe`（收尾按名清理会误杀别的启动器）。
+- **进入阶段**：登录/加载期单按一次 ESC 是空按，用 `press_key` + `verify_texts:["商城","终端"]`
+  循环等终端真的出来，再交给 monthly_exchange，否则三次 ESC 一过就判「未找到商城入口」。
+- **登录页确认（2026-12-06 #685 实锤）**：点完启动器「进入游戏」后客户端进程起来了
+  却可能停在登录页底部「点击连接」（本次登录态没延续/服务器要重新验证），旧流程直接
+  进 ESC 循环，12 轮全空判「主世界就绪」失败（取证
+  `flow_failures/20261206_184431_WUWA_VERSION_SHOP_主世界就绪.jpg`）。修法：等进程与
+  ESC 循环之间插一步 `click_template`——模板 `wuwa/login_click_connect.png` **裁自该
+  失败帧** (505,858)-(805,906) 按钮横幅（300x48，同帧自匹配 1.000、其余位置最高
+  0.421，OCR 兜底「点击连接」conf 1.00；失败取证帧可以直接当模板源，帧是全窗口截图
+  不是裁好的模板图），`optional_if_missing=true`（登录态留存时没有这个按钮，等 60s
+  就跳过，正常路径零影响）+ `confirm_type=disappear`（点完按钮必须真的消失，点空
+  重试两次耗尽后诚实失败落取证，绝不假装进了游戏）。
+- **窗口锚点必须切到游戏本体（2026-12-07 三连败实锤）**：「游戏启动确认」这步必须
+  `switch_window_to_process: true`。启动器点完「进入游戏」会把画面让给全屏客户端，
+  启动器窗口（1308x784 @306,124）留在原地；锚若还停在启动器上，`WindowFromPoint`
+  网格采样会 100% 命中游戏窗口（日志报「被遮挡约 100%」），退到窗口级 WGC 抓启动器
+  又只有全黑帧 → OCR 防护按铁律拒绝识别 → 「登录页确认」白等 60s 被 optional 跳过、
+  后续 ESC×12 全盲（09:45 / 12:02 / 12:07 三连败，12-08 又四连败
+  09:10 / 12:14 / 12:20 / 12:39）。
+- **切锚目标必须是 `Client-Win64-Shipping.exe`，不是 `Wuthering Waves.exe`（2026-12-08
+  实锤）**：`Wuthering Waves.exe` 只有 487KB，是拉起 UE 客户端的启动壳、从不持有窗口；
+  真正承载游戏窗口的是 `Client\Binaries\Win64\Client-Win64-Shipping.exe`（166MB）。
+  12-07 的修法把切锚进程名写成了启动壳，日志每次都是「目标进程已出现，但未找到可见
+  窗口」，锚一直留在启动器上——四连败取证图全是 1308x784 的启动器裁切（画面内容是
+  盖在上面的游戏登录页）。配套：`switch_window_timeout_sec: 180` 放宽切锚窗口等待
+  （旧硬上限 45s 对首次启动不够）；第 5/6 步再配
+  `switch_window_to_process_on_appear: Client-Win64-Shipping.exe` 做兜底，窗口晚出现
+  也能在步骤循环里接管。**WuwaLauncher 只到「进入游戏」为止，那里保持 false 是对的，
+  别照抄过来**。切锚后每轮 `_refresh_flow_window` 还会按标题+面积纠偏到游戏主窗口，
+  不用额外定坐标。
+- 回归 `tests/suite_wuwa_version_shop_20261206.py`（含「游戏启动确认必须切锚」断言）。**未实机验证**：坐标与模板按
+  2026-12-06 截图定标，首跑看商店证据图/日志校准。
+
+## 历史复盘
+
+（本篇暂无历史复盘，以上为全部现行口径。）
+
+> AI生成

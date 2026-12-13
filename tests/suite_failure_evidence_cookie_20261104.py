@@ -85,9 +85,9 @@ def test_confirm_failure_evidence():
         seg = ast.get_source_segment(Path(ff.__file__).read_text(encoding="utf-8"), branches[0]) or ""
         check("error 里带上真实 reason", "确认失败: {reason}" in seg, seg[:120])
     src = Path(ff.__file__).read_text(encoding="utf-8")
-    # 4 = 1 处 def + 3 处调用（未匹配 / 分发失败 / 确认失败）
-    check("全模块共 3 处取证调用（未匹配/分发失败/确认失败）",
-          src.count("_collect_failure_evidence(") == 4,
+    # 5 = 1 处 def + 4 处调用（未匹配 / 分发失败 / 确认失败 / 薅羊毛结束成败判定）
+    check("全模块共 4 处取证调用（未匹配/分发失败/确认失败/结束成败判定）",
+          src.count("_collect_failure_evidence(") == 5,
           src.count("_collect_failure_evidence("))
 
 

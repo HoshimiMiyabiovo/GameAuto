@@ -326,11 +326,15 @@ def _snapshot_texts(results: Sequence[dict], limit: int = 24) -> str:
 
 
 def judge_card(blocks: Sequence[dict]):
-    """对一批卡片区域块给出可处理态：返回 (state, 目标块) 或 None（不可处理）。"""
+    """对一批卡片区域块给出可处理态：返回 (state, 目标块) 或 None（不可处理）。
+
+    注意：「processing」（积分领取处理中）是中间/重试提示态，不视为可结束状态，
+    因此这里不将其作为终态放行，继续轮询直到出现 claimed/success/claimable。
+    """
     state = card_state(blocks)
     if state == "claimable":
         return state, claim_button_block(blocks)
-    if state in ("claimed", "success", "processing"):
+    if state in ("claimed", "success"):
         return state, success_ack_block(blocks)
     return None
 
@@ -378,6 +382,7 @@ def _wait_outcome(
     start = time.time()
     deadline = start + max(1.0, float(base_wait_sec))
     captcha_seen = False
+    processing_seen = False
     last_results: List[dict] = []
     while True:
         now = time.time()
@@ -396,7 +401,10 @@ def _wait_outcome(
         if state == "claimed":
             return "claimed", None
         if state == "processing":
-            return "processing", None
+            # 2026-12-13：旧代码见到「积分领取处理中」当场 return True（3s 秒过），
+            # 把阿里云滑块未触发/未通过前的中途态或错误提示当成领到了（假成功）。
+            # 改为继续轮询等待真实终态（积分已到账 / 安全验证 / 失败）。
+            processing_seen = True
         err = error_text(results, rect)
         if err:
             return "error", err
@@ -414,6 +422,8 @@ def _wait_outcome(
         time.sleep(POLL_INTERVAL_SEC)
     if captcha_seen:
         return "captcha", _snapshot_texts(last_results)
+    if processing_seen:
+        return "processing", _snapshot_texts(last_results)
     return "timeout", _snapshot_texts(last_results)
 
 
@@ -488,11 +498,8 @@ def claim_daily(
         return True, "卡片已是「积分已到账」成功态（视为今日已领）"
     if found is not None and found[0] == "claimed":
         return True, "卡片显示已领取（视为今日已领）"
-    if found is not None and found[0] == "processing":
-        logger.warning("[小浣熊] 卡片显示「积分领取处理中」，按已受理处理：%s", _snapshot_texts(blocks))
-        return True, "卡片显示「积分领取处理中」（服务端已受理）"
 
-    # ── Phase 1：等卡片出现（claimable 才算可点）──
+    # ── Phase 1：等卡片出现（claimable / claimed / success 才算可处理）──
     saw_any = bool(blocks)
     if found is None:
         found, saw_card_ocr = _wait_card(logger, hwnd, rect, budgeted(wait_card), stop_check)
@@ -504,13 +511,13 @@ def claim_daily(
             # 整窗 OCR 全空 ≠ 卡片不存在：引擎/窗口故障时继续往下走会把
             # 「今天没领到」记成成功（LINGXI/ASTUDIO 同款 fail-closed 口径）。
             return False, "窗口 OCR 全空（引擎/窗口异常），无法确认每日积分卡片状态"
-        logger.warning(
-            "[小浣熊] 左下角 %ds 内未见「今日积分待领取」卡片：按今日已领/已手动关闭处理"
-            "（卡片只在可领时自动渲染；若怀疑漏领请到 设置→资源用量 核对）。当帧 OCR: %s",
-            int(wait_card),
-            _snapshot_texts(_ocr(logger, hwnd)),
+        # 2026-12-13 强制 fail-closed：卡片缺席不能再假定「今日已领」——未登录、
+        # 侧栏未展开、活动页异常都会导致卡片不渲染，直接返回失败并留取证图。
+        snap = _snapshot_texts(_ocr(logger, hwnd))
+        return False, (
+            f"左下角 {int(wait_card)}s 内未发现「今日积分待领取」卡片，无法确认已领取状态"
+            f"（当帧 OCR: {snap}）"
         )
-        return True, f"未发现每日积分卡片（等了 {int(wait_card)}s），按今日已领/已关闭处理"
 
     state, block = found
     if state == "claimed":
@@ -518,9 +525,6 @@ def claim_daily(
     if state == "success":
         _click_ack(logger, hwnd, rect, block)
         return True, "卡片已是「积分已到账」成功态（视为今日已领）"
-    if state == "processing":
-        logger.warning("[小浣熊] 卡片显示「积分领取处理中」，按已受理处理")
-        return True, "卡片显示「积分领取处理中」（服务端已受理）"
 
     # ── Phase 2：点「领取积分」──
     point = claim_click_point(block)
@@ -616,8 +620,10 @@ def claim_daily(
         logger.info("[小浣熊] 领取核验通过: %s", msg)
         return True, msg
     if verdict == "processing":
-        logger.warning("[小浣熊] 点击后卡片显示「积分领取处理中」，按已受理处理")
-        return True, "点击后显示「积分领取处理中」（服务端已受理，稍后自动到账）"
+        return False, (
+            "点击「领取积分」后卡片停留在「积分领取处理中」，等待期内未确认「积分已到账」"
+            f"；当帧 OCR: {payload}"
+        )
     if verdict == "error":
         return False, f"领取失败：{payload}"
     if verdict == "captcha":

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -49,7 +50,18 @@ def today_key(now: Optional[float] = None) -> str:
 
 
 def _state_path(path: Optional[Path] = None) -> Path:
-    return Path(path) if path is not None else STATE_PATH
+    """账本路径解析：显式 path > 环境变量 > 生产默认。
+
+    `GAMEAUTO_WOOL_STATE_PATH` 是测试注入缝：tests/test_suites.py 给每个套件
+    子进程指到 tmp_path，套件直跑由 isolate_wool_state.install() 设置；生产环境
+    不设置该变量，行为与之前完全一致。
+    """
+    if path is not None:
+        return Path(path)
+    override = os.environ.get("GAMEAUTO_WOOL_STATE_PATH", "").strip()
+    if override:
+        return Path(override)
+    return STATE_PATH
 
 
 def empty_state(date: Optional[str] = None) -> Dict[str, object]:
@@ -113,6 +125,8 @@ def record(
             entry["ts"] = stamp
             if messages and str(key) in messages:
                 entry["message"] = str(messages[str(key)])[:300]
+            else:
+                entry.pop("message", None)
             flows[str(key)] = entry
         state["date"] = day
         state["flows"] = flows

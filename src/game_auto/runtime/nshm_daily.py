@@ -188,7 +188,7 @@ def _mean_brightness(image, box_frac: Tuple[float, float, float, float],
             return None
         patch = image.crop(px).convert("L")
         return float(ImageStat.Stat(patch).mean[0])
-    except Exception as exc:  # noqa: BLE001 - 缺 PIL/裁剪失败按「无亮度」处理
+    except Exception:  # noqa: BLE001 - 缺 PIL/裁剪失败按「无亮度」处理
         return None
 
 

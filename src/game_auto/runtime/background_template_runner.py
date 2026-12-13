@@ -4,6 +4,7 @@ import time
 from datetime import date, datetime
 from typing import Callable, List, Optional, Tuple
 
+from .flow_config_schema import WOOL_FLOW_KEYS as _SCHEMA_WOOL_FLOW_KEYS
 from .foreground_flow_runner import run_flow
 
 LOGGER = logging.getLogger("GameAutomation")
@@ -24,10 +25,7 @@ def run_cj_background(
 
 
 # 薅羊毛集合：依次执行的子流程 key（flow_configs.json），新增羊毛任务在此追加
-WOOL_FLOW_KEYS: List[str] = [
-    "MINIMAX", "WORKBUDDY", "TRAE", "QODER", "TELEAGENT", "CODEARTS",
-    "ASTUDIO", "DUMATE", "RACCOON", "DOUBAOWORK", "LINGXI",
-]
+WOOL_FLOW_KEYS: List[str] = list(_SCHEMA_WOOL_FLOW_KEYS)
 
 
 def _start_ocr_warmup(logger: logging.Logger):
@@ -160,10 +158,6 @@ def run_wool_flow_background(
         ok, msg = run_flow(logger, flow_key, stop_check=stop_check)
         _close_wool_flow(logger, flow_key, cfg, ok)
         # 每日进度仅需精简状态，详细 msg 已在日志中，避免卡片文字过长
-        if ok:
-            messages.append(f"{flow_key} ✅")
-            wool_progress.record({flow_key: wool_progress.STATUS_OK})
-            continue
         skip_reason = updating_skip_reason(msg)
         if skip_reason:
             # 跳过不记 ❌：外部更新不是任务失败（保持 all_ok=True）。
@@ -174,6 +168,20 @@ def run_wool_flow_background(
                 messages={flow_key: skip_reason},
             )
             logger.warning("[%s] %s（不计失败，交由上层排队补跑）", flow_key, skip_reason)
+            continue
+        if ok:
+            msg_text = str(msg or "")
+            if any(marker in msg_text for marker in ("用户已请求停止", "用户停止", "未执行")):
+                logger.warning("[%s] 返回 ok=True 但消息含中断语义(%s)，按停止失败收口", flow_key, msg_text)
+                messages.append(f"{flow_key} ⏹ 未执行（用户停止）")
+                wool_progress.record(
+                    {flow_key: wool_progress.STATUS_STOPPED},
+                    messages={flow_key: msg_text[:300]},
+                )
+                all_ok = False
+                continue
+            messages.append(f"{flow_key} ✅")
+            wool_progress.record({flow_key: wool_progress.STATUS_OK})
             continue
         messages.append(f"{flow_key} ❌")
         wool_progress.record(

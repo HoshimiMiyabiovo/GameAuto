@@ -142,8 +142,10 @@ def _game_process_running() -> bool:
         for proc in psutil.process_iter(attrs=("name",)):
             if (proc.info.get("name") or "").lower() == GAME_PROCESS:
                 return True
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - psutil 可能未安装（ImportError 也走这里）
+        # 不能收窄成 psutil.Error：import psutil 本身在 try 内，ModuleNotFoundError
+        # 也要落回 False。枚举失败按"进程不存在"处理，调用方会转去等窗口。
+        LOGGER.debug("[蓝色星原] 进程枚举失败，按未运行处理: %s", exc)
     return False
 
 

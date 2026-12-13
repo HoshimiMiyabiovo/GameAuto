@@ -4,8 +4,6 @@
 
 ### 蓝屏复盘结论 + 任务鲁棒性三层防护 (重要, 2026-10-15)
 
-**2026-10-15 蓝屏根因（微软官方实锤，非 USB 盘）**：BugCheck 0x133，WER 桶名 `0x133_ISR_dxgmms2!UnblockCpuWaiter`，cdb `!analyze -v` 栈回溯确认故障函数 `dxgmms2.sys+0x321bd`（DirectX 图形内核的 GPU 完成等待器），下方是 NVIDIA RTX 5070 驱动 nvlddmkm.sys（2026-07-02 版，注册表 Class\{4d36e968-...}\0000 实锤）——GPU 完成通知未按时回调，ISR 上下文高 IRQL 累计超时，看门狗主动蓝屏。当时在跑终末地自动化（9:21 启动，9:32 脚本异常，9:47:49 崩溃）。USB 盘抽风（UASPStor 129）是并行的另一个硬件问题，与蓝屏无因果。查显卡型号用注册表 `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\000X`（DriverDesc/DriverVersion/MatchingDeviceId）；**dump 里的 AMDPCIDev.sys 是主板 AMD PCIe 驱动，不代表独显是 AMD**（本次误判教训）。分析工具：`<WindowsKits>\10\Debuggers\x64\cdb.exe -z <dmp> -y <Symbols> -sn -c "!analyze -v;q"`（-sn 禁网络符号防卡死；提权读 Minidump 用 ShellExecuteW runas）。
-
 **蓝屏 dump 时间基准铁律（2026-10-15 用两次误判换来）**：
 - **日志内容时间戳 = GetLocalTime 墙钟 = 真实时间**，永远可信；cdb 的 Debug session time（崩溃时刻）与崩溃前最后一条日志相差极少（本次 09:46:45 → 09:47:49 仅 1 分钟）
 - **dump 文件 mtime / BugCheck 事件时间 ≠ 崩溃时刻**：完整 dump 由下次启动的 crashdmp.sys 补写，WER 事件也是开机后才记录。本次崩溃 09:47:49，但 dump mtime 16:16:28、事件 UTC 08:16:34（=本地 16:16:34）都是用户下午 16:16 开机后产生的
@@ -17,21 +15,17 @@
 2. **watcher 读超时**（`services.utils.read_file_with_timeout`）：四套日志监控（script_error_log_monitor / ok_ww_log_monitor / bettergi_log_monitor / whimbox_log_monitor）的 open/read 全部带超时（默认 10s，配置键 `read_timeout`），超时放弃本轮、offset 不退，下轮重试；读线程 daemon 化，挂起不拖累进程退出。2026-11-09 审计发现 bettergi/whimbox 两套漏接（裸 read 在坏盘 IO 时钉死监控线程——原神 fail-closed 必败、暖暖完成回调丢失），已补齐。**新增第五套监控时必须同样接 `read_file_with_timeout`**
 3. **任务线程心跳看门狗**（`services/task_heartbeat_watchdog.py`）：`_monitor_game` 循环每轮 `beat()`，超过 `task_heartbeat_timeout_sec`（默认 600s，远大于 CHECK_INTERVAL=10s）无心跳 → dump 全线程栈到 watchdog.log + 置**任务级** `watchdog_aborted_task` + 杀进程树。与 hang_watchdog（只盯主线程）互补——**主线程 QTimer 照常心跳时任务线程卡死的场景以前完全无感**
 - 已验证：入队不阻塞 / 读超时返回 / 看门狗触发+栈落盘 / 持续 beat 不误触发，全部 PASS
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
+
 ### 看门狗止损只管当前任务，不许连坐整批 (2026-11-16 实跑事故)
 
-- **事故**：鸣潮 ok-ww 启动调用卡在 ShellExecuteW，看门狗 606s 无心跳止损；因为回调直接写批次级 `stop_current_task=True`，`task_batch_runner` 把鸣潮判成 `state=stopped`（用户终止）并在 `should_stop_batch` 分支静默 break——后面的终末地/暖暖/白荆/薅羊毛/异环/CJFlow 六个游戏一个没跑，统一重试也被 stop 标志挡掉。日志里甚至没有"用户已请求停止"，因为 break 发生在下一轮循环检查之前。
 - **口径**：`stop_current_task` = 用户主动停止/FailSafe，才是整批语义；看门狗改置 `AutomationController.watchdog_aborted_task`，控制器内部所有等待/停止检查统一走 `_task_abort_requested()`（用户停止 OR 看门狗），白荆 `baijing_flow._stop_and_beat` 同样透传。
 - **收口**：`_run_single_task` 在单任务结果回来后调 `_settle_watchdog_abort`：清掉任务级标志、强制本任务 `failed`、把 execute_task 可能因任务级中止返回的"用户终止/快捷键"改成"看门狗止损"，使 `stopped=False`。这样后续任务照跑、失败项进入统一重试；用户同时点停止时 `stop_current_task` 保留，整批仍停。
 - 新批次入口会同时清两个标志，避免上批异常退出遗留。回归 `tests/suite_watchdog_task_scope_20261116.py`（5 组行为测试，含真 `_run_single_task` 路径）。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
+
 ### 启动调用必须能被超时打断，不许把整批钉死 (2026-11-26 实跑事故)
 
-- **事故**：无限暖暖 whimbox 的启动器是 `run_one_dragon.bat`，`_launch_normal` 用
-  ShellExecuteW 拉起。09:33:26 调用进去后再没返回，任务线程整段卡死；心跳看门狗
-  09:43 判定 625s 无心跳、dump 栈后只杀掉了游戏进程（`X6Game`），**杀不掉那个卡在
-  Win32 调用里的线程**。12:38 电脑解锁后该调用返回 5（SE_ERR_ACCESS_DENIED，疑似
-  安全警告/提权弹窗被取消），任务记「启动失败」；期间整批后续的白荆回廊/薅羊毛/CJ
-  与 10:01 的 Qoder 定时任务一个都没跑（10:01 那条当时已排队、`last_fired_date`
-  已写当天，随进程退出直接丢失）。
 - **口径**：① `.bat/.cmd` 一律 `cmd /c` + `subprocess.Popen`（列表参数、
   `CREATE_NEW_CONSOLE`），不再经 shell 关联；`.py` 走当前解释器；`.exe` 直连
   CreateProcess；只有 `.lnk`/网址才回退 ShellExecuteW。② 所有启动调用统一进
@@ -42,6 +36,7 @@
 - special 启动器（`_launch_special`）走同一套，`hidden=True` 保持「不起控制台」的旧观感。
 - 回归 `tests/suite_launch_timeout_20261126.py`（6 组：分派 / 有界调用 / 超时收口 /
   cmd 参数 / shell 回退 / special）；`suite_motw_clear_20261116` 的 exe 分支断言改成行为口径。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### BetterGI 卡主界面停滞检测与提前强杀（2026-12-03 #629，重要）
 
@@ -96,11 +91,6 @@
 
 ### ok 系日志监控三条口径：轮转误读 / 异常归属 / 停滞收口（2026-12-03 #634）
 
-**事故**：12-03 蓝色星原 ok-ap 日常 #634。ok-ap 的委托战斗打不过 CHALLENGE FAILED，
-脚本自己陷入「重开挑战」循环，11:34 起日志静默 6 分钟后抛 `Loop time out`。
-GameAuto 侧三处缺陷把本该 3 分钟内完成的止损吞掉了。三处都不只影响蓝原——
-所有走 ok-script 的（ok-ww / ok-ef / ok-nte / ok-ap）共用这套监控。
-
 - **① 轮转出的新文件必须从尾部起读**。pyappify 壳的 `app.*` 日志跨日轮转：
   11:18 启动瞬间仍在写 `app.2026-12-02`，随后写出 `app.2026-12-03` 继续追加。
   旧代码把「启动后新出现的路径」当普通新文件 `previous_offset=0` 从偏移 0 读，
@@ -132,15 +122,9 @@ GameAuto 侧三处缺陷把本该 3 分钟内完成的止损吞掉了。三处�
   （`data/apps/ok-ap/working/src/tasks/onetime/commission_daily_task.py` 的
   `run()` 在 `_fight_commission` 失败后没有上限地重试）。该目录被脚本自动更新
   覆盖，不在本仓打补丁；本次只保证「卡住之后 3 分钟内止损并重试」。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### 断线恢复策略：取证 OCR 判定 + 等网络恢复再重试（2026-12-05 #662 终末地）
-
-**事故**：12-05 终末地 ok-ef 刷体力，第 4 轮结算后游戏与服务器断线，「与服务器
-重连失败，尝试次数过多」弹窗盖住画面；ok-ef 恢复循环只会发 ESC（全被弹窗吞掉），
-空转 1.5 分钟后抛 "Please start in game world and in team!"，监控 script_error
-强杀（游戏+脚本已关）并留全屏取证。旧统一重试盲等 8 秒就重启——网络没恢复时
-必然再挂一次。定案：ok-* 工作目录被脚本自动更新覆盖不在那边打补丁，恢复
-策略落 game_auto 侧（`runtime/network_recovery.py`，挂在统一重试前）。
 
 - **判定靠取证截图 OCR，不靠猜**：查 flow_failures 里本次任务时间窗
   （`now - duration - 300s`）内最新的 `step='script_error'` 记录，OCR 取证图
@@ -156,6 +140,7 @@ GameAuto 侧三处缺陷把本该 3 分钟内完成的止损吞掉了。三处�
 - **回归**：`tests/suite_network_recovery_20261205.py`（33 项：关键词判定 /
   tmp 库取证检索与 raw_image 优先 / 假时钟网络等待 / 编排层四态 / 批次接线锚点 /
   合成图真实 OCR 端到端 + 真机取证图实判），已登记 `tests/ci_suites.txt`。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### 脚本引擎早退要快速失败，别等满 launch 预算 (2026-11-29 ok-ap 空等 600s)
 - **事故**：11-29 15:53 批次 #550 蓝色星原「启动超时」。真因不是游戏起不来，而是
@@ -183,6 +168,7 @@ GameAuto 侧三处缺陷把本该 3 分钟内完成的止损吞掉了。三处�
   `add_help=False` + `-h/--headless`，`logger.py` 用默认 parser），
   谁先跑到 argv 上不可依赖，**只能用 `--headless` 长选项**（详见
   [04-game-flows](04-game-flows.md) 蓝色星原条）。
+
 ### OCR 防护两条铁律 (重要, 2026-10-17)
 
 **背景事故**：2026-10-17 09:59-10:03 XM 流程整体失败。窗口不可用 → OCR 安静回退全屏 → 记事本里开着的 `auto_runner.log` 被拍进截图 → OCR 把日志文字当成「进入脱机」假命中（0.87）→ 点到记事本上 → 确认失败 → 步骤重试到耗尽。即注释里的"自己干扰自己"。
@@ -191,9 +177,8 @@ GameAuto 侧三处缺陷把本该 3 分钟内完成的止损吞掉了。三处�
 - **铁律 2：日志污染硬拦截，不只告警**。`_check_log_contamination(logger, results) -> List[Dict]` 现在**返回剔除后的结果**：命中 `_LOG_SIGNATURE_PATTERNS` 的 OCR 条目一律剔除、禁止参与匹配。阈值策略：≥2 条才节流告警（防噪音）；**任何 1 条命中即剔除**（防漏网）。目标文字都是界面标签（进入脱机/登录/开始），不含日志特征模式，剔除不会误杀目标。
 - 回归测试：`artifacts/test_ocr_guard_20261017.py`（7 个用例：干净零误剔 / 污染剔除 / 单条也剔 / 死窗口不抓屏 / 还原成功后继续 / 显式 region 优先）。改这块代码后必须跑。
 - 模板匹配路径 `_locate_template_in_window` 本来就是 `rect=None → return None`，没有全屏洞，别改出洞来。
-### OCR 引擎：onnxocr v6 单档（2026-11-07 晚定稿）
 
-**背景**：XM「等待数据加载完毕」的目标字打在脚本右下 10px 小日志面板（灰字+花纹水印），老引擎全窗扫描必漏——检测器对大图降采样（limit_side_len 736）+ 密集 UI 小框竞争；原生截图实测，紧裁剪勉强能读但字符级噪声大。
+### OCR 引擎：onnxocr v6 单档（2026-11-07 晚定稿）
 
 - **单档架构**（`runtime/ocr_click_tester.py`）：唯一引擎 `_get_onnxocr_engine()` = onnxocr PP-OCRv6（CUDA）。RapidOCR（v3 mobile）与 v4 server / v5 onnxocr 已于 2026-11-07 全部删除——基准实测 v3 全窗漏检、v4 慢（窗口 1019ms）、v5 det box_thresh=0.6 漏检；v6 全窗命中且最快（窗口 239ms / panel 15ms，相似度 1.00）。Tesseract 仅作可选兜底。
 - **步骤 opt-in**：`"ocr_precision": true` 步骤走高精度链（`_locate_with_ocr_fallback` → `ocr_find_any_text` 透传 `engine=`）；失败取证同步骤也用高精度引擎。引擎不可用时 `_get_onnxocr_engine` 返回 None，上层按未匹配重试。
@@ -201,6 +186,8 @@ GameAuto 侧三处缺陷把本该 3 分钟内完成的止损吞掉了。三处�
 - **显存错峰**：v6 走 CUDA EP 单进程常驻 ~730MB（nvidia-smi 实测）。GUI 常驻但 OCR 只在批次任务时用，`run_task_batch` 收尾调 `_release_onnxocr_engine()` 卸载引擎（断引用 + gc），与 ok-ww（鸣潮）/ok-ef 等独立 GPU 进程错峰；下次批次首次 OCR 自动重建（冷启动 ~450ms）。实测释放回落 ~81%、残留 ~137MB（onnxruntime CUDA 显存池固有，Python 侧无法完全消除，要 100% 归还需子进程隔离）。
 - **基准**（`tools/bench_ocr_engines.py`，RTX 5070，XM 窗口 901×610，预热后 best of 3）：v6 窗口 239ms 命中（整行 1.00）、panel 15ms。结果 `data/artifacts/ocr_bench_20261107.json`。
 - 回归：`tests/suite_onnxocr_precision_20261107.py`（vendored 无 one_dragon 残留 / v6 命中与格式 / CUDA EP / 工厂单档 / runner 接线）；`suite_step_ocr_region_20261107.py` 锁 v6 端到端命中与区域换算。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
+
 ### OCR 空格拆字：子串匹配前先去空白归一化（2026-11-08 XM 实锤）
 
 - **事实**：onnxocr v6 会把部分英文标签**稳定**拆开——"Unity" 两天三次取证都是
@@ -210,19 +197,9 @@ GameAuto 侧三处缺陷把本该 3 分钟内完成的止损吞掉了。三处�
   `_norm_text`（去空白+去截断省略号）再比，原始子串匹配会在稳定拆字上永远落空。
   `_rank_ocr_candidates` 的分级匹配有漏字反向兜底不受影响；这里是手写子串的地方，
   别照抄原始 `in`。
-- **事故**：2026-11-08 08:17 XM 步骤 6「同步限时活动勾选」（清单同步功能首跑），
-  `script_checklist._click_tab` 匹配不到 "Uni ty" → 流程失败终止，脚本本体登录/页面
-  全正常。修复后实锤帧正常命中并按顶部坐标点击。
-- 回归：`tests/suite_script_checklist_tab_20261108.py`（实锤帧复现 / 精确文本 /
-  多候选取 y 最小 / 无匹配不点击 / 静态防退化）。2026-11-29 增补复核与重试用例；
-  2026-12-02 改为滚动复核后重写（见下节）。
-### OCR 命中即存在：禁止用绝对坐标带拦点击（2026-12-02 定口径）
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
-**事故**：白荆零售页左列入口写成「fy 0.44~0.53 窄带内命中才算数，否则点 (0.105,0.489)」。
-2026-11-26 内容更新撤掉列首「有猫推荐」、整列上移一行（行距 74px），目标实际在
-fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不在预期带内被判"未找到"，
-转去点写死坐标（落到了下一行「特级商店」），页面标记当然不出现，月度购买连续落空。
-定口径依据：「明明识别到了文字却因为位置不在预期不敢点……这么做跟录制点击回放有啥区别？还快呢」。
+### OCR 命中即存在：禁止用绝对坐标带拦点击（2026-12-02 定口径）
 
 - **口径**：onnxocr v6 命中目标文字就等于目标存在。位置只允许两种用途——
   ①在多个同名候选之间排序/消歧（取列内、取离锚点近的），②限定"哪一列/哪个面板"
@@ -248,6 +225,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   它在已确认的弹窗内，且点前后比对「合计」验证是否生效，没生效就 WARNING 记「按 1 件买」）。
 - 回归：`tests/suite_baijing_column_entry_20261202.py`（11-26 位移帧 / 锚点推算 / 列外撞词 /
   无锚点不乱点 / 两轮自愈 / 取证带列快照 / 静态防退化：绝对坐标常量已删 / A 类盲点撤除）。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### 切标签复核 = 滚动整份清单找行（2026-12-02 纠正 11-29 XM #542 误诊）
 
@@ -275,16 +253,6 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 
 ### 清单勾选 = 像素级定位复选框，不猜固定偏移（2026-12-03 XM 假失败定案）
 
-- **事故**：12-03 07:41 滚动找行、标签复核全部通过，仍失败在「已点击但未确认
-  勾选：限时活动—圣光灵神能」。复核失败帧：**该行复选框本来就是蓝色已勾选**，
-  点击和取色都打在复选框左侧空白区。
-- **根因**：旧口径「复选框中心 = 行文本 box 左缘 − 3% 窗宽」两处失效——
-  ① XM 2.6.8 窗口矩形 1409 宽而可见 UI 只占左侧 ~925，3% 算出 42px（真实
-  方块中心在文本左缘**右侧** ~8px）；② OCR 有时把复选框并入词框、有时不并
-  （11-07 版式方框在词框外 26px，12-03 版式并入），文本左缘相对方块的位置
-  本身不固定。固定比例偏移怎么标定都会在某个版式上打偏，打偏后「已勾选」被
-  读成未勾选 → 点空白 → 复核仍读未勾选 → 整步失败（12-02 及之前的多次
-  「点击被吞」误诊同源）。
 - **新口径**：`_locate_checkbox` 在行文本附近做像素定位——已勾 = 蓝色实心
   方块（列/行分组 + 近方形 + 填充率 ≥0.55 + 贴行中心）；未勾 = 深灰描边
   空心方框（顶/底描边列对齐 + 左右竖边 ±2px 取最强列 + 内部近空）。点击就
@@ -297,9 +265,9 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - 回归：`suite_script_checklist_tab_20261108.py` [10]~[13] +
   `suite_cj_script_update_20261107.py` [6][7]（`_checkbox_checked` 取色
   接口已删，全部改走 `_locate_checkbox`）。
-### OCR 结构化匹配：不要靠堆排除词 (2026-10-31)
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
-**背景**：MiniMax 步骤4 目标「签到得」按旧逻辑（目标顺序 + OCR 顺序，先命中先返回）子串命中卡片宣传语「连续签到得更多积分」，点在文案中间，接口日志里根本没有 `signin/claim`。当天先加了 `ocr_exclude_texts`，但每遇到一句宣传语就要加一个排除词，不可持续。
+### OCR 结构化匹配：不要靠堆排除词 (2026-10-31)
 
 - **匹配质量分层**（`runtime/ocr_click_tester.py` 的 `_rank_ocr_candidates`）：精确 > 前缀 > 子串 > OCR 漏字反向；同等级再按锚点距离、置信度、目标顺序排。`ocr_find_any_text` 默认仍是 `legacy`（旧行为，避免影响未迁移流程），步骤/流程配 `ocr_match_mode: "smart"` 才启用排序；`exact` / `prefix` / `substring` 是更严格的子集。
 - **锚点与几何**：步骤字段 `ocr_anchor`（字符串 / 列表 / `{"texts": [...], "required": bool}`）+ `ocr_near`（`direction: below|above|near`、`max_distance`、`max_dx`、`min_dy`）。先找锚点，再只接受满足方向/距离的候选；锚点找不到时默认回退全量，`required=true` 则直接判未匹配。`ocr_near` 没有 `ocr_anchor` 会被忽略并只告警一次。MiniMax 用「连续签到」锚点 + `direction=below, max_distance=500`，按钮在文案下方，宣传语与锚点同点被方向过滤。
@@ -309,26 +277,17 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - **已迁移**：`flow_configs(.example).json` 的 MINIMAX / WORKBUDDY 流程级 `ocr_match_mode: "smart"`；MiniMax 步骤4 锚点几何 + 标注图，WorkBuddy 步骤2/6/7（导航与「今日已领取」验证）开标注图。其他流程保持 legacy，验证稳定后再逐步迁移。
 - **范围限制**：anchor/near 只作用于步骤的首次匹配（click_template / wait_template）；`confirm_type=disappear/text_change` 仍走旧的全量确认逻辑，目前迁移的两个流程都用 `confirm_type=none`，不冲突。
 - 回归：`tests/suite_ocr_structured_match_20261031.py`（legacy 撞词复现 / smart 前缀优先 / 锚点方向距离 / required / exact/prefix/substring/reverse / 排除词 / 歧义与 fail / 标注图与节流 / runner 透传 / 两份配置迁移）；旧 `tests/suite_minimax_ocr_exclude_20261031.py` 已改为 patch `_ocr_scan`。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
+
 ### 流程窗口选择：置顶小窗劫持 (2026-11-17)
 
-- **现象**：薅羊毛 QODER 步骤 1「打开权益中心」连败两轮，失败截图分别拍到 CrystalDiskMark / 桌面 / 黑屏（复盘质询「这是点到哪里去了」）。实锤是日志里的搜索区域 `region=(1768, 928, 51, 79)`——选中拿来识别的是 **Qoder Desktop Pet**（右下角 51×79 的置顶宠物窗），不是 Qoder 主窗口；在 51×79 区域里找 `qoder-权益中心.png`，模板图比整个区域还大，报 `needle dimension(s) exceed the haystack image or region dimensions`，重试 16 次全败。这三个步骤**都没有产生有效点击**（等待型步骤不点；点击型步骤在 `_ensure_visible` 就放弃）。同批 TELEAGENT/AStudio 报「目标窗口被遮挡约 100%」、TRAE 被 `'Agent [管理员]'` 遮挡，都是窗口选择/前台归属的同族问题。
-- **根因**：`foreground_flow_runner._choose_best_window_for_flow` 旧排序 `(是否前台, 标题关键词, 面积, 当前句柄)` 把「前台」放第一位。置顶宠物窗 / 通知气泡 / 小部件长期占据前台，于是稳定胜出，面积只在第三顺位救不回来。`_find_window_by_filters`（跨进程按进程名/标题找窗口）同款排序同病。
 - **修法**：统一 `_flow_window_sort_key` = `(标题关键词, 面积, 前台, 当前句柄)`；并在**关键词过滤之前**先过 `_filter_flow_window_candidates` 尺寸门槛（`MIN_FLOW_WINDOW_WIDTH/HEIGHT` = 200×120，小于阈值视为宠物/气泡/工具窗；全是小窗时原样回退，迷你模式应用不会没窗口可用）。**顺序关键**：反过来先按关键词过滤的话，「标题含关键词的宠物窗」会把不含关键词的真正主窗挤出候选，门槛白设。
 - **排查手法**：`flow_failures.window_title` + 失败日志里的 `region=(left, top, width, height)` 能直接看出选中的是不是主窗口——客户端主窗口至少几百像素，出现个两位数宽高必是宠物/气泡/工具窗。
 - 回归：`tests/suite_flow_window_pick_20261117.py`（尺寸门槛纯函数 / 事故复现 / 先尺寸后关键词 / 双大窗取面积 / 只有小窗回退 / 关键词优先 / 句柄稳定性 / `_find_window_by_filters` 同源）。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### 托盘隐藏主窗 + 极小辅助壳窗（2026-12-08 灵犀实锤）
 
-- **现象**：薅羊毛 LINGXI 步骤 1 两连败，失败取证图只有 **321 字节 / 16×16**（复盘质询
-  「这是什么鬼」）。日志写的是「目标窗口被遮挡约 100%」「窗口 WGC 帧为空/全黑」，
-  看着像采集通道坏了，其实**瞄错了窗口**。
-- **根因**：灵犀客户端（Tauri）把主窗「灵犀AI助手」(1650×919) 收进托盘后
-  `IsWindowVisible=false`，而进程里还留着一个**可见**的 16×16 辅助壳窗
-  （标题 `com.cmcc.lingxi-assistant-siw`）与一个隐藏的 136×39 设备变更窗。
-  旧 `_find_window_by_pid` 取 `EnumWindows` 命中列表的**第一个**，Z 序让壳窗排前面；
-  `_filter_flow_window_candidates` 在「全是小窗」时原样回退，尺寸门槛兜不住；
-  `_wait_window_for_flow` 又对标题不命中的窗**无条件**「按进程接管」——
-  三条路任一条都能把壳窗扶正。
 - **修法**：
   1. `_find_window_by_pid` 改为按 `(够尺寸, 面积)` 取主窗；
   2. 标题不命中关键词的候选加尺寸门槛（`_find_window_by_filters` 与
@@ -343,22 +302,16 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   枚举该 PID 的全部顶层窗（含 hidden）看有没有标题命中的大窗。
 - 回归：`tests/suite_lingxi_tray_shell_window_20261208.py`（5 组：主窗优先 / 小壳窗拒收 /
   `<wait_window_for_flow>` 不盲接管 / 隐藏主窗识别 / 唤回成功与诚实失败）。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### 同 PID 模态弹窗不得算遮挡（2026-11-18 #431）
-- **事故**：鸣潮 WuwaLauncher 11:37 启动官方启动器后弹「启动器版本更新」模态框（独立顶层窗 `krupdatereminderdlg`，同 `launcher_main.exe` PID）。`_window_obscured_ratio` 按 `WindowFromPoint` 归属采样，把同 PID 弹窗全部算成遮挡 → 比例 100% → OCR 防护拒绝识别；同时该窗口标题 `krupdatereminderdlg` 不含 `window_title_keywords`，`_find_window_by_filters` 也按归属不符跳过。于是步骤1 扫不到「更新」按钮，步骤3 点「进入游戏」被模态框吞掉，步骤4 等进程空转 40 分钟。
 - **口径**：遮挡防护的目标是拦截**其他进程**窗口的文字污染；目标应用自己的模态/提醒窗属于同一应用内容，必须放行。`_window_obscured_ratio` 对 `WindowFromPoint` 命中窗口与目标窗口 PID 相同的情况不计覆盖（`_foreground_click_block_reason` 早在 11-17 已同口径放行同 PID 点击）。
 - **配置侧**：标题「启动器版本更新」同样含「更新」，`legacy` 子串匹配会先点标题。步骤配 `ocr_match_mode: "exact"` 只匹配正文按钮；WuwaLauncher 步骤1 已接线。
 - 回归：`tests/suite_wuwa_launcher_update_modal_20261118.py`（同 PID/跨进程遮挡比例、exact 避开标题、两份 flow_configs 接线）。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### 应用自己弹的活动遮罩：流程级 overlay_guard 兜底（2026-11-26 WorkBuddy 实锤）
 
-- **事故**：11-26 21:03 WorkBuddy 每日领取，步骤4 点完「立即领取」（21:03:46）后应用弹出
-  「WorkBuddy 成长计划」**整屏遮罩**（背景全暗、左侧头像与菜单被压住、卡片右上角只有一个
-  不带文字的 ✕）。步骤6「重新点击菜单里的Buddy加油站」纯 OCR 找字，21:03:56→21:05:14
-  连续 4 轮只读到遮罩内 22 个文本（WorkBuddy成长计划 / 我的 Buddy / 查看 Buddy图鉴…），
-  0 命中；on_fail=retry_prev 回退的步骤5（头像模板）同样被遮罩盖住 → 死循环后记
-  失败 **#514**，当晚 WoolFlow 汇总 WORKBUDDY 失败（#516）。证据截图
-  data/artifacts/flow_failures/20261126_210514_WORKBUDDY_重新点击菜单里的Buddy加.jpg。
 - **为什么步骤级 dismiss_texts 不够**：那套机制要求「弹窗上有字可点」（「今日到账」/「点击屏幕继续」）；
   这种活动遮罩的关闭键是纯 ✕ 图标，OCR 读不到，只能靠按键或模板。
 - **口径**：run_flow 每个步骤开始前，若流程配了 **overlay_guard**（流程级，步骤级可覆盖），
@@ -394,6 +347,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   「做任务赢积分好礼」不误报 / 动作顺序与预算 / settle 被停止 / 模板门控四态 / 双份配置接线）。
 - 配置位置：flow_configs(.example).json → WORKBUDDY.overlay_guard（texts / require /
   actions / settle_sec / max_dismiss）。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### 流程结束关闭进程 (重要)
 
@@ -407,23 +361,13 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - **用户正在用的软件：默认不关，但尊重显式勾选**：WorkBuddy 是日常聊天软件（GUI 还常从其进程树外启动，`_protected_pids` 护不住），默认 `close_process_on_finish/fail=false`；TRAE/QODER 是同类 IDE，默认建议 false。**但用户可以在 GUI 薅羊毛页显式勾选「完成后关闭」，勾选后必须执行**——2026-10-30 定案关 WorkBuddy/Qoder，曾加过 `PROTECTED_CLOSE_FLOWS` 硬保护并锁 QML，后已撤掉。禁止再用代码拦截用户的显式关闭选择。
 - **弹窗是自动轮换的展示卡（2026-10-21 三张截图实测修正）**：WorkBuddy「Buddy加油站 每日可领 100 积分」弹窗为左下角**轮换 carousel**，至少三张卡（加油站→积分包购买→做任务赚积分），所以「立即领取」按钮**只有轮到的那个间隙可见**。展示一段时间后会整体退场，**悬停不唤回、二次启动不重弹**（单实例）。靠它领不可靠——实测存在"延迟太高点错"风险（轮换场景下匹配→点击间隙卡片转走），仅靠确认失败重试兜底不够。
 - **常驻入口（2026-10-21 定案）**：**左下角头像 → 菜单「Buddy加油站」→ 加油站页面**（可领时显示「立即领取」，已领显示「今日已领取」，积分余额在头像菜单里可见）。头像菜单任何时候都能打开，不依赖轮换弹窗。头像走 `click_fixed` 窗口比例坐标（1920x1035 基准 `(43,1006)`，定案参照 `x=95` 左移 52）。
-- **2026-12-09 第五次返工：卡片路线整个作废，改「App 自领 + 菜单气泡 + 日志核验」**（12-05~12-08 连续四天 ❌ 的复盘）：
-  - 12-04（5.11.3）流程点左下角轮换卡的「立即领取」，App 侧 48ms 内就出 `[Checkin] handleClaim`；12-07/08 升级 5.12.3 后点同一坐标，App 侧**零 handleClaim**，`today_checked_in` 始终 false——**桌面卡片路径在新版上点不动了**（12-06 人工领取能成功，说明账号/接口都好）。
-  - 12-05 15:41 卡片在匹配与点击之间换成「去邀约」（去邀约≠立即领取，界面判定为最像），点击落空——**匹配成功到真正发点击之间有窗口**。
-  - 12-08 的「到达确认」用「每日可领」判断，而轮播卡自己的文案就是「每日可领 100 积分」→ 在首页假通过，失败只是推迟到验证步。
-  - 「今日已领取」这四个字只出现在轮换卡按钮上，卡片换页就没有；12-06 人工领取成功后卡片也不显示它——**拿它做非 optional 验证必然反复假失败**。
-  - 现路线五步（2026-12-10 补了第 1 步）：①等 App 签到状态就绪（`wait_for_log` + `pattern` 等 `uiState:available|claimed`，`optional_if_missing`；12-05/07/08/09 的点击都比状态就绪早 2.4~4.0s，固定等 2s 仍会早 0.4~2s）→ ②点头像（`focus_settle_sec=2.0`，等 App 拉回签到状态后自动 `handleClaim`；12-08 那次头像点击比状态返回早了约 70ms，自动领取被 `!shouldShow` 跳过）→ ③`wait_for_log` 核验（15s）→ ④点菜单气泡「立即领取」（`optional_if_missing`，自领已成功就跳过；`ocr_region_frac` 限定头像菜单区域、`template_require_texts` + `ocr_anchor` 要求「Buddy加油站/每日可领」、`click_guard_missing_texts` 点前复核）→ ⑤`wait_for_log` 非 optional 终验（`since_step` 取④命中时刻，只认这之后日志）。
-  - 两个新通用能力（2026-12-09）：`click_guard_missing_texts`（点击前时效围栏：目标文字已不在点击带就作废本轮点击，回匹配循环重找，不消耗重试次数）、`focus_settle_sec`（点击前等 App 状态回填，期间保持置顶并实时重算固定坐标）、`wait_for_log` 内建动作（`source` / `since_epoch` / `since_step`，只认指定时刻之后的日志，防读到昨天或人工代领的记录）。
   - **「领没领到」只看 App 日志**（`%USERPROFILE%/.workbuddy/logs/main.log`，JSON 行）：`[Checkin] claimDailyCheckin success`（接口成功，最硬）/ `handleClaim skipped: today already checked in`（当天早先已领，幂等通过）/ `fetchCheckinStatus ... today_checked_in:true`（服务端确认）。所以不把轮换卡上的「立即领取 / 今日已领取」当证据——它只能说明卡片长得像。
   - 回归 `tests/suite_workbuddy_logverify_20261209.py`（日志三类证据 + since 过滤 + 时效围栏 + 接线 + 双份配置 5 步契约，含真实日志行格式）与 `tests/suite_workbuddy_logwait_20261210.py`（`wait_for_log` 的 `pattern`：状态就绪命中、旧行不认、非法正则/未知来源报错、optional 语义）。
-- **2026-12-11 第六次返工：不是「点早了」，是「点歪了」**（#758 10:35 / #766 20:08 复盘，实测复现）：
-  - `_window_rect` 的返回约定是 `(left, top, width, height)`，但 `_fixed_click_point` 按 `(left, top, right, bottom)` 去算 `width = rect[2] - rect[0]`、`height = rect[3] - rect[1]`——等于拿「宽 − 窗口左边」当宽、「高 − 窗口上边」当高。只有窗口贴在屏幕 `(0,0)` 时误差才为 0，所以全屏游戏流程一直没暴露。
-  - WorkBuddy 窗口在 `(360,116)`、真实 `1200×800`，被算成 `840×684`：头像比例点从 `(27,778)` 变成 `(19,665)`，高了 113px 落在会话列表上，**一次都没点中头像**，App 侧自然零 `handleClaim`。12-05~12-11 六天全失败的直接原因是这个，而不是先前推断的「点击早于状态回填」（12-11 那天 `uiState:available` 比点击早 4s 仍零反应，已排除）。
-  - 同一误解也写进了回归：`suite_wool_workbuddy_20261029` 的 fixture 用 `(100, 50, 2020, 1085)` 表达「1920×1035 窗口平移到 (100,50)」，在真实约定下等于「2020×1085 窗口」，断言把错误口径一起锁住了、还挡住了发现 bug。已改为 `(100, 50, 1920, 1035)`，并新增 `tests/suite_click_fixed_rect_20261211.py`（非零原点换算、贴 `(0,0)` 旧行为不变、配置头像点落在头像圆内、源码不再出现 `rect[2]-rect[0]`）。
-  - 同日把第 ③ 步（点头像后等自动领取）改 `optional_if_missing`：它是提速用的快路径，不是领取门槛。**此前它一失败就 `retry_prev` 回到第 ② 步，循环三次后整条流程终止，真正去点菜单气泡「立即领取」的第 ④ 步六天一次都没跑到**；领取成不成改由第 ⑤ 步非 optional 终验把关。
 - **领取后加油站页面会整个关闭（2026-10-27 实锤，假失败事故）**：10-27 流程点完「立即领取」（领取成功）后页面退回底下的聊天窗口，验证步在 74 秒里扫了 15+ 轮都找不到「今日已领取」→ 判 ❌，用户实看已领取。修复即在点击与验证之间插两个 optional 重新导航步——页面还开着时头像被盖住、超时跳过，验证照常命中；页面关了则重新进站再看。**不能**删掉非 optional 验证步来"修"这个问题（会退回 10-21 假成功事故）。
   头像区不再依赖模板：2026-11-27 用户更换头像后 `hy4-左下角头像.png` 失配，WorkBuddy 5.11.3 第一歩即失败、根本没到领取。现按定案固定区点击：历史成功点 `(43,1006)@1920x1035`（参照 `x=95` 左移 52），配置写 `x_frac/y_frac` 随窗口等比缩放；缺失或越界坐标拒绝点击。回归 `tests/suite_wool_workbuddy_20261029.py`（固定坐标换算/双份配置/八步结构），参考截图固化在 `artifacts/ref_workbuddy_*_20261021.png`。
 - **挂机类流程禁止开启关闭**：`CJ`（重聚脱机）是挂机流程，跑完必须继续运行，`close_process_on_finish` 与 `close_process_on_fail` 均为 `false`，配置里已加 `_comment` 标注，不要改。XM 走 `stop_after_step="运行中确认"` 提前返回，同样不关。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
+
 ### 通用名启动器只按 PID 清理（`cleanup_by_pid_only`，2026-12-12）
 
 - **适用**：启动器文件名是通用名的游戏——白银之城 / 逆水寒的根 stub 都叫
@@ -466,13 +410,14 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   `cleanup_cmd_patterns`。
 - 回归 `tests/suite_pid_only_cleanup_20261212.py`（收尾 / 预清理 / 扫杀 / 认
   PID / 身份核对，外加开关关着时旧行为不变的对照）。
+
 ### UIPI 权限护栏（2026-10-20 白荆实测，重要）
 
-- **现象**：目标游戏以**管理员**运行时，普通权限进程的所有合成点击（pyautogui/SendInput/mouse_event）被 Windows **静默拦截**——鼠标会动、游戏没反应，流程表现为"每步匹配超时/未匹配模板"，极易误判成 UI 改版或坐标失效。
-- **根因**：UIPI（User Interface Privilege Isolation）阻止低完整性进程向高完整性进程窗口发送输入。
 - **解法**：本程序必须同样以管理员运行（`start_gui_admin.bat` / `00_START_HERE_GUI_ADMIN.bat` 自带 `Start-Process -Verb RunAs` 自提权）。GUI 设计上就是提权跑的；手动跑脚本验证时也要提权（UAC 弹窗需用户点"是"）。
 - **护栏**：`foreground_flow_runner._uipi_block_reason(pid)`（`_process_is_elevated` 读 TokenElevation）在 `run_flow` 窗口就绪后预检——仅"本程序普通 + 目标管理员"才拦，报可行动的错并直接失败，不再让步骤匹配超时把问题带偏。回归：`artifacts/test_uipi_guard_20261020.py`（8 组权限组合）。
 - **排查手法**：`psutil` + `OpenProcessToken`/`GetTokenInformation(TokenElevation=20)` 比对两进程权限；提权后同坐标点击立即生效即可实锤。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
+
 ### 绝区零 Unity 启动器：提权 + 按住，两个条件缺一不可（2026-11-04 实机）
 
 - 用户当场开着游戏，做了两次实验：普通权限 `data/artifacts/probe_zzz_click_20261104.py`、
@@ -498,6 +443,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   `background_click=false` / `click_fallback=false` / `click_hold_sec=0.08`。
   默认 0 保持其它流程旧行为；后台 PostMessage 成功时自动忽略 hold。
 - 回归 `tests/suite_zzz_click_hold_20261104.py`（含本机实机结果断言）。
+
 ### 所有前台点击默认「极短按住」（2026-11-04 定案）
 
 - **动机**：瞬时 down+up 既是典型脚本输入特征，又点不动 Unity 启动器。
@@ -524,6 +470,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - 回归：`suite_zzz_click_hold_20261104.py` [3][4][6][8][9]（默认按住、
   显式 0 瞬时、透传、`src` 里不再有裸 `pyautogui.click`）。
 - **UIPI 只护 `run_flow` 路径，白荆 `execute_task` 路径没有预检（2026-10-25 实锤）**：用非提权驱动跑白荆（artifacts 单游戏驱动脚本），启动器「开始游戏」能点中（启动器是自己拉的非提权进程），但游戏本体（腾讯反作弊 TQMCenter 全家桶，提权）之后**所有点击/ESC 全被静默拦截**——"已点击关闭公告"打了日志但弹窗纹丝不动，常态匹配 ESC 按 10 次全无效。日志特征签名：`SetWindowPos 置顶失败: (5, 拒绝访问)` + `_terminate_process` 一片"终止进程异常"（OpenProcess 被拒）。**白荆/游戏内流程的任何驱动（CLI、测试、临时脚本）必须和 GUI 一样提权跑**；诊断时看到"点击日志正常但画面不变"先查权限再查模板。
+
 ## SQLite / GUI 卡死避坑 (重要)
 
 - **WorkflowDB 必须用 WAL**：`storage/workflow_db.py` 构造时已统一执行 `PRAGMA journal_mode=WAL`。默认的 rollback journal 模式下写事务独占全库，多视图后台线程并发访问时读者全被阻塞 —— 实测 10 线程并发最慢单次 1.88s，开 WAL 后降到 0.55s。**不要**改回 DELETE 模式。
@@ -535,6 +482,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   两个 dump 文件都受 `MAX_DUMP_BYTES`（5MB）保护，超了归档为带时间戳的副本（不删除历史）。**别再把新看门狗的 dump 指回单一 watchdog.log**，也别改文件名常量而不更新本条笔记。
 - **多视图并发是常态**：`Main.qml` 每个 Loader 都是 `active: ... || xxEverLoaded`（切过即永不卸载），所有切过的视图后台线程仍在跑。新增视图的后台线程**必须**是 daemon 线程 + 网络请求带 timeout，否则会拖死主线程。
 - **不要误判为网络问题**：IO 等待会释放 GIL，不会阻塞主线程。GUI 冻结的真正嫌疑是「后台线程长时间占 GIL」—— 通常是重活 import、CPU 密集计算、或 SQLite 写等待。
+
 ## 长等待必须可中断 (重要)
 
 - **流程里的每一处长等待都必须接受停止回调**：`runtime/foreground_flow_runner.py` 的 `run_flow` 启动阶段有两处历史黑洞 —— `time.sleep(startup_wait_sec)` 与 `_wait_window_for_flow(pid, timeout=45)`。后者是纯 `time.sleep(0.6)` 轮询，**不看停止标志**，导致用户点「停止」后最长要等 45 秒才生效，表现为"按钮失灵 → 狂点 → 日志刷屏"（2026-09-11 实例：点了 27 次，40.3 秒后才关进程）。
@@ -542,6 +490,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - **`stop_check=None` 必须保持旧行为**（向后兼容，勿改成必填）。中断时的收尾仍由既有 `close_on_exit` / `close_on_fail` 决定 —— 不要为"停止"另开一套关进程规则，否则会破坏 CJ 的"禁止自动关闭"。
 - 2026-11-10 补课（审计 P2）：确认策略 `execute_confirm_strategy` / `confirm_disappear` / `confirm_text_change` / `_wait_any_template` 已接 `stop_check`（命中停止返回 `"用户已请求停止"`，由外层步骤循环收尾）；步骤间 `post_delay` 改 `_sleep_interruptible`；controller `_launch_normal` 的 10s 进程发现循环响应停止、`initial_wait`（默认 20s）改 `_interruptible_initial_wait`（分片睡眠 + `_watchdog_beat`）。
 - 仍未接线：`run_wool_background` / `_run_monthly_flow` 内部 `run_flow` 未传 `stop_check`（签名无 controller），其 45s 窗口等待仍不可中断。
+
 ### 本机代理未启动要单独判别（2026-11-21）
 
 - Windows 上 urllib 自动读系统代理；代理软件没开时请求本机 `127.0.0.1:7897`
@@ -550,6 +499,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   （远程代理不判定，避免误报），不可连时文案直接写「系统代理 X 未启动或无法连接」。
   启动前签到的五个网络分支共用 `make_proxy_guard()`，整批只探测一次。
 - 区分 10061（端口无监听，先查本机代理）与 10054（连接被重置，可能是代理/上游抖动）。
+
 ### 失败诊断记录 (重要, 2026-10-18)
 
 **为什么要做**：改动前"步骤没匹配上 / 任务失败"只落 `logs/auto_runner.log` 的 warning
@@ -602,6 +552,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   `capture_failure_image` 传了 hwnd 但 rect 取不到时**直接不存图**，绝不退化成全屏截图。
 - 回归：`artifacts/test_flow_diagnostics_20261018.py`（落库字段/查询过滤/聚合/清理/报告渲染/
   不抛异常/埋点仍在/三个 bridge slot 的 MetaObject 返回类型，共 48 项断言）。
+
 ### pyautogui fail-safe (重要)
 
 - 本版本 pyautogui 的 fail-safe 触发条件是**鼠标位置精确等于 (0,0)**（`FAILSAFE_POINTS = [(0,0)]`），
@@ -621,6 +572,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   会先触发 fail-safe）。**流程内 fail-safe 不变**，人类甩角落急停仍收口 FailSafeAborted 整批终止。
   回归 `tests/suite_failsafe_cursor_park_20261110.py`。
 - click_sequence.py 自己管理 FAILSAFE（点击序列暂停期间禁用），不在本约定范围。
+
 ### 收尾动作必须 finally 兜底 (重要)
 
 - `ui/bridge_views/automation.py::_run_automation_backend` 的**邮件、自动关机、每日进度刷新、
@@ -783,17 +735,6 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   monotonic 时间戳，不要求 `start()`，也不影响 `stop_current_task` 的停止检查。
   **以后新增任何 `while True` + `sleep` 的等待循环，都要先问有没有打心跳**；
   只加日志/只 sleep 不算活着。
-- **2026-11-09 起心跳已内建（审计 P1-2 铺满）**：`task_heartbeat_watchdog` 新增
-  thread-local 桥——`execute_task` 入口 `set_thread_heartbeat(self._heartbeat.beat)`
-  / finally 清除，任务线程内**所有**长等待循环调 `beat_thread_heartbeat()` 续命
-  （foreground_flow_runner 的 `_heartbeat_beat()` 包装：步骤匹配循环 /
-  `_sleep_interruptible` / `_wait_window_by_pid` / `_wait_window_for_flow` /
-  `_wait_script_update_exe` / 确认策略三函数；controller `_wait_game_window_ready`
-  走 `_watchdog_beat()` 防御式出口——`__new__` 测试桩没有 `_heartbeat` 时静默跳过；
-  ok_ww 的 NTE 启动后点击链窗口等待同样接线）。run_flow 此前全函数 0 处 beat，
-  本机 WuwaLauncher 等待模板 3600s > 600s 阈值必然被误杀——11-05 只补一个循环
-  是同类位点的第一个。**新增等待循环调 `_heartbeat_beat()`（fff 内）或
-  `self._watchdog_beat()`（controller 内）即可，不用透传 watchdog 实例**。
 - **日志监控线程三道护栏（2026-11-09 审计 P2-1，三套监控统一）**：
   ① `_matching_files` 排序 key 用 `services.utils.safe_mtime_key`——BetterGI 会
   自己清旧日志，glob 与 stat 之间文件消失时裸 `stat()` 抛 FileNotFoundError；
@@ -804,6 +745,7 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   "监控不可用"（原神走 fail-closed，暖暖走 monitor 超时兜底）。
 - 回归：`tests/suite_nte_launch_heartbeat_20261105.py`（AST 断言 beat 在 sleep
   之前、动态 mock 跑 3 轮验证 beat 次数、预算不匹配证据、补跑队列口径）。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### ok-ww 模块 runner 的任务护栏（2026-11-28）
 
@@ -825,11 +767,6 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 
 ### 日志队列断流自愈：哨兵 + 原子重建（2026-12-06）
 
-- **事故**：12-06 18:03:49 起 auto_runner.log 静默断流 30+ 分钟，但任务照常跑
-  （OCR 快照、sqlite 落库全正常）——QueueListener 消费线程死亡后，业务线程
-  `logger.*` 只是内存入队即返回，没人消费。排查时被日志骗了两轮（先误判
-  TELEAGENT 卡死、又误判失败是图标残留），最后靠 sqlite daily_progress 与
-  ocr_debug 快照时间戳才定案。**数据层比日志层可信，断流时日志会骗人。**
 - **缺陷根**：旧 `_init_logger` 是「先 stop 旧 listener、移除旧 QueueHandler，
   再构造新 file handler」——WebUI `state.get_controller()` 懒初始化等路径二次
   执行时，构造中途失败（文件被瞬时占用等）即永久断流。
@@ -845,12 +782,10 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - **排查纪律**：怀疑运行状态先查 `data/workflow.sqlite3` daily_progress 与
   `data/artifacts/ocr_debug/` 快照时间戳，别只信 auto_runner.log。
 - 回归：`tests/suite_log_guard_window_diag_20261206.py`（已登记 ci 清单）。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### 「未找到窗口」出口必须落诊断 + 失败记录（2026-12-06）
 
-- **事故**：WoolFlow 五连败（WORKBUDDY/CODEARTS/ASTUDIO/DUMATE/RACCOON）每个
-  约 53s（startup_wait+45s 窗口超时）静默收场——无日志、无失败记录、无截图，
-  事后无法区分「单实例交接」与「进程名失配」。
 - **实锤两真因并存**：①TeleAgent 应用侧日志 18:00:59(UTC)
   `Second instance detected, focusing existing window`——已有实例接管启动请求，
   新窗口永不出现（stale 兜底撞上用户开着的窗口才救回）；②WorkBuddy 是
@@ -864,19 +799,10 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
   截图（2026-11-02 教训：启动器级失败只有全屏才看得见桌面真实状态）。
 - **纪律**：新流程接入时核对真实进程名（tasklist 实测），启动器+app 双进程结构
   必须把两个名都写进 `window_process_names`。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### 后台 runner 一律收 stop_check，不许只收 logger (2026-12-12 用户「停不了」)
 
-- **事故形态**：`data/logs/auto_runner.log` 12-12 10:01——定时任务拉起 QoderFlow，
-  批次开头先跑收尾补漏的月商店，`[AZUR_MONTHLY] 已启动 launcher.exe PID=19772`
-  之后用户连点 8 次停止（10:01:43.978~10:01:45.679，八条
-  `[Bridge] 用户请求停止任务`），流程毫无反应，日志到此断掉。
-- **根因**：`background_template_runner` 里月商店/周常/版本商店三个门控
-  （`_run_monthly_flow` / `_run_weekly_flow` / `_run_version_cycle_flow`）内部
-  都是 `run_flow(logger, flow_key)`，**不传 stop_check**；而
-  `foreground_flow_runner._stop_requested(None)` 按设计返回 False（兼容旧调用方）。
-  于是流程一旦进商店，就得开客户端→走商店→购买→关客户端全程跑完，几分钟内
-  点停止等于没点。`run_xm/cj/wool_*` 早就接了 stop_check，只有这三类漏了。
 - **口径**：
   1. `run_*_background(logger, stop_check=None)` 必须把 stop_check 透传给
      `run_flow`；新增后台 runner 一律照抄，别只收 logger。
@@ -889,5 +815,6 @@ fy 0.421——**同一帧 OCR 明确读到了「有猫兑换」**，却因为不
 - **回归**：`tests/suite_stop_monthly_weekly_20261212.py`（5 组：回调来源与桩回退 /
   三条调度路径透传 / runner→run_flow 透传与旧单参兼容 / 停止不写标记不判失败 /
   `_stopped_by_user` 边界）。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 > AI生成

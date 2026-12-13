@@ -138,15 +138,19 @@ def _front_window_info() -> Tuple[Optional[int], str, str]:
         title = ""
         try:
             title = win32gui.GetWindowText(hwnd) or ""
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - 标题只用于诊断标签
+            # 前台窗口可能刚被销毁（GetWindowText 抛 pywintypes.error）；标题丢失
+            # 只影响截图文件名里的标签，退回空串继续。
+            LOGGER.debug("[自动截图] 前台窗口标题读取失败 (hwnd=%s): %s", hwnd, exc)
         proc = ""
         try:
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
             if pid and psutil is not None:
                 proc = psutil.Process(pid).name()
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - 进程名同样只是标签
+            # psutil 可能没装（顶部 ImportError 兜底成 None），进程也可能已退出
+            # （psutil.NoSuchProcess）/被权限拒绝（AccessDenied）。
+            LOGGER.debug("[自动截图] 前台窗口进程名读取失败 (hwnd=%s): %s", hwnd, exc)
         return hwnd, title, proc
     except Exception:
         return None, "", ""
@@ -337,8 +341,10 @@ class GameShotService:
                     import win32api
 
                     screen_size = (win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1))
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 拿不到屏幕尺寸就不校验越界
+                    # screen_size 只用于「窗口矩形是否越出屏幕」这道校验；拿不到时
+                    # 传 None 表示跳过校验（_window_region 会按不校验处理）。
+                    LOGGER.debug("[自动截图] 屏幕尺寸读取失败，跳过越界校验: %s", exc)
                 region = _window_region(hwnd, screen_size=screen_size)
             img = grab_screen(region=region)
 

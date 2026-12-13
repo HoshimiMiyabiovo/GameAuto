@@ -99,6 +99,46 @@ FIXTURES = {
     ),
     # 过渡/过场页：只有零散字符
     "unknown": make_items(("A", (100, 100)), ("C", (140, 100))),
+    # 2026-12-13 实机：登录成功后的开始页（UniSDK 日志证伪了「登录态失效」），
+    # 右侧栏账号/公告/协议/修复/设备 + 服务器名「更换」，主按钮「闯荡江湖」。
+    # 旧逻辑只等不点，两轮各白等 480s；新逻辑判壳并点入口。
+    "login_locked": make_items(
+        ("账号", (1851, 99)),
+        ("公告", (756, 565)),
+        ("协议", (1200, 900)),
+        ("修复", (1500, 900)),
+        ("设备", (1600, 900)),
+        ("找回", (700, 600)),
+        ("更换", (760, 600)),
+        ("九天揽月", (960, 700)),
+        ("新世界", (559, 253)),
+        ("闯荡江湖", (962, 845)),
+        ("退出", (1851, 782)),
+    ),
+    # 13:58:35 实机失败帧：右侧栏「修复+新世界」竖排被连读成「手遮新貰界」
+    # （「世」认成「貰」），「新世界/当前版本」锚点都不在场 → 旧判据判 UNKNOWN
+    # 白等 480s。稳的是「闯荡江湖 + 更换」这组开始页专属 UI。
+    "start_page_misread": make_items(
+        ("退出", (1851, 782)),
+        ("账号", (1851, 99)),
+        ("闯荡江湖", (962, 845)),
+        ("九天揽月", (800, 668)),
+        ("更换", (940, 668)),
+        ("找回", (1700, 620)),
+        ("手遮新貰界", (1650, 500)),
+        ("温瑞安", (96, 210)),
+        ("资源版本：261115000704107p11", (960, 1040)),
+    ),
+    # 13:52/13:56 两轮路径：开始页上方叠着公告弹窗，正文混出「进入游戏」+
+    # 右侧栏「退出」同帧，撞上登录页兜底被误判成登录页，空等 60s 失败。
+    "start_page_with_popup": make_items(
+        ("账号", (1851, 99)),
+        ("公告", (756, 565)),
+        ("更换", (940, 668)),
+        ("闯荡江湖", (962, 845)),
+        ("退出", (1851, 782)),
+        ("进入游戏", (959, 550)),
+    ),
 }
 
 
@@ -196,7 +236,11 @@ class Env:
             self.game_hwnd = 321
             self.game_stage = "login"
         elif hwnd == self.game_hwnd:
-            if self.game_stage == "login" and not self.login_locked:
+            if self.game_stage in ("login_locked", "start_page_misread", "start_page_with_popup"):
+                # 登录后的开始页点「闯荡江湖」→ 进加载页
+                self.game_stage = "loading"
+                self.loading_frames = 0
+            elif self.game_stage == "login" and not self.login_locked:
                 self.game_stage = "loading"
                 self.loading_frames = 0
             elif self.game_stage == "character_select" and not self.character_locked:
@@ -216,12 +260,14 @@ def run(env, **kwargs):
         nl.ENTRY_CLICK_LIMIT,
         nl.MAIN_CONFIRM_FRAMES,
         nl.LOGIN_NO_ENTRY_WAIT_SEC,
+        nl.SHELL_NO_ENTRY_WAIT_SEC,
         nl.MIN_TIMEOUT_SEC,
     )
     nl.CLICK_RETRY_SEC = 0.0
     nl.ENTRY_CLICK_LIMIT = 3
     nl.MAIN_CONFIRM_FRAMES = 2
     nl.LOGIN_NO_ENTRY_WAIT_SEC = 0.15
+    nl.SHELL_NO_ENTRY_WAIT_SEC = 0.2
     nl.MIN_TIMEOUT_SEC = 0.5
     kwargs.setdefault("poll_sec", 0.01)
     kwargs.setdefault("timeout_sec", 3.0)
@@ -238,6 +284,7 @@ def run(env, **kwargs):
             nl.ENTRY_CLICK_LIMIT,
             nl.MAIN_CONFIRM_FRAMES,
             nl.LOGIN_NO_ENTRY_WAIT_SEC,
+            nl.SHELL_NO_ENTRY_WAIT_SEC,
             nl.MIN_TIMEOUT_SEC,
         ) = orig
 
@@ -247,6 +294,7 @@ def test_stage_detection():
     expect = {
         "shell": nl.STAGE_SHELL,
         "login": nl.STAGE_LOGIN,
+        "login_locked": nl.STAGE_SHELL,
         "loading": nl.STAGE_LOADING,
         "character_select": nl.STAGE_CHARACTER_SELECT,
         "main": nl.STAGE_MAIN,
@@ -288,6 +336,29 @@ def test_stage_detection():
     check("登录页漏识「退出」仍判定登录",
           nl.detect_stage(login_no_exit) == nl.STAGE_LOGIN,
           nl.detect_stage(login_no_exit))
+
+    # 13:58 实机帧：「新世界」被误读成「手遮新貰界」，SHELL_ANCHORS 全不在场；
+    # 「闯荡江湖 + 更换」开始页专属组合必须兜住，否则白等 480s。
+    check("开始页锚点误读仍判壳（13:58 帧）",
+          nl.detect_stage(FIXTURES["start_page_misread"]) == nl.STAGE_SHELL,
+          nl.detect_stage(FIXTURES["start_page_misread"]))
+
+    # 13:52/13:56 路径：开始页混出公告「进入游戏」+ 右侧栏「退出」，不能截进
+    # 登录页——「闯荡江湖 + 更换」判定必须排在登录页兜底之前。
+    check("开始页混出「进入游戏」不误判登录（13:52 帧）",
+          nl.detect_stage(FIXTURES["start_page_with_popup"]) == nl.STAGE_SHELL,
+          nl.detect_stage(FIXTURES["start_page_with_popup"]))
+
+    # 登录页装饰位「闯荡江湖」没有服务器条，缺「更换」不得判壳
+    login_decorated = make_items(
+        ("156****8168", (896, 522)),
+        ("进入游戏", (959, 608)),
+        ("使用其他账号登录", (959, 705)),
+        ("闯荡江湖", (962, 845)),
+    )
+    check("登录页装饰位缺「更换」不判壳",
+          nl.detect_stage(login_decorated) == nl.STAGE_LOGIN,
+          nl.detect_stage(login_decorated))
 
 
 def test_find_entry():
@@ -450,6 +521,54 @@ def test_stop():
     check("说明用户已请求停止", "停止" in msg, msg)
 
 
+def test_start_page_entry_clicked():
+    print("[15] 登录后的开始页（账号/协议/设备/新世界+闯荡江湖）→ 点「闯荡江湖」进游戏")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "login_locked"
+    ok, msg = run(env)
+    check("返回 True", ok is True, msg)
+    check("先点开始页「闯荡江湖」", env.clicks and env.clicks[0] == (321, (962, 845)),
+          env.clicks)
+    check("进主世界", "主世界" in msg, msg)
+
+
+def test_start_page_click_stuck():
+    print("[16] 开始页入口点不动 → 3 次后诚实失败（不再白等 480s）")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "shell"
+    ok, msg = run(env, timeout_sec=5.0)
+    check("返回 False", ok is False, msg)
+    check("说明仍停在开始页", "仍停在开始页" in msg, msg)
+    check("点了 3 次", len(env.clicks) == 3, env.clicks)
+
+
+def test_start_page_misread_chain():
+    print("[17] 开始页「新世界」被误读（13:58 实机帧）→ 判壳并点「闯荡江湖」进游戏")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "start_page_misread"
+    ok, msg = run(env)
+    check("返回 True", ok is True, msg)
+    check("点开始页「闯荡江湖」",
+          env.clicks and env.clicks[0] == (321, (962, 845)), env.clicks)
+    check("进主世界", "主世界" in msg, msg)
+
+
+def test_start_page_with_popup_chain():
+    print("[18] 开始页叠公告（混出「进入游戏」）→ 判壳且优先点「闯荡江湖」不点公告")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "start_page_with_popup"
+    ok, msg = run(env)
+    check("返回 True", ok is True, msg)
+    check("首点「闯荡江湖」而非公告「进入游戏」",
+          env.clicks and env.clicks[0] == (321, (962, 845)), env.clicks)
+    check("没有点过公告位置", all(c[1] != (959, 550) for c in env.clicks), env.clicks)
+    check("进主世界", "主世界" in msg, msg)
+
+
 def test_wiring():
     print("[14] 默认配置与控制器接线")
     app = DEFAULT_APPS.get("Nshm") or {}
@@ -492,6 +611,10 @@ def main():
     test_launcher_not_relaunched_when_running()
     test_stop()
     test_wiring()
+    test_start_page_entry_clicked()
+    test_start_page_click_stuck()
+    test_start_page_misread_chain()
+    test_start_page_with_popup_chain()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

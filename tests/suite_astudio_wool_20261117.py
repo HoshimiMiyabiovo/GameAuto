@@ -156,10 +156,48 @@ def test_constants():
           15 <= aclaim.POPUP_WAIT_SEC <= 60, aclaim.POPUP_WAIT_SEC)
 
 
+def test_timeout_fail_closed():
+    print("[5] 超时出口强制 fail-closed（2026-12-13：无明确已领证据一律判失败）")
+    verdict = aclaim.timeout_verdict
+    anchor_with_misread = [
+        {"text": "限时每日福利", "center": (88, 717)},
+        {"text": "今日可领100积分", "center": (95, 740)},
+        {"text": "灾取", "center": (211, 737), "confidence": 0.64},
+    ]
+    ok, reason = verdict(anchor_with_misread)
+    check("卡片锚点在 + 按钮被读成「灾取」→ 判失败（旧口径会假成功）",
+          ok is False and "没认出" in reason, (ok, reason))
+    check("失败原因带上卡片区 OCR 原文（取证/复盘要看）", "灾取" in reason, reason)
+    check("只有锚点、连按钮块都没有 → 仍判失败",
+          verdict([{"text": "限时每日福利"}])[0] is False)
+    check("连卡片锚点都没有（未见已领态文字）→ 强制判失败（不再假定今日已领）",
+          verdict([{"text": "新建任务"}, {"text": "把任务丢给我"}])[0] is False)
+    check("OCR 空结果 → 强制判失败（不再放行无证据成功）",
+          verdict([])[0] is False and verdict(None)[0] is False)
+
+    # 接线锁：claim_daily 真的走到这条出口（桩掉窗口/OCR/等待）
+    saved = (aclaim._window_rect, aclaim._ensure_visible, aclaim._ocr, aclaim._wait_for)
+    try:
+        aclaim._window_rect = lambda hwnd: (0, 0, 1358, 843)
+        aclaim._ensure_visible = lambda hwnd: (True, "")
+        aclaim._wait_for = lambda *a, **k: None
+        aclaim._ocr = lambda logger, hwnd: list(anchor_with_misread)
+        ok2, reason2 = aclaim.claim_daily(None, 1)
+        check("claim_daily 超时后见到锚点 → 返回失败（不再骗上层）",
+              ok2 is False and "没认出" in reason2, (ok2, reason2))
+        aclaim._ocr = lambda logger, hwnd: [{"text": "新建任务", "center": (60, 100)}]
+        ok3, reason3 = aclaim.claim_daily(None, 1)
+        check("claim_daily 超时且无锚点 → 强制返回失败（不再假成功）",
+              ok3 is False, (ok3, reason3))
+    finally:
+        (aclaim._window_rect, aclaim._ensure_visible, aclaim._ocr, aclaim._wait_for) = saved
+
+
 def main():
     test_wiring()
     test_pure_functions()
     test_constants()
+    test_timeout_fail_closed()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

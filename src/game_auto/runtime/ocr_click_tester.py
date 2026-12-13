@@ -222,6 +222,7 @@ class _WindowWgcSession:
         self.failed_until = 0.0
         self.last_error = ""
         self.last_error_logged = 0.0
+        self.frame_error_logged = False
         self.closed = False
         self.last_used = time.time()
 
@@ -232,8 +233,12 @@ class _WindowWgcSession:
                 return
             self.latest = buf
             self.latest_ts = time.time()
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - 帧回调跑在库的采集线程里，绝不能抛
+            # 这个回调每帧都会调；抛出去会打断 windows_capture 的回调线程（截图面
+            # 直接静默失效）。同一会话只记第一条失败，避免每帧刷一条 debug。
+            if not self.frame_error_logged:
+                self.frame_error_logged = True
+                _LOGGER.debug("[WGC] 帧数据读取失败（同会话后续失败不再记录）: %s", exc)
 
     def start(self) -> bool:
         if self.closed:
@@ -292,8 +297,10 @@ class _WindowWgcSession:
         if control is not None:
             try:
                 control.stop()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - 采集线程可能已自行结束
+                # 会话已置空的引用不会被复用；停止失败只影响库内部线程回收，
+                # 下一次 start() 会重建会话，所以不阻断调用方。
+                _LOGGER.debug("[WGC] 停止采集控制对象失败: %s", exc)
 
 
 def _drop_window_wgc(hwnd: int) -> None:
@@ -313,8 +320,10 @@ def _window_capture_region(
         if (frame_w, frame_h) == (cw, ch):
             left, top = win32gui.ClientToScreen(hwnd, (0, 0))
             return (int(left), int(top), int(frame_w), int(frame_h))
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - 窗口已销毁/无客户区就换下一种量法
+        # 依次是 GetClientRect → 整窗矩形 → DWM 扩展边框，任一步失败都只是换下一种
+        # 口径；尺寸对不上就返回 None（调用方宁可不切窗口区域）。
+        _LOGGER.debug("[WGC] 客户区映射失败 (hwnd=%s): %s", hwnd, exc)
     rect = _get_window_region(hwnd)
     if rect and (frame_w, frame_h) == (rect[2], rect[3]):
         return rect
@@ -329,8 +338,10 @@ def _window_capture_region(
         dw, dh = bounds.right - bounds.left, bounds.bottom - bounds.top
         if (frame_w, frame_h) == (dw, dh):
             return (int(bounds.left), int(bounds.top), int(frame_w), int(frame_h))
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - dwmapi 在旧系统/远程会话上不可用
+        # DwmGetWindowAttribute 失败（Win7 无该 API、远程桌面禁用 DWM）时，
+        # 三种口径都验不过，按"不切窗口区域"处理。
+        _LOGGER.debug("[WGC] DWM 扩展边框读取失败 (hwnd=%s): %s", hwnd, exc)
     return None
 
 

@@ -31,9 +31,15 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..settings.paths import (
     FLOW_FAILURE_DIR,
     FLOW_FAILURE_KEEP_DAYS,
+    WOOL_SUCCESS_DIR,
     WORKFLOW_DB_PATH,
     is_production_data_path,
     is_test_process,  # noqa: F401  - 对外仍从本模块导入（既有调用/套件）
+)
+from .flow_config_schema import (
+    WOOL_CLAIM_VERIFY_ACTIONS,
+    WOOL_FLOW_KEYS,
+    wool_required_verify_indices,
 )
 
 # 截图压缩参数（2026-11-07 从 960 提到 1920 原生分辨率：960 半幅会把小字面板
@@ -176,11 +182,17 @@ def capture_failure_image(
     hwnd=None,
     tag: str = "",
     ocr_results: Optional[List[Dict[str, Any]]] = None,
+    out_dir=None,
+    name_stem: str = "",
 ) -> Tuple[str, str]:
     """抓窗口截图压缩落盘，返回 (原图名, OCR 标注图名)；失败返回 ("", "")。
 
     传了 ocr_results 时额外生成 `*_ocr.jpg`：把识别框 + 文字 + 置信度画在
     截图上，事后不用再对着坐标表脑补。标注失败不影响原图。
+
+    `out_dir` / `name_stem`（2026-12-13 加）：成功取证复用同一套截图逻辑时，
+    指定目标目录与固定文件名主干（`<日期>_<流程>_<步骤>`）；不传保持原行为
+    （FLOW_FAILURE_DIR + 时间戳命名），历史调用点无需改动。
     """
     try:
         from PIL import Image
@@ -219,10 +231,12 @@ def capture_failure_image(
             )
         if img.mode != "RGB":
             img = img.convert("RGB")
-        FLOW_FAILURE_DIR.mkdir(parents=True, exist_ok=True)
+        target_dir = out_dir or FLOW_FAILURE_DIR
+        target_dir.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        name = f"{stamp}_{_safe_tag(tag)}.jpg"
-        path = FLOW_FAILURE_DIR / name
+        stem = (name_stem or "").strip() or f"{stamp}_{_safe_tag(tag)}"
+        name = f"{stem}.jpg"
+        path = target_dir / name
         img.save(str(path), "JPEG", quality=EVIDENCE_JPEG_QUALITY, optimize=True)
 
         annotated_name = ""
@@ -230,9 +244,9 @@ def capture_failure_image(
             title = f"{tag or 'failure'} · {len(ocr_results)} 个文本区域 · {stamp}"
             annotated = _annotate_ocr_overlay(img, ocr_results, title, scale=scale)
             if annotated is not None:
-                ann_name = f"{stamp}_{_safe_tag(tag)}_ocr.jpg"
+                ann_name = f"{stem}_ocr.jpg"
                 annotated.save(
-                    str(FLOW_FAILURE_DIR / ann_name), "JPEG",
+                    str(target_dir / ann_name), "JPEG",
                     quality=EVIDENCE_JPEG_QUALITY, optimize=True,
                 )
                 annotated_name = ann_name
@@ -240,6 +254,86 @@ def capture_failure_image(
     except Exception as exc:
         _logger.debug("[诊断] 失败截图抓取异常: %s", exc)
         return "", ""
+
+
+# ── 薅羊毛「成功」取证（2026-12-13）───────────────────────────────────
+# 背景：失败有 record_failure 截图，成功只有一行 `领取核验通过: ...` 日志。
+# 12-13 小浣熊给出「点击后显示处理中→按已受理处理」这种自证后，光凭日志
+# 已经不能证明"领到了"；结论证据必须落到画面上。
+
+def wool_success_stem(date_str: str, flow_key: str, step_name: str) -> str:
+    """成功取证文件名主干（纯函数）：`<日期>_<流程>_<步骤>`。
+
+    同名同日会覆盖（同一步骤一天只保留最新一次成功的画面）；日期传
+    `YYYYMMDD`，非法字符统一压成下划线。
+    """
+    day = _safe_tag(date_str, limit=10)
+    flow = _safe_tag(flow_key, limit=16).upper()
+    step = _safe_tag(step_name, limit=20)
+    return f"{day}_{flow}_{step}"
+
+
+def should_capture_wool_success(
+    flow_key: str,
+    action: str,
+    step_index: Optional[int] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """这一步成功后要不要落帧：只认薅羊毛的「结束判定」步骤。
+
+    两道闸：
+    1. `wool_open_close_app` 一律不落——那一步只证明客户端被拉起/关闭，
+       画面里没有任何"已领取"信息，存下来只是垃圾文件；
+    2. 传了 `step_index` + `cfg` 时，只认 `wool_required_verify_indices()`
+       算出来的终验步（schema 里 wait_template / wait_for_log 也在这张动作表里，
+       不按索引收窄会把"等待主界面"这种过场步骤也截图）。
+    """
+    key = str(flow_key or "").strip().upper()
+    act = str(action or "").strip()
+    if key not in WOOL_FLOW_KEYS or act == "wool_open_close_app":
+        return False
+    if act not in WOOL_CLAIM_VERIFY_ACTIONS:
+        return False
+    if step_index is not None and cfg is not None:
+        try:
+            return int(step_index) in wool_required_verify_indices(cfg, key)
+        except Exception:  # noqa: BLE001 - 配置异常时退回动作口径
+            return True
+    return True
+
+
+def capture_wool_success(
+    logger: logging.Logger,
+    hwnd,
+    flow_key: str,
+    step_name: str,
+    ocr_results: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[str, List[str]]:
+    """判成功时落一帧 + 当帧文字，返回 (图片绝对路径, 文本列表)；失败返回 ("", [])。
+
+    绝不抛异常：取证失败不能反过来把已经判成功的流程搞崩。
+    """
+    try:
+        results = ocr_results
+        if results is None:
+            results = _collect_ocr_results(logger, hwnd=hwnd)
+        stem = wool_success_stem(time.strftime("%Y%m%d"), flow_key, step_name)
+        name, _ann = capture_failure_image(
+            logger,
+            hwnd=hwnd,
+            tag=stem,
+            ocr_results=results,
+            out_dir=WOOL_SUCCESS_DIR,
+            name_stem=stem,
+        )
+        texts = [str((r or {}).get("text") or "").strip() for r in (results or [])]
+        texts = [t for t in texts if t]
+        if not name:
+            return "", texts
+        return str(WOOL_SUCCESS_DIR / name), texts
+    except Exception as exc:  # noqa: BLE001 - 取证是旁路，失败只记 debug
+        _logger.debug("[成功取证] 落帧异常: %s", exc)
+        return "", []
 
 
 def _collect_ocr_results(
@@ -345,7 +439,9 @@ def record_failure(
                         "[失败记录] 测试进程跳过取证（不写生产库）: %s/%s %s",
                         flow_key, step, str(error)[:80],
                     )
-            except Exception:
+            except Exception:  # noqa: BLE001 - 日志设施自身失败
+                # 这只是一条"测试进程跳过取证"的提示日志；logger 自身抛异常时
+                # 再记录只会再次触发同一异常（递归），必须静默。
                 pass
             return None
         # 一次取原始结果，同时用于文本样本和 OCR 标注图，避免重复识别

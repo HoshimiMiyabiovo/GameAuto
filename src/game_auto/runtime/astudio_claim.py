@@ -18,10 +18,14 @@
     「已领」子串，一个词覆盖）；
   - absent：卡片不在。**已领态卡片长什么样没有截图**，候选词首跑取证校准。
 
-幂等口径（重跑无害）：卡片等 POPUP_WAIT_SEC 仍不出现 → 视为今日已领或今日
-无福利，按成功返回（对比 CODEARTS 用面板「待领取」副标题佐证，这里没有
-佐证物，是**有依据的假设**：卡片可领时随主界面稳定出现——实机截图即启动
-当刻。若首跑日志频繁走这条出口却没到账，先补一张已领态卡片截图再改判定）。
+幂等口径（2026-12-13 由 fail-open 改为 fail-closed）：卡片等 POPUP_WAIT_SEC
+仍没有可点按钮时**不再一律当已领**——只要这一帧还能看到卡片锚点词
+（限时每日福利/今日可领），说明卡片就在屏幕上，只是「领取」两个字没被
+认出来（12-12 18:22:30、12-13 12:44:44 等帧实锤 OCR 把它读成 `灾取`
+conf 0.64，同帧 `今日可领100积分` 是 1.00），必须判失败，交上层
+record_failure 落原始帧并触发重跑；只有连锚点词也看不到（卡片收起/今日
+无福利）才按「今日已领」放行。改这一刀前 26 天里 16 天走的是旧出口，
+其中绝大多数是假成功（见 docs/changelog/2026-12.md 12-13 条）。
 
 风险与未实机验证项（首跑按 ocr_debug_snapshot / flow_failures 取证校准）：
   - 点击后卡片行为未知：消失 / 文字变已领 / 弹积分 toast，三态核验都能接住；
@@ -169,6 +173,27 @@ def has_card_anchor(results: Sequence[dict]) -> bool:
     return False
 
 
+def timeout_verdict(blocks: Sequence[dict]) -> Tuple[bool, str]:
+    """等满 POPUP_WAIT_SEC 仍没有可点按钮或已领态时的裁决（纯函数，强制 fail-closed）。
+
+    2026-12-13 二次收紧：卡片锚点在时固然失败（「灾取/灭取」漏字）；卡片完全
+    不见（未登录/页面没加载/OCR 故障/窗口空白）同样不能假定成「今日已领」，
+    统一 fail-closed 判失败并交上层落截图取证，不再放任何无证据的假成功。
+    """
+    seen = "、".join(
+        sorted({str((b or {}).get("text") or "").strip() for b in blocks or []} - {""})
+    )
+    if has_card_anchor(blocks):
+        return False, (
+            f"卡片在但 {int(POPUP_WAIT_SEC)}s 内没认出「领取」按钮"
+            f"（卡片区 OCR: {seen[:80] or '空'}）"
+        )
+    return False, (
+        f"左下角未找到「限时每日福利」卡片或已领态文字（等了 {int(POPUP_WAIT_SEC)}s，"
+        f"卡片区 OCR: {seen[:80] or '空'}）"
+    )
+
+
 # ── 真机交互层（pytest 全部打桩，绝不真动鼠标）────────────────────────
 # 窗口矩形 / 点击 / OCR / 前台化统一走 window_ops（别名导入，保持模块级打桩点）；
 # 遮挡 30% 闸门与阈值说明见该模块。
@@ -252,12 +277,15 @@ def claim_daily(
     if stopped():
         return False, "用户请求停止"
     if not found:
-        # 卡片等不到：没有佐证物可区分「已领/无福利」与「渲染异常」，按幂等
-        # 成功走（可领时卡片随主界面稳定出现）。首跑若频繁走这条出口却没到账，
-        # 先补已领态截图再改判定。
-        logger.warning("[AStudio] 福利卡片 %ds 未出现，视为今日已领/今日无福利（幂等通过，首跑注意核对）",
-                       int(POPUP_WAIT_SEC))
-        return True, f"福利卡片未出现（等了 {int(POPUP_WAIT_SEC)}s），视为今日已领/无福利"
+        # 卡片等不到：先看这一帧还有没有卡片锚点词（fail-closed，12-13 改）。
+        # 锚点还在 = 卡片就在屏幕上、只是按钮没认出来 → 判失败，让上层
+        # record_failure 落原始帧并触发重跑；锚点也没有才按已领放过。
+        ok, reason = timeout_verdict(card_region_blocks(_ocr(logger, hwnd), rect))
+        if ok:
+            logger.warning("[AStudio] %s", reason)
+        else:
+            logger.error("[AStudio] %s", reason)
+        return ok, reason
     state, btn = found
     if state == "claimed":
         logger.info("[AStudio] 福利卡片已显示已领态文字，今日已领（幂等通过）")
@@ -272,26 +300,39 @@ def claim_daily(
     logger.info("[AStudio] 已点击「%s」 @ (%d, %d) [块: %s]",
                 CLAIM_BUTTON_TEXT, point[0], point[1], str(btn.get("text"))[:40])
 
-    # ── Phase 3：核验（fail-closed）：已领文字 或 卡片收起 才算成功 ──
+    # ── Phase 3：核验（强制 fail-closed）：已领文字 或 连续多帧确认卡片完全收起 ──
+    # 2026-12-13：旧实现只看 state == "absent"，当卡片还在（has_card_anchor=True）
+    # 但 OCR 把「领取」读偏成「灾取」时，会误判成「卡片收起」而假成功！
+    # 现在：1) 卡片锚点还在时绝不判 closed；2) 无锚点且无已领文字时，要求窗内
+    # 正常有界面文字且连续 2 帧确认卡片确实消失，防单帧 OCR 漏读假成功。
+    closed_streak = {"n": 0}
+
     def verify_judge(ocr_results):
         if not ocr_results:
-            # OCR 全空（窗口被挡/引擎故障）≠ 卡片已收起：继续轮询，否则会把
-            # 一次 OCR 故障误判成「卡片消失」假成功。
+            closed_streak["n"] = 0
             return None
-        state = popup_state(card_region_blocks(ocr_results, rect))
+        blocks = card_region_blocks(ocr_results, rect)
+        state = popup_state(blocks)
         if state == "claimed":
             return "claimed"
-        if state == "absent":
-            return "closed"
+        if state == "absent" and not has_card_anchor(blocks) and len(ocr_results) >= 2:
+            closed_streak["n"] += 1
+            if closed_streak["n"] >= 2:
+                return "closed"
+            return None
+        closed_streak["n"] = 0
         return None
 
     verdict = _wait_for(logger, hwnd, rect, verify_judge, budgeted(VERIFY_POLL_SEC), 1.5, stop_check)
+    if stopped():
+        return False, "用户请求停止"
     if verdict == "claimed":
         msg = "卡片出现已领态文字"
     elif verdict == "closed":
-        msg = "点击后「领取」已消失（卡片收起）"
+        msg = "点击后「限时每日福利」卡片已连续两帧确认收起"
     else:
-        extra = "" if has_card_anchor(_ocr(logger, hwnd)) else "（且未见卡片锚点词，可能点到别处）"
-        return False, f"点击领取后卡片状态未变化（按钮仍在左下区域）{extra}"
+        anchor_seen = has_card_anchor(card_region_blocks(_ocr(logger, hwnd), rect))
+        extra = "" if anchor_seen else "（且未见卡片锚点词，可能点到别处或卡片未确认收起）"
+        return False, f"点击领取后卡片状态未确认成功（未见已领态且卡片未稳定收起）{extra}"
     logger.info("[AStudio] 领取核验通过: %s", msg)
     return True, msg

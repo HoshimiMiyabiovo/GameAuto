@@ -1,0 +1,80 @@
+# 蓝色星原：旅谣 — 进入 / 日常 / 月度流程
+
+> 从 [../04-game-flows.md](../04-game-flows.md) 按游戏拆出（原文搬移，未改语义）。
+
+## 现行口径
+
+- 蓝色星原：旅谣：ok-ap 的 `DailyTask` 自带游戏启动与 `ensure_main`，GameAuto 直接跑
+  `ok-ap.exe -t DailyTask --headless -e`，不再叠官方启动器前置；日报读
+  `%TEMP%/ok-ap/一键日常/` 汇总。**必须写 `--headless` 不能写 `-h`**：
+  ok-script 内部有两个 argparse 对 `-h` 语义打架——`ok/util/process.py` 是
+  `add_help=False` + `-h/--headless`（认 `-h`），而 `ok/util/logger.py` 的
+  `config_logger` 用默认 parser（`add_help=True`，`-h` 即 `--help`），且
+  `parse_known_args(sys.argv)` 抢在任务解析前跑；`-h` 被后者消费就打印 usage
+  后 `SystemExit(0)`，脚本在 import 阶段退、游戏永远没被拉起
+  （2026-11-29 实跑 #550：GameAuto 空等 600s 记「启动超时」）。两侧都安全
+  的只有长选项 `--headless`。另提供可选内建动作 `azur_enter_main`
+  （`runtime/azur_promilia_launcher.py`）：移植 ok-ap v0.5.0 的已知子页 ESC、
+  登录/确认/领奖弹窗恢复链，主世界图标连续 2 帧确认；模板复制自 ok-ap COCO
+  标注并按标注 ROI 限位，点击/ESC 均走前台归属闸，领奖点底部安全区。该动作
+  当前不接日常启动链，供蓝色星原自有流程/月商店复用。月商店 `AZUR_MONTHLY`
+  （2026-11-29）：ESC → 商城 → 底部分类条向左拖一屏（`nav_drag`）→ 星轨兑换 →
+  星轨回归页签 → 璀璨/析光忆痕各买满（纯粹忆痕不买，同日拍板，模板保留便于
+  复开）；页签用「幻彩的灵粹/永耀之星辰」等
+  专属商品做内容校验，弹窗先点 MAX 再「兑换」，以卡片「本月限购」剩余数归零
+   为买满依据（`buy_mode=max`）；分类条/页签位置变化时只调 step 配置。
+   **窗口口径（2026-12-02，#607/#620）**：进程存在 ≠ 窗口存在——月商店自拉游戏后
+   `run_flow` 按启动 PID 抓到的常是引导期临时窗口，Unity 起真窗口/换进程承载时会
+   把它关掉，句柄失效**不判死**：`azur_enter_main` 按 `AzurPromilia.exe` 进程名在
+   预算内（step `window_refind_sec`，默认 120s）轮询重抓可见窗口继续恢复；进程
+   持续缺席超过宽限（`window_process_grace_sec`，默认 15s）才判「游戏进程已退出」，
+   进程在但窗口没出则等到预算耗尽报「等待游戏窗口超时」。配套
+   `AZUR_MONTHLY.startup_wait_sec` 20→60s。回归：`suite_azur_window_refind_20261202`。
+  **启动方式（2026-12-03 定案，必读）**：蓝原**必须经官方启动器 `1.0.2.2\launcher.exe`
+  启动，禁止直拉游戏本体 `AzurPromilia_Game\AzurPromilia.exe`**。直拉只跑到 renderer
+  初始化就打 `MJUnionSDK: game quitting`（Player.log 全长 393 行、从未进登录页），
+  `azur_enter_main` 当场判「游戏进程已退出」——2026-12-03 11:41 / 21:05 两次月商店
+  都栽在这。实现：flow 字段 `exe_from_official_launcher: AzurPromilia` 从
+  `apps.AzurPromilia.official_launcher`（回落 `_discovery.official_launcher`）取启动器，
+  **优先级高于 `exe_from_game`**；步骤链变成
+  `click_template(启动游戏) → wait_process(AzurPromilia.exe, switch_window_to_process) →
+  azur_enter_main → monthly_exchange`。启动器按钮文案「启动游戏」（繁中「啟動遊戲」），
+  标 `optional_if_missing`（启动器记住登录时会直接进游戏，按钮可能不在场）。
+  **两个坑**：①`window_process_names` **绝不能放 `launcher.exe`**——它是通用启动器名，
+  `close_flow_processes` 的按名兜底会把本机其他游戏的启动器一起杀掉（2026-12-03 探针
+  实锤误杀 5 个）；启动器窗口靠**启动 PID 快路径**定位，实测足够。②（2026-12-13 改回现行口径）
+  `close_process_on_finish` / `close_process_on_fail` **必须为 `true`**：月商店跑成没跑成都得把游戏与官方启动器一起收掉。误杀风险的唯一来源是通用名进 `window_process_names`（现为且只允许 `AzurPromilia.exe`，按名兜底只认这份精确名单，见 `_comment_window_process_names`）；启动器那棵树由**本轮启动 PID** 兜底关，用户自己手开的窗口由 `close_reused_window=false`（默认）保护。
+  （WuwaLauncher/NikkiLauncher 敢配 `window_process_names: [launcher.exe]` 是因为它们
+  本来就要管理启动器生命周期，蓝原不是）。**历史（别改回去）**：2026-12-03 为防误杀把两个开关设成 `false`，代价是 12-12（18:14/18:46/20:38 三轮补跑）与 12-13（12:20 一轮）月商店跑完全程零关闭动作——`run_flow` 的 `close_on_exit = bool(cfg.get("close_process_on_finish", False))` 为 False 时 `finally` 连「已关闭流程进程树 / 按配置保留进程」两行日志都不打，`AzurPromilia.exe` 与 `launcher.exe` 一直留着。回归：`suite_azur_official_launcher_20261203`、`suite_periodic_close_switch_20261213`。
+  **标题页兜底与空转熔断（2026-12-04，#651）**：换成官方启动器后游戏会停在标题页
+  「开始旅程」，`azur_enter_main` 当时没有这条分支；而 `commission_check.png` 只有
+  12×13，在标题页底部合规文字/动态背景上能刷出 0.83~1.06 的假阳性（用 #651 的取证帧
+  复算真实得分只有 0.57），于是整个 900s 被认成「委托子页」狂按 ESC（标题页不吃 ESC）。
+  现在恢复链是 `主世界(char_button 连续 2 帧) → 已知子页 → 弹窗 → 标题页(OCR 点「开始
+  旅程/開始旅程/点击开始」) → ESC 兜底`，step 可配 `title_check: false` / `title_texts`。
+  子页判定改为**连续两帧同位置（±8px）**才认领、>1 的掩膜退化分数直接丢，且
+  `SUBPAGE_TEMPLATES` 里的 `page_threshold` 直接生效（旧的 `min(step, page)` 会把收紧
+  的 0.90 压回 0.80）；连续 8 次 ESC（`stall_esc_limit`）画面变化像素 <5% 即判失败取证。
+  `AZUR_MONTHLY` 步骤 3 超时同步 900s→240s。回归：`suite_azur_titlepage_20261204`。
+  **星轨兑换三连败复盘（2026-12-06，#680 / 12-04 #661 / 12-05 #669，必读）**：
+  三天都停在「璀璨忆痕 未买满 + 析光忆痕 商品未找到」，真因是**没钱**——账号星轨
+  30、忆痕单价 90，卡片价格「90」是**红字**（可买的 10 是白字）。点「兑换」什么都
+  不会发生，详情面板赖着不走，旧判据就报成「确认后弹窗未关」，日志完全看不出是
+  余额不足；面板又盖住整片商品网格，第二件自然定位失败。四条修正：
+  ① `afford_gate`：点商品**之前**按价格数字 OCR box 取色，红像素占比 ≥0.02（且顶部
+  货币条数字确实 < 价格）就记「星轨余额不足（30 < 90）」并跳过，不点面板、不进兑换
+  链路；红字与余额矛盾时以余额为准放行（宁可照买，不因认错色少买）；
+  ② `confirm_verify_numbers`：蓝原「兑换」是详情面板常驻按钮，成交也不消失 →
+  成交判据改成「本月限购数字变了」或「出现获得物品浮层」，旧的按钮消失口径对它
+  永远失败；③ `item_panel_markers=[拥有数量]`：每件商品处理完（含失败）按 ESC 关面板，
+  标记消失即收手，**没看到标记绝不按 ESC**（商店页按一次就退回主菜单）；
+  ④ MAX：MIN/MAX 是同一颗灰圆按钮（灰度互匹 0.966），整窗模板会先命中 MIN，故
+  `quantity_max_template` + `quantity_max_region_frac` 限定数量条右端；比例坐标按实测
+  圆心改成 (0.746, 0.578)（旧 0.736/0.574 落在 MAX 圆外约 10px，等于空点）。
+  回归：`suite_azur_monthly_20261129`（新增买不起门控/数字成交/面板收尾/摘要用例）。
+
+## 历史复盘
+
+（本篇暂无历史复盘，以上为全部现行口径。）
+
+> AI生成

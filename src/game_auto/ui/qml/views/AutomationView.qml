@@ -671,6 +671,9 @@ Item {
                         running: bridge.isRunning
                         flows: root.periodicFlows
                         onSwitchesChanged: (payload) => bridge.savePeriodicSwitches(payload)
+                        // 「跑完关游戏」（2026-12-13）：把 flow_configs 的
+                        // close_process_on_finish/close_process_on_fail 摆到界面上
+                        onCloseSwitchesChanged: (payload) => bridge.savePeriodicCloseSwitches(payload)
                     }
 
                     // ── 定时启动 / 本轮顺序 / 工具箱（选项卡，按内容高度收缩，剩余高度给日志）──

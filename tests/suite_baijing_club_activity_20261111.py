@@ -27,7 +27,8 @@ A~E 节点顺序解锁，点节点 → 详情面板「开始收录」→ 编队�
      战斗目标横幅含「任务失败」但无「推荐」绝不误点（误报陷阱实锤两次）。
 [13] boss 面板判定（标题+面板独有词双证据；地图「已收录」条/战后总结页不匹配）
      + 「本期最高分贝」数值读取（label/数字拆条按同列取数）。
-[14] boss 战斗闸门与链路：重新降噪/快速降噪在场 → skipped；本期分数 ≥ 顶档
+[14] boss 战斗闸门与链路：重新降噪/快速降噪在场 → skipped；本期分数 ≥ 面板
+     阶梯实际顶档（当帧 OCR 读最高档，2026-12-13 #773 起不再写死 9000）
      → skipped；正常链 = 点标题开面板 → 开始降噪 → 编队页（「编队成员数量
      不足」弹窗点确认自动编队）→ 作战开始 → battle 直进 → 作战完成点空白 →
      总结页点返回 → 回面板 = fought。
@@ -51,7 +52,6 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 
 import game_auto.runtime.baijing_echo as bd  # noqa: E402
 import game_auto.runtime.baijing_common as bcommon  # noqa: E402
-import game_auto.runtime.baijing_scene as bscene  # noqa: E402
 import game_auto.runtime.baijing_fitting as bfit  # noqa: E402
 
 FAILURES = []
@@ -574,12 +574,17 @@ def boss_panel_done_frame():
 
 
 def boss_panel_scored_frame():
-    """boss 面板分数达标帧：无重新降噪（闸门走分数分支）。"""
+    """boss 面板分数达标帧：无重新降噪（闸门走分数分支）+ 阶梯五档金额。"""
     return [
         {"text": "不协和音·鱼叉将军", "confidence": 1.0, "center": (754, 695)},
         {"text": "开始降噪", "confidence": 1.0, "center": (1392, 946)},
         {"text": "本期最高分贝", "confidence": 1.0, "center": (1559, 580)},
         {"text": "19532", "confidence": 1.0, "center": (1561, 618)},
+        {"text": "9000", "confidence": 1.0, "center": (145, 353)},
+        {"text": "7000", "confidence": 1.0, "center": (145, 477)},
+        {"text": "5000", "confidence": 1.0, "center": (145, 601)},
+        {"text": "3000", "confidence": 1.0, "center": (145, 724)},
+        {"text": "1000", "confidence": 1.0, "center": (145, 848)},
     ]
 
 
@@ -655,6 +660,8 @@ def test_boss_fight_gate_and_chain():
     # 闸门 2：本期最高分贝 ≥ 顶档 → skipped
     with mock.patch.object(bd, "_echo_wait_map",
                            return_value=(True, map_frame(), "2026-12-01")), \
+         mock.patch.object(bd, "_abs_region",
+                           return_value=(0, 302, 192, 907)), \
          mock.patch.object(bd, "_ocr_best_match",
                            return_value={"center": (837, 543), "text": "不协和音·鱼叉将军",
                                          "confidence": 1.0}), \
@@ -721,6 +728,8 @@ def test_boss_ladder_claim():
     print("[15] 声量阶梯领取：金额 OCR → 图标偏移点击")
     clicks = []
     with mock.patch.object(bd, "time", FakeTime()), \
+         mock.patch.object(bd, "_abs_region",
+                           return_value=(0, 302, 192, 907)), \
          mock.patch.object(bd, "_scene_results", return_value=boss_panel_frame()), \
          mock.patch.object(bd, "_pyautogui_click_guarded",
                            side_effect=lambda *a: clicks.append(a)):

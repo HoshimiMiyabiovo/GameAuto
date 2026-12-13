@@ -238,5 +238,10 @@ suite_automation_service_20261212.py
 suite_nte_profile_20261212.py
 suite_endfield_war_echo_20261212.py
 suite_periodic_flow_switches_20261212.py
+suite_periodic_close_switch_20261213.py
 suite_nshm_youli_chain_20261216.py
 suite_nshm_daily_20261216.py
+suite_baijing_echo_boss_dynamic_20261213.py
+suite_child_session_20261213.py
+suite_wool_mandatory_verdict_20261213.py
+suite_wool_success_evidence_20261213.py

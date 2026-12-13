@@ -6,10 +6,13 @@ src 布局：包在 `<repo>/src/game_auto`，导入时需要把 `<repo>/src` 放
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 import tempfile
 from pathlib import Path
+
+import pytest
 
 _SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC_DIR) not in sys.path:
@@ -52,6 +55,41 @@ _pin_real_tempdir()
 from sandbox_temp import install as _install_sandbox_temp  # noqa: E402
 
 _install_sandbox_temp()
+
+# 生产羊毛账本（测试绝不允许写它；2026-12-13 16:02/17:41 两次被套件写脏）
+_PRODUCTION_WOOL_STATE = (
+    Path(__file__).resolve().parent.parent / "data" / "cache" / "wool_daily_state.json"
+)
+
+
+def _wool_state_fingerprint():
+    try:
+        return hashlib.sha256(_PRODUCTION_WOOL_STATE.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "<unreadable>"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _guard_production_wool_state():
+    """套件只许写自己的临时账本；生产羊毛账本在测试期间被改写就红。
+
+    这是事后闸门：真正兜底的是 tests/isolate_wool_state.py（套件进程内改
+    wool_progress.STATE_PATH）与 tests/test_suites.py 注入的
+    GAMEAUTO_WOOL_STATE_PATH。任何一条没接上，这层都会让回归当场红。
+    """
+    before = _wool_state_fingerprint()
+    yield
+    after = _wool_state_fingerprint()
+    if after != before:
+        pytest.fail(
+            "生产羊毛账本 data/cache/wool_daily_state.json 在测试期间被改写："
+            f"before={before} after={after}。"
+            "套件必须 patch wool_progress.STATE_PATH 或使用 GAMEAUTO_WOOL_STATE_PATH"
+            "（见 tests/isolate_wool_state.py）。",
+            pytrace=False,
+        )
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:

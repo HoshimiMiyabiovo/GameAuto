@@ -248,11 +248,10 @@ class AutomationView:
         """请求停止当前自动化任务，并暂停后续自动补跑（直到用户再次点开始）。"""
         first_stop = not getattr(self, "_auto_run_paused", False)
         self._auto_run_paused = True
-        # 排队中的定时任务一并取消：停止就应该停下来，不能等本轮结束再自己开
-        try:
-            self._pending_scheduled.clear()
-        except Exception:
-            pass
+        # 排队中的定时任务一并取消：停止就应该停下来，不能等本轮结束再自己开。
+        # _pending_scheduled 在 Bridge.__init__ 里初始化为 list，clear() 不会抛；
+        # 原先包一层 except Exception: pass 只会把「属性缺失/被写坏」这类真 bug 一起吞掉。
+        self._pending_scheduled.clear()
         if self._controller:
             self._controller.stop_current_task = True
             logger.info("[Bridge] 用户请求停止任务（已暂停定时任务/更新补跑）")
@@ -374,18 +373,30 @@ class AutomationView:
     def getPeriodicFlows(self) -> str:
         """返回全部周期门控流程及当前开关状态。
 
-        JSON 数组：[{"flow_key","label","cycle","game","enabled"}]；enabled
-        语义与调度层一致（app_config 显式开关 → flow_configs.enabled 回落）。
+        JSON 数组：[{"flow_key","label","cycle","game","enabled","close_on_finish"}]；
+        enabled 语义与调度层一致（app_config 显式开关 → flow_configs.enabled 回落）。
+        close_on_finish（2026-12-13）回显该流程的 close_process_on_finish，给 GUI
+        「跑完关游戏」开关用；读不到按 False——与 run_flow 里 `cfg.get(
+        "close_process_on_finish", False)` 的代码默认值保持一致，别在界面上显示成
+        「会关」而实际不关。
         """
         try:
             from ...runtime.task_batch_runner import iter_periodic_flows
             from ...runtime.background_template_runner import is_periodic_flow_enabled
+            from ...runtime.foreground_flow_runner import _load_flow_config
 
             rows = []
             for row in iter_periodic_flows():
+                # 单条流程读失败不能拖垮整张开关表（缺文件/畸形 JSON 都可能）
+                try:
+                    flow_cfg = _load_flow_config(row["flow_key"]) or {}
+                except Exception as exc:  # noqa: BLE001 - 见上：逐条降级
+                    logger.debug("[Bridge] 读取流程 %s 关闭开关失败: %s", row["flow_key"], exc)
+                    flow_cfg = {}
                 rows.append({
                     **row,
                     "enabled": is_periodic_flow_enabled(row["flow_key"]),
+                    "close_on_finish": bool(flow_cfg.get("close_process_on_finish", False)),
                 })
             return json.dumps(rows, ensure_ascii=False)
         except Exception as exc:
@@ -428,6 +439,60 @@ class AutomationView:
                 f"已保存 {len(updates)} 项周期流程开关", TONE_SUCCESS)
         except Exception as exc:
             logger.warning("[Bridge] 保存周期流程开关失败: %s", exc)
+            self._request_toast(f"保存失败: {exc}", "#b04b44")
+
+    @Slot(str)
+    def savePeriodicCloseSwitches(self, switches_json: str):
+        """保存周期流程的「跑完关游戏」开关（写本地 flow_configs.json）。
+
+        switches_json: [{"flow_key","close_on_finish"}, ...]
+
+        一个开关同时写 close_process_on_finish 与 close_process_on_fail：GUI 语义
+        是「这条流程结束后关不关游戏」，成功/失败分开配只会配出「成功关了、失败
+        留着」的半吊子状态——2026-12-13 蓝原月商店两个开关都是 false，整晚挂着一个
+        AzurPromilia.exe 加一堆重启的 launcher.exe 就是这个后果。
+
+        未知 flow_key 只告警跳过（不凭 GUI 输入往配置里造条目）；读改写全程持
+        FLOW_CONFIG_LOCK，与薅羊毛页 / WebUI 共用同一把锁（同 _save_wool_flow_field）。
+        """
+        try:
+            items = json.loads(switches_json)
+        except json.JSONDecodeError:
+            self._request_toast("参数解析失败", "#b04b44")
+            return
+        if not isinstance(items, list):
+            self._request_toast("参数格式错误", "#b04b44")
+            return
+        try:
+            from ...settings.paths import ensure_flow_config_path, FLOW_CONFIG_LOCK
+            from ...settings.manager import atomic_write_json
+
+            path = ensure_flow_config_path()
+            changed: List[str] = []
+            with FLOW_CONFIG_LOCK:
+                with open(path, encoding="utf-8") as f:
+                    all_cfg = json.load(f)
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    flow_key = str(item.get("flow_key") or "").strip()
+                    if not flow_key:
+                        continue
+                    section = all_cfg.get(flow_key)
+                    if not isinstance(section, dict):
+                        logger.warning("[Bridge] 跳过未知流程的关闭开关: %s", flow_key)
+                        continue
+                    value = bool(item.get("close_on_finish"))
+                    section["close_process_on_finish"] = value
+                    section["close_process_on_fail"] = value
+                    changed.append(flow_key)
+                if changed:
+                    atomic_write_json(path, all_cfg)
+            logger.info("[Bridge] 保存流程「跑完关游戏」开关: %s 项 %s",
+                        len(changed), "、".join(changed))
+            self._request_toast(f"已保存 {len(changed)} 项关闭设置", TONE_SUCCESS)
+        except Exception as exc:
+            logger.exception("[Bridge] 保存流程关闭开关失败")
             self._request_toast(f"保存失败: {exc}", "#b04b44")
 
     # ── 薅羊毛集合 slots ─────────────────────────────────────────

@@ -27,7 +27,6 @@
 """
 
 import io
-import json
 import logging
 import sys
 from pathlib import Path
@@ -39,7 +38,6 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 
 import game_auto.runtime.foreground_flow_runner as ffr  # noqa: E402
 import game_auto.runtime.raccoon_claim as rc  # noqa: E402
-from wool_config_contract import setup_wizard_flow_exe_checks  # noqa: E402
 
 FAILURES = []
 
@@ -178,7 +176,8 @@ def test_claim_behaviour():
     print("[2] claim_daily 行为（全打桩，不点真鼠标）")
 
     ok, msg, clicks, _ = run_claim([[blk("新建任务", 0.05, 0.10)]])
-    check("卡片缺席但 OCR 正常 → 幂等成功（卡片只在可领时渲染）", ok is True and "未发现" in msg, (ok, msg))
+    check("卡片缺席（无已领证据）→ 强制失败（不再假定今日已领）",
+          ok is False and "未发现" in msg, (ok, msg))
     check("卡片缺席时不点任何东西", clicks == [], clicks)
 
     ok, msg, clicks, _ = run_claim([[]])

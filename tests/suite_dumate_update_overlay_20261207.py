@@ -26,6 +26,16 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.insert_src = None
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
+# 沙箱兼容 + 羊毛账本隔离（2026-12-13）：本套件会调 run_wool_flow_background，
+# 它在子流程结束时就地落 `data/cache/wool_daily_state.json`；不隔离会把生产账本
+# 写脏（12-13 16:02:40 把 DUMATE 的真成功改回 skipped 就是这条路径）。
+from sandbox_temp import install as _install_sandbox_temp  # noqa: E402
+
+_install_sandbox_temp()
+from isolate_wool_state import install as _install_wool_state  # noqa: E402
+
+_install_wool_state()
+
 import game_auto.runtime.background_template_runner as btr  # noqa: E402
 import game_auto.runtime.dumate_claim as dclaim  # noqa: E402
 import game_auto.runtime.task_batch_runner as tbr  # noqa: E402

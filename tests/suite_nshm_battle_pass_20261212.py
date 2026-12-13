@@ -8,12 +8,15 @@
    两页签特征打平判「其它页签」、遮罩优先于页面；
 2. `find_label`：精确匹配不误点「任务进度12轮」「领取3轮」、语义边界、取高置信；
 3. `daily_cap_reached`：页脚「获取数 N/N」；
+3b. 页脚读数：`daily_reward_progress` / `weekly_exp_capped` + 12-13 空态帧
+   （「获取数 0/5」+「周经验上限 35000/35000」）；
 4. 全链路：主世界 → F4 → 任务页签 → 一键领取（升级横幅自己淡出）→ 琳琅奖励
    页签 → 一键领取（恭喜获得，点空白关）→ ESC 回主世界；
-5. 幂等（今日已领完零领取点击）、战令页已开着不按 F4、F4 被吞后兜底点顶栏
-   「战令」、F4 被吞且图标读不到 / 开出别的页面 → 诚实失败并取证；
-6. 领取异常：点了没反馈、点满上限按钮仍在、今日获取数已满、升级横幅与
-   恭喜获得关不掉；
+5. 幂等（今日已领完零领取点击）、战令页已开着不按 F4、F4 开页慢不重按 toggle、
+   F4 被吞后兜底点顶栏「战令」、F4 被吞且图标读不到 / 开出别的页面 → 诚实失败并取证；
+6. 领取异常：点了没反馈（含 12-13 空态帧：周经验上限已满 / 页脚 0/5 判暂无可领
+   并跳过；两条证据都读不到时仍判失败）、邮箱积压「提示」确认框（点「确定」，
+   关不掉才失败）、点满上限按钮仍在、今日获取数已满、升级横幅与恭喜获得关不掉；
 7. 回主世界：ESC 按满仍不回 → 失败；主世界里绝不按 ESC；
 8. 停止 / 窗口死亡 / 非管理员 / 窗口丢失 / 不在前台 / 点击被拦 / 总预算耗尽；
 9. 控制器接线：默认配置 + 启动后钩子的成败与停止收口；
@@ -168,6 +171,38 @@ POPUP = frame(
     ("获得了交子50000文", 234, 765), ("点击空白处关闭界面", 971, 1000),
 )
 
+# 2026-12-13 实机帧（flow_failures #786/#788/#791/#793 的 ocr_texts 原样）：日课没跑，
+# 页脚「今日青崖书推荐任务奖励获取数：0/5」，右下「一键领取」挂着但点了没反应；
+# 「周经验上限35000/35000」已满，行内还有个「领取2轮」的里程碑按钮（不属一键领取）。
+TASKS_EMPTY = frame(
+    ("金玉馈", 232, 56), ("N", 100, 56, 0.94), ("琳琅奖励", 1486, 124), ("任务", 1786, 124),
+    ("周经验上限35000/35000", 1160, 125), ("琳琅别册", 325, 294, 0.97), ("6", 1788, 151, 0.99),
+    ("琳琅战令", 94, 195), ("91级", 1025, 225), ("琳琅经验：0/400", 1267, 208),
+    ("购买等级", 1767, 237), ("月卡", 95, 292), ("累计消耗活力260/300", 1274, 357),
+    ("领取2轮", 1665, 373, 0.93), ("任务进度12轮", 1210, 395), ("本周", 1817, 460),
+    ("获取0/500风云令", 1239, 464), ("前往", 1665, 480), ("任务进度15轮", 1210, 502),
+    ("完成0/5个游历事件", 1254, 570), ("前往", 1666, 588), ("等级92可得", 636, 582),
+    ("任务进度1轮", 1199, 607), ("获得0/50胜点", 1214, 679), ("前往", 1665, 695),
+    ("任务进度0轮", 1204, 717), ("赛季", 1818, 742), ("好感度赠礼3/6次", 1236, 785),
+    ("前往", 1665, 801), ("任务进度1轮", 1201, 824), ("一键领取", 1659, 927),
+    ("琳琅商店", 394, 941), ("今日青崖书推荐任务奖励获取数：0/5", 1225, 934),
+    ("说", 281, 941, 0.5),
+)
+
+# 2026-12-13 16:54 实机帧（flow_failures #783 的 ocr_texts 原样）：邮箱积压「提示」
+# 确认框盖在琳琅奖励页上，点「任务」页签 3 次全被弹窗吃掉。
+MAIL_MODAL = frame(
+    ("金玉馈", 232, 57), ("N", 101, 58, 0.97), ("任务", 1787, 123),
+    ("周经验上限35000/35000", 1159, 125), ("琳琅奖励", 1483, 124),
+    ("琳琅别册", 325, 293, 0.99), ("琳琅战令", 95, 195), ("进阶", 515, 235),
+    ("91级", 1027, 225), ("琳琅经验：0/400", 1279, 207), ("购买等级", 1767, 237),
+    ("月卡", 95, 293), ("30", 515, 287), ("级", 516, 325), ("品", 1022, 363, 0.87),
+    ("提示", 729, 417), ("您的邮箱邮件积压过多，请尽快处理", 864, 517),
+    ("空格", 873, 617), ("确定", 957, 617),
+    ("阶", 1019, 725), ("680", 1793, 740), ("进阶立得：", 1616, 796, 0.99),
+    ("琳琅进阶", 1676, 880), ("琳琅商店", 392, 941), ("本期结束倒计时：11天15时", 1634, 944),
+)
+
 # 假想帧：退页动画/黑屏过渡（什么都读不出）/ 领取动效里只读到一行加载提示
 BLANK = []
 OFF_FRAME = frame(("正在加载", 960, 540))
@@ -196,6 +231,9 @@ class Env:
         self.foreground = True      # 按键闸：游戏是否在前台
         self.click_allowed = True   # 前台点击闸
         self.f4_mode = "open"       # open / none（被吞）/ other（开出别的页）
+        self.f4_open_delay = 0      # F4 后先返回几帧过渡帧（模拟开页动画慢）
+        self._f4_delay_left = 0
+        self.f4_swallow_count = 0   # 前几次 F4 被吞（主世界不动）
         self.entry_label = False    # 主世界帧里读不读得到顶栏「战令」
         self.esc_works = True
         self.esc_leads_to = "main"  # main / other（停在不认识的页面）/ fade（退页动画后才回）
@@ -211,11 +249,16 @@ class Env:
         self.tasks_claim_frames = [(TASKS_LEVELUP, 2)]
         self.tasks_after_claim = "tasks_done"   # 或 pass_tasks = 点完按钮还在
         self.tasks_footer_cap = False           # 任务页页脚改成 5/5
+        self.tasks_footer_zero = False          # 任务页页脚改成 0/5（今天一个都没领到）
+        self.tasks_weekly_capped = False        # 任务页「周经验上限」改成 35000/35000（已满）
+        self.tasks_footer_hidden = False        # 任务页页脚整条读不到（OCR 漏读）
+        self.tasks_claim_inert = False          # 任务页「一键领取」挂着但点了什么都不发生
         self.reward_claim_frames = [(POPUP, 5)]
         self.reward_has_button = False          # 琳琅奖励页有没有「一键领取」
         self.claim_feedback = True              # 点「一键领取」后有没有任何反馈
         self.levelup_blank_closes = False       # 点空白能不能关掉升级横幅
         self.popup_stuck = False                # 点空白关不掉「恭喜获得」
+        self.notice_stuck = False               # 点「确定」关不掉「提示」确认框
         self.presses = []
         self.clicks = []
         self.beats = 0
@@ -232,16 +275,23 @@ class Env:
         if self.state == "fade":
             return OFF_FRAME
         if self.state == "pass_reward":
+            if self._f4_delay_left > 0:
+                self._f4_delay_left -= 1
+                return []
             return self._tab_labels_maybe_late(REWARD_CLAIMABLE if self.reward_has_button else REWARD)
         if self.state == "pass_tasks":
-            if self.tasks_footer_cap:
-                # 页脚改成 5/5：text 与归一化后的 norm 要一起改（判定读的是 norm）
-                return self._tab_labels_maybe_late([
-                    dict(item, text=text, norm=nl._norm_text(text))
-                    for item in TASKS
-                    for text in [item["text"].replace("2/5", "5/5")]
-                ])
-            return self._tab_labels_maybe_late(TASKS)
+            if self.tasks_footer_zero:
+                # 12-13 实机空态帧：页脚 0/5 + 周经验上限已满
+                base = TASKS_EMPTY
+            elif self.tasks_weekly_capped:
+                base = self._retitle(TASKS, "33200/35000", "35000/35000")
+            elif self.tasks_footer_cap:
+                base = self._retitle(TASKS, "2/5", "5/5")
+            else:
+                base = TASKS
+            if self.tasks_footer_hidden:
+                base = [item for item in base if "获取数" not in item["text"]]
+            return self._tab_labels_maybe_late(base)
         if self.state == "tasks_done":
             return TASKS_DONE
         if self.state == "other":
@@ -249,6 +299,15 @@ class Env:
         if self.state == "menu":
             return MENU
         return []
+
+    @staticmethod
+    def _retitle(items, old, new):
+        """改一条页脚文案：text 与归一化后的 norm 要一起改（判定读的是 norm）。"""
+        return [
+            dict(item, text=item["text"].replace(old, new),
+                 norm=nl._norm_text(item["text"].replace(old, new)))
+            for item in items
+        ]
 
     def _tab_labels_maybe_late(self, items):
         """开页动画期间页签标题还没渲染/没读出来：前 label_delay 帧把标题滤掉。"""
@@ -275,7 +334,12 @@ class Env:
             return False
         self.presses.append(key)
         if key == "f4" and self.state == "main":
-            self.state = {"open": "pass_reward", "other": "other"}.get(self.f4_mode, "main")
+            if self.f4_swallow_count > 0:
+                self.f4_swallow_count -= 1
+            else:
+                self.state = {"open": "pass_reward", "other": "other"}.get(self.f4_mode, "main")
+                if self.state == "pass_reward":
+                    self._f4_delay_left = self.f4_open_delay
         elif key == "escape":
             if self.esc_works:
                 # 战令页里 ESC 退页；主世界里 ESC 反而打开系统菜单
@@ -297,6 +361,10 @@ class Env:
         def near(cx, cy):
             return abs(x - cx) <= 12 and abs(y - cy) <= 12
 
+        if self.queue and self.queue[0][0] is MAIL_MODAL:
+            if not self.notice_stuck and near(957, 617):
+                self.queue.clear()
+            return True
         if self.queue and self.queue[0][0] is POPUP:
             if not self.popup_stuck:
                 self.queue.clear()
@@ -310,6 +378,8 @@ class Env:
         elif self.state == "pass_tasks" and near(1487, 124):
             self.state = "pass_reward"
         elif self.state == "pass_tasks" and near(1657, 926):
+            if self.tasks_claim_inert:
+                return True   # 按钮在，但今天没货：点了什么都没发生（12-13 实机）
             # 任务奖励把琳琅等级顶上去 → 琳琅奖励页出现「一键领取」
             self.tasks_claimed = True
             self.reward_has_button = True
@@ -338,7 +408,8 @@ class Env:
 
     # ── 便捷读数 ──
     def claim_clicks(self):
-        return [p for p in self.clicks if p in ((1657, 926), (1690, 881))]
+        # 12-12 帧的任务页按钮在 (1657,926)，12-13 帧在 (1659,927)，琳琅奖励页在 (1690,881)
+        return [p for p in self.clicks if p in ((1657, 926), (1659, 927), (1690, 881))]
 
     def blank_clicks(self):
         return [p for p in self.clicks if p == (int(W * bp.BLANK_CLICK_FRAC[0]), int(H * bp.BLANK_CLICK_FRAC[1]))]
@@ -429,6 +500,10 @@ def test_detect_page():
     over_tasks = TASKS + POPUP
     check("弹窗压在任务页：页面 + 遮罩都报",
           bp.detect_page(over_tasks) == (bp.PAGE_PASS_TASKS, bp.OVERLAY_REWARD))
+
+    # 2026-12-13 16:54 实机：邮箱积压「提示」确认框盖在琳琅奖励页上（#783）
+    check("邮箱积压确认框 → 琳琅奖励页 + NOTICE 遮罩",
+          bp.detect_page(MAIL_MODAL) == (bp.PAGE_PASS_REWARD, bp.OVERLAY_NOTICE))
 
     # 两个页签特征同时出现且打平（过渡帧 / 开在月卡页签）→ 其它页签，不贸然点
     tie = frame(("琳琅别册", 326, 294), ("本周", 1816, 459), ("琳琅进阶", 1677, 879))
@@ -523,6 +598,24 @@ def test_f4_swallowed_label_fallback():
     check("第一下点击是顶栏「战令」", env.clicks[:1] == [(1437, 62)], env.clicks)
 
 
+def test_f4_slow_open():
+    print("[6b] F4 后开页比等待窗口慢：不重按 toggle，等它出来")
+    env = Env()
+    env.f4_open_delay = 60      # 一次 wait 窗口扫不完的过渡帧
+    ok, msg = run(env)
+    check("返回 True", ok is True, msg)
+    check("只按了 1 次 F4", env.presses.count("f4") == 1, env.presses)
+
+
+def test_f4_swallowed_once():
+    print("[6c] F4 被吞一次：确认还在主世界后再按，第二次打开")
+    env = Env()
+    env.f4_swallow_count = 1
+    ok, msg = run(env)
+    check("返回 True", ok is True, msg)
+    check("按了 2 次 F4", env.presses.count("f4") == 2, env.presses)
+
+
 def test_f4_swallowed_no_label():
     print("[7] F4 被吞且顶栏「战令」读不到 → 诚实失败 + 取证，不乱点")
     env = Env()
@@ -543,10 +636,27 @@ def test_f4_opens_other_page():
     ok, msg = run(env)
     check("返回 False", ok is False, msg)
     check("说明出现的不是战令页", "不是战令页" in msg, msg)
+    check("只按了 1 次 F4（不在开页途中重按 toggle）", env.presses == ["f4"], env.presses)
     check("零点击", env.clicks == [], env.clicks)
 
 
 # ── 10~14. 领取异常 ────────────────────────────────────────────────────────
+
+
+def test_daily_footer_states():
+    print("[3b] 页脚读数：daily_reward_progress / weekly_exp_capped / 12-13 空态帧")
+    check("12-13 帧页脚 0/5", bp.daily_reward_progress(TASKS_EMPTY) == (0, 5),
+          bp.daily_reward_progress(TASKS_EMPTY))
+    check("12-12 帧页脚 2/5", bp.daily_reward_progress(TASKS) == (2, 5))
+    check("没有页脚 → None", bp.daily_reward_progress(REWARD) is None)
+    check("0/5 不算已满", bp.daily_cap_reached(TASKS_EMPTY) is False)
+    check("周经验上限已满", bp.weekly_exp_capped(TASKS_EMPTY) is True)
+    check("周经验上限未满", bp.weekly_exp_capped(TASKS) is False)
+    check("没有周经验上限 → 不算满", bp.weekly_exp_capped(REWARD) is False)
+    check("12-13 帧仍判任务页", bp.detect_page(TASKS_EMPTY) == (bp.PAGE_PASS_TASKS, ""))
+    check("12-13 帧「一键领取」照旧定位到",
+          bp.find_label(TASKS_EMPTY, bp.CLAIM_TEXT, min_y=int(H * bp.CLAIM_MIN_Y_FRAC)) == (1659, 927))
+    check("邮箱确认框「确定」可定位", bp.find_label(MAIL_MODAL, bp.NOTICE_CONFIRM) == (957, 617))
 
 
 def test_claim_no_feedback():
@@ -560,6 +670,88 @@ def test_claim_no_feedback():
     check("取证步骤 = 任务页领取", env.records[0]["step"] == "战令·任务页领取", env.records)
     check("取证带已领次数", env.records[0]["claims"] == {bp.PAGE_PASS_TASKS: 2, bp.PAGE_PASS_REWARD: 0},
           env.records)
+
+
+def test_claim_inert_no_stock():
+    print("[9c] 日课没跑：页脚 0/5 + 按钮挂了没反应 → 判暂无可领，不连坐失败")
+    env = Env()
+    env.claim_feedback = False
+    env.tasks_claim_inert = True
+    env.tasks_footer_zero = True
+    ok, msg = run(env)
+    check("返回 True（跳过而不是失败）", ok is True, msg)
+    check("摘要头是「今日无可领取」且点明没货",
+          msg.startswith("战令今日无可领取") and "没货可领" in msg, msg)
+    check("摘要带页脚空态证据 0/5", "获取数：0/5" in msg, msg)
+    check("摘要带本周经验上限说明", "琳琅经验也已到上限" in msg, msg)
+    check("摘要仍写明已回主世界", "已回主世界" in msg, msg)
+    check("不落失败取证", env.records == [], env.records)
+    check("只空点 2 次就停手", len(env.claim_clicks()) == 2, env.clicks)
+    check("继续走到琳琅奖励页签并 ESC 回主世界",
+          env.presses == ["f4", "escape"] and env.state == "main", (env.presses, env.state))
+
+
+def test_claim_inert_needs_footer_evidence():
+    print("[9d] 页脚读不到时不给兜底：零反馈照旧失败并取证")
+    env = Env()
+    env.claim_feedback = False
+    env.tasks_claim_inert = True
+    env.tasks_footer_hidden = True
+    ok, msg = run(env)
+    check("返回 False", ok is False, msg)
+    check("说明没有任何反馈", "没有任何反馈" in msg, msg)
+    check("取证步骤 = 任务页领取", env.records and env.records[0]["step"] == "战令·任务页领取",
+          env.records)
+
+def test_claim_inert_weekly_capped():
+    print("[9e] 周经验已满：按钮挂了没反应 → 判暂无可领，不依赖页脚 0/5")
+    env = Env()
+    env.claim_feedback = False
+    env.tasks_claim_inert = True
+    env.tasks_weekly_capped = True
+    ok, msg = run(env)
+    check("返回 True（跳过而不是失败）", ok is True, msg)
+    check("摘要带周经验上限证据", "周经验上限已满" in msg, msg)
+    check("摘要仍写页脚 2/5 的实际情况", "获取数：2/5" in msg, msg)
+    check("不落失败取证", env.records == [], env.records)
+    check("只空点 2 次就停手", len(env.claim_clicks()) == 2, env.clicks)
+
+
+def test_claim_inert_weekly_capped_no_footer():
+    print("[9f] 周经验已满 + 页脚读不到 → 仍判暂无可领（主判据不依赖页脚）")
+    env = Env()
+    env.claim_feedback = False
+    env.tasks_claim_inert = True
+    env.tasks_weekly_capped = True
+    env.tasks_footer_hidden = True
+    ok, msg = run(env)
+    check("返回 True（跳过而不是失败）", ok is True, msg)
+    check("摘要带周经验上限证据", "周经验上限已满" in msg, msg)
+    check("不落失败取证", env.records == [], env.records)
+
+
+def test_notice_modal():
+    print("[9g] 邮箱积压「提示」确认框：点「确定」关掉后继续")
+    env = Env()
+    env.state = "pass_reward"
+    env.queue = [(MAIL_MODAL, 3)]
+    ok, msg = run(env)
+    check("返回 True", ok is True, msg)
+    check("点了「确定」@ (957,617)", (957, 617) in env.clicks, env.clicks)
+    check("关掉后照常切任务页并领完", "战令领取完成" in msg, msg)
+    check("起点在战令页 → 不按 F4", env.presses == ["escape"], env.presses)
+
+
+def test_notice_modal_stuck():
+    print("[9h] 「提示」点「确定」关不掉 → 失败取证")
+    env = Env()
+    env.state = "pass_reward"
+    env.queue = [(MAIL_MODAL, 999)]
+    env.notice_stuck = True
+    ok, msg = run(env)
+    check("返回 False", ok is False, msg)
+    check("说明确认框关不掉", "关不掉" in msg, msg)
+    check("落了一条取证", len(env.records) == 1, env.records)
 
 
 def test_claim_limit():
@@ -1029,12 +1221,21 @@ def main():
     test_detect_page()
     test_find_label()
     test_daily_cap()
+    test_daily_footer_states()
     test_happy_path()
     test_already_claimed()
     test_f4_swallowed_label_fallback()
+    test_f4_slow_open()
+    test_f4_swallowed_once()
     test_f4_swallowed_no_label()
     test_f4_opens_other_page()
     test_claim_no_feedback()
+    test_claim_inert_no_stock()
+    test_claim_inert_needs_footer_evidence()
+    test_claim_inert_weekly_capped()
+    test_claim_inert_weekly_capped_no_footer()
+    test_notice_modal()
+    test_notice_modal_stuck()
     test_claim_transition_frames()
     test_claim_limit()
     test_daily_cap_note()
