@@ -49,6 +49,7 @@ PROFILE = GameProfile(
                 "发生异常，继续游戏",
                 "info_set 错误 ",
                 "Please start in game world and in team!",
+                "WarEchoBothTask:WarEchoResult:FAIL",
             ],
             "stall_after_error_sec": 180,
             "stall_without_update_sec": 180,

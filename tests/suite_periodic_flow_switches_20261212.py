@@ -177,6 +177,8 @@ def test_scheduler_short_circuit():
                 patch.object(settings_paths, "WORKFLOW_DB_PATH",
                              Path(td) / "workflow.sqlite3"), \
                 patch.object(tbr, "is_periodic_flow_enabled", return_value=True), \
+                patch.object(tbr, "_verify_interval_flow_result", return_value=None), \
+                patch.object(tbr, "_ensure_ok_ef_war_echo_task", return_value=Path(".")), \
                 _patch_maintenance(None):
             ctrl = FakeController()
             one = tbr._run_pending_interval_flow(ctrl, "ArknightsEndfield")

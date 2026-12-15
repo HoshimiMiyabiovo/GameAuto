@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""终末地战争回响两档（N 天周期流程）回归（2026-12-12）。
+"""终末地战争回响三档（N 天周期流程）回归（2026-12-12，2026-12-15 扩三档）。
 
 锁定：
 1. interval 门控纯函数：无记录/首次执行到期、未到期、恰好到期、超期、
@@ -14,16 +14,17 @@
    （与 games/endfield.py default_app 等价，GUI 下拉数据源），WarEchoDirect
    在调度层专用 periodic_launch_options 且参数指向 ok_tasks 任务类名；
 6. 跨仓库契约：ok_tasks/war_echo_both_task.py 定义 WarEchoBothTask 类
-   （本机路径从 app_config._discovery.launcher 推导，缺席跳过不判红）。
+   （仓库内规范版本 tools/ok_ef_tasks/war_echo_both_task.py，调度前自动同步进
+   ok-ef 工作目录；含三档遍历/结果标记）。
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_endfield_war_echo_20261212.py
 """
 
-import json
 import logging
 import sys
 import tempfile
-from datetime import date, timedelta
+import time
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -156,7 +157,9 @@ def test_interval_scheduling():
     try:
         tbr._INTERVAL_CHECKED.clear()
         with patch.object(settings_paths, "WORKFLOW_DB_PATH", db_path), \
-                _patch_maintenance(None):
+                _patch_maintenance(None), \
+            patch.object(tbr, "_verify_interval_flow_result", return_value=None), \
+            patch.object(tbr, "_ensure_ok_ef_war_echo_task", return_value=Path(".")):
             # 1) 无映射 app → None
             ctrl = FakeController()
             check("无映射返回 None",
@@ -244,12 +247,85 @@ def test_interval_scheduling():
 
 
 # ---------------------------------------------------------------------------
+# 3b. 结果标记复核（2026-12-15：ok-ef 失败仍以 0 退出，不能只看进程正常退出）
+# ---------------------------------------------------------------------------
+def test_result_marker_verification():
+    print("== 战争回响结果标记复核 ==")
+    tmp = Path(tempfile.mkdtemp(prefix="ga_war_echo_log_"))
+    now = time.time()
+    old = datetime.fromtimestamp(now - 3600).strftime("%Y-%m-%d %H:%M:%S")
+    fresh = datetime.fromtimestamp(now + 1).strftime("%Y-%m-%d %H:%M:%S")
+    log = tmp / "ok-script.log"
+    log.write_text(f"{old} INFO TaskExecutor WarEchoBothTask:WarEchoResult:SUCCESS\n", encoding="utf-8")
+    check("旧运行 SUCCESS 不算本次", tbr._read_war_echo_result_since(str(tmp), now) is None)
+    log.write_text(
+        f"{old} INFO TaskExecutor WarEchoBothTask:WarEchoResult:SUCCESS\n"
+        f"{fresh} INFO TaskExecutor WarEchoBothTask:WarEchoResult:FAIL\n",
+        encoding="utf-8",
+    )
+    check("本次 FAIL 压过旧 SUCCESS", tbr._read_war_echo_result_since(str(tmp), now) == "FAIL")
+    log.write_text(
+        f"{fresh} INFO TaskExecutor WarEchoBothTask:WarEchoResult:FAIL\n"
+        f"{fresh} INFO TaskExecutor WarEchoBothTask:WarEchoResult:SUCCESS\n",
+        encoding="utf-8",
+    )
+    check("取最后一条标记（SUCCESS）", tbr._read_war_echo_result_since(str(tmp), now) == "SUCCESS")
+    check("目录不存在返回 None", tbr._read_war_echo_result_since(str(tmp / "nope"), now) is None)
+
+    with patch.object(tbr, "_ok_ef_log_dir_for", return_value=str(tmp)):
+        check("SUCCESS 复核通过", tbr._verify_interval_flow_result("ArknightsEndfield", "EF_WAR_ECHO", now, LOG) is None)
+        log.write_text(f"{fresh} INFO TaskExecutor WarEchoBothTask:WarEchoResult:FAIL\n", encoding="utf-8")
+        reason = tbr._verify_interval_flow_result("ArknightsEndfield", "EF_WAR_ECHO", now, LOG)
+        check("FAIL 复核失败", bool(reason) and "失败" in reason, str(reason))
+    tmp_empty = Path(tempfile.mkdtemp(prefix="ga_war_echo_log_empty_"))
+    with patch.object(tbr, "_ok_ef_log_dir_for", return_value=str(tmp_empty)):
+        reason = tbr._verify_interval_flow_result("ArknightsEndfield", "EF_WAR_ECHO", now, LOG)
+        check("无标记复核失败", bool(reason) and "未读到" in reason, str(reason))
+    check("其他周期流程不复核", tbr._verify_interval_flow_result("ArknightsEndfield", "HSR_MONTHLY", now, LOG) is None)
+
+
+def test_result_verification_gate():
+    print("== 复核不过不写 14 天标记 ==")
+    tmp = tempfile.mkdtemp(prefix="ga_war_echo_gate_")
+    db_path = str(Path(tmp) / "workflow.sqlite3")
+    with patch.object(settings_paths, "WORKFLOW_DB_PATH", db_path), \
+            _patch_maintenance(None), \
+            patch.object(tbr, "_verify_interval_flow_result", return_value="未读到战争回响结果标记（无法确认星级）"), \
+            patch.object(tbr, "_ensure_ok_ef_war_echo_task", return_value=Path(".")):
+        ctrl = FakeController(results=[(True, "任务完成", 600)])
+        one = tbr._run_pending_interval_flow(ctrl, "ArknightsEndfield")
+        check("复核不过判失败", one is not None and one[1] is False, str(one))
+        check("复核不过报告行含重试", one is not None and "❌" in one[0] and "重试" in one[0], str(one))
+        check("复核不过不写标记（仍到期）", btr.is_interval_flow_due("EF_WAR_ECHO", 14))
+
+
+def test_repo_task_sync():
+    print("== 仓库内 ok-ef 自定义任务同步 ==")
+    src = PROJECT_ROOT / "tools" / "ok_ef_tasks" / "war_echo_both_task.py"
+    check("仓库内置任务存在", src.is_file(), str(src))
+    if not src.is_file():
+        return
+    tmp = Path(tempfile.mkdtemp(prefix="ga_war_echo_task_"))
+    target = tbr._ensure_ok_ef_war_echo_task("ArknightsEndfield", None, source=src, install_root=tmp)
+    expected = tmp / "data" / "apps" / "ok-ef" / "working" / "ok_tasks" / "war_echo_both_task.py"
+    check("同步到 ok_tasks", target == expected and expected.is_file(), str(target))
+    check("同步内容一致", expected.is_file() and expected.read_bytes() == src.read_bytes())
+    expected.write_text("# stale\n", encoding="utf-8")
+    target2 = tbr._ensure_ok_ef_war_echo_task("ArknightsEndfield", None, source=src, install_root=tmp)
+    check("旧内容会被覆盖更新", target2 == expected and expected.read_bytes() == src.read_bytes())
+    missing = tbr._ensure_ok_ef_war_echo_task(
+        "ArknightsEndfield", None, source=tmp / "missing.py", install_root=tmp
+    )
+    check("源文件缺失返回 None 不抛", missing is None)
+
+
+# ---------------------------------------------------------------------------
 # 4. 接线锁 + 映射锁
 # ---------------------------------------------------------------------------
 def test_wiring_locks():
     print("== 接线锁 ==")
     check("映射内容", tbr._INTERVAL_FLOW_BY_APP == {
-        "ArknightsEndfield": ("EF_WAR_ECHO", "终末地战争回响两档", 14, "WarEchoDirect"),
+        "ArknightsEndfield": ("EF_WAR_ECHO", "终末地战争回响三档", 14, "WarEchoDirect"),
     }, str(tbr._INTERVAL_FLOW_BY_APP))
     import inspect  # noqa
     src = inspect.getsource(tbr.run_task_batch)
@@ -312,7 +388,7 @@ def test_app_config_launcher_options():
           and lc1.get("timeouts") == lc0.get("timeouts"))
     lc2, st2, sc2 = AutomationController._select_launch_config(cfg, "NoSuchChoice")
     check("无效方案名收口", lc2 is None and sc2 == "NoSuchChoice")
-    check("周期方案展示名", get_script_display_name("ArknightsEndfield", "WarEchoDirect") == "战争回响两档",
+    check("周期方案展示名", get_script_display_name("ArknightsEndfield", "WarEchoDirect") == "战争回响三档",
           get_script_display_name("ArknightsEndfield", "WarEchoDirect"))
     check("日常展示名不变", get_script_display_name("ArknightsEndfield", "DailyDefault") == "日常（ok-ef 一条龙）",
           get_script_display_name("ArknightsEndfield", "DailyDefault"))
@@ -323,25 +399,17 @@ def test_app_config_launcher_options():
 # ---------------------------------------------------------------------------
 def test_ok_tasks_contract():
     print("== 跨仓库契约 ==")
-    try:
-        cfg = json.loads((PROJECT_ROOT / "app_config.json").read_text(encoding="utf-8"))
-        launcher = (cfg.get("apps", {}).get("ArknightsEndfield", {})
-                    .get("_discovery", {}).get("launcher", ""))
-    except Exception as exc:  # noqa: BLE001
-        print(f"  SKIP 跨仓库契约（app_config 不可读: {exc}）")
-        return
-    if not launcher:
-        print("  SKIP 跨仓库契约（_discovery.launcher 未配置）")
-        return
-    ok_ef_root = Path(launcher).resolve().parent
-    task_file = ok_ef_root / "data" / "apps" / "ok-ef" / "working" / "ok_tasks" / "war_echo_both_task.py"
+    task_file = PROJECT_ROOT / "tools" / "ok_ef_tasks" / "war_echo_both_task.py"
     if not task_file.is_file():
-        print(f"  SKIP 跨仓库契约（ok-ef 任务文件不在本机: {task_file}）")
+        check("规范任务文件存在", False, str(task_file))
         return
     text = task_file.read_text(encoding="utf-8")
     check("WarEchoBothTask 类存在", "class WarEchoBothTask" in text)
     check("任务继承上游 WarEchoTask", "WarEchoTask" in text)
-    check("任务名与文档一致", '"战争回响两档"' in text)
+    check("任务名与文档一致", '"战争回响三档"' in text)
+    check("任务含残酷档", "cruel" in text)
+    check("任务落结果标记", 'RESULT_PREFIX = "WarEchoBothTask:WarEchoResult:"' in text
+          and '"SUCCESS"' in text and '"FAIL"' in text)
 
 
 def main():
@@ -349,6 +417,9 @@ def main():
     test_interval_pure_functions()
     test_interval_meta_store()
     test_interval_scheduling()
+    test_result_marker_verification()
+    test_result_verification_gate()
+    test_repo_task_sync()
     test_wiring_locks()
     test_app_config_launcher_options()
     test_ok_tasks_contract()

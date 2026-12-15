@@ -335,7 +335,7 @@ FLOW_MAP: list[tuple[str, str]] = [
     ("gacha.md", "OCR 读屏采集"),
     ("gacha.md", "悠悠 data.json 导入"),
     ("gacha.md", "抽卡页「歪/中」判定口径"),
-    ("endfield.md", "终末地战争回响两档"),
+    ("endfield.md", "终末地战争回响三档"),
     ("@index", "统一坐标口径"),
     ("@index", "每月任务的边界"),
 ]
@@ -350,7 +350,7 @@ FLOW_TITLES = {
     "baijing.md": ("白荆回廊", "日常视觉流程、启动器定位、任务列表防护、拟合回归"),
     "yihuan.md": ("异环（NTE）", "标题页进入、恶名狩猎、月商店/周店口径"),
     "gacha.md": ("抽卡记录采集与「歪/中」判定", "蓝原三数据源 + 跨游戏判定口径"),
-    "endfield.md": ("终末地", "战争回响两档 N 天周期流程"),
+    "endfield.md": ("终末地", "战争回响三档 N 天周期流程"),
 }
 
 STRAY_H1 = "# Game Auto Agent Notes"

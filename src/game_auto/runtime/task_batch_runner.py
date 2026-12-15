@@ -40,9 +40,12 @@ TaskBatchHooks（bridge 注入的进度回调）、TaskBatchResult（report 行 
 
 from __future__ import annotations
 
+import re
 import subprocess
 import time
+from datetime import datetime
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..games import iter_profiles
@@ -563,19 +566,164 @@ def _sweep_pending_version_cycle_flows(
         _run_extra_version_cycle_flows(controller, app_key, report, warnings)
 
 
-# ── N 天周期流程（2026-12-12）：终末地战争回响两档 ─────────────────────────
+# ── N 天周期流程（2026-12-12）：终末地战争回响三档 ─────────────────────────
 # 与月度/每周/版本周期同构，门控是「距上次成功 ≥ N 天」（background_template_runner
 # 的 interval_flow 纯函数）。战争回响每 14 天轮换一期，任务内部按星级跳过已
 # 通关的档，重复执行无副作用；执行走 ok-ef 的调度层专用方案 WarEchoDirect
 # （app_config 的 periodic_launch_options，不进 GUI「启动方式」下拉；
 # ok-ef.exe -t WarEchoBothTask -e，类名匹配对任务列表排序免疫），
 # 成功后写 interval_flow:<KEY>=YYYY-MM-DD；失败不写标记，下次批次自动重试。
+# 2026-12-15：任务扩成普通/困难/残酷三档（3 星），结算后自检目标星级全亮，
+# 并在 ok-ef 日志落 WarEchoBothTask:WarEchoResult:SUCCESS/FAIL 标记；
+# 调度层只认本次运行时间点之后的 SUCCESS 标记才写 14 天标记——ok-ef 单次
+# 任务失败时仍以 0 退出并打「Successfully Executed Task」，不能只看进程正常退出。
 _INTERVAL_FLOW_BY_APP: Dict[str, Tuple[str, str, int, str]] = {
-    "ArknightsEndfield": ("EF_WAR_ECHO", "终末地战争回响两档", 14, "WarEchoDirect"),
+    "ArknightsEndfield": ("EF_WAR_ECHO", "终末地战争回响三档", 14, "WarEchoDirect"),
 }
 
 # 本批次已检查过周期流程的游戏（批次开始时清空，收尾补漏不再重复触发）。
 _INTERVAL_CHECKED: set = set()
+
+_WAR_ECHO_RESULT_RE = re.compile(r"WarEchoBothTask:WarEchoResult:(SUCCESS|FAIL)")
+_LOG_LINE_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+# 仓库内规范版本：ok-ef 工作目录里的 ok_tasks 虽然升级免疫，但过去只存在本机、
+# 不进版本库；改为仓库存一份，调度前自动同步到 ok-ef 工作目录（2026-12-15）。
+_WAR_ECHO_TASK_SOURCE = (
+    Path(__file__).resolve().parents[3] / "tools" / "ok_ef_tasks" / "war_echo_both_task.py"
+)
+
+
+def _ok_ef_install_root(app_key: str) -> Path:
+    """从 app_config 的 ok-ef 启动器路径推导安装根目录（launcher 的上级）。"""
+    cfg = get_app_config(app_key) or {}
+    launcher = str(((cfg.get("_discovery") or {}).get("launcher") or cfg.get("launcher") or "")).strip()
+    if not launcher:
+        for opt in cfg.get("periodic_launch_options") or []:
+            if isinstance(opt, dict) and str(opt.get("launcher") or "").strip():
+                launcher = str(opt["launcher"]).strip()
+                break
+    if not launcher:
+        return Path()
+    try:
+        return Path(launcher).resolve().parent
+    except OSError:
+        return Path(launcher).parent
+
+
+def _ensure_ok_ef_war_echo_task(
+    app_key: str, logger=None, *, source: Optional[Path] = None, install_root: Optional[Path] = None
+) -> Optional[Path]:
+    """把仓库内 war_echo_both_task.py 同步到 ok-ef 的 working/ok_tasks/。
+
+    返回目标路径；源文件/安装目录缺失或写入失败返回 None（只告警，不抛异常）。
+    内容相同不重写（避免无谓落盘）；先写 .tmp 再 replace，避免半截文件被 ok-ef 加载。
+    """
+    source_path = Path(source) if source is not None else _WAR_ECHO_TASK_SOURCE
+    if not source_path.is_file():
+        if logger is not None:
+            logger.warning("[战争回响] 仓库内自定义任务不存在: %s", source_path)
+        return None
+    root = Path(install_root) if install_root is not None else _ok_ef_install_root(app_key)
+    if not str(root) or str(root) == ".":
+        if logger is not None:
+            logger.warning("[战争回响] 无法从配置推导 ok-ef 安装目录")
+        return None
+    target = root / "data" / "apps" / "ok-ef" / "working" / "ok_tasks" / "war_echo_both_task.py"
+    try:
+        data = source_path.read_bytes()
+        if target.is_file() and target.read_bytes() == data:
+            return target
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(target)
+    except OSError as exc:
+        if logger is not None:
+            logger.warning("[战争回响] 同步自定义 ok-ef 任务失败: %s", exc)
+        return None
+    if logger is not None:
+        logger.info("[战争回响] 已同步自定义 ok-ef 任务: %s", target)
+    return target
+
+
+def _ok_ef_log_dir_for(app_key: str) -> str:
+    """取 ok-ef 日志目录：优先顶层 ok_script_log_monitor.log_dir，再回落 _discovery。"""
+    cfg = get_app_config(app_key) or {}
+    direct = cfg.get("ok_script_log_monitor")
+    if isinstance(direct, dict) and str(direct.get("log_dir") or "").strip():
+        return str(direct["log_dir"]).strip()
+    monitors = ((cfg.get("_discovery") or {}).get("monitors") or {})
+    if isinstance(monitors, dict):
+        for name, mon in monitors.items():
+            if not isinstance(mon, dict):
+                continue
+            log_dir = str(mon.get("log_dir") or "").strip()
+            if log_dir and ("ok-script" in str(name) or "ok-script" in str(mon.get("file_pattern") or "")):
+                return log_dir
+    return ""
+
+
+def _read_war_echo_result_since(log_dir: str, since_ts: float) -> Optional[str]:
+    """读 ok-ef 日志中 since_ts 之后最后一条 WarEchoResult 标记（SUCCESS/FAIL/None）。
+
+    ok-ef 的 -e 单次任务无论成功失败都会以 0 退出并打印 Successfully Executed Task，
+    所以必须以任务自己落的结果标记为准；时间过滤防止旧运行的 SUCCESS 冒充本次。
+    """
+    if not log_dir:
+        return None
+    try:
+        log_dir_path = Path(log_dir)
+    except (TypeError, ValueError):
+        return None
+    if not log_dir_path.is_dir():
+        return None
+    result: Optional[str] = None
+    files = []
+    for path in log_dir_path.glob("ok-script*.log"):
+        try:
+            if path.stat().st_mtime >= since_ts - 5:
+                files.append(path)
+        except OSError:
+            continue
+    for path in sorted(files, key=lambda p: p.stat().st_mtime):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            match = _WAR_ECHO_RESULT_RE.search(line)
+            if not match:
+                continue
+            ts_match = _LOG_LINE_TS_RE.match(line)
+            if ts_match:
+                try:
+                    ts = datetime.strptime(ts_match.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+                except ValueError:
+                    ts = None
+                if ts is not None and ts < since_ts - 2:
+                    continue
+            result = match.group(1)
+    return result
+
+
+def _verify_interval_flow_result(
+    app_key: str, flow_key: str, since_ts: float, logger
+) -> Optional[str]:
+    """周期流程结果复核：返回失败原因字符串则改判失败，None 表示通过。
+
+    目前只覆盖终末地战争回响（EF_WAR_ECHO）：必须读到本次运行的 SUCCESS 标记
+    （任务结算后自检目标档位星级全亮才会打）。没有标记或 FAIL 都按失败处理，
+    不写 14 天标记、下批重试。
+    """
+    if flow_key != "EF_WAR_ECHO":
+        return None
+    marker = _read_war_echo_result_since(_ok_ef_log_dir_for(app_key), since_ts)
+    if marker == "SUCCESS":
+        return None
+    if marker == "FAIL":
+        return "战争回响任务报告失败（目标档位星级未全亮）"
+    logger.warning("[%s] 未读到战争回响结果标记（log_dir=%s）", app_key, _ok_ef_log_dir_for(app_key) or "<空>")
+    return "未读到战争回响结果标记（无法确认星级）"
 
 
 def iter_periodic_flows() -> List[Dict[str, str]]:
@@ -657,12 +805,20 @@ def _run_pending_interval_flow(
     controller.logger.info(
         "[%s] 周期已到，随日常自动补跑一次（启动方案 %s）", label, script_choice
     )
+    if flow_key == "EF_WAR_ECHO":
+        if _ensure_ok_ef_war_echo_task(app_key, controller.logger) is None:
+            controller.logger.warning("[%s] 未能同步 ok-ef 自定义任务，按 ok-ef 目录现有任务文件执行", label)
+    started_at = time.time()
     try:
         ok, msg, _duration = controller.execute_task(app_key, script_choice)
     except Exception as exc:  # noqa: BLE001 - 周期流程失败不能拖垮当天一条龙
         controller.logger.warning("[%s] 执行异常: %s", label, exc)
         return (f"{label:20} ❌ 执行异常: {exc}", False)
     if ok:
+        verify_msg = _verify_interval_flow_result(app_key, flow_key, started_at, controller.logger)
+        if verify_msg:
+            controller.logger.warning("[%s] 结果复核未通过: %s", label, verify_msg)
+            return (f"{label:20} ❌ {verify_msg}（下次运行重试）", False)
         mark_interval_flow_done(flow_key)
         return (f"{label:20} ✅ {msg}", True)
     return (f"{label:20} ❌ {msg}（下次运行重试）", False)
@@ -1795,7 +1951,7 @@ def run_task_batch(
             _append_weekly_report(controller, app_key, report, warnings)
             # 版本周期流程（崩铁戏言成真）同理：版本刚更新时日常往往已完成。
             _run_extra_version_cycle_flows(controller, app_key, report, warnings)
-            # N 天周期流程（终末地战争回响两档）同理：日常已跳过也可能周期已到。
+            # N 天周期流程（终末地战争回响三档）同理：日常已跳过也可能周期已到。
             _append_interval_report(controller, app_key, report, warnings)
             if index < len(target_apps) - 1:
                 _interruptible_sleep(controller, inter_task_delay_sec)
@@ -1832,7 +1988,7 @@ def run_task_batch(
         _append_weekly_report(controller, app_key, report, warnings)
         # 版本周期流程（崩铁戏言成真）：版本刚更新、日常照常跑完之后顺手买。
         _run_extra_version_cycle_flows(controller, app_key, report, warnings)
-        # N 天周期流程（终末地战争回响两档）：14 天轮换，到期随日常补跑。
+        # N 天周期流程（终末地战争回响三档）：14 天轮换，到期随日常补跑。
         _append_interval_report(controller, app_key, report, warnings)
 
         if index < len(target_apps) - 1:
@@ -1915,7 +2071,7 @@ def run_task_batch(
     _sweep_pending_monthly_flows(controller, report, warnings)
     # 收尾补跑版本周期流程（崩铁戏言成真）：同口径，当天没进批次也要补。
     _sweep_pending_version_cycle_flows(controller, report, warnings)
-    # 收尾补跑 N 天周期流程（终末地战争回响两档）：同口径，当天没进批次也要补。
+    # 收尾补跑 N 天周期流程（终末地战争回响三档）：同口径，当天没进批次也要补。
     _sweep_pending_interval_flows(controller, report, warnings)
 
     # 批次结束卸载 OCR 引擎归还显存：与 ok-ww（鸣潮）/ok-ef 等独立 GPU 进程

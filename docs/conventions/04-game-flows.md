@@ -17,7 +17,7 @@
 | 白荆回廊 | [baijing.md](04-game-flows/baijing.md) | 日常视觉流程、启动器定位、任务列表防护、拟合回归 |
 | 异环（NTE） | [yihuan.md](04-game-flows/yihuan.md) | 标题页进入、恶名狩猎、月商店/周店口径 |
 | 抽卡记录采集与「歪/中」判定 | [gacha.md](04-game-flows/gacha.md) | 蓝原三数据源 + 跨游戏判定口径 |
-| 终末地 | [endfield.md](04-game-flows/endfield.md) | 战争回响两档 N 天周期流程 |
+| 终末地 | [endfield.md](04-game-flows/endfield.md) | 战争回响三档 N 天周期流程 |
 | 蓝色星原：旅谣 | [azur.md](04-game-flows/azur.md) | 启动链与日常流程 |
 | 星布谷地（Petit Planet） | [petit-planet.md](04-game-flows/petit-planet.md) | 启动链与日常流程 |
 | 逆水寒手游 | [nshm.md](04-game-flows/nshm.md) | 启动链、日常与回赞流程 |
