@@ -36,11 +36,15 @@ from types import SimpleNamespace
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
+sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 # 沙箱兼容：tempfile 目录创建改默认权限（0700 受保护 DACL 在沙箱里写不进）
-from sandbox_temp import install as _install_sandbox_temp
+from sandbox_temp import install as _install_sandbox_temp  # noqa: E402
+from isolate_periodic_switches import install as _install_periodic_switches  # noqa: E402
 
 _install_sandbox_temp()
+# 本机 app_config.periodic_flow_switches 不参与流程开关断言（2026-12-14）
+_install_periodic_switches()
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 import game_auto.runtime.background_template_runner as btr  # noqa: E402

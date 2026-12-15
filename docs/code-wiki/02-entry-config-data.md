@@ -99,6 +99,8 @@ is_production_data_path(p)  # p 是否位于 <仓库>/data 下
 
 写入方按 `if is_test_process() and is_production_data_path(目标): 跳过` 使用，防止套件假数据污染生产库。
 
+**模板路径一律锚到 `BASE_DIR`，不许依赖进程 CWD**（2026-12-15）：`flow_configs` 里的相对模板路径由 `foreground_flow_runner._normalize_flow_paths` → `_anchor_step_templates(step)` 在加载期换成绝对路径；**嵌套子步骤**（如 `nshm_daily` 的 `step.youli`）不在 `steps[]` 里，要调用方自己过一遍。启动器 `cd /d "%PROJECT_DIR%"` 把 CWD 定在仓库**上一级**，任何裸相对路径都会判否——`nshm_youli` 的任务标记模板就因此误报过 9 次「模板文件不存在」，模板通道一天没成功过。新模板字段要同步 `flow_config_schema.TEMPLATE_KEYS`（校验器据此报"图不在"）。
+
 `ensure_flow_config_path()`：本地 `flow_configs.json` 缺失时从 example 复制，不覆盖已有文件。
 
 ### 2.2 `manager.py` —— `app_config.json` 唯一读写入口
@@ -240,8 +242,12 @@ is_production_data_path(p)  # p 是否位于 <仓库>/data 下
 2. 需要日常日志时，在 `services/` 加解析器，档案里写 `daily_parser="module:function"`；
 3. 需要自定义合并/复核时，在同模块写函数并填 `daily_merge` / `verify_augment`；
 4. 第三方脚本元数据填 `script_tools`（`ScriptToolSpec`）；
-5. 如需月度流程，在 `flow_configs.example.json` 加 flow 并填 `monthly_flow`；
-6. **不要**再改 `settings/defaults.py`、`task_batch_runner.py`、`game_update_calendar.py` 的映射表。
+5. 脚本是**独立 ok-script 工程**（没有可双击的 exe，如 ok-hna / ok-sp）时改填
+   `module_script=ModuleScriptSpec(label=...)`，并把脚本名**同时**加进
+   `automation_controller._module_mode_active` 与 `task_batch_runner._is_module_mode`
+   两处白名单（漏一处 module 模式静默失效，落回裸启动链路）；
+6. 如需月度流程，在 `flow_configs.example.json` 加 flow 并填 `monthly_flow`；
+7. **不要**再改 `settings/defaults.py`、`task_batch_runner.py`、`game_update_calendar.py` 的映射表。
 
 注意：`games/*.py` 在 `settings` 包初始化期间被扫描，**禁止顶层 import `settings`**（会拿到半初始化的 `DEFAULT_APPS`）。
 

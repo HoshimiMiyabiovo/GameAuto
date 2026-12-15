@@ -66,6 +66,8 @@ import logging
 import time
 from typing import List, Optional, Sequence, Tuple
 
+from .ocr_poll import claim_budget
+from .ocr_text import normalize_ocr_text as _norm_text
 from .window_ops import (
     click_window_local as _click,
     ensure_visible as _ensure_visible,
@@ -135,11 +137,6 @@ ANCHOR_BUTTON_MAX_GAP_FRAC = 0.20
 # 坐标补点一次，而不是干等判定窗口。
 CLICK_MISALIGN_RETRY_PX = 40.0
 CLICK_RETRY_MAX = 1
-
-
-def _norm_text(text) -> str:
-    """OCR 子串匹配前的归一化：去全部空白 + 去截断省略号 + 小写。"""
-    return "".join(str(text or "").split()).replace("…", "").lower()
 
 
 def _in_region(item: dict, rect, x_min: float, x_max: float, y_min: float, y_max: float) -> bool:
@@ -473,14 +470,7 @@ def claim_daily(
     manual_wait = (
         MANUAL_VERIFY_WAIT_SEC if manual_verify_wait_sec is None else max(0.0, float(manual_verify_wait_sec))
     )
-    deadline = time.time() + max(30, int(timeout_sec))
-
-    def budgeted(sec: float) -> float:
-        """分相等待按剩余总预算封顶（最少 1s，让判定至少跑一轮）。"""
-        return max(1.0, min(float(sec), deadline - time.time()))
-
-    def stopped() -> bool:
-        return bool(stop_check and stop_check())
+    _deadline, budgeted, stopped = claim_budget(timeout_sec, stop_check)
 
     visible, reason = _ensure_visible(hwnd)
     if not visible:

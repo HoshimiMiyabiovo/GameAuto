@@ -14,10 +14,14 @@
 
 import json
 import logging
+import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
@@ -168,7 +172,11 @@ def test_scheduler_short_circuit():
             one = tbr._run_pending_monthly_flow(ctrl, "HonkaiStarRail")
             check("月度开+到期→执行", one is not None and one[1] is True, str(one))
 
-        with patch.object(tbr, "is_periodic_flow_enabled", return_value=True), \
+        import game_auto.settings.paths as settings_paths
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(settings_paths, "WORKFLOW_DB_PATH",
+                             Path(td) / "workflow.sqlite3"), \
+                patch.object(tbr, "is_periodic_flow_enabled", return_value=True), \
                 _patch_maintenance(None):
             ctrl = FakeController()
             one = tbr._run_pending_interval_flow(ctrl, "ArknightsEndfield")

@@ -221,17 +221,17 @@ Item {
     }
 
     // ── Layout: left (task table) + right (run control / tabs / log) ──
-    // 整页包一层横向 ScrollView：窗口窄于 pageMinW 时出横向滚动条，
-    // 而不是让右栏内容顶出窗口（2026-12-08 前右栏会被挤到屏幕外）。
+    // 整页包一层双向 ScrollView：窗口窄于 pageMinW 时出横向滚动条（2026-12-08 前右栏会被挤到屏幕外）；
+    // 右栏五张卡都是内容高度，实测 1920x1057 下合计 1194px 而可用高度只有 987px，
+    // 竖向必须跟着内容长（2026-12-13 前 contentHeight 锁成 availableHeight，
+    // 日志卡整张被 clip 到可视区外且滚不到）。
     ScrollView {
         id: pageScroll
         anchors.fill: parent
         clip: true
         contentWidth: Math.max(pageScroll.availableWidth, root.pageMinW)
-        contentHeight: pageScroll.availableHeight
-        // 竖向不需要滚动（内容高度恒等于可用高度）；Basic 样式里两个滚动条的 active 互相绑定，
-        // 关掉竖向后横条也会跟着隐身，所以这里显式让横条保持 active，窄窗口下才看得见能滚。
-        ScrollBar.vertical.policy: ScrollBar.AlwaysOff
+        contentHeight: Math.max(pageScroll.availableHeight, pageRow.implicitHeight)
+        // Basic 样式里两个滚动条的 active 互相绑定，窄窗口下横条会跟着隐身，显式保持 active。
         ScrollBar.horizontal: ScrollBar {
             parent: pageScroll
             x: pageScroll.leftPadding
@@ -245,6 +245,7 @@ Item {
             height: pageScroll.contentHeight
 
             RowLayout {
+                id: pageRow
                 anchors.fill: parent
                 spacing: 14
 

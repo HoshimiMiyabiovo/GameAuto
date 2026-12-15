@@ -355,8 +355,7 @@ class ClickRecorder:
         else:
             tip = "无窗口约束(记录所有点击)"
         self.logger.info(
-            f"[录制] 已开始，点击/按键均会记录（{tip}）；"
-            "小键盘0 停止，小键盘+ 打标记（回放不点击）"
+            '[录制] 已开始，点击/按键均会记录（%s）；小键盘0 停止，小键盘+ 打标记（回放不点击）', tip
         )
 
     def _on_key(self, key):
@@ -388,7 +387,7 @@ class ClickRecorder:
                     kind="mark", key="",
                 ))
                 self._last_ts = now
-                self.logger.info(f"[录制] 第{len(self.events)}次: ✚ 标记 @({mx},{my})")
+                self.logger.info('[录制] 第%s次: ✚ 标记 @(%s,%s)', len(self.events), mx, my)
                 return
             if name:
                 # 键盘事件：记录键名，回放时重按
@@ -398,7 +397,7 @@ class ClickRecorder:
                     x=0, y=0, button="key", ts=time.time(), kind="key", key=name,
                 ))
                 self._last_ts = now
-                self.logger.info(f"[录制] 第{len(self.events)}次: ⌨ 按键 {name}")
+                self.logger.info('[录制] 第%s次: ⌨ 按键 %s', len(self.events), name)
         except Exception as exc:
             self.logger.debug("[录制] 键盘回调处理失败: %s", exc)
 
@@ -411,7 +410,7 @@ class ClickRecorder:
             hwnd, title, rect = _resolve_window(self.window_title_keyword, self.window_hwnd)
             if self.only_in_target_window:
                 if rect is None or not (rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]):
-                    self.logger.debug(f"[录制] 跳过窗口外点击 ({int(x)},{int(y)})")
+                    self.logger.debug('[录制] 跳过窗口外点击 (%s,%s)', int(x), int(y))
                     return
         btn = "right" if button == _pynput_mouse.Button.right else "left"
         rel_x = rel_y = None
@@ -430,7 +429,7 @@ class ClickRecorder:
         self.events.append(ev)
         self._last_ts = now
         self.logger.info(
-            f"[录制] 第{len(self.events)}次: ({int(x)},{int(y)}) rel=({rel_x},{rel_y}) btn={btn} 距上步{interval}s"
+            '[录制] 第%s次: (%s,%s) rel=(%s,%s) btn=%s 距上步%ss', len(self.events), int(x), int(y), rel_x, rel_y, btn, interval
         )
 
     def stop(self):
@@ -447,7 +446,7 @@ class ClickRecorder:
         self._key_listener = None
         if self.events:
             self.events[-1].gap_after = 0.0
-        self.logger.info(f"[录制] 已停止，共记录 {len(self.events)} 次点击")
+        self.logger.info('[录制] 已停止，共记录 %s 次点击', len(self.events))
 
     def to_sequence(self, name: str, note: str = "") -> ClickSequence:
         return ClickSequence(
@@ -463,7 +462,7 @@ class ClickRecorder:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(_seq_to_dict(seq), f, ensure_ascii=False, indent=2)
-        self.logger.info(f"[录制] 已保存序列: {path}")
+        self.logger.info('[录制] 已保存序列: %s', path)
         return str(path)
 
 
@@ -553,10 +552,10 @@ class ClickSequencePlayer:
                 self.logger.info("[回放] 收到停止信号，退出")
                 return False
             if loop > 1:
-                self.logger.info(f"[回放] 第 {lap}/{loop} 轮")
+                self.logger.info('[回放] 第 %s/%s 轮', lap, loop)
             _hwnd, _title, rect = _resolve_window(kw)
             if kw and rect is None:
-                self.logger.warning(f"[回放] 未找到窗口 '{kw}'，将回退绝对坐标")
+                self.logger.warning("[回放] 未找到窗口 '%s'，将回退绝对坐标", kw)
             for idx, ev in enumerate(seq.events, start=1):
                 if stop_event and stop_event.is_set():
                     self.logger.info("[回放] 收到停止信号，退出")
@@ -568,24 +567,24 @@ class ClickSequencePlayer:
                     gap = min(max_gap, gap)
                 if ev.kind == "mark":
                     # 标记事件：仅作分段/节奏锚点，回放不点击
-                    self.logger.info(f"[回放] 步骤{idx}/{total}: ✚ 标记 @({ev.x},{ev.y})（跳过）")
+                    self.logger.info('[回放] 步骤%s/%s: ✚ 标记 @(%s,%s)（跳过）', idx, total, ev.x, ev.y)
                 elif ev.kind == "key":
                     if dry_run:
-                        self.logger.info(f"[回放][dry] 步骤{idx}: 按键 {ev.key}")
+                        self.logger.info('[回放][dry] 步骤%s: 按键 %s', idx, ev.key)
                     elif _press_recorded_key(ev.key):
-                        self.logger.info(f"[回放] 步骤{idx}/{total}: 按键 {ev.key}")
+                        self.logger.info('[回放] 步骤%s/%s: 按键 %s', idx, total, ev.key)
                     else:
-                        self.logger.warning(f"[回放] 步骤{idx}/{total}: 按键 {ev.key!r} 无法识别，跳过")
+                        self.logger.warning('[回放] 步骤%s/%s: 按键 %r 无法识别，跳过', idx, total, ev.key)
                 else:
                     sx, sy = self._resolve_coord(ev, rect)
                     if dry_run:
-                        self.logger.info(f"[回放][dry] 步骤{idx}: 点击 ({sx},{sy}) btn={ev.button}")
+                        self.logger.info('[回放][dry] 步骤%s: 点击 (%s,%s) btn=%s', idx, sx, sy, ev.button)
                     else:
                         _guarded_click(sx, sy, button=ev.button)
-                        self.logger.info(f"[回放] 步骤{idx}/{total}: 点击 ({sx},{sy}) btn={ev.button}")
+                        self.logger.info('[回放] 步骤%s/%s: 点击 (%s,%s) btn=%s', idx, total, sx, sy, ev.button)
                 if gap and gap > 0 and idx < total:
                     time.sleep(gap)
-        self.logger.info(f"[回放] 完成: {seq.name}")
+        self.logger.info('[回放] 完成: %s', seq.name)
         return True
 
     @staticmethod

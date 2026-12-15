@@ -71,15 +71,15 @@ def _abs(path: str) -> str:
     return os.path.join(str(BASE_DIR), path)
 
 
-def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> None:
-    end = time.time() + max(0.0, float(seconds))
-    while True:
-        remaining = end - time.time()
-        if remaining <= 0:
-            return
-        if stop_check is not None and stop_check():
-            return
-        time.sleep(min(0.2, remaining))
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`；保留模块级别名是为了
+    既有套件 `patch.object(nh, "_sleep", ...)` 继续生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
 
 
 def _press_key(hwnd: int, key: str) -> None:
@@ -163,7 +163,7 @@ def _wait_text(
         try:
             items = _texts(logger, hwnd)
         except Exception as exc:  # noqa: BLE001 - OCR 失败按未出现处理，继续等
-            logger.debug(f"[{LABEL}] OCR 失败: {exc}")
+            logger.debug('[%s] OCR 失败: %s', LABEL, exc)
             items = []
         hit = _find_text(items, keywords, min_conf=min_conf, region_frac=region_frac, hwnd=hwnd)
         if hit:
@@ -181,7 +181,7 @@ def _click_frac(hwnd: int, frac: Sequence[float], logger: logging.Logger, note: 
         raise RuntimeError(f"比例坐标换算失败: {frac}")
     _click_window_local(hwnd, point[0], point[1], clicks=1)
     if note:
-        logger.info(f"[{LABEL}] 点击{note} @ {point}")
+        logger.info('[%s] 点击%s @ %s', LABEL, note, point)
 
 
 def read_remaining_times(logger: logging.Logger, hwnd: int) -> Optional[Tuple[int, int]]:
@@ -189,7 +189,7 @@ def read_remaining_times(logger: logging.Logger, hwnd: int) -> Optional[Tuple[in
     try:
         items = _texts(logger, hwnd)
     except Exception as exc:  # noqa: BLE001 - OCR 失败按"不知道"处理
-        logger.debug(f"[{LABEL}] 读取掉落次数失败: {exc}")
+        logger.debug('[%s] 读取掉落次数失败: %s', LABEL, exc)
         return None
     for item in items:
         text = str(item.get("text") or "").replace(" ", "")
@@ -211,7 +211,7 @@ def _open_quick_menu(logger: logging.Logger, hwnd: int, step: Dict,
                      stop_check: Optional[Callable[[], bool]]) -> Tuple[bool, str]:
     """主界面 F2 打开快捷手册；已经开着就跳过。"""
     if _wait_text(logger, hwnd, ("训练", "作战", "战术"), 1, stop_check):
-        logger.info(f"[{LABEL}] 快捷手册已打开")
+        logger.info('[%s] 快捷手册已打开', LABEL)
         return True, "快捷手册已打开"
 
     key = str(step.get("menu_key") or "f2").strip() or "f2"
@@ -219,12 +219,12 @@ def _open_quick_menu(logger: logging.Logger, hwnd: int, step: Dict,
         if stop_check is not None and stop_check():
             return False, "用户停止"
         _press_key(hwnd, key)
-        logger.info(f"[{LABEL}] 已按 {key.upper()} 打开快捷手册（第 {attempt} 次）")
+        logger.info('[%s] 已按 %s 打开快捷手册（第 %s 次）', LABEL, key.upper(), attempt)
         hit = _wait_text(logger, hwnd, ("训练", "作战", "战术"), MENU_WAIT_SEC, stop_check)
         if hit:
             _sleep(CLICK_SETTLE_SEC, stop_check)
             return True, "快捷手册已打开"
-        logger.warning(f"[{LABEL}] 按 {key.upper()} 后没看到快捷手册页签，按 ESC 清一层重试")
+        logger.warning('[%s] 按 %s 后没看到快捷手册页签，按 ESC 清一层重试', LABEL, key.upper())
         _press_key(hwnd, "escape")
         _sleep(CLICK_SETTLE_SEC, stop_check)
     return False, "未能打开快捷手册（F2 后没看到训练/作战/战术）"
@@ -262,7 +262,7 @@ def _enter_battle(logger: logging.Logger, hwnd: int, step: Dict,
         _click_frac(hwnd, step.get("confirm_frac") or P_CONFIRM, logger, "传送确认")
         _sleep(CLICK_SETTLE_SEC, stop_check)
     else:
-        logger.info(f"[{LABEL}] 没有出现传送确认框（可能已直接进入），继续")
+        logger.info('[%s] 没有出现传送确认框（可能已直接进入），继续', LABEL)
 
     # 详情页 → 下一步
     if not _wait_text(logger, hwnd, ("下一步", "挑战奖励"), PAGE_WAIT_SEC, stop_check):
@@ -282,12 +282,12 @@ def _enter_battle(logger: logging.Logger, hwnd: int, step: Dict,
         try:
             items = _texts(logger, hwnd)
         except Exception as exc:  # noqa: BLE001
-            logger.debug(f"[{LABEL}] 计时器 OCR 失败: {exc}")
+            logger.debug('[%s] 计时器 OCR 失败: %s', LABEL, exc)
             items = []
         for item in items:
             text = str(item.get("text") or "")
             if TIMER_RE.search(text):
-                logger.info(f"[{LABEL}] 战斗计时已开始（{text.strip()}）")
+                logger.info('[%s] 战斗计时已开始（%s）', LABEL, text.strip())
                 return True, "已进入战斗"
         _sleep(0.6, stop_check)
     return False, f"出战 {BATTLE_ENTER_SEC}s 后仍没看到右上角计时器"
@@ -298,14 +298,14 @@ def _wait_result(logger: logging.Logger, hwnd: int,
     """等结算页并点「完成」（照抄 OneDragon 的副本战斗结束流程）。"""
     hit = _wait_text(logger, hwnd, ("完成", "点击继续", "挑战成功", "挑战失败"), RESULT_WAIT_SEC, stop_check)
     if hit:
-        logger.info(f"[{LABEL}] 战斗结束（看到「{hit.get('text')}」）")
+        logger.info('[%s] 战斗结束（看到「%s」）', LABEL, hit.get('text'))
     else:
-        logger.warning(f"[{LABEL}] 没识别到结算页文字，按兜底坐标点「完成」")
+        logger.warning('[%s] 没识别到结算页文字，按兜底坐标点「完成」', LABEL)
     # 结算页的「完成」在右下，先按 OCR 定位，再退到固定比例坐标
     try:
         items = _texts(logger, hwnd)
     except Exception as exc:  # noqa: BLE001
-        logger.debug(f"[{LABEL}] 结算页 OCR 失败: {exc}")
+        logger.debug('[%s] 结算页 OCR 失败: %s', LABEL, exc)
         items = []
     finish = _find_text(items, ("完成", "点击继续"))
     from .foreground_flow_runner import _click_window_local
@@ -317,7 +317,7 @@ def _wait_result(logger: logging.Logger, hwnd: int,
         if rect:
             local = (int(finish["center"][0]) - rect[0], int(finish["center"][1]) - rect[1])
             _click_window_local(hwnd, local[0], local[1], clicks=1)
-            logger.info(f"[{LABEL}] 已点结算页「{finish.get('text')}」@ {local}")
+            logger.info('[%s] 已点结算页「%s」@ %s', LABEL, finish.get('text'), local)
             _sleep(2.0, stop_check)
             return True
     _click_frac(hwnd, P_RESULT_FINISH, logger, "结算页「完成」(兜底坐标)")
@@ -335,13 +335,13 @@ def _claim_cycle_rewards(logger: logging.Logger, hwnd: int, step: Dict,
     if _find_text(_texts(logger, hwnd), ("已领取",)) and not _find_text(
         _texts(logger, hwnd), ("全部领取",)
     ):
-        logger.info(f"[{LABEL}] 周期挑战奖励已领取过")
+        logger.info('[%s] 周期挑战奖励已领取过', LABEL)
         return True, "本周奖励已领取"
 
     _click_frac(hwnd, step.get("claim_all_frac") or P_CLAIM_ALL, logger, "「全部领取」")
     _sleep(1.5, stop_check)
     if _wait_text(logger, hwnd, ("已领取",), CLAIM_WAIT_SEC, stop_check):
-        logger.info(f"[{LABEL}] 周期挑战奖励已领取")
+        logger.info('[%s] 周期挑战奖励已领取', LABEL)
         return True, "已全部领取"
     return False, "点了「全部领取」但没看到「已领取」"
 
@@ -352,7 +352,7 @@ def _leave_to_world(logger: logging.Logger, hwnd: int, max_esc: int = 3) -> None
         try:
             _press_key(hwnd, "escape")
         except Exception as exc:  # noqa: BLE001 - 收尾按键失败不该抛给上层
-            logger.debug(f"[{LABEL}] 返回按键失败: {exc}")
+            logger.debug('[%s] 返回按键失败: %s', LABEL, exc)
             return
         _sleep(1.2)
 
@@ -406,12 +406,12 @@ def run_notorious_hunt(
 
     times = read_remaining_times(logger, hwnd)
     if times is None:
-        logger.warning(f"[{label}] 读不到「本周核心材料掉落次数」，按 {weekly_times} 次执行")
+        logger.warning('[%s] 读不到「本周核心材料掉落次数」，按 %s 次执行', label, weekly_times)
         done_target = weekly_times
     else:
         used, total = times
         done_target = max(0, min(weekly_times, total - used))
-        logger.info(f"[{label}] 本周掉落次数 {used}/{total}，本次计划打 {done_target} 次")
+        logger.info('[%s] 本周掉落次数 %s/%s，本次计划打 %s 次', label, used, total, done_target)
         if done_target == 0:
             _leave_to_world(logger, hwnd)
             return True, f"本周 {total} 次已打完，无需挑战"
@@ -425,12 +425,12 @@ def run_notorious_hunt(
         ok, msg = _enter_battle(logger, hwnd, step, stop_check)
         if not ok:
             fail_reason = f"第 {round_no} 次进战斗失败: {msg}"
-            logger.warning(f"[{label}] {fail_reason}")
+            logger.warning('[%s] %s', label, fail_reason)
             break
 
         # 口径：计时开始后向前 W 走两秒，再交给自动战斗
         _hold_key(hwnd, "w", move_sec)
-        logger.info(f"[{label}] 已向前走 {move_sec:.1f}s，开始自动战斗")
+        logger.info('[%s] 已向前走 %.1fs，开始自动战斗', label, move_sec)
 
         from .zzz_battle_assist import ZzzBattleAssist, END_STOPPED
 
@@ -450,7 +450,7 @@ def run_notorious_hunt(
             enable_rotation=bool(step.get("enable_rotation", True)),
         )
         result, detail = assist.run(stop_check=stop_check, timeout_sec=battle_timeout)
-        logger.info(f"[{label}] 第 {round_no} 次战斗结束: {result} | {detail}")
+        logger.info('[%s] 第 %s 次战斗结束: %s | %s', label, round_no, result, detail)
         if result == END_STOPPED:
             return False, f"用户停止 | {detail}"
 

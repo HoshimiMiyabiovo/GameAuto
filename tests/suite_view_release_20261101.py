@@ -25,7 +25,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler  # noqa: E402
+from PySide6.QtCore import QUrl, qInstallMessageHandler  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -78,7 +78,7 @@ def main():
     def ever():
         return bool(root.property("dailyEverLoaded"))
 
-    def wait_ever(timeout=4.0):
+    def wait_ever(timeout=10.0):
         # 异步 Loader 在机器繁忙/首次编译 QML 时可能超过 1.5s，固定 pump 会误报；
         # 等到标记出现或超时，再断言。
         end = time.time() + timeout
@@ -95,7 +95,7 @@ def main():
     wait_ever()
     check("首次进入 daily 已加载", ever() is True, ever())
 
-    def wait_ever_value(expected: bool, timeout: float = 2.5) -> bool:
+    def wait_ever_value(expected: bool, timeout: float = 4.0) -> bool:
         """轮询等待标记变成 expected。
 
         QML 首次加载/编译耗时波动大（离屏软件渲染可到 1~2s），固定 pump

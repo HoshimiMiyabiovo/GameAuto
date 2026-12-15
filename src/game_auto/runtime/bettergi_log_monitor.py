@@ -142,6 +142,19 @@ class BetterGILogMonitor:
         # 一条龙任务总数：从日志抓（抓不到为 None），失败文案据此写实际数量。
         self.onedragon_task_count: Optional[int] = None
 
+        # 重跑缩短模式（2026-12-18 用户口径）：当天原神已经是第二遍跑时由
+        # task_batch_runner 置 True——只要「委托奖励 / 探索派遣」两项都有结论，
+        # 立刻结束整个任务，不再等 BetterGI 把一条龙跑完。理由是狗粮每天只能
+        # 捡一次，第一遍失败后的重跑跟着捡纯属白等；成败仍交给事后
+        # _apply_bettergi_verdict 判定，这里只决定"什么时候可以收工"。
+        self.retry_short_circuit = False
+        # 「本次运行」内的委托/派遣结论（只认 watch 循环新读到的 live 行）。
+        # 不能用上面那几个日级标记：start() 会先回放当天历史日志，第一遍的
+        # "已领到"会被当成"这一遍领到了"——重试一开跑就被判收工，一个动作都
+        # 没做。日级标记照旧留给摘要与 _apply_bettergi_verdict。
+        self.run_commission_settled = False
+        self.run_expedition_settled = False
+
         # 卡主界面停滞检测（2026-12-03 #629 事故：等待主界面后 89 分钟零日志被
         # 超时杀，一条龙 5 个任务一个没跑）。waiting_main_ui 由特征行置位、
         # 进流行（任务启动/一条龙任务执行）清除；last_activity_at 每读到新行刷新。
@@ -156,7 +169,7 @@ class BetterGILogMonitor:
             return self
         self._initialize_from_existing_logs()
         self.logger.info(
-            f"[GI监控] 开始监控 BetterGI 每日奖励日志: {self.log_dir}\\{self.file_pattern}"
+            '[GI监控] 开始监控 BetterGI 每日奖励日志: %s\\%s', self.log_dir, self.file_pattern
         )
         self._thread = threading.Thread(target=self._watch_loop, name="BetterGILogMonitor", daemon=True)
         self._thread.start()
@@ -203,6 +216,54 @@ class BetterGILogMonitor:
             f"（阈值 {int(self.stall_threshold_sec)} 秒），判定 BetterGI 卡死"
         )
 
+    @property
+    def claims_settled(self) -> bool:
+        """**当日**委托奖励与探索派遣是否都「已有结论」（完成或 BetterGI 明说跳过）。
+
+        这是日级口径（含启动时回放的历史日志），只用于文案/排查；
+        重跑缩短必须看 `run_claims_settled`（只认本次运行的新行）。
+        """
+        commission_settled = self.commission_completed or self.commission_incomplete_seen
+        expedition_settled = self.expedition_completed or self.expedition_incomplete_seen
+        return bool(commission_settled and expedition_settled)
+
+    @property
+    def run_claims_settled(self) -> bool:
+        """**本次运行**内委托奖励与探索派遣是否都已有结论（live 行才计数）。"""
+        return bool(self.run_commission_settled and self.run_expedition_settled)
+
+    def poll_retry_claims_done(self) -> Optional[str]:
+        """重跑缩短裁决：第二遍跑时委托/派遣一有结论就让监控层立刻收工。
+
+        2026-12-18 定案（用户口径）：「原神第一遍失败，重跑领完委托/派遣不管
+        失败与否直接杀。狗粮一天不能捡两次，第二遍纯白跑。」所以只在
+        `retry_short_circuit` 置位时生效，返回原因文案（触发强杀），否则 None。
+
+        判据用 `run_claims_settled`（本次运行的新行）：启动回放的历史日志不能
+        算数，否则重试刚开跑就"两项都已领到"被秒杀。
+        刻意不判成败：两项都拿满就由 `_apply_bettergi_verdict` 改判成功，
+        有跳过项则如实判失败（不再为它重跑第三遍）。
+        """
+        if not self.retry_short_circuit or not self.run_claims_settled:
+            return None
+        # 文案按日级标记写"领到/无可领"：日级完成行说明今天确实领过了。
+        done: List[str] = []
+        skipped: List[str] = []
+        for label, completed in (("委托奖励", self.commission_completed), ("探索派遣", self.expedition_completed)):
+            if completed:
+                done.append(label)
+            else:
+                skipped.append(label)
+        parts: List[str] = []
+        if done:
+            parts.append("、".join(done) + "已领到")
+        if skipped:
+            parts.append("、".join(skipped) + "今天无可领（BetterGI 判定跳过）")
+        return (
+            "重跑只认委托/派遣：" + "；".join(parts)
+            + "，立即结束（狗粮每天只能捡一次，第二遍不产出）"
+        )
+
     def _today_token(self) -> str:
         return datetime.now().strftime(self.date_format)
 
@@ -227,7 +288,14 @@ class BetterGILogMonitor:
             except OSError:
                 continue
 
-    def _process_line(self, line: str):
+    def _process_line(self, line: str, live: bool = False):
+        """解析一行 BetterGI 日志。
+
+        live=True 表示这行是**本次运行新产生**的（watch 循环读到的新内容），
+        False 是启动时的历史回放。只有 live 行会更新 `run_*` 标记——重跑缩短
+        靠它判断"这一遍真的走过了委托/派遣"，回放的历史日志一旦算数，重试
+        刚开跑就会因为"昨天/上一遍已领到"被立刻杀掉。日级标记两种都记。
+        """
         if not line:
             return
 
@@ -275,39 +343,49 @@ class BetterGILogMonitor:
         if "▶" in line and "每日委托" in line and ("未完成" in line or "已领取" in line):
             self.commission_incomplete_seen = True
             self.last_commission_line = line
+            if live:
+                self.run_commission_settled = True
             return
 
         if "▶" in line and "每日委托" in line and "！" in line:
             self.commission_completed = True
             self.last_commission_line = line
+            if live:
+                self.run_commission_settled = True
             return
 
         if "▶" in line and "探索派遣" in line and ("未探索完成" in line or "已领取" in line):
             self.expedition_incomplete_seen = True
             self.last_expedition_line = line
+            if live:
+                self.run_expedition_settled = True
             return
 
         if "探索派遣" in line and "完成" in line and "未探索完成" not in line and "再次派遣" not in line:
             self.expedition_completed = True
             self.last_expedition_line = line
+            if live:
+                self.run_expedition_settled = True
 
-    def _parse_file_from_offset(self, path: Path, offset: int):
+    def _parse_file_from_offset(self, path: Path, offset: int, live: bool = False):
+        # live=True 只给 watch 循环用（新行）；启动回放（_initialize_from_existing_logs）
+        # 一律 False，避免历史日志污染"本次运行"标记。
         # 与 script_error_log_monitor 同口径：read 带超时，盘 IO 挂起时
         # 放弃本轮、offset 不退、下轮重试（读线程 daemon 化不拖累退出）
         chunk, exc = read_file_with_timeout(path, offset, self.encoding, self.read_timeout)
         if chunk is None and exc is None:
             self.logger.warning(
-                f"[GI监控] 读取超时({self.read_timeout:.0f}s)，本轮跳过: {path.name}")
+                '[GI监控] 读取超时(%.0fs)，本轮跳过: %s', self.read_timeout, path.name)
             return
         if exc is not None:
-            self.logger.debug(f"[GI监控] 读取 BetterGI 日志失败 {path}: {str(exc)}")
+            self.logger.debug('[GI监控] 读取 BetterGI 日志失败 %s: %s', path, str(exc))
             return
 
         if not chunk:
             return
 
         for raw_line in chunk.splitlines():
-            self._process_line(raw_line.strip())
+            self._process_line(raw_line.strip(), live=live)
 
     def _watch_loop(self):
         missing_dir_warned = False
@@ -317,14 +395,14 @@ class BetterGILogMonitor:
             try:
                 missing_dir_warned = self._watch_once(missing_dir_warned)
             except Exception as exc:
-                self.logger.error(f"[GI监控] 监控轮询异常（继续下一轮）: {exc}", exc_info=True)
+                self.logger.error('[GI监控] 监控轮询异常（继续下一轮）: %s', exc, exc_info=True)
             self.stop_event.wait(self.poll_interval)
 
     def _watch_once(self, missing_dir_warned: bool) -> bool:
         """单轮轮询；返回 missing_dir_warned 的新值。"""
         if not self.log_dir.exists():
             if not missing_dir_warned:
-                self.logger.warning(f"[GI监控] BetterGI 日志目录不存在，继续等待: {self.log_dir}")
+                self.logger.warning('[GI监控] BetterGI 日志目录不存在，继续等待: %s', self.log_dir)
                 return True
             return missing_dir_warned
 
@@ -347,7 +425,7 @@ class BetterGILogMonitor:
                 self._offsets[file_key] = previous_offset
                 continue
 
-            self._parse_file_from_offset(path, previous_offset)
+            self._parse_file_from_offset(path, previous_offset, live=True)
             self._offsets[file_key] = current_size
         return missing_dir_warned
 

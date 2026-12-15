@@ -155,7 +155,7 @@ def dismiss_blocking_popups(
     handled = 0
     for hwnd, title, rect in hits:
         if logger:
-            logger.info(f"[弹窗清理] 命中挡路窗口: {title!r} rect={rect} (hwnd={hwnd})")
+            logger.info('[弹窗清理] 命中挡路窗口: %r rect=%s (hwnd=%s)', title, rect, hwnd)
         if dry_run:
             continue
         rule = _matched_rule(title, rules) or {}
@@ -169,16 +169,16 @@ def dismiss_blocking_popups(
             if click_popup_close(hwnd, rect, off):
                 handled += 1
                 if logger:
-                    logger.info(f"[弹窗清理] 已点击关闭 X: {title!r}")
+                    logger.info('[弹窗清理] 已点击关闭 X: %r', title)
                 # 点偏没命中 X 时窗口仍在 → 最小化兜底，避免挡住游戏
                 time.sleep(0.3)
                 if win32gui is not None and win32gui.IsWindow(hwnd) and win32gui.IsWindowVisible(hwnd):
                     if minimize_window(hwnd) and logger:
-                        logger.info(f"[弹窗清理] 点击未关闭，已最小化兜底: {title!r}")
+                        logger.info('[弹窗清理] 点击未关闭，已最小化兜底: %r', title)
         else:
             # 默认 minimize：零误伤，弹窗随主窗最小化一起消失
             if minimize_window(hwnd):
                 handled += 1
                 if logger:
-                    logger.info(f"[弹窗清理] 已最小化挡路窗口: {title!r}")
+                    logger.info('[弹窗清理] 已最小化挡路窗口: %r', title)
     return handled

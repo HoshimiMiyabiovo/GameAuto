@@ -5,16 +5,31 @@
 
 仓库原本只有 `runtime/nshm_launcher.py`（启动+登录接管到主世界），没有任何日常
 流程与模板。这条链路的口径见 `docs/conventions/04-game-flows.md` 逆水寒条目
-「日课『游历』日常」节：F1 青崖书 → 推荐区「游历」卡 → 游历地图点蓝/红任务标记
-→ 任务卡「前往」→ 屏幕中心连点（出现选项或「点击空白」提示即停）→ 游历页
-「奖励领取」→ 左下「小镇」F2 收菜 → ESC 回大世界。
+「日课『游历』日常」节：F1 青崖书 → 推荐区「游历」卡 → 游历页看看有没有能做的
+（有就点蓝/红任务标记 → 任务卡「前往」→ 屏幕中心连点，出现选项或「点击空白」提示
+即停）→ 「奖励领取」→ ESC 回大世界。
+
+**小镇与游历各走各的路径（2026-12-16 用户口径）**：「子任务没有顺序，是看识别的，
+哪个刷出来了做哪个，刷到游历走游历路径，刷到小镇走小镇路径，免得已经刷到其中一个了
+还非要刷到另一个浪费时间。」两页虽然同属一个功能模块（左下「小镇 | 游历」双页签），
+但在日课推荐区是两张独立的卡，所以：
+
+- 本模块的 `run_youli_daily` / `run_youli_visit` **只管游历**（`run_youli_task` + 领
+  「奖励领取」），不为小镇多切一次页签；`ensure_youli_page` 只在模块恰好开在小镇页时
+  才切一下。
+- 小镇领取抽成 `claim_town_once`（切小镇页 → 「点击领取」/ F2 → 关浮层），由看板
+  （`nshm_daily`）点「小镇」卡时调用，**不看任务标记**。
+- 游历事件那半步用三档状态（`TASK_DONE` / `TASK_NONE` / `TASK_FAILED`）：**没得做不是
+  失败**（地图上今天没有可点标记），只有定位通道坏了或事件卡死才算失败。
 
 因此本模块**不是**一条写死坐标的点击序列，而是「OCR 认页 + 认词点击 + 三处熔断」：
 
 1. 每个页面都有 ≥2 专属标记的判据（`_is_main_world` / `_is_qingyashu_page` /
-   `_is_youli_page` / `_is_town_page`，全部登记在
+   `_is_youli_page` / `_is_town_page` / `_is_module_page`，全部登记在
    `tests/suite_page_judgement_policy.py`）。**禁止单词裸判**——「游历」「小镇」
-   既出现在青崖书卡片上、也出现在游历页/小镇页的左下双页签上，单词判页必然串。
+  既出现在青崖书卡片上、也出现在游历页/小镇页的左下双页签上，单词判页必然串。
+  其中 `_is_module_page` 只用来判「要不要先点卡片进模块」（游历页/小镇页任一命中即
+  已在模块内），不当页面证据用——两页同属一个模块，靠左下双页签互切。
 2. 三处熔断：连点有最大点击数 + 总超时；ESC 有「连续按不动就失败取证」的护栏；
    每一步推进前查 `stop_check`，长等待可中断。
 3. **任务标记不猜坐标**。地图上的花瓣状标记是同形多色的动态图标，位置每次刷新
@@ -80,11 +95,17 @@ import os
 import time
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from ..settings.paths import TEMPLATES_DIR
+
 LOG_TAG = "[逆水寒游历]"
 # flow_configs.json 里的流程键与内建动作名：手动跑（流程运行器 / CLI）与
 # 一条龙里串跑（登录接管 → 游历 → 战令）读的是**同一份**配置，改名要两处一起改。
 FLOW_KEY = "NSHM_DAILY"
 DAILY_ACTION = "nshm_youli"
+# 失败取证要跟游戏档案的 game_key 对齐（`games/nshm.py` 的 `game_key="nshm"`）：
+# `flow_failures` 表按 game_key 归档/过滤，漏传会写出空 game_key 的行，与战令
+# （nshm_battle_pass）和控制器（resolve_game_key）的取证口径不一致。
+GAME_KEY = "nshm"
 
 # ── 页面判据（每页 ≥2 专属标记，出处见 docs/conventions/04-game-flows.md）──────
 # 主世界 HUD 锚点：与 nshm_launcher 主世界双帧确认同源（跳跃/冲刺/上马/承影）。
@@ -117,12 +138,32 @@ YOULI_CLAIM_TEXTS = ("奖励领取",)
 # 蓝档任务标记模板（2026-12-14 从实机游历页裁的蓝色菱形档位标记；灰度互相关实测
 # 本页 1.000 / 小镇页 0.404 / 青崖书 0.465，跨页不串）。步骤没配 marker_templates
 # 时走这两张，配了就只认配置的。
+#
+# **必须给绝对路径**（2026-12-15 修）：原先写的是 "assets/templates/..." 相对串，
+# 而 `_locate_marker` 的 exists 判定按进程 CWD 解析。启动器把 CWD 定在仓库上一级
+# （scripts/launchers/start_gui_admin.bat 的 `cd /d "%PROJECT_DIR%"`），于是两张图
+# 明明在库被判"不存在"，模板通道从上线起一次都没成功过。锚到 TEMPLATES_DIR 后
+# 与 CWD 彻底解耦。
 DEFAULT_MARKER_TEMPLATES = (
-    "assets/templates/逆水寒-游历-任务标记-蓝.png",
-    "assets/templates/逆水寒-游历-任务标记-蓝2.png",
+    str(TEMPLATES_DIR / "逆水寒-游历-任务标记-蓝.png"),
+    str(TEMPLATES_DIR / "逆水寒-游历-任务标记-蓝2.png"),
 )
 TOWN_TAB_TEXTS = ("小镇",)
 TOWN_CLAIM_TEXTS = ("点击领取",)
+# 小镇页左下「小镇 / 游历」双页签里的另一半（小镇在左、游历在右）。
+YOULI_TAB_TEXTS = ("游历",)
+
+# ── 模块内两半的状态 ────────────────────────────────────────────────────────
+# 小镇/游历两页是同一模块，一趟走完的状态按半步记，调用方（看板）据此决定要不要
+# 再单独进一次模块。`TASK_NONE` 是**空态不是失败**：地图上今天没有可做的游历事件。
+TASK_DONE = "done"
+TASK_NONE = "none"
+TASK_FAILED = "failed"
+TASK_SKIPPED = "skipped"
+# `_open_task_card` 的失败文案里出现这个片段 = 定位通道真的试过（点过候选点 / 模板
+# 命中过），只是没等到任务卡 → 按「今天没得做」跳过；否则（没有通道 / 模板文件缺失
+# / 模板匹配异常）是配置或依赖问题，要如实失败。
+TASK_ATTEMPT_HINT = "尝试："
 
 # ── 区域（窗口比例，x0/y0/x1/y1）─────────────────────────────────────────────
 # 以下三处都用 2026-12-14 手采帧（1919×1079）核对过：框内确实含目标文字。
@@ -153,6 +194,9 @@ DEFAULT_STEP_TIMEOUT_SEC = 20.0
 STALL_LIMIT = 3
 # ESC 兜底：按这么多次仍不动就判卡死（04 篇「ESC 不是万能的」要求熔断）。
 ESC_RETRY_LIMIT = 3
+# 打开青崖书最多按几次 F1：F1 是开关，按在已打开的看板上会把它关掉；落在
+# 「按丢一次 / 把看板关了」两种情况下都需要再按一次自愈（2026-12-14 实机）。
+QINGYASHU_OPEN_ATTEMPTS = 2
 _ACTION_COOLDOWN_SEC = 1.2
 
 
@@ -166,13 +210,10 @@ def _stopped(stop_check: Optional[Callable[[], bool]]) -> bool:
 
 
 def _norm(text: str) -> str:
-    """与 `ocr_click_tester._normalize_text` 同口径；导入失败时用等价兜底。"""
-    try:
-        from .ocr_click_tester import _normalize_text
+    """OCR 文本归一化：直接走无依赖的 ocr_text.normalize_ocr_text（全项目同口径）。"""
+    from .ocr_text import normalize_ocr_text
 
-        return _normalize_text(text)
-    except Exception:  # noqa: BLE001 - 单测环境可能没有 OCR 依赖
-        return "".join(str(text or "").split()).lower()
+    return normalize_ocr_text(text)
 
 
 def _texts(results: Sequence[Dict]) -> List[str]:
@@ -272,20 +313,17 @@ def _beat_heartbeat() -> None:
         return
 
 
-def _sleep(stop_check, sec: float) -> bool:
-    """可中断睡眠：返回 True 表示睡完了，False 表示期间收到停止。
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
 
-    顺带打心跳：本模块所有等待都过这个函数，是唯一的心跳打点处。
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 + 续任务
+    心跳）。入口先调本模块 `_beat_heartbeat()`，保持「本模块所有等待都打心跳」的约定；
+    套件 patch `_beat_heartbeat` 数心跳的写法继续有效。
     """
-    remain = max(0.0, float(sec))
-    while remain > 0:
-        if _stopped(stop_check):
-            return False
-        _beat_heartbeat()
-        chunk = min(0.2, remain)
-        time.sleep(chunk)
-        remain -= chunk
-    return not _stopped(stop_check)
+    _beat_heartbeat()
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
 
 
 def _local_frac(center, rect) -> Optional[Tuple[float, float]]:
@@ -426,13 +464,23 @@ def _find_option(
 
 def _record_failure(logger: logging.Logger, hwnd, stage: str, detail: str,
                     results: Sequence[Dict]) -> None:
+    """落统一取证链（`flow_diagnostics.record_failure`）：截图 + 标注图 + 当帧 OCR。
+
+    `game_key` 必须一起传：`flow_failures` 表按 `game_key` 归档，`query_flow_failures`
+    也支持按游戏过滤；漏传就会写出 game_key 为空的行，跟控制器
+    `_record_flow_exception_evidence`（传了 `resolve_game_key`）和战令
+    （`nshm_battle_pass` 传 `game_key="nshm"`）口径不一致，按游戏筛失败时逆水寒
+    的日课/游历失败会整批漏掉。本模块的 `_record_failure` 同时被 `nshm_daily` 复用，
+    改这里一处即可覆盖游历与日课看板两条流程。
+    """
     try:
         from .flow_diagnostics import record_failure
 
         sample = [str(r.get("text") or "") for r in (results or [])][:20]
         record_failure(
             logger, "NSHM_DAILY", stage, detail,
-            hwnd=hwnd, ocr_results=list(results or []), ocr_sample=sample,
+            hwnd=hwnd, game_key=GAME_KEY,
+            ocr_results=list(results or []), ocr_sample=sample,
         )
     except Exception as exc:  # noqa: BLE001 - 取证失败不改变结论
         logger.debug("%s 落取证失败: %s", LOG_TAG, exc)
@@ -441,8 +489,18 @@ def _record_failure(logger: logging.Logger, hwnd, stage: str, detail: str,
 # ── 页面判定（登记在 tests/suite_page_judgement_policy.py）──────────────────
 
 def _is_main_world(results: Sequence[Dict]) -> bool:
-    """主世界 HUD 锚点 ≥2（跳跃/冲刺/上马/承影）。"""
-    return _count_markers(_texts(results), MAIN_WORLD_ANCHORS) >= 2
+    """主世界：HUD 锚点 ≥2（跳跃/冲刺/上马/承影）或底部等级行（99(28)级）。
+
+    等级行是同源兜底（`nshm_launcher.is_main_level_line`）：HUD 键位提示淡出后
+    OCR 会整帧漏读 4 个锚点（2026-12-15 提权实跑 #821 的 10 文本帧），等级行仍
+    稳定可读；其它页面没有「数字(数字)级」格式。
+    """
+    texts = _texts(results)
+    if _count_markers(texts, MAIN_WORLD_ANCHORS) >= 2:
+        return True
+    from .nshm_launcher import is_main_level_line
+
+    return is_main_level_line(texts)
 
 
 def _is_qingyashu_page(results: Sequence[Dict]) -> bool:
@@ -473,6 +531,16 @@ def _is_town_page(results: Sequence[Dict]) -> bool:
     return _count_markers(_texts(results), TOWN_PAGE_MARKERS) >= 2
 
 
+def _is_module_page(results: Sequence[Dict]) -> bool:
+    """游历/小镇模块：两页任一侧命中即可（两页靠左下双页签互切，同一模块）。
+
+    看板点「小镇」卡 / 「游历」卡都落到这一整个模块上，具体落在哪一页由游戏决定
+    （会记住上次停留的页签），所以入口只要求「在模块内」，再由各自路径把页签切到
+    自己那一页（`ensure_youli_page` / `_switch_to_town`）。
+    """
+    return _is_youli_page(results) or _is_town_page(results)
+
+
 # ── 分步实现 ────────────────────────────────────────────────────────────────
 
 def _wait_page(logger, hwnd, predicate, stop_check, timeout_sec) -> Tuple[bool, List[Dict]]:
@@ -485,7 +553,7 @@ def _wait_page(logger, hwnd, predicate, stop_check, timeout_sec) -> Tuple[bool, 
         last = _ocr(logger, hwnd)
         if predicate(last):
             return True, last
-        if not _sleep(stop_check, 0.6):
+        if not _sleep(0.6, stop_check):
             return False, last
     return False, last
 
@@ -501,7 +569,7 @@ def _ensure_main_world(logger, hwnd, stop_check) -> Tuple[bool, str, List[Dict]]
         if _stopped(stop_check):
             return False, "用户停止", results
         _press_escape(logger)
-        if not _sleep(stop_check, _ACTION_COOLDOWN_SEC):
+        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", results
         results = _ocr(logger, hwnd)
         if _is_main_world(results):
@@ -517,31 +585,58 @@ def _ensure_main_world(logger, hwnd, stop_check) -> Tuple[bool, str, List[Dict]]
 
 
 def _open_qingyashu(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, List[Dict]]:
-    """F1 打开青崖书；也支持用 `qingyashu_entry_point_frac` 直接点 HUD 图标。"""
+    """F1 打开青崖书；也支持用 `qingyashu_entry_point_frac` 直接点 HUD 图标。
+
+    2026-12-14 实机教训：**F1 是开关**。风云狂欢礼升级失败后 `_ensure_main_world`
+    从面板按 ESC 回退，一次 ESC 只退一层、落点正好是青崖书看板；旧实现不看当前页
+    就盲按 F1，把刚退回来的看板又关掉，之后空等 20s → `_ensure_board` 失败 →
+    整块日课判红（五卡与 100 进度一起丢，见 flow_failures #808）。现在：
+    ①已在看板/游历页直接放行，不碰键盘；②按一次没命中且画面回主世界（F1 被吞，
+    或把开着的看板关了）就再按一次，最多 `QINGYASHU_OPEN_ATTEMPTS` 次；
+    ③过渡/未知页面期间不连按——连按第二下会把刚渲染出来的看板关掉。
+    """
     timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
-    entry = step.get("qingyashu_entry_point_frac")
-    if isinstance(entry, (list, tuple)) and len(entry) == 2 and rect:
-        _click_frac(logger, rect, (float(entry[0]), float(entry[1])))
-        logger.info("%s 点日课入口图标 @ 比例 %s", LOG_TAG, tuple(entry))
-    else:
-        _press_key(logger, "f1")
-        logger.info("%s 按 F1 打开日课", LOG_TAG)
-    if not _sleep(stop_check, _ACTION_COOLDOWN_SEC):
-        return False, "用户停止", []
-    ok, results = _wait_page(logger, hwnd, _is_qingyashu_page, stop_check, timeout)
-    if ok:
+    results = _ocr(logger, hwnd)
+    if _is_qingyashu_page(results):
         return True, "青崖书已打开", results
     if _is_youli_page(results):
         return True, "已在游历页（青崖书被跳过）", results
-    return False, f"按 F1 后 {timeout:.0f}s 内未见到青崖书（标题「青崖书」+「活力/推荐/日课点进度」）", results
+    entry = step.get("qingyashu_entry_point_frac")
+    use_entry = isinstance(entry, (list, tuple)) and len(entry) == 2 and bool(rect)
+    last_detail = ""
+    for attempt in range(1, QINGYASHU_OPEN_ATTEMPTS + 1):
+        if attempt > 1 and not _is_main_world(results):
+            # 上一轮没打开又不在主世界：可能还在开页动画/停在别的页面，
+            # 再按一次只会把画面按乱，把当前帧交回上层如实判定。
+            break
+        if use_entry:
+            _click_frac(logger, rect, (float(entry[0]), float(entry[1])))
+            logger.info("%s 点日课入口图标 @ 比例 %s（第 %d 次）", LOG_TAG, tuple(entry), attempt)
+        else:
+            _press_key(logger, "f1")
+            logger.info("%s 按 F1 打开日课（第 %d/%d 次）", LOG_TAG, attempt,
+                        QINGYASHU_OPEN_ATTEMPTS)
+        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+            return False, "用户停止", results
+        wait_sec = timeout if attempt == 1 else max(2.0, timeout * 0.5)
+        ok, results = _wait_page(logger, hwnd, _is_qingyashu_page, stop_check, wait_sec)
+        if ok:
+            return True, "青崖书已打开", results
+        if _is_youli_page(results):
+            return True, "已在游历页（青崖书被跳过）", results
+        last_detail = (f"按 F1 后 {timeout:.0f}s 内未见到青崖书"
+                       "（标题「青崖书」+「活力/推荐/日课点进度」）")
+        if attempt < QINGYASHU_OPEN_ATTEMPTS:
+            logger.info("%s %s，当前回主世界，重按一次 F1 自愈", LOG_TAG, last_detail)
+    return False, last_detail or f"{timeout:.0f}s 内未见到青崖书", results
 
 
 def _open_youli_page(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, List[Dict]]:
-    """青崖书 → 推荐区「游历」卡片 → 游历页。"""
+    """青崖书 → 推荐区「游历」卡片 → 游历/小镇模块（落在哪一页由游戏决定）。"""
     timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
     results = _ocr(logger, hwnd)
-    if _is_youli_page(results):
-        return True, "已在游历页", results
+    if _is_module_page(results):
+        return True, "已在游历/小镇页", results
     # 「游历」在青崖书上是推荐卡标题；区域限在推荐卡片行（y 0.42~0.68）防点到左侧页签。
     item = _find_point(results, ("游历",), rect, region_frac=(0.20, 0.40, 1.0, 0.70))
     if item is None:
@@ -550,11 +645,11 @@ def _open_youli_page(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, L
         return False, "青崖书上未找到「游历」卡片文字", results
     logger.info("%s 点「游历」卡片 @ %s", LOG_TAG, item.get("center"))
     _click_screen(logger, item["center"])
-    if not _sleep(stop_check, _ACTION_COOLDOWN_SEC):
+    if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
         return False, "用户停止", results
-    ok, results2 = _wait_page(logger, hwnd, _is_youli_page, stop_check, timeout)
+    ok, results2 = _wait_page(logger, hwnd, _is_module_page, stop_check, timeout)
     if ok:
-        return True, "已进入游历页", results2
+        return True, "已进入游历/小镇模块", results2
     return False, f"点「游历」后 {timeout:.0f}s 内未进入游历页", results2
 
 
@@ -622,7 +717,7 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect) -
     if hit:
         _click_screen(logger, hit)
         tried.append(f"模板 {detail}")
-        if not _sleep(stop_check, _ACTION_COOLDOWN_SEC):
+        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", []
         ok, results = _wait_page(
             logger, hwnd,
@@ -632,7 +727,7 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect) -
             return True, f"任务卡已打开（{detail}）", results
         logger.info("%s 模板命中但未见任务卡「前往」，转候选点通道", LOG_TAG)
         _press_escape(logger)
-        _sleep(stop_check, _ACTION_COOLDOWN_SEC)
+        _sleep(_ACTION_COOLDOWN_SEC, stop_check)
     else:
         if detail:
             logger.info("%s %s", LOG_TAG, detail)
@@ -642,7 +737,7 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect) -
             return False, "用户停止", []
         _click_frac(logger, rect, frac)
         tried.append(f"候选点 {frac}")
-        if not _sleep(stop_check, _ACTION_COOLDOWN_SEC):
+        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", []
         ok, results = _wait_page(
             logger, hwnd,
@@ -651,7 +746,7 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect) -
         if ok:
             return True, f"任务卡已打开（候选点 {frac}）", results
         _press_escape(logger)
-        _sleep(stop_check, _ACTION_COOLDOWN_SEC)
+        _sleep(_ACTION_COOLDOWN_SEC, stop_check)
 
     if not hit and not tried:
         return False, (
@@ -659,7 +754,7 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect) -
             f"（{detail or '模板通道未返回细节'}）。可在 flow 步骤里配 `marker_templates`"
             "（彩色模板，use_color=True）或 `marker_point_fracs`（逐个验证的候选比例坐标）"
         ), []
-    return False, f"任务标记定位失败（尝试：{'；'.join(tried)}）", []
+    return False, f"任务标记定位失败（{TASK_ATTEMPT_HINT}{'；'.join(tried)}）", []
 
 
 def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[bool, str, List[Dict]]:
@@ -703,7 +798,7 @@ def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[b
                 return True, "选项已选中", results
         _click_frac(logger, rect, (0.5, 0.5))
         clicks += 1
-        if not _sleep(stop_check, interval):
+        if not _sleep(interval, stop_check):
             return False, "用户停止", results
         after = _ocr(logger, hwnd)
         after_texts = _texts(after)
@@ -746,7 +841,7 @@ def _dismiss_popups(logger, hwnd, stop_check, rounds: int = 2) -> List[Dict]:
             break
         _click_frac(logger, rect, DEFAULT_BLANK_POINT_FRAC)
         logger.info("%s 关闭领奖浮层", LOG_TAG)
-        _sleep(stop_check, _ACTION_COOLDOWN_SEC)
+        _sleep(_ACTION_COOLDOWN_SEC, stop_check)
     return results
 
 
@@ -757,7 +852,7 @@ def _claim_youli_rewards(logger, hwnd, step, stop_check, rect) -> Tuple[bool, st
     results = _ocr(logger, hwnd)
     if not _is_youli_page(results):
         _press_escape(logger)
-        _sleep(stop_check, _ACTION_COOLDOWN_SEC)
+        _sleep(_ACTION_COOLDOWN_SEC, stop_check)
         ok, results = _wait_page(logger, hwnd, _is_youli_page, stop_check, timeout)
         if not ok:
             return False, f"领取奖励前 {timeout:.0f}s 内未回到游历页", results
@@ -769,7 +864,7 @@ def _claim_youli_rewards(logger, hwnd, step, stop_check, rect) -> Tuple[bool, st
         return True, "游历页未见「奖励领取」（可能今日已领）", results
     logger.info("%s 点「奖励领取」@ %s", LOG_TAG, item.get("center"))
     _click_screen(logger, item["center"])
-    _sleep(stop_check, _ACTION_COOLDOWN_SEC)
+    _sleep(_ACTION_COOLDOWN_SEC, stop_check)
     results = _dismiss_popups(logger, hwnd, stop_check)
     return True, "游历奖励已领取", results
 
@@ -787,11 +882,31 @@ def _switch_to_town(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, Li
         return False, "未找到左下「小镇」页签", results
     logger.info("%s 切换「小镇」@ %s", LOG_TAG, item.get("center"))
     _click_screen(logger, item["center"])
-    _sleep(stop_check, _ACTION_COOLDOWN_SEC)
+    _sleep(_ACTION_COOLDOWN_SEC, stop_check)
     ok, results = _wait_page(logger, hwnd, _is_town_page, stop_check, timeout)
     if not ok:
         return False, f"点「小镇」后 {timeout:.0f}s 内未进入小镇页", results
     return True, "已进入小镇", results
+
+
+def _switch_to_youli(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, List[Dict]]:
+    """小镇页左下「游历」页签 → 游历页（小镇领完再回游历做事件）。"""
+    timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
+    results = _ocr(logger, hwnd)
+    if _is_youli_page(results):
+        return True, "已在游历页", results
+    item = _find_point(results, YOULI_TAB_TEXTS, rect, TOWN_TAB_REGION_FRAC)
+    if item is None:
+        item = _find_point(results, YOULI_TAB_TEXTS, rect)
+    if item is None:
+        return False, "未找到左下「游历」页签", results
+    logger.info("%s 切换「游历」@ %s", LOG_TAG, item.get("center"))
+    _click_screen(logger, item["center"])
+    _sleep(_ACTION_COOLDOWN_SEC, stop_check)
+    ok, results = _wait_page(logger, hwnd, _is_youli_page, stop_check, timeout)
+    if not ok:
+        return False, f"点「游历」后 {timeout:.0f}s 内未进入游历页", results
+    return True, "已进入游历", results
 
 
 def _claim_town_harvest(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, List[Dict]]:
@@ -806,7 +921,7 @@ def _claim_town_harvest(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str
     else:
         logger.info("%s 未见「点击领取」按钮，改按 F2 收菜", LOG_TAG)
         _press_key(logger, "f2")
-    _sleep(stop_check, _ACTION_COOLDOWN_SEC)
+    _sleep(_ACTION_COOLDOWN_SEC, stop_check)
     results = _dismiss_popups(logger, hwnd, stop_check)
     return True, "小镇收菜完成", results
 
@@ -821,7 +936,7 @@ def _back_to_main_world(logger, hwnd, stop_check) -> Tuple[bool, str, List[Dict]
         if _is_main_world(results):
             return True, "已回大世界", results
         _press_escape(logger)
-        if not _sleep(stop_check, _ACTION_COOLDOWN_SEC):
+        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", results
         results = _ocr(logger, hwnd)
         if _is_main_world(results):
@@ -833,6 +948,149 @@ def _back_to_main_world(logger, hwnd, stop_check) -> Tuple[bool, str, List[Dict]
     return False, f"ESC {ESC_RETRY_LIMIT} 次仍未回到大世界", results
 
 
+# ── 模块内两条路径：游历一趟（有事件就做 + 领奖励）/ 小镇领取一趟 ────────────
+
+def run_youli_task(
+    logger, hwnd, step, scales, confidences, stop_check, deadline,
+) -> Tuple[str, str]:
+    """在游历页做一次游历事件：点任务标记 → 任务卡「前往」→ 中心连点推进。
+
+    返回 (状态, 说明)，状态三档（用户 2026-12-16 口径：「看看游历有没有能做的」）：
+    - `TASK_DONE`：事件推进完了（「奖励领取」由 `run_youli_visit` 接着点）；
+    - `TASK_NONE`：地图上没有可点的标记 / 点过候选点也没等到任务卡 —— 今天没得做，
+      **不是失败**，不要让整块日课因此判红；
+    - `TASK_FAILED`：定位通道坏了（模板缺失 / 模板匹配异常）或事件卡住 —— 如实失败并取证。
+    """
+    rect = _rect(hwnd)
+    if not rect:
+        return TASK_FAILED, "窗口区域取不到（最小化/句柄失效）"
+    ok, detail, results = _open_task_card(
+        logger, hwnd, step, scales, confidences, stop_check, rect)
+    if not ok:
+        if TASK_ATTEMPT_HINT in detail:
+            logger.info("%s %s（按「今天没得做」跳过）", LOG_TAG, detail)
+            return TASK_NONE, detail
+        _record_failure(logger, hwnd, "打开任务", detail, results)
+        return TASK_FAILED, detail
+    logger.info("%s %s", LOG_TAG, detail)
+
+    # 任务卡上的「前往」（短串 + 排除「前往航海」这类常驻页签词）
+    go = _task_card_go_item(results)
+    if go is None:
+        results = _ocr(logger, hwnd)
+        go = _task_card_go_item(results)
+    if go is None:
+        _record_failure(logger, hwnd, "点前往", "任务卡上未找到「前往」", results)
+        return TASK_FAILED, "任务卡上未找到「前往」"
+    logger.info("%s 点「前往」@ %s", LOG_TAG, go.get("center"))
+    _click_screen(logger, go["center"])
+    if not _sleep(_ACTION_COOLDOWN_SEC * 2, stop_check):
+        return TASK_FAILED, "用户停止"
+
+    ok, detail, results = _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline)
+    if not ok:
+        _record_failure(logger, hwnd, "对话推进", detail, results)
+        return TASK_FAILED, detail
+    logger.info("%s %s", LOG_TAG, detail)
+    return TASK_DONE, detail
+
+
+def ensure_youli_page(logger, hwnd, step, stop_check) -> Tuple[bool, str]:
+    """保证在「游历」页：已经在就直接过；模块开在小镇页就点左下「游历」页签切过去。"""
+    rect = _rect(hwnd)
+    if not rect:
+        return False, "窗口区域取不到（最小化/句柄失效）"
+    results = _ocr(logger, hwnd)
+    if _is_youli_page(results):
+        return True, "已在游历页"
+    if not _is_module_page(results):
+        return False, "当前不在游历/小镇页（模块没打开）"
+    ok, detail, _results = _switch_to_youli(logger, hwnd, step, stop_check, rect)
+    return ok, detail
+
+
+def run_youli_visit(
+    logger,
+    hwnd,
+    step,
+    *,
+    scales=None,
+    confidences=None,
+    stop_check: Optional[Callable[[], bool]] = None,
+    deadline: Optional[float] = None,
+) -> Tuple[bool, str, str]:
+    """游历页一趟：**只看游历**——有事件就做一次（`run_youli_task`）→ 点「奖励领取」。
+
+    用户口径（2026-12-16）：「子任务没有顺序，是看识别的，哪个刷出来了做哪个，刷到游历
+    走游历路径，刷到小镇走小镇路径，免得已经刷到其中一个了还非要刷到另一个浪费时间」。
+    所以这条路径**不碰小镇**（小镇领取走 `claim_town_once`，由看板「小镇」卡触发），
+    也**不要求**地图上一定有事件（今天没得做是空态，不是失败）。
+
+    调用前必须已经在游历页（`ensure_youli_page`）；ESC 回大世界/回看板由调用方负责。
+    返回 (是否成功, 说明, 状态)：状态是 `TASK_DONE` / `TASK_NONE` / `TASK_FAILED`。
+    """
+    step = dict(step or {})
+    if deadline is None:
+        try:
+            timeout = max(30.0, float(step.get("timeout_sec") or DEFAULT_TIMEOUT_SEC))
+        except (TypeError, ValueError):
+            timeout = DEFAULT_TIMEOUT_SEC
+        deadline = time.time() + timeout
+    if not _rect(hwnd):
+        return False, "窗口区域取不到（最小化/句柄失效）", TASK_SKIPPED
+    if _stopped(stop_check):
+        return False, "用户停止", TASK_SKIPPED
+    if time.time() > deadline:
+        return False, "游历页一趟前总预算已用尽", TASK_SKIPPED
+
+    ok, detail = ensure_youli_page(logger, hwnd, step, stop_check)
+    if not ok:
+        _record_failure(logger, hwnd, "切游历", detail, _ocr(logger, hwnd))
+        return False, detail, TASK_SKIPPED
+    logger.info("%s %s", LOG_TAG, detail)
+
+    status, detail = run_youli_task(
+        logger, hwnd, step, scales, confidences, stop_check, deadline)
+    if status == TASK_FAILED:
+        return False, f"游历事件失败：{detail}", TASK_FAILED
+    note = "游历事件完成" if status == TASK_DONE else "游历暂无可做任务（地图上没有可点标记）"
+
+    # 游历页右下「奖励领取」：事件做过、或挂着累积收益都点一下；没有按钮不算失败
+    ok, claim_detail, results = _claim_youli_rewards(logger, hwnd, step, stop_check,
+                                                    _rect(hwnd) or (0, 0, 1, 1))
+    if not ok:
+        _record_failure(logger, hwnd, "领取游历奖励", claim_detail, results)
+        return False, claim_detail, status
+    return True, f"{note}；{claim_detail}", status
+
+
+def claim_town_once(logger, hwnd, step, stop_check) -> Tuple[bool, str]:
+    """小镇领取一趟（给看板「小镇」卡用）：切到小镇页 → 「点击领取」/F2 → 关浮层。
+
+    用户口径（2026-12-16）：小镇有它**自己**的卡与路径，「刷到小镇就走小镇路径」，
+    别为了没刷出来的游历多做一步。所以这里**不碰游历**，也不看任务标记——只领收益
+    （「点击领取」自带 F2 文案；当天领过按钮就不出现 → 空态跳过，不算失败）。
+
+    调用前必须已经在模块内（游历页或小镇页）。返回 (是否成功, 说明)。
+    """
+    rect = _rect(hwnd)
+    if not rect:
+        return False, "窗口区域取不到（最小化/句柄失效）"
+    if not _is_module_page(_ocr(logger, hwnd)):
+        return False, "当前不在游历/小镇页（模块没打开）"
+    ok, detail, results = _switch_to_town(logger, hwnd, step, stop_check, rect)
+    if not ok:
+        _record_failure(logger, hwnd, "切小镇", detail, results)
+        return False, detail
+    logger.info("%s %s", LOG_TAG, detail)
+    ok, detail, results = _claim_town_harvest(logger, hwnd, step, stop_check, rect)
+    if not ok:
+        _record_failure(logger, hwnd, "小镇领取", detail, results)
+        return False, detail
+    logger.info("%s %s", LOG_TAG, detail)
+    return True, detail
+
+
 # ── 入口 ────────────────────────────────────────────────────────────────────
 
 def load_daily_step(logger: Optional[logging.Logger] = None) -> Optional[dict]:
@@ -842,7 +1100,7 @@ def load_daily_step(logger: Optional[logging.Logger] = None) -> Optional[dict]:
     游历并留痕——别把它当失败（缺配置不该把同一次任务里的战令收益也判红）。
 
     为什么复用流程配置、不在 app 配置里另开一套参数：`marker_templates`、
-    `marker_point_fracs`、`skip_town`、步骤级 `timeout_sec` 这些是用户按实机帧
+    `marker_point_fracs`、步骤级 `timeout_sec` 这些是用户按实机帧
     调出来的，手动跑 NSHM_DAILY 与一条龙里串跑必须读同一份，否则「流程运行器里
     调好了、进批次又漂了」。走 `_load_flow_config` 还能一并拿到 runner 的路径
     归一化（模板路径 → 绝对路径），与 run_flow 解析出来的口径一致。
@@ -872,10 +1130,13 @@ def run_youli_daily(
     confidences=None,
     stop_check: Optional[Callable[[], bool]] = None,
 ) -> Tuple[bool, str]:
-    """逆水寒「日课 → 游历」日常：主世界 → 青崖书 → 游历页 → 任务 → 领奖 → 小镇收菜 → 回大世界。
+    """逆水寒「日课 → 游历」日常：主世界 → 青崖书 → 游历页（有事件就做一次）→ 回大世界。
 
-    返回 (是否成功, 说明)。任一步失败都如实返回失败原因（不静默跳过、不写成成功），
-    并把当帧 OCR 落到 flow_failures 供 `tools/flow_failure_report.py` 聚合。
+    **只管游历**：小镇是另一张卡、另一条路径（看板「小镇」卡 → `claim_town_once`）。
+    用户 2026-12-16 口径「子任务没有顺序，哪个刷出来了做哪个」——游历卡被认出来就走这条，
+    不为没刷出的小镇多切换一次页签。返回 (是否成功, 说明)。任一步失败都如实返回失败
+    原因（不静默跳过、不写成成功），并把当帧 OCR 落到 flow_failures 供
+    `tools/flow_failure_report.py` 聚合。
     """
     step = dict(step or {})
     try:
@@ -909,52 +1170,16 @@ def run_youli_daily(
         return False, detail
     logger.info("%s %s", LOG_TAG, detail)
 
-    ok, detail, results = _open_task_card(
-        logger, hwnd, step, scales, confidences, stop_check, rect)
+    # 只看游历：小镇有自己的卡与路径（看板「小镇」卡走 claim_town_once），
+    # 不能因为游历这张卡在就顺手去切换小镇页白跑一趟（2026-12-16 用户校正）。
+    ok, detail, _status = run_youli_visit(
+        logger, hwnd, step, scales=scales, confidences=confidences,
+        stop_check=stop_check, deadline=deadline,
+    )
     if not ok:
-        _record_failure(logger, hwnd, "打开任务", detail, results)
+        _record_failure(logger, hwnd, "游历一趟", detail, _ocr(logger, hwnd))
         return False, detail
     logger.info("%s %s", LOG_TAG, detail)
-
-    # 任务卡上的「前往」（短串 + 排除「前往航海」这类常驻页签词）
-    go = _task_card_go_item(results)
-    if go is None:
-        results = _ocr(logger, hwnd)
-        go = _task_card_go_item(results)
-    if go is None:
-        _record_failure(logger, hwnd, "点前往", "任务卡上未找到「前往」", results)
-        return False, "任务卡上未找到「前往」"
-    logger.info("%s 点「前往」@ %s", LOG_TAG, go.get("center"))
-    _click_screen(logger, go["center"])
-    if not _sleep(stop_check, _ACTION_COOLDOWN_SEC * 2):
-        return False, "用户停止"
-
-    ok, detail, results = _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline)
-    if not ok:
-        _record_failure(logger, hwnd, "对话推进", detail, results)
-        return False, detail
-    logger.info("%s %s", LOG_TAG, detail)
-
-    ok, detail, results = _claim_youli_rewards(logger, hwnd, step, stop_check, rect)
-    if not ok:
-        _record_failure(logger, hwnd, "领取游历奖励", detail, results)
-        return False, detail
-    logger.info("%s %s", LOG_TAG, detail)
-
-    if bool(step.get("skip_town", False)):
-        town_detail = "按配置跳过小镇收菜"
-    else:
-        ok, detail, results = _switch_to_town(logger, hwnd, step, stop_check, rect)
-        if not ok:
-            _record_failure(logger, hwnd, "切小镇", detail, results)
-            return False, detail
-        logger.info("%s %s", LOG_TAG, detail)
-        ok, detail, results = _claim_town_harvest(logger, hwnd, step, stop_check, rect)
-        if not ok:
-            _record_failure(logger, hwnd, "小镇收菜", detail, results)
-            return False, detail
-        town_detail = detail
-        logger.info("%s %s", LOG_TAG, detail)
 
     ok, detail, results = _back_to_main_world(logger, hwnd, stop_check)
     if not ok:
@@ -962,4 +1187,4 @@ def run_youli_daily(
         return False, detail
     logger.info("%s %s", LOG_TAG, detail)
 
-    return True, f"游历完成：{town_detail}"
+    return True, f"游历完成：{detail}"

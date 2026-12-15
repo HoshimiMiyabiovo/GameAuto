@@ -4,17 +4,19 @@
 启动器也叫 `launcher.exe`。控制器有三处会从 `launcher` 的文件名推导出按名杀
 （全机通杀），外加 `_launch_normal` 用子串匹配认 PID——一个白银之城任务收尾
 会把本机其他游戏的启动器一起杀掉，或把别人的启动器记成本任务的脚本 PID 后
-连坐杀整棵树。app 配置 `cleanup_by_pid_only=true`（白银之城档案默认开）后：
+连坐杀整棵树。app 配置 `cleanup_by_pid_only=true`（白银之城、逆水寒档案默认开）后：
 只杀本轮亲手拉起、且身份核对得上（PID + 创建时间 + 进程名）的进程及其子树。
 
 节清单：
-  [1] 接线：白银之城档案开开关；纯默认合并后开关在；未配置的游戏默认关
+  [1] 接线：白银之城 / 逆水寒档案开开关；纯默认合并后开关在；未配置的游戏默认关
   [2] 收尾：同名的外部启动器不杀；本轮进程（游戏 / 拉起的 stub）按 PID 杀
   [3] 身份核对：PID 被复用 / 名字不符 / 没登记快照 → 不杀
   [4] 启动前预清理：不按 script_process_name 杀同名启动器；安装目录内的照旧清
   [5] 轮询扫杀：launcher 推导的候选名不杀；显式点名名单照旧生效
   [6] _launch_normal：只认 CreateProcess 返回的 PID，不按子串猜
   [7] 对照：开关关着时旧行为不变（其余游戏不受影响）
+  [8] 复现 12-14 逆水寒启动前预清理：蓝原 5 个 launcher.exe 一个都不杀
+  [9] 复现 12-15 轮询扫杀：游戏目录里的 Launcher.exe 文件名不拿去全机按名杀
 
 跑法：`.venv\\Scripts\\python.exe tests/suite_pid_only_cleanup_20261212.py`
 """
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import io as _io
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -205,7 +208,8 @@ def stub_snapshot(create_time=T0 + 200):
 # [1] 接线
 # ---------------------------------------------------------------------------
 def test_wiring():
-    print("[1] 接线：白银之城档案开 cleanup_by_pid_only，未配置的游戏默认关")
+    print("[1] 接线：白银之城 / 逆水寒档案开 cleanup_by_pid_only，未配置的游戏默认关")
+    from game_auto.games.nshm import PROFILE as NSHM_PROFILE
     from game_auto.games.silver_palace import PROFILE
     from game_auto.settings import manager as cm
 
@@ -213,9 +217,23 @@ def test_wiring():
     check("白银之城 default_app 开了 cleanup_by_pid_only",
           PROFILE.default_app.get("cleanup_by_pid_only") is True,
           PROFILE.default_app.get("cleanup_by_pid_only"))
+    check("逆水寒 default_app 开了 cleanup_by_pid_only",
+          NSHM_PROFILE.default_app.get("cleanup_by_pid_only") is True,
+          NSHM_PROFILE.default_app.get("cleanup_by_pid_only"))
     merged = cm._merge_defaults(cm._default_config(), {})
     check("纯默认配置合并后开关仍在",
-          merged["apps"]["SilverPalace"].get("cleanup_by_pid_only") is True)
+          merged["apps"]["SilverPalace"].get("cleanup_by_pid_only") is True
+          and merged["apps"]["Nshm"].get("cleanup_by_pid_only") is True)
+    # 本机 app_config 的 apps.Nshm 段没写这个键（历史配置）：合并默认模板后必须继承
+    merged_local = cm._merge_defaults(cm._default_config(), {
+        "apps": {"Nshm": {
+            "launcher": r"X:\labs\Nshm\Launcher.exe",
+            "script_process_name": "FufuLauncher.exe",
+        }},
+    })
+    check("旧配置没写键也继承 default_app 的开关",
+          merged_local["apps"]["Nshm"].get("cleanup_by_pid_only") is True,
+          merged_local["apps"]["Nshm"].get("cleanup_by_pid_only"))
     check("未配置的游戏默认走旧行为", ctl._cleanup_by_pid_only({}) is False)
     check("显式 false 仍为关", ctl._cleanup_by_pid_only({"cleanup_by_pid_only": False}) is False)
 
@@ -447,6 +465,97 @@ def test_legacy_unchanged():
     check("旧行为：轮询扫杀仍按 launcher 文件名杀最新同名进程", killed == [502], killed)
 
 
+# ---------------------------------------------------------------------------
+# [8] 2026-12-14 逆水寒启动前预清理误杀蓝原启动器现场复现
+# ---------------------------------------------------------------------------
+def test_nshm_prelaunch_incident():
+    print("[8] 复现 12-14 逆水寒启动前预清理：蓝原 5 个 launcher.exe 一个都不杀")
+    from game_auto.games.nshm import PROFILE as NSHM_PROFILE
+
+    azur = [
+        (1376, "launcher.exe", r"X:\labs\Azur\1.0.2.2\launcher.exe", T0 + 1),
+        (11796, "launcher.exe", r"X:\labs\Azur\1.0.2.2\launcher.exe", T0 + 2),
+        (13140, "launcher.exe", r"X:\labs\Azur\1.0.2.2\launcher.exe", T0 + 3),
+        (26456, "launcher.exe", r"X:\labs\Azur\1.0.2.2\launcher.exe", T0 + 4),
+        (36888, "launcher.exe", r"X:\labs\Azur\1.0.2.2\launcher.exe", T0 + 5),
+    ]
+    azur_pids = {row[0] for row in azur}
+    own_residual = (530, "NshmUpdater.exe", r"X:\labs\Nshm\NshmUpdater.exe", T0 + 6)
+    # 本机 apps.Nshm 的真实形态：launcher 是 Launcher.exe、script_process_name 被路径
+    # 发现回写成 FufuLauncher.exe（都不是本轮进程）
+    config = {
+        **NSHM_PROFILE.default_app,
+        "launcher": r"X:\labs\Nshm\Launcher.exe",
+        "script_process_name": "FufuLauncher.exe",
+    }
+    ctl = make_ctl()
+    killed = with_stubs(ctl, innocent_table([*azur, own_residual]), {},
+                        lambda: ctl._cleanup_stale_script_before_launch(config, "逆水寒手游"))
+    check("蓝原 5 个 launcher.exe 一个都不杀", not (set(killed) & azur_pids), killed)
+    check("本游戏安装目录内的残留进程照旧清", 530 in killed, killed)
+    check("日志写明跳过按名清理脚本进程",
+          "跳过按名清理脚本进程 FufuLauncher.exe" in log_text(), log_text()[-300:])
+
+    # 收尾口同样不按 Launcher.exe 通杀，只按独占游戏进程名杀 nshm.exe
+    nshm_game = (600, "nshm.exe", r"X:\labs\Nshm\game\nshm.exe", T0 + 7)
+    from game_auto.runtime.process_supervisor import ProcessSnapshot
+    game_snap = ProcessSnapshot(pid=600, name="nshm.exe",
+                                exe_path=r"X:\labs\Nshm\game\nshm.exe", create_time=T0 + 7)
+    ctl2 = make_ctl()
+    killed = with_stubs(ctl2, innocent_table([*azur, nshm_game]), {600: FakeLiveProc("nshm.exe", T0 + 7)},
+                        lambda: ctl2._kill_related_processes(
+                            config, None, runtime_processes={"game": game_snap}))
+    check("逆水寒收尾只杀 nshm.exe", 600 in killed, killed)
+    check("收尾也不连坐蓝原启动器", not (set(killed) & azur_pids), killed)
+
+
+# ---------------------------------------------------------------------------
+# [9] 2026-12-15 轮询扫杀误杀同名 launcher.exe 现场复现
+# ---------------------------------------------------------------------------
+def test_nshm_game_dir_sweep_incident():
+    print("[9] 复现 12-15 轮询扫杀：游戏目录里的 Launcher.exe 文件名不拿去全机按名杀")
+    from game_auto.games.nshm import PROFILE as NSHM_PROFILE
+    from game_auto.runtime import automation_controller as ac
+
+    game_dir = r"X:\labs\Nshm\game"
+    config = {
+        **NSHM_PROFILE.default_app,
+        "launcher": r"X:\labs\Nshm\Launcher.exe",
+        "game": {"process_name": "nshm.exe", "exe_path": game_dir + r"\nshm.exe"},
+        "script_process_name": "FufuLauncher.exe",
+    }
+    # 游戏目录内真实的 Launcher.exe（逆水寒 game\Launcher.exe）——本游戏目录范围内照清
+    own_dir_launcher = (560, "Launcher.exe", game_dir + r"\Launcher.exe", T0 + 8)
+
+    ctl = make_ctl()
+    real_isdir = os.path.isdir
+
+    def fake_isdir(p):
+        if str(p).lower() == game_dir.lower():
+            return True
+        return real_isdir(p)
+
+    # 目录扫描返回 Launcher.exe（本机逆水寒 game 目录里确有同名文件）：旧实现把它加进
+    # 候选名后全机按名查杀，12-15 实跑把 .temp 里的同名 launcher.exe 一起误杀
+    with patch.object(ac.os.path, "isdir", side_effect=fake_isdir), \
+         patch.object(ac.os, "listdir", return_value=["Launcher.exe", "nshm.exe", "UnityPlayer.dll"]):
+        killed = with_stubs(ctl, innocent_table([own_dir_launcher]), {},
+                            lambda: ctl._sweep_post_close_launcher_once(config, {}))
+    check("目录里扫出的 Launcher.exe 不按名连坐外部同名进程",
+          not (set(killed) & INNOCENT_PIDS), killed)
+    check("exe 确实在游戏目录内的 Launcher.exe 照旧清", killed == [560], killed)
+
+    # 收尾口（_kill_related_processes → 扫杀）同样不连坐
+    ctl2 = make_ctl()
+    with patch.object(ac.os.path, "isdir", side_effect=fake_isdir), \
+         patch.object(ac.os, "listdir", return_value=["Launcher.exe", "nshm.exe"]):
+        killed = with_stubs(ctl2, innocent_table([own_dir_launcher]), {},
+                            lambda: ctl2._kill_related_processes(config, None, include_script=False))
+    check("收尾口扫杀也不连坐外部同名 launcher.exe",
+          not (set(killed) & INNOCENT_PIDS), killed)
+    check("收尾口仍清游戏目录内的 Launcher.exe", 560 in killed, killed)
+
+
 def main():
     _CAPTURE.messages.clear()
     test_wiring()
@@ -456,6 +565,8 @@ def main():
     test_sweep()
     test_launch_normal()
     test_legacy_unchanged()
+    test_nshm_prelaunch_incident()
+    test_nshm_game_dir_sweep_incident()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

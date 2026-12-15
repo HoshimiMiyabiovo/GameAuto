@@ -71,7 +71,10 @@
   根目录那行走文件夹选择器并按目录校验存在性（`bridge.checkPathExists(path, true)`）。
   `module_script` 只声明「路径放哪」，**不参与** module_mode 的启停/超时；
   填了路径不会自动把 `enabled` 打开。以后再接 module 模式的脚本，在对应
-  `games/*.py` 加一行 `module_script=...` 即可，不用改 bridge。
+  `games/*.py` 加一行 `module_script=...` 即可，不用改 bridge；但脚本名必须同时加进
+  两处白名单——`automation_controller._module_mode_active` 与
+  `task_batch_runner._is_module_mode` 的 `("ok-ww", "ok-hna", "ok-sp")`，漏一处会静默
+  落回普通链路（裸启动游戏干等监控超时），见下面 ok-sp 一节。
 - **runner 泛化**：同一份 runner 现支持 ok-ww 的 `main.py` 与 ok-hna 的
   `config.py` 入口；`--runtime-name` 区分工程（成功标记
   `Successfully Executed Task...` 只给 ok-ww 写）；`stall_log_sec /
@@ -110,6 +113,48 @@
   20261104` 在本机因 `data/okww/src/logs` 的文件 ACL 权限失败，属环境问题。
   实跑 `DailyActivityTask` 仍需管理员会话验证。
 
+## 白银之城 ok-sp 模块模式（2026-12-14）
+
+- **ok-sp 才是白银之城的脚本**（`<ProjectsRoot>\autoGame\ok-sp`，独立 ok-script 3.0.13
+  工程，自带 `.venv`）。2026-12-14 全球公测当天建工程，**只有启动链路**
+  （`LauncherTask`/`AutoStartGameTask`：官方启动器 → 「开始」→ 等客户端进程），
+  没有任何日常/刷本流程：日常按钮、主世界 HUD、体力界面都还没有实机截图。
+- **档案**：`games/silver_palace.py` 已填 `script_name="ok-sp"`、
+  `module_script=ModuleScriptSpec(label="ok-sp")`；`module_mode` 默认
+  `enabled=False / task="LauncherTask" / timeout=1800 / close_game=False /
+  stall_log_sec=720 / require_admin=True`（close_game 关是因为任务目的就是把游戏打开）。
+  本机 `app_config.apps.SilverPalace.module_mode` 填 `runtime_root` / `python_exe` /
+  `script_exe` / `log_path` / `ready_path`（机器路径不入库，改前备份
+  `data/backups/app_config_before_oksp_20261214.json`）。
+- **白名单两处都要加**：`automation_controller._module_mode_active` 与
+  `task_batch_runner._is_module_mode`。ok-sp 已加；漏改一处 → module 模式静默失效
+  （落回普通链路，裸启动游戏等 30 分钟监控超时）。`tests/suite_oksp_module_20261214.py`
+  同时断言两处，并把 ok-hna 套件里「写死整段元组字面量」的那条断言放宽成包含判断。
+- **不设 `script_starts_game`**：白银之城整条启动链提权——安装根 `Launcher.exe`
+  （asInvoker 引导壳，`ShellExecuteExW + runas`）拉起版本目录里 requireAdministrator
+  的 `SilverPalaceLauncherCN.exe`。让脚本自己拉启动器会撞 UAC 安全桌面（自动化点不到），
+  所以保持 GameAuto 预启动，并由 `module_mode.require_admin` 起 runner 前先查管理员。
+- **前置流程点「开始游戏」**（2026-12-15 起）：档案 default_app 接
+  `prelaunch_flow: "SilverPalaceLauncher"`。流程用 `exe_from_app: SilverPalace`
+  拉 `apps.SilverPalace.launcher`（安装根 stub）→ 按标题「白银之城」/进程
+  `SilverPalaceLauncherCN.exe` 接管窗口 → 模板 `白银之城-开始游戏.png` + OCR
+  「开始游戏」点右下角按钮（实机截图 `data/artifacts/ref_silver_palace_launcher_20261215.png`）
+  → 等 `SilverPalaceClient-Win64-Shipping.exe` 出现。这样模块模式的
+  `_ensure_game_running_for_module` 与 ok-sp runner 首帧才等得到游戏窗口；非管理员
+  由流程的 `_uipi_block_reason` 诚实失败。更新中/登录弹窗等界面尚无截图，不猜文案。
+- **runner 入口契约**：ok-sp 没有 `main.py`，与 ok-hna 一样以 `config.py` 为根
+  （`configs/` 必须在），`--runtime-name=ok-sp`；成功标记 `Successfully Executed
+  Task...` 只给 ok-ww 写，ok-sp 的结论只认 runner 返回值 + 本次新增日志里的
+  `TaskDisabledException` 扫描。
+- **ACE 红线**：客户端带腾讯 ACE（内核驱动）。ok-sp 现在只点启动器窗口、不往游戏进程
+  发合成输入；接游戏内日常/战斗前必须由使用者确认 ACE 口径并写清风险（见
+  `games/silver_palace.py` 的 ⚠️ 一节）。
+- **首跑前**：按 `ok-sp/README.md` 的「首次实机校准」四步（管理员跑 `LauncherTask` →
+  抓主世界整图进 `ok_templates/` → `FeatureSet.generate_templates` → 填
+  `Main World Features`）。没做完之前该配置留空 = 跳过主世界确认，只保证客户端进程已启动。
+- **回归**：`tests/suite_oksp_module_20261214.py`（档案默认值 / 两处白名单 /
+  `config.py` 路径解析 / ok-sp 工程落盘契约 / 本机 module_mode 路径；本机没工程或
+  没填路径时 SKIP，不在 CI 上红）。
 ## flow_configs 本地/示例拆分（2026-10-28）
 
 - **背景**：`flow_configs.json` 同时含共享流程定义和 GUI 写入的个人开关

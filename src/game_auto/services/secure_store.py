@@ -75,7 +75,7 @@ def resolve(value: str, legacy_protect_flag: str = "") -> str:
         except Exception as exc:
             # 解密失败返回空串（审计 P3）：把 dpapi:... 密文当值用，下游拿它
             # 当 token 请求必然失败且难排查；空串让上层走"未配置"分支
-            LOGGER.error("[SecureStore] DPAPI 解密失败，返回空串（原值是密文，不得当明文用）: %s", exc)
+            LOGGER.error("[SecureStore] DPAPI 解密失败，返回空串（原值是密文，不得当明文用）: %s", exc, exc_info=True)
             return ""
     # 兼容 email 旧式：base64 无前缀 + password_protect 标记
     if legacy_protect_flag == _LEGACY_PROTECT_VALUE:

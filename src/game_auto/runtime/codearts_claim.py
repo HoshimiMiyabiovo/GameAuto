@@ -17,6 +17,11 @@
 浮层与面板都是**右锚定**的固定尺寸卡片，以上全是相对像素偏移，与窗口大小/是否最大化
 无关；OCR 只用来定位「活动福利」「每日领取」的文字块，不做区域猜测。
 
+同名词防护（2026-12-14 #812/#818）：会话列表标题/聊天区也会出现「活动福利」「今日已领」
+（实际标题「活动福利OCR误判今日已领」曾排在全帧 OCR 前面，被当成面板行带去悬停侧栏）。
+面板行判定必须同时看到 ≥2 个面板独有文案才算面板已开，候选精确匹配优先、并块时按面板
+上下文就近消歧；已领文字只认独立短块（精确匹配），不吃长句里的子串。
+
 成败核验：CodeArts 无本地领取日志（对比 MINIMAX/TRAE/Qoder），OCR 是唯一判据，
 fail-closed：点击后「每日领取」消失或出现已领类文字才算成功。已领态浮层
 （2026-12-10 #750 取证实锤）=「每日签到领50积分」标签 +「今日已领」、无按钮，
@@ -29,10 +34,13 @@ fail-closed：点击后「每日领取」消失或出现已领类文字才算成
 from __future__ import annotations
 
 import logging
+import math
 import time
-from typing import Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from ..settings.paths import TEMPLATES_DIR
+from .ocr_poll import claim_budget, wait_for_ocr
+from .ocr_text import normalize_ocr_text as _norm_text
 from .window_ops import (
     click_window_local as _click,
     ensure_visible as _ensure_visible,
@@ -56,6 +64,14 @@ CLAIMED_TEXTS = ("已领取", "今日已领", "已签到", "明日再来")
 # 标签锚点+已领文字双证据认已领态浮层——单看已领文字会被面板/会话列表里的
 # 同名文字误伤（浮层没弹时不能拿别处的「已签到」当已领）。
 POPUP_LABEL_TEXT = "每日签到领"
+# 面板独有文案（下拉面板打开时与「活动福利」同帧出现，主界面/会话列表/聊天区没有
+# 这一组组合）。面板是否已开必须 ≥2 个不同标记在场，不能单凭「活动福利」一个词
+# ——会话标题里就有它（2026-12-14 #812/#818 实锤）。
+PANEL_CONTEXT_TEXTS = (
+    "码道控制台", "已用积分", "退出登录", "变更权益", "增购积分",
+    "产品路标", "帮助文档", "心愿墙", "反馈建议", "检查更新",
+)
+PANEL_CONTEXT_MIN_HITS = 2
 # 面板「活动福利」行的副标题。2026-12-10 实锤它泛指整个权益区（含学生认证等），
 # 每日签到领完仍在（#750 误报根因之一）——只在"浮层没弹"时作 fail-closed 兜底
 # 判据，不再当"未领"的充分证据。
@@ -77,13 +93,120 @@ VERIFY_POLL_SEC = 12.0         # 点击后核验轮询时长
 
 
 def find_block(results: Sequence[dict], keyword: str) -> Optional[dict]:
-    """在 OCR 结果里找第一个包含 keyword 的文字块（大小写不敏感）。"""
-    kw = keyword.lower()
+    """在 OCR 结果里找第一个包含 keyword 的文字块（归一化后子串匹配）。"""
+    kw = _norm_text(keyword)
     for item in results or []:
-        text = str((item or {}).get("text") or "").strip().lower()
+        text = _norm_text((item or {}).get("text"))
         if text and kw in text:
             return item
     return None
+
+
+def _block_center(block: dict) -> Optional[Tuple[float, float]]:
+    center = (block or {}).get("center")
+    try:
+        if center and len(center) >= 2:
+            return float(center[0]), float(center[1])
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _block_line_height(block: dict, default: float = 24.0) -> float:
+    box = (block or {}).get("box")
+    try:
+        if box and len(box) >= 4:
+            height = abs(float(box[3]) - float(box[1]))
+            if 4.0 <= height <= 200.0:
+                return height
+    except (TypeError, ValueError):
+        pass
+    return default
+
+
+def panel_context_blocks(results: Sequence[dict]) -> List[dict]:
+    """面板独有文案块：不同标记凑够 PANEL_CONTEXT_MIN_HITS 个才返回（否则空）。"""
+    hits: List[dict] = []
+    markers = set()
+    for item in results or []:
+        norm = _norm_text((item or {}).get("text"))
+        matched = [m for m in PANEL_CONTEXT_TEXTS if m in norm]
+        if matched:
+            markers.update(matched)
+            hits.append(item)
+    return hits if len(markers) >= PANEL_CONTEXT_MIN_HITS else []
+
+
+def find_benefit_row(results: Sequence[dict]) -> Optional[dict]:
+    """定位下拉面板的「活动福利」行（纯函数，同名词防护）。
+
+    2026-12-14 #812/#818：会话列表标题「活动福利OCR误判今日已领」排在全帧
+    OCR 前面，旧 find_block 把它当面板行 → 面板没开却跳过点头像去悬停侧栏，
+    签到浮层永远弹不出来。现在：
+      1) 必须 ≥2 个面板独有文案在场（面板真的开着）才认任何「活动福利」；
+      2) 精确等于「活动福利」的独立短块优先，多个候选按到面板上下文块的
+         距离就近消歧（侧栏同名标题离面板列很远）；
+      3) 没有精确块时（OCR 把行与副标题并块），只认落在面板上下文列附近的
+         候选，侧栏/聊天区同名长句一律不认。
+    """
+    ctx_blocks = panel_context_blocks(results)
+    if not ctx_blocks:
+        return None
+    candidates = [
+        item for item in results or []
+        if BENEFIT_ROW_TEXT in _norm_text((item or {}).get("text"))
+    ]
+    if not candidates:
+        return None
+
+    def dist_to_ctx(block: dict) -> float:
+        bc = _block_center(block)
+        if bc is None:
+            return float("inf")
+        best = float("inf")
+        for ctx in ctx_blocks:
+            cc = _block_center(ctx)
+            if cc is None:
+                continue
+            best = min(best, math.hypot(bc[0] - cc[0], bc[1] - cc[1]))
+        return best
+
+    exact = [c for c in candidates if _norm_text(c.get("text")) == BENEFIT_ROW_TEXT]
+    pool = exact or candidates
+    chosen = min(pool, key=dist_to_ctx)
+    if not exact:
+        line_h = max(_block_line_height(chosen), _block_line_height(ctx_blocks[0]))
+        if dist_to_ctx(chosen) > 8.0 * line_h:
+            return None
+    return chosen
+
+
+def find_claim_button(results: Sequence[dict]) -> Optional[dict]:
+    """浮层「每日领取」按钮块（纯函数，同名词防护）。
+
+    精确等于「每日领取」的独立块优先；OCR 把标签「每日签到领100积分」和
+    按钮并成一块时，块内必须含浮层标签前缀「每日签到领」才认。会话标题/
+    聊天长句里顺带出现的「每日领取」子串不算按钮。
+    """
+    candidates = []
+    for item in results or []:
+        norm = _norm_text((item or {}).get("text"))
+        if CLAIM_BUTTON_TEXT not in norm:
+            continue
+        if norm == CLAIM_BUTTON_TEXT or POPUP_LABEL_TEXT in norm:
+            candidates.append(item)
+    if not candidates:
+        return None
+    exact = [c for c in candidates if _norm_text(c.get("text")) == CLAIM_BUTTON_TEXT]
+    return (exact or candidates)[0]
+
+
+def _claimed_text_present(results: Sequence[dict]) -> bool:
+    """已领态文字只认独立短块（精确匹配），长句里的「今日已领」子串不算。"""
+    for item in results or []:
+        if _norm_text((item or {}).get("text")) in CLAIMED_TEXTS:
+            return True
+    return False
 
 
 def claim_click_point(block: dict) -> Optional[Tuple[int, int]]:
@@ -114,14 +237,13 @@ def claim_click_point(block: dict) -> Optional[Tuple[int, int]]:
 def popup_state(results: Sequence[dict]) -> str:
     """浮层状态判定（纯函数）：claimable / claimed / absent。
 
-    - 有「每日领取」→ claimable（可点）；
-    - 无「每日领取」但出现已领类文字 → claimed；
+    - 有「每日领取」按钮块 → claimable（可点）；
+    - 无按钮但出现独立已领短块 → claimed；
     - 两者都无 → absent（浮层不在/未弹出，由调用方结合面板副标题裁决）。
     """
-    if find_block(results, CLAIM_BUTTON_TEXT):
+    if find_claim_button(results):
         return "claimable"
-    texts = [str((r or {}).get("text") or "") for r in results or []]
-    if any(any(k in t for k in CLAIMED_TEXTS) for t in texts):
+    if _claimed_text_present(results):
         return "claimed"
     return "absent"
 
@@ -141,13 +263,32 @@ def popup_wait_judge(results: Sequence[dict]) -> Optional[Tuple]:
       被常驻的「您的权益待领取」副标题误判成悬停失效（#750 实锤）；
     - 其余（含只有已领文字、无浮层标签的面板/会话列表干扰形态）→ None。
     """
-    blk = find_block(results, CLAIM_BUTTON_TEXT)
+    blk = find_claim_button(results)
     if blk:
         pt = claim_click_point(blk)
         if pt:
             return pt, blk
     if find_block(results, POPUP_LABEL_TEXT) and popup_state(results) == "claimed":
         return "claimed", None
+    return None
+
+
+def verify_verdict(results: Sequence[dict]) -> Optional[str]:
+    """点击「每日领取」后的核验裁决（纯函数）：claimed / closed / None。
+
+    - claimed：浮层标签「每日签到领」+ 独立已领短块同时在场（只看已领文字会被
+      会话标题「活动福利OCR误判今日已领」误伤成假成功）；
+    - closed：无按钮、无浮层标签（浮层真的收起）；
+    - 其余（OCR 全空/标签仍在但按钮漏读）→ None，继续轮询等待。
+    """
+    if not results:
+        return None
+    state = popup_state(results)
+    has_label = find_block(results, POPUP_LABEL_TEXT) is not None
+    if state == "claimed" and has_label:
+        return "claimed"
+    if state == "absent" and not has_label:
+        return "closed"
     return None
 
 
@@ -190,19 +331,10 @@ def _wait_for(
 ):
     """轮询 OCR 直到 judge(results) 返回非 None；超时返回 None。
 
-    judge: OCR 结果列表 -> 任意裁决值（None=继续等）。
+    judge: OCR 结果列表 -> 任意裁决值（None=继续等）。实现统一在
+    ocr_poll.wait_for_ocr（含任务心跳/停止检查），传 `ocr=_ocr` 保持打桩点。
     """
-    end = time.time() + max(1.0, float(timeout_sec))
-    last = None
-    while time.time() < end:
-        if stop_check and stop_check():
-            return None
-        results = _ocr(logger, hwnd)
-        last = judge(results)
-        if last is not None:
-            return last
-        time.sleep(interval)
-    return None
+    return wait_for_ocr(logger, hwnd, judge, timeout_sec, interval, stop_check, ocr=_ocr)
 
 
 def claim_daily(
@@ -226,14 +358,7 @@ def claim_daily(
     rect = _window_rect(hwnd)
     if not rect:
         return False, "未找到 CodeArts Agent 窗口"
-    deadline = time.time() + max(30, int(timeout_sec))
-
-    def budgeted(sec: float) -> float:
-        """分相等待按剩余总预算封顶（最少 1s，让 judge 至少跑一轮再判超时）。"""
-        return max(1.0, min(sec, deadline - time.time()))
-
-    def stopped() -> bool:
-        return bool(stop_check and stop_check())
+    _deadline, budgeted, stopped = claim_budget(timeout_sec, stop_check)
 
     visible, reason = _ensure_visible(hwnd)
     if not visible:
@@ -242,7 +367,7 @@ def claim_daily(
     # 面板可能已开（上一轮重试/用户手动）：先 OCR 一次，别急着点头像
     # （面板开着再点头像会把它收起，重试反而必败）。
     results = _ocr(logger, hwnd)
-    benefit = find_block(results, BENEFIT_ROW_TEXT)
+    benefit = find_benefit_row(results)
     avatar = None
     if benefit is None:
         avatar = _locate_avatar(logger, hwnd, scales, confidences)
@@ -253,7 +378,7 @@ def claim_daily(
         logger.info("[CodeArts] 已点击右上角个人图标 @ (%d, %d)", avatar[0], avatar[1])
 
         def panel_judge(ocr_results):
-            blk = find_block(ocr_results, BENEFIT_ROW_TEXT)
+            blk = find_benefit_row(ocr_results)
             return (blk.get("center"), blk.get("text")) if blk else None
 
         found = _wait_for(logger, hwnd, panel_judge, budgeted(PANEL_WAIT_SEC), 1.0, stop_check)
@@ -303,7 +428,7 @@ def claim_daily(
     time.sleep(0.4)
     # ── 悬停路径 ③：浮层内移到「每日领取」再点击（全程不出浮层） ──
     results = _ocr(logger, hwnd)
-    blk2 = find_block(results, CLAIM_BUTTON_TEXT) or blk
+    blk2 = find_claim_button(results) or blk
     pt2 = claim_click_point(blk2) or point
     cx_l, cy_l = _to_local(rect, pt2)
     _hover(hwnd, cx_l, cy_l, duration=0.25)
@@ -315,22 +440,11 @@ def claim_daily(
     # ── 核验（强制 fail-closed）：必须看到明确已领文字，否则失败 ──
     # 2026-12-13：旧口径把 state == "absent" 直接当「浮层收起=成功」，若 OCR
     # 漏读按钮字样或悬停浮层意外滑脱收起，就会假成功。现在要求：
-    # 1) 直接出现已领态文字（已领取/今日已领/已签到/明日再来）才算成功；
-    # 2) 若浮层确实收起（无按钮且无浮层标签），重新悬停「活动福利」复核一次，
+    # 1) 浮层标签 + 独立已领短块同时出现才算成功（verify_verdict，滤掉会话
+    #    标题「活动福利OCR误判今日已领」里的「今日已领」子串）；
+    # 2) 若浮层确实收起（无按钮无标签），重新悬停「活动福利」复核一次，
     #    只有复核浮层显示已领态才算成功；仍可领或仍无证据一律判失败。
-    def verify_judge(ocr_results):
-        if not ocr_results:
-            # OCR 全空（窗口被挡/引擎故障）≠ 浮层已收起：继续轮询，否则会把
-            # 一次 OCR 故障误判成「按钮已消失」假成功。
-            return None
-        state = popup_state(ocr_results)
-        if state == "claimed":
-            return "claimed"
-        if state == "absent" and find_block(ocr_results, POPUP_LABEL_TEXT) is None:
-            return "closed"
-        return None
-
-    verdict = _wait_for(logger, hwnd, verify_judge, budgeted(VERIFY_POLL_SEC), 1.5, stop_check)
+    verdict = _wait_for(logger, hwnd, verify_verdict, budgeted(VERIFY_POLL_SEC), 1.5, stop_check)
     if stopped():
         return False, "用户请求停止"
     if verdict == "claimed":

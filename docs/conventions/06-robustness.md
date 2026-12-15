@@ -193,10 +193,18 @@
 - **事实**：onnxocr v6 会把部分英文标签**稳定**拆开——"Unity" 两天三次取证都是
   "Uni ty"（11-07 10:37 conf 0.78、11-08 08:17 conf 0.96），不是偶发抖动；同帧其余
   标签（Flash/精灵因子/巅峰圣战…）全部正常。中文标签未见此现象。
-- **规则**：拿 OCR 文本做**子串包含类**匹配（标签页/目标词/锚点）时，两边先
-  `_norm_text`（去空白+去截断省略号）再比，原始子串匹配会在稳定拆字上永远落空。
+- **规则**：拿 OCR 文本做**子串包含类**匹配（标签页/目标词/锚点/去重键）时，两边先过
+  `runtime/ocr_text.normalize_ocr_text`（2026-12-15 起全项目唯一实现：去全部空白/全角空格、
+  去间隔点 `·•・` 与省略号 `…`、strip 首尾装饰符 `·•●○>›»→✓×` 与句点 `.．`、转小写；
+  保留数字中间的小数点）再比。各模块的 `_norm_text` / `_norm` / `_normalize_text` 只是它的
+  别名或转发（保留模块级名字供套件打桩），**不要再写新的归一化函数**。原始子串匹配会在
+  稳定拆字上永远落空。
   `_rank_ocr_candidates` 的分级匹配有漏字反向兜底不受影响；这里是手写子串的地方，
   别照抄原始 `in`。
+- **领取等待**：`_wait_for` / 分相预算闭包同型代码在五个羊毛领取模块里收成
+  `runtime/ocr_poll.py`（`wait_for_ocr` 每轮先心跳再查 stop_check 再 OCR；`claim_budget`
+  返回 `(deadline, budgeted, stopped)`）。各模块保留 `_wait_for` 薄包装并传 `ocr=_ocr`，
+  模块级 `patch.object(模块, "_ocr")` / 改 `POLL_SEC` 的打桩点不变。
 > 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ### OCR 命中即存在：禁止用绝对坐标带拦点击（2026-12-02 定口径）
@@ -373,7 +381,9 @@
 - **适用**：启动器文件名是通用名的游戏——白银之城 / 逆水寒的根 stub 都叫
   `Launcher.exe`，蓝原、鸣潮的官方启动器也叫 `launcher.exe`。按游戏开
   `apps.<App>.cleanup_by_pid_only: true`（写在 `games/<game>.py` 的
-  `default_app`；白银之城已开，逆水寒未开），**默认关，其余游戏行为不变**。
+  `default_app`；白银之城、逆水寒均已开——逆水寒 2026-12-14 补开，当天
+  12:51 启动前预清理按名杀 `Launcher.exe` 把蓝原 5 个启动器进程一起误杀），
+  **默认关，其余游戏行为不变**。
 - **为什么**：`automation_controller` 有三处从 `launcher` 的文件名**推导**出按名
   杀（大小写不敏感、全机通杀）——①`_kill_related_processes` 的「额外终止启动器
   主进程」与 normal/script 型脚本名兜底；②启动前预清理
@@ -402,6 +412,15 @@
   一致（大小写不敏感），三者都对了才杀；登记快照缺失也不杀。stub 型启动器拉起
   真启动器后秒退，任务却能跑半小时，光凭 PID 杀可能杀到系统回收后分到这个 PID
   的别的程序。
+- **扫杀的游戏目录扫描也只按路径清（2026-12-15 实跑补漏）**：
+  `_sweep_post_close_launcher_once` 原来还会扫 `game.exe` 所在目录里的
+  `*launcher*.exe` 文件名加进**全机按名**候选（逆水寒 `game\Launcher.exe` 正是
+  通用名）——`cleanup_by_pid_only` 只跳过了 launcher/launcher_options 两路，
+  12-15 提权实跑带着一个 `.temp` 同名 `launcher.exe` 占位进程，启动前清理阶段
+  （`_cleanup_stale_script_before_launch → _kill_related_processes → 扫杀`）就
+  把它误杀了。现在 PID-only 下目录里扫出的 launcher 文件名不再进全机候选名，
+  只清 exe 路径确实在该游戏 `game` 目录内的同名进程（「本游戏目录内」兜底保留）；
+  非 PID-only 行为不变。`suite_pid_only_cleanup_20261212` [9] 复现现场。
 - **代价是漏杀不补**：stub 退出后本轮进程树就断了（runas / 提权链的父 PID 不是
   stub），真启动器及其子进程不在树里，游戏关闭后会留着。出现「残留启动器自我
   激活抢前台」（04 分篇鸣潮 2026-11-15 那种事故）时，用**明确点名**的
@@ -409,7 +428,11 @@
   （.bat → cmd.exe → 引擎）同样只管得到 cmd 还活着时的那棵树，引擎残留靠
   `cleanup_cmd_patterns`。
 - 回归 `tests/suite_pid_only_cleanup_20261212.py`（收尾 / 预清理 / 扫杀 / 认
-  PID / 身份核对，外加开关关着时旧行为不变的对照）。
+  PID / 身份核对，外加开关关着时旧行为不变的对照；[8] 复现 12-14 逆水寒
+  启动前预清理误杀蓝原 5 个启动器的现场；[9] 复现 12-15 轮询扫杀把游戏目录
+  扫出来的通用名 `Launcher.exe` 拿去全机按名杀的现场）。**教训**：新游戏档案若启动器
+  文件名是通用名（`launcher.exe` 等），必须在 `default_app` 开
+  `cleanup_by_pid_only`，漏开会从三处推导名单里复现同类误杀。
 
 ### UIPI 权限护栏（2026-10-20 白荆实测，重要）
 
@@ -471,6 +494,36 @@
   显式 0 瞬时、透传、`src` 里不再有裸 `pyautogui.click`）。
 - **UIPI 只护 `run_flow` 路径，白荆 `execute_task` 路径没有预检（2026-10-25 实锤）**：用非提权驱动跑白荆（artifacts 单游戏驱动脚本），启动器「开始游戏」能点中（启动器是自己拉的非提权进程），但游戏本体（腾讯反作弊 TQMCenter 全家桶，提权）之后**所有点击/ESC 全被静默拦截**——"已点击关闭公告"打了日志但弹窗纹丝不动，常态匹配 ESC 按 10 次全无效。日志特征签名：`SetWindowPos 置顶失败: (5, 拒绝访问)` + `_terminate_process` 一片"终止进程异常"（OpenProcess 被拒）。**白荆/游戏内流程的任何驱动（CLI、测试、临时脚本）必须和 GUI 一样提权跑**；诊断时看到"点击日志正常但画面不变"先查权限再查模板。
 
+### 模板/资源路径必须锚到 BASE_DIR，不许依赖进程 CWD（2026-12-15 实锤）
+
+现象：报错说 `assets/templates/逆水寒-游历-任务标记-蓝.png` 不存在，可图明明在仓库里。
+
+本质：代码拿配置里的**相对串**直接 `os.path.exists()`，解析基准是**进程 CWD**；
+而 `scripts/launchers/start_gui_admin.bat` 是 `PACKAGE_DIR=仓库根` → `PROJECT_DIR=仓库
+上一级` → `cd /d "%PROJECT_DIR%"`。于是相对路径全部指到仓库外面，图被判不存在。
+
+为什么只有游历炸：`_normalize_flow_paths` 有字段白名单，`template` /
+`exit_marker_template` 等都被加载期锚成绝对路径，漏登记的字段才会露出来。这一次漏的是
+`marker_template(s)`（还在 `step.youli` 子步骤里，顶层扫不到），代价是模板通道从上线起
+一次没成功过、日志里 9 次「模板文件不存在」全是误报。
+
+口径：
+
+1. **新模板字段落地时三处一起改**：`foreground_flow_runner._STEP_TEMPLATE_KEYS`
+   （真正锚定）、`flow_config_schema.TEMPLATE_KEYS`（校验器报"图不在"）、失败文案里别
+   把相对串当证据。两处都有注释提醒，别再只改一处。
+2. **嵌套子步骤（`step.youli` 这类）要调用方自己过一遍** `_anchor_step_templates`：
+   `_normalize_flow_paths` 只走顶层 `steps[]`，不会递归。
+3. **模块级兜底常量也不许写相对路径**：`DEFAULT_MARKER_TEMPLATES` 改用 `TEMPLATES_DIR`。
+   "配置没写就退回默认"的默认值同样要能扛住 CWD 漂移。
+4. **判"文件在不在"要能证明与 CWD 无关**：回归里必须把 CWD 切到一个不含 `assets/` 的
+   目录再断言命中（`tests/suite_nshm_marker_cwd_20261215.py`）。只在仓库根跑，测试永远绿。
+
+同族待收口（B 方案，本轮未动）：`foreground_flow_runner._locate_template_in_window`
+与 `flow_vision._get_cached_template` 里的 `os.path.exists` 仍是裸相对判定；
+`zzz_scene.py:67-68` 两个相对常量直接进该函数，现在靠 OCR 兜底静默降级，不会报错但会
+悄悄丢掉模板通道。
+
 ## SQLite / GUI 卡死避坑 (重要)
 
 - **WorkflowDB 必须用 WAL**：`storage/workflow_db.py` 构造时已统一执行 `PRAGMA journal_mode=WAL`。默认的 rollback journal 模式下写事务独占全库，多视图后台线程并发访问时读者全被阻塞 —— 实测 10 线程并发最慢单次 1.88s，开 WAL 后降到 0.55s。**不要**改回 DELETE 模式。
@@ -490,6 +543,7 @@
 - **`stop_check=None` 必须保持旧行为**（向后兼容，勿改成必填）。中断时的收尾仍由既有 `close_on_exit` / `close_on_fail` 决定 —— 不要为"停止"另开一套关进程规则，否则会破坏 CJ 的"禁止自动关闭"。
 - 2026-11-10 补课（审计 P2）：确认策略 `execute_confirm_strategy` / `confirm_disappear` / `confirm_text_change` / `_wait_any_template` 已接 `stop_check`（命中停止返回 `"用户已请求停止"`，由外层步骤循环收尾）；步骤间 `post_delay` 改 `_sleep_interruptible`；controller `_launch_normal` 的 10s 进程发现循环响应停止、`initial_wait`（默认 20s）改 `_interruptible_initial_wait`（分片睡眠 + `_watchdog_beat`）。
 - 仍未接线：`run_wool_background` / `_run_monthly_flow` 内部 `run_flow` 未传 `stop_check`（签名无 controller），其 45s 窗口等待仍不可中断。
+- **`_sleep` 统一契约（2026-12-15 收敛）**：唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 + `_heartbeat_beat()` 续心跳）。各 runtime 模块保留模块级 `_sleep` 别名（套件 `patch.object(模块, "_sleep", ...)` 依赖它），但签名与返回语义必须一致：`_sleep(seconds, stop_check=None) -> bool`，**`True`=完整睡完、`False`=期间收到停止请求**（调用方写 `if not _sleep(..., stop_check): return ...`）。禁止再复制循环体或反转布尔极性/参数顺序（历史上 `azur_promilia_ocr_collect` 是 True=被叫停、`nshm_youli/_daily` 是 `(stop_check, sec)` 反序、`hsr_resin_craft`/`monthly_exchange` 返回 None、`nshm_launcher` 是裸睡不可中断，全部已对齐）。
 
 ### 本机代理未启动要单独判别（2026-11-21）
 
@@ -508,7 +562,7 @@
 `artifacts/ocr_debug/` 恒空（唯一写它的入口属于已停用的 Flet 测试路径）。
 
 - **一站式入口**：`runtime/flow_diagnostics.record_failure(logger, flow_key, step, error,
-  hwnd=, game_key=, retry_count=, ocr_results=, ocr_sample=, save_image=, extra=)`
+  hwnd=, game_key=, retry_count=, ocr_results=, ocr_sample=, save_image=, extra=, reuse_evidence=)`
   → ① 抓失败当刻窗口截图 `artifacts/flow_failures/{时间}_{流程}_{步骤}.jpg`（宽 960 / JPEG q72，约 50KB）
   → ② 抓当帧 OCR 文本（`文字(0.90)@x,y` 形式，最多 15 条）
   → ③ 写 `workflow.sqlite3` 的 **`flow_failures`** 表（结构化：ts/date_key/flow_key/game_key/
@@ -548,8 +602,8 @@
   `GET /api/daily/failures?days&limit&flow` + `GET /api/daily/failure-image/{name}`
   （`ui/webui/static/app.js` 的 `loadFailures()`）。**`getRecentFlowFailures` 必须写
   `@Slot(int, result=str)`**，漏 `result` 时 QML 拿到 undefined 且不报错。
-- **脚本级失败没有截图**：`task_batch_runner` 埋点拿不到 hwnd（进程已退出），只记文字；
-  `capture_failure_image` 传了 hwnd 但 rect 取不到时**直接不存图**，绝不退化成全屏截图。
+- **脚本级失败复用同轮截图（2026-12-14 起）**：`task_batch_runner` 汇总行落库时进程已清，不能现拍；但流程内已趁窗口活着落过带图细分记录（逆水寒 `NSHM_DAILY` / `NSHM_BATTLE_PASS` / 登录接管等）。`_persist_task_outcome` 失败时按同游戏/流程 + 本轮开始时间查 `WorkflowDB.latest_flow_failure_with_image`，把该记录的 `image_path` / `ocr_texts` / `hwnd` 经 `record_failure(reuse_evidence=...)` 挂到汇总行并标 `extra.evidence_ref`（不重抓图、不重跑 OCR；原图文件不在了则保留文本、image_path 空）。起因：12-14 用户质询「为什么逆水寒失败一张图没有」——`Nshm / 默认脚本` 12 条汇总行 image_path 全空，顶端聚合把已有证的失败也显示成「无截图」。同时控制器 `_ensure_ingame_failure_evidence` 在逆水寒日课/战令失败收尾前查同轮带图取证，漏取（子流程异常/早期 return）就趁窗口活着补拍；`_record_launch_failure_evidence` 在游戏窗关闭（hwnd=0）时回退壳窗口或抓全屏（只有非管理员/UAC 失败跳过）。原有 7 条可匹配的 `Nshm / 默认脚本` 历史行已回填同一张图（第 4 残留的 #802/#804/#805/#806 发生在补取证前，现场确实无图）。
+- **窗口不可用不退化全屏约定**：`capture_failure_image` 传了 hwnd 但 rect 取不到时**直接不存图**，绝不退化成全屏截图（调用方显式不传 hwnd 时才走全屏，如启动器级失败/游戏窗已关闭的兜底）。
 - 回归：`artifacts/test_flow_diagnostics_20261018.py`（落库字段/查询过滤/聚合/清理/报告渲染/
   不抛异常/埋点仍在/三个 bridge slot 的 MetaObject 返回类型，共 48 项断言）。
 
@@ -816,5 +870,32 @@
   三条调度路径透传 / runner→run_flow 透传与旧单参兼容 / 停止不写标记不判失败 /
   `_stopped_by_user` 边界）。
 > 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../notes/incidents/06-robustness.md)，此处只保留判据与接线。
+
+
+### 异常退出必须先取证：守卫 + 结构闸（2026-12-13 #802/#804）
+
+- **口径**：一条龙里任何任务，**异常退出时不能绕开取证链路**——异常必须先在窗口还活着时
+  落一条 `flow_failures`（截图 + 当帧 OCR），再由调用方决定吞掉还是继续抛；
+  「接住异常只写一行日志」视为缺陷（#802/#804 就是这样把逆水寒日课的失败现场弄丢的：
+  等战令跑完进程被清理，事后无法补拍）。
+- **实现**：
+  1. `runtime/evidence_guard.py`：`record_exception` / `evidence_on_exception`——
+     只取证、不吞异常、不改返回值；取证自身失败也不掩盖原异常。
+  2. `foreground_flow_runner._dispatch_step_action` 用守卫包住 `_run_step_action`：
+     25 个内建动作（`_STEP_ACTION_SPECS`）的唯一入口，以后新增动作自动纳入。
+  3. 控制器任务入口的 `except` 一律先调 `_record_flow_exception_evidence` 或
+     `evidence_guard.record_exception` 再决定收口；前置流程 / 模块任务 / NTE / 白荆 /
+     逆水寒各分支都已接上。
+- **回归**：`tests/suite_task_evidence_on_exception_20261213.py`。
+  [2] 遍历注册表里每个动作（换成必抛桩）断言「先留证再抛」；[3] 用 AST 扫
+  `automation_controller.py` 里所有任务入口调用（run_* / claim_* / ensure_* /
+  enter_* / execute_* / do_*），吞异常不 re-raise 且不留证 → 判红；[3b] 用合成代码
+  自检这道闸确实会红。**新加一条分支绕开取证，CI 直接不过。**
+- **边界（2026-12-13 用户拍板：不补）**：闸覆盖「内建动作」与「控制器里的任务入口」。
+  `run_flow` 里模板步骤的几个返回出口——点击被拒（4979）、启动失败（4600）、
+  更新换血失败（4776/4784/4799/4804）——**不再加截图取证**：这些不是窗口识别问题，
+  返回值 + 日志已经能定位（哪一步、什么原因），全屏图对排查收益低。
+  `_collect_failure_evidence` 只保留在「画面能解释失败」的出口：未匹配 / 确认失败 /
+  等窗口失败 / 薅羊毛终验。模板步骤内的异常同理不额外包守卫，保持现状。
 
 > AI生成

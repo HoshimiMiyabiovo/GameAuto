@@ -77,11 +77,11 @@ def test_missing_official_launcher_warns_and_falls_through():
     logs = []
 
     class _Log:
-        def warning(self, msg):
-            logs.append(str(msg))
+        def warning(self, msg, *args, **kwargs):
+            logs.append(str(msg) % args if args else str(msg))
 
-        def info(self, msg):
-            logs.append(str(msg))
+        def info(self, msg, *args, **kwargs):
+            logs.append(str(msg) % args if args else str(msg))
 
     apps = {"AzurPromilia": {"official_launcher": "", "launcher": ""}}
     with patch.dict("game_auto.settings.APPS", apps, clear=False):

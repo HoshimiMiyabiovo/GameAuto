@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import io
-import json
 import logging
 import sys
 from pathlib import Path
@@ -463,7 +462,11 @@ def test_wiring():
     flow_src = (PROJECT_ROOT / "src/game_auto/runtime/baijing_flow.py").read_text(encoding="utf-8")
     profile_src = (PROJECT_ROOT / "src/game_auto/games/baijing.py").read_text(encoding="utf-8")
     policy_src = (PROJECT_ROOT / "tests/suite_page_judgement_policy.py").read_text(encoding="utf-8")
-    changelog = (PROJECT_ROOT / "docs/changelog.md").read_text(encoding="utf-8")
+    changelog_files = [
+        PROJECT_ROOT / "docs/changelog.md",
+        *sorted((PROJECT_ROOT / "docs/changelog").glob("*.md")),
+    ]
+    changelog = "\n".join(p.read_text(encoding="utf-8") for p in changelog_files)
     check("一条龙主流程调用拟合回归", "_maybe_run_fitting_weekly(logger, hwnd" in flow_src)
     check("门控函数已定义", "def _maybe_run_fitting_weekly(" in flow_src)
     check("周标记用 weekly_flow_week_key", "weekly_flow_week_key()" in flow_src)

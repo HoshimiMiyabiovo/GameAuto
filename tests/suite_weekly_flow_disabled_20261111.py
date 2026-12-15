@@ -11,6 +11,12 @@ from types import SimpleNamespace
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
+sys.path.insert(0, str(PROJECT_ROOT / "tests"))
+
+from isolate_periodic_switches import install as _install_periodic_switches  # noqa: E402
+
+# 本机 app_config.periodic_flow_switches 不参与流程开关断言（2026-12-14）
+_install_periodic_switches()
 
 from game_auto.runtime import task_batch_runner as tbr  # noqa: E402
 from game_auto.runtime import foreground_flow_runner as ffr  # noqa: E402

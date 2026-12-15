@@ -109,6 +109,26 @@ def test_exception_and_not_started_are_not_success():
         assert data["errors"] == ["执行状态: 未开始"]
 
 
+def test_english_task_names_normalized_to_chinese():
+    """ok-ap headless 跑在默认 en_US，汇总任务名是英文，解析后要归一成中文。"""
+    with tempfile.TemporaryDirectory(dir=str(TEMP_ROOT)) as tmp:
+        report = Path(tmp) / "report.txt"
+        _write_report(
+            report,
+            status="部分失败",
+            success="Home Daily, Daily Claim",
+            failed="Commission Daily",
+            skipped="无",
+            details="  - Commission Daily : 异常: Loop time out.",
+        )
+        data = parser.parse_ok_ap_report(report)
+        assert [t["task_name"] for t in data["tasks"]] == ["家园每日", "每日收菜", "委托每日"]
+        task = next(item for item in data["tasks"] if item["task_name"] == "委托每日")
+        assert task["status"] == "failed"
+        assert task["message"] == "异常: Loop time out."
+        assert any("委托每日" in error for error in data["errors"])
+
+
 def test_profile_and_pyappify_version_source():
     profile = get_profile("AzurPromilia")
     assert profile is not None

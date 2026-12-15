@@ -408,15 +408,15 @@ def _capture_stage_battle_dialog(logger: logging.Logger, hwnd) -> Optional[str]:
             img = img.convert("RGB")
         BAIJING_VERIFY_DIR.mkdir(parents=True, exist_ok=True)
         img.save(str(out_path), "JPEG", quality=85, optimize=True)
-        logger.info(f"[白荆回廊·日常] 快速战斗设置弹窗快照: {out_path.name}")
+        logger.info('[白荆回廊·日常] 快速战斗设置弹窗快照: %s', out_path.name)
         results = ocr_window_content(logger, hwnd=hwnd)
         for r in results[:30]:
             logger.info(
-                f"  - {r.get('text')!r} ({float(r.get('confidence') or 0):.2f}) @ {r.get('center')}"
+                '  - %r (%.2f) @ %s', r.get('text'), float(r.get('confidence') or 0), r.get('center')
             )
         return str(out_path)
     except Exception as e:
-        logger.debug(f"[白荆回廊·日常] 快速战斗弹窗快照失败: {e}")
+        logger.debug('[白荆回廊·日常] 快速战斗弹窗快照失败: %s', e)
         return None
 
 
@@ -442,7 +442,7 @@ def _confirm_action_power_use(logger: logging.Logger, hwnd, stop_check=None, max
             break
         _pyautogui_click_guarded(*hit["center"])
         logger.info(
-            f"[白荆回廊·日常] 行动力/体力不足，已确认使用补充道具 {hit['text']!r} @ {hit['center']}"
+            '[白荆回廊·日常] 行动力/体力不足，已确认使用补充道具 %r @ %s', hit['text'], hit['center']
         )
         clicked = True
         time.sleep(1.5)
@@ -474,7 +474,7 @@ def _close_lab_dialog(logger: logging.Logger, hwnd, stop_check=None) -> bool:
             cx = int(box[2]) + 25 if box else int(hint["center"][0]) + 150
             cy = int(hint["center"][1])
             _pyautogui_click_guarded(cx, cy)
-            logger.info(f"[白荆回廊·日常] 点击白荆穹顶弹窗 X 按钮 @ ({cx},{cy})")
+            logger.info('[白荆回廊·日常] 点击白荆穹顶弹窗 X 按钮 @ (%s,%s)', cx, cy)
             time.sleep(1.2)
             if not _ocr_best_match(logger, LAB_DIALOG_MARKERS, hwnd, min_conf=0.55):
                 return True
@@ -483,7 +483,7 @@ def _close_lab_dialog(logger: logging.Logger, hwnd, stop_check=None) -> bool:
         if region:
             bx, by = region[0] + region[2] // 3, region[1] + region[3] - 30
             _pyautogui_click_guarded(bx, by)
-            logger.info(f"[白荆回廊·日常] 点击空白区域关闭弹窗 @ ({bx},{by})")
+            logger.info('[白荆回廊·日常] 点击空白区域关闭弹窗 @ (%s,%s)', bx, by)
             time.sleep(1.2)
             if not _ocr_best_match(logger, LAB_DIALOG_MARKERS, hwnd, min_conf=0.55):
                 return True
@@ -508,7 +508,7 @@ def _handle_lab_harvest_task(logger: logging.Logger, hwnd, stop_check=None) -> b
     if not goto_pos:
         return False
     _pyautogui_click_guarded(goto_pos[0], goto_pos[1])
-    logger.info(f"[白荆回廊·日常] 点击研发室任务「前往」@ {goto_pos}")
+    logger.info('[白荆回廊·日常] 点击研发室任务「前往」@ %s', goto_pos)
     # 等弹窗出现
     deadline = time.time() + 8.0
     dialog_ok = False
@@ -530,7 +530,7 @@ def _handle_lab_harvest_task(logger: logging.Logger, hwnd, stop_check=None) -> b
         _close_lab_dialog(logger, hwnd, stop_check=stop_check)
         return False
     _pyautogui_click_guarded(*hit["center"])
-    logger.info(f"[白荆回廊·日常] 点击「一键收取」@ {hit['center']}")
+    logger.info('[白荆回廊·日常] 点击「一键收取」@ %s', hit['center'])
     time.sleep(1.5)
     # 关闭弹窗回列表
     if not _close_lab_dialog(logger, hwnd, stop_check=stop_check):
@@ -564,7 +564,7 @@ def _find_plus_button(
             return None
         cx = int(anchor[0] + PLUS_BUTTON_DX_RATIO * region[2])
         cy = int(anchor[1])
-        logger.info(f"[白荆回廊·日常] 按「重置」锚点推算「+」按钮 @ ({cx},{cy})")
+        logger.info('[白荆回廊·日常] 按「重置」锚点推算「+」按钮 @ (%s,%s)', cx, cy)
         return (cx, cy)
     hit = _ocr_best_match(
         logger, ("重置",), hwnd, frac_region=MEMORY_RESET_REGION, min_conf=0.45
@@ -576,7 +576,7 @@ def _find_plus_button(
         return None
     cx = int(hit["center"][0] + PLUS_BUTTON_DX_RATIO * region[2])
     cy = int(hit["center"][1])
-    logger.info(f"[白荆回廊·日常] 推算「+」按钮位置 @ ({cx},{cy})")
+    logger.info('[白荆回廊·日常] 推算「+」按钮位置 @ (%s,%s)', cx, cy)
     return (cx, cy)
 
 
@@ -601,13 +601,13 @@ def _ensure_memory_level_tab(
     )
     if tab:
         _pyautogui_click_guarded(*tab["center"])
-        logger.info(f"[白荆回廊·日常] 强化弹窗切到「等级提升」页签 @ {tab['center']}")
+        logger.info('[白荆回廊·日常] 强化弹窗切到「等级提升」页签 @ %s', tab['center'])
     else:
         pos = _ratio_point(logger, hwnd, MEMORY_LEVEL_TAB_FALLBACK)
         if not pos:
             return False
         _pyautogui_click_guarded(*pos)
-        logger.info(f"[白荆回廊·日常] 「等级提升」页签 OCR 未命中，比例兜底 @ {pos}")
+        logger.info('[白荆回廊·日常] 「等级提升」页签 OCR 未命中，比例兜底 @ %s', pos)
     # 切页后短轮询复验；看不到「指定等级/重置/最大」就不允许继续找「+」
     for _ in range(3):
         if _stopped(stop_check):
@@ -655,7 +655,7 @@ def _find_memory_enhance_button(logger: logging.Logger, hwnd) -> Optional[Tuple[
     )
     if ocr_btn:
         pos = (int(ocr_btn["center"][0]), int(ocr_btn["center"][1]))
-        logger.info(f"[白荆回廊·日常] 用 OCR 兜底定位「强化烙痕」@ {pos}")
+        logger.info('[白荆回廊·日常] 用 OCR 兜底定位「强化烙痕」@ %s', pos)
         return pos
     return None
 
@@ -674,7 +674,7 @@ def _back_to_memory_list(logger: logging.Logger, hwnd) -> bool:
         try:
             _exit_via_top_left_back(logger, hwnd, _scene_results(logger, hwnd), "烙痕详情")
         except Exception as exc:  # noqa: BLE001 - 返回异常按未离开详情页处理
-            logger.debug(f"[白荆回廊·日常] 详情页返回异常: {exc}")
+            logger.debug('[白荆回廊·日常] 详情页返回异常: %s', exc)
         if _wait_page_markers(logger, hwnd, MEMORY_LIST_MARKERS, timeout=5.0):
             logger.info("[白荆回廊·日常] 已返回烙痕列表页，换下一张")
             return True
@@ -701,7 +701,7 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
     if not goto_pos:
         return False
     _pyautogui_click_guarded(goto_pos[0], goto_pos[1])
-    logger.info(f"[白荆回廊·日常] 点击记忆烙痕任务「前往」@ {goto_pos}")
+    logger.info('[白荆回廊·日常] 点击记忆烙痕任务「前往」@ %s', goto_pos)
     # 等落地页：烙痕列表页（顶部工具栏）或直接就是详情页
     _wait_page_markers(logger, hwnd, MEMORY_LIST_MARKERS, timeout=8.0, stop_check=stop_check)
     time.sleep(1.5)
@@ -725,20 +725,19 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
             cy = int(region[1] + card_fy * region[3])
             _pyautogui_click_guarded(cx, cy)
             logger.info(
-                f"[白荆回廊·日常] 尝试点击烙痕卡片 #{attempt + 1} @ ({cx},{cy}) "
-                f"[{card_fx:.2f},{card_fy:.2f}]"
+                '[白荆回廊·日常] 尝试点击烙痕卡片 #%s @ (%s,%s) [%.2f,%.2f]', attempt + 1, cx, cy, card_fx, card_fy
             )
             time.sleep(2.0)
             if not _on_memory_detail_page(logger, hwnd):
                 last_fail = f"点卡片 #{attempt + 1} 未进入烙痕详情页"
-                logger.warning(f"[白荆回廊·日常] {last_fail}")
+                logger.warning('[白荆回廊·日常] %s', last_fail)
                 continue
             on_detail = True
         # 3) 点「强化烙痕」开弹窗（模板 + OCR 兜底）
         btn = _find_memory_enhance_button(logger, hwnd)
         if not btn:
             last_fail = "详情页未找到「强化烙痕」按钮"
-            logger.warning(f"[白荆回廊·日常] {last_fail}（换下一张）")
+            logger.warning('[白荆回廊·日常] %s（换下一张）', last_fail)
             if not _back_to_memory_list(logger, hwnd):
                 last_fail = "换卡失败：详情页返回后未回到列表页（防同卡循环，终止）"
                 _record_step_failure(logger, hwnd, "记忆烙痕强化", last_fail)
@@ -747,16 +746,16 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
             on_detail = False
             continue
         _pyautogui_click_guarded(btn[0], btn[1])
-        logger.info(f"[白荆回廊·日常] 点击「强化烙痕」@ {btn}")
+        logger.info('[白荆回廊·日常] 点击「强化烙痕」@ %s', btn)
         if not _wait_page_markers(logger, hwnd, MEMORY_DIALOG_MARKERS, timeout=6.0, stop_check=stop_check):
             last_fail = "强化弹窗未打开"
-            logger.warning(f"[白荆回廊·日常] {last_fail}（换下一张）")
+            logger.warning('[白荆回廊·日常] %s（换下一张）', last_fail)
             on_detail = _back_to_memory_list(logger, hwnd)
             continue
         # 4) 突破拦截：整十级烙痕弹「等级提升」突破确认而非强化窗（#221 实锤）
         if _is_breakthrough_dialog(logger, hwnd):
             can_break = _pixel_is_blue(logger, hwnd, *MEMORY_BREAKTHROUGH_CONFIRM_SAMPLE)
-            logger.info(f"[白荆回廊·日常] 检测到突破弹窗（确认按钮可点={can_break}）")
+            logger.info('[白荆回廊·日常] 检测到突破弹窗（确认按钮可点=%s）', can_break)
             if can_break:
                 confirm = _ocr_best_match(logger, ("确认",), hwnd, min_conf=0.5)
                 confirm_pos = confirm["center"] if confirm else _ratio_point(
@@ -764,19 +763,19 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
                 )
                 if not confirm_pos:
                     last_fail = "突破弹窗未找到「确认」按钮"
-                    logger.warning(f"[白荆回廊·日常] {last_fail}（换下一张）")
+                    logger.warning('[白荆回廊·日常] %s（换下一张）', last_fail)
                     _click_ratio(logger, hwnd, MEMORY_BREAKTHROUGH_CANCEL, "突破弹窗取消")
                     time.sleep(1.5)
                     on_detail = _back_to_memory_list(logger, hwnd)
                     continue
                 _pyautogui_click_guarded(*confirm_pos)
-                logger.info(f"[白荆回廊·日常] 突破确认 @ {confirm_pos}")
+                logger.info('[白荆回廊·日常] 突破确认 @ %s', confirm_pos)
                 # 突破可能有「点击屏幕继续」过场；等突破弹窗特征消失再回详情页
                 if _wait_page_markers(logger, hwnd, ("点击屏幕继续",), timeout=6.0, stop_check=stop_check):
                     hit = _ocr_best_match(logger, ("点击屏幕继续",), hwnd, min_conf=0.5)
                     if hit:
                         _pyautogui_click_guarded(*hit["center"])
-                        logger.info(f"[白荆回廊·日常] 突破过场点击屏幕继续 @ {hit['center']}")
+                        logger.info('[白荆回廊·日常] 突破过场点击屏幕继续 @ %s', hit['center'])
                     else:
                         _click_ratio(logger, hwnd, (0.5, 0.5), "突破过场点屏幕中心")
                     time.sleep(1.0)
@@ -794,7 +793,7 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
                 btn2 = _find_memory_enhance_button(logger, hwnd)
                 if not btn2:
                     last_fail = "突破后未找到「强化烙痕」按钮"
-                    logger.warning(f"[白荆回廊·日常] {last_fail}（换下一张）")
+                    logger.warning('[白荆回廊·日常] %s（换下一张）', last_fail)
                     if not _back_to_memory_list(logger, hwnd):
                         last_fail = "换卡失败：详情页返回后未回到列表页（防同卡循环，终止）"
                         _record_step_failure(logger, hwnd, "记忆烙痕强化", last_fail)
@@ -803,10 +802,10 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
                     on_detail = False
                     continue
                 _pyautogui_click_guarded(btn2[0], btn2[1])
-                logger.info(f"[白荆回廊·日常] 突破后点击「强化烙痕」@ {btn2}")
+                logger.info('[白荆回廊·日常] 突破后点击「强化烙痕」@ %s', btn2)
                 if not _wait_page_markers(logger, hwnd, MEMORY_DIALOG_MARKERS, timeout=6.0, stop_check=stop_check):
                     last_fail = "突破后强化弹窗未打开"
-                    logger.warning(f"[白荆回廊·日常] {last_fail}（换下一张）")
+                    logger.warning('[白荆回廊·日常] %s（换下一张）', last_fail)
                     if not _back_to_memory_list(logger, hwnd):
                         last_fail = "换卡失败：详情页返回后未回到列表页（防同卡循环，终止）"
                         _record_step_failure(logger, hwnd, "记忆烙痕强化", last_fail)
@@ -824,11 +823,11 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
                 )
                 if cancel_pos:
                     _pyautogui_click_guarded(*cancel_pos)
-                    logger.info(f"[白荆回廊·日常] 突破弹窗取消 @ {cancel_pos}（换下一张烙痕）")
+                    logger.info('[白荆回廊·日常] 突破弹窗取消 @ %s（换下一张烙痕）', cancel_pos)
                     time.sleep(1.5)
                 else:
                     last_fail = "突破弹窗未找到「取消」按钮"
-                    logger.warning(f"[白荆回廊·日常] {last_fail}")
+                    logger.warning('[白荆回廊·日常] %s', last_fail)
                     _click_ratio(logger, hwnd, MEMORY_BREAKTHROUGH_CANCEL, "突破弹窗取消（比例兜底）")
                 if not _back_to_memory_list(logger, hwnd):
                     last_fail = "换卡失败：详情页返回后未回到列表页（防同卡循环，终止）"
@@ -843,7 +842,7 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
         #    直接按重置偏移找「+」必然报「未找到 + 按钮」。
         if not _ensure_memory_level_tab(logger, hwnd, stop_check=stop_check):
             last_fail = "强化弹窗未切到「等级提升」页签（找不到 指定等级/重置/最大）"
-            logger.warning(f"[白荆回廊·日常] {last_fail}")
+            logger.warning('[白荆回廊·日常] %s', last_fail)
             _record_step_failure(logger, hwnd, "记忆烙痕强化", last_fail)
             _return_to_task_panel(logger, hwnd, stop_check=stop_check)
             return False
@@ -854,7 +853,7 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
         if reset:
             reset_anchor = (int(reset["center"][0]), int(reset["center"][1]))
             _pyautogui_click_guarded(*reset["center"])
-            logger.info(f"[白荆回廊·日常] 点击「重置」@ {reset['center']}")
+            logger.info('[白荆回廊·日常] 点击「重置」@ %s', reset['center'])
             time.sleep(0.8)
             # 2026-10-30 10:25 实测：点重置后强化弹窗消失（OCR 区域 34→30，
             # 随后露出烙痕详情）。弹窗不在时绝不能按偏移盲点 +，否则点到详情页。
@@ -874,7 +873,7 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
             _return_to_task_panel(logger, hwnd, stop_check=stop_check)
             return False
         _pyautogui_click_guarded(plus_pos[0], plus_pos[1])
-        logger.info(f"[白荆回廊·日常] 点击「+」@ {plus_pos}")
+        logger.info('[白荆回廊·日常] 点击「+」@ %s', plus_pos)
         time.sleep(0.8)
         confirm = _ocr_best_match(logger, ("确认",), hwnd, min_conf=0.55)
         if not confirm:
@@ -882,19 +881,19 @@ def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bo
             _return_to_task_panel(logger, hwnd, stop_check=stop_check)
             return False
         _pyautogui_click_guarded(*confirm["center"])
-        logger.info(f"[白荆回廊·日常] 点击「确认」@ {confirm['center']}")
+        logger.info('[白荆回廊·日常] 点击「确认」@ %s', confirm['center'])
         # 6) 等级提升动画 → 点击屏幕继续
         if _wait_page_markers(logger, hwnd, ("点击屏幕继续",), timeout=8.0, stop_check=stop_check):
             hit = _ocr_best_match(logger, ("点击屏幕继续",), hwnd, min_conf=0.5)
             if hit:
                 _pyautogui_click_guarded(*hit["center"])
-                logger.info(f"[白荆回廊·日常] 点击屏幕继续 @ {hit['center']}")
+                logger.info('[白荆回廊·日常] 点击屏幕继续 @ %s', hit['center'])
             else:
                 region = _window_region(hwnd)
                 if region:
                     cx, cy = region[0] + region[2] // 2, region[1] + region[3] // 2
                     _pyautogui_click_guarded(cx, cy)
-                    logger.info(f"[白荆回廊·日常] 动画点击屏幕中心 @ ({cx},{cy})")
+                    logger.info('[白荆回廊·日常] 动画点击屏幕中心 @ (%s,%s)', cx, cy)
             time.sleep(1.5)
         else:
             logger.warning("[白荆回廊·日常] 未检测到等级提升动画（可能已达上限或确认未生效）")
@@ -958,12 +957,12 @@ def _nudge_into_tea_scene(logger: logging.Logger, hwnd, stop_check=None) -> bool
     )
     if hit and not _invite_hit_usable(hit):
         logger.warning(
-            f"[白荆回廊·日常] 拒绝把说明文字当邀请按钮: {hit.get('text')!r} @ {hit.get('center')}"
+            '[白荆回廊·日常] 拒绝把说明文字当邀请按钮: %r @ %s', hit.get('text'), hit.get('center')
         )
         hit = None
     if hit:
         _pyautogui_click_guarded(*hit["center"])
-        logger.info(f"[白荆回廊·日常] 角色详情页点击 {hit['text']!r} @ {hit['center']}")
+        logger.info('[白荆回廊·日常] 角色详情页点击 %r @ %s', hit['text'], hit['center'])
         time.sleep(1.5)
         return True
     if _wait_page_markers(
@@ -996,7 +995,7 @@ def _exit_focus_if_present(logger: logging.Logger, hwnd, stop_check=None) -> boo
     if not hit:
         return False
     _pyautogui_click_guarded(*hit["center"])
-    logger.info(f"[白荆回廊·日常] 点「退出关注」退出特写 @ {hit['center']}")
+    logger.info('[白荆回廊·日常] 点「退出关注」退出特写 @ %s', hit['center'])
     time.sleep(1.5)
     return True
 
@@ -1012,7 +1011,7 @@ def _retry_tea_entry_after_focus(logger: logging.Logger, hwnd, stop_check=None) 
     entry_hit = _ocr_best_match(logger, ("午后茶憩",), hwnd, min_conf=0.55)
     if entry_hit:
         _pyautogui_click_guarded(*entry_hit["center"])
-        logger.info(f"[白荆回廊·日常] 点击休息室「午后茶憩」文字 @ {entry_hit['center']}")
+        logger.info('[白荆回廊·日常] 点击休息室「午后茶憩」文字 @ %s', entry_hit['center'])
     else:
         _click_ratio(logger, hwnd, REST_ROOM_TEA_ENTRY, "休息室「午后茶憩」立牌卡")
     time.sleep(2.0)
@@ -1149,7 +1148,7 @@ def _tea_advance_once(logger, hwnd, results, scene_seen: bool) -> str:
     if bubble:
         _pyautogui_click_guarded(*bubble["center"])
         logger.info(
-            f"[白荆回廊·日常] 点击茶憩气泡 {bubble.get('text')!r} @ {bubble['center']}"
+            '[白荆回廊·日常] 点击茶憩气泡 %r @ %s', bubble.get('text'), bubble['center']
         )
         time.sleep(2.0)
         return "bubble"
@@ -1195,15 +1194,14 @@ def _drive_tea_summary(
         end_hit = _tea_pick(logger, hwnd, results, ("结束茶憩",))
         if end_hit:
             _pyautogui_click_guarded(*end_hit["center"])
-            logger.info(f"[白荆回廊·日常] 摘要等待期点「结束茶憩」@ {end_hit['center']}")
+            logger.info('[白荆回廊·日常] 摘要等待期点「结束茶憩」@ %s', end_hit['center'])
             time.sleep(1.5)
             continue
         drink_hit = _tea_pick(logger, hwnd, results, TEA_DRINK_TEXTS)
         if drink_hit:
             _pyautogui_click_guarded(*drink_hit["center"])
             logger.info(
-                f"[白荆回廊·日常] 摘要等待期又出现 {drink_hit['text']!r}，先点掉"
-                f" @ {drink_hit['center']}"
+                '[白荆回廊·日常] 摘要等待期又出现 %r，先点掉 @ %s', drink_hit['text'], drink_hit['center']
             )
             time.sleep(2.0)
             continue
@@ -1257,7 +1255,7 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
     if not goto_pos:
         return False
     _pyautogui_click_guarded(goto_pos[0], goto_pos[1])
-    logger.info(f"[白荆回廊·日常] 点击午后茶憩任务「前往」@ {goto_pos}")
+    logger.info('[白荆回廊·日常] 点击午后茶憩任务「前往」@ %s', goto_pos)
     # 2) 「是否前往茶憩?」→ 确定
     if _wait_page_markers(logger, hwnd, TEA_CONFIRM_MARKERS, timeout=6.0, stop_check=stop_check):
         _click_ratio(logger, hwnd, TEA_CONFIRM_OK, "「确定」（前往茶憩）")
@@ -1268,7 +1266,7 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
     # 加载可能很慢（2026-10-20 实测加载条 47%→99% 超过 20s），等待期间不要
     # 调 _return_to_task_panel，否则会把“还在加载”当成“没进去”并点返回取消。
     logger.info(
-        f"[白荆回廊·日常] 等待茶憩角色选择页（最长 {TEA_SELECT_TIMEOUT_SEC:.0f}s，含游戏加载）"
+        '[白荆回廊·日常] 等待茶憩角色选择页（最长 %.0fs，含游戏加载）', TEA_SELECT_TIMEOUT_SEC
     )
     role_page = _wait_page_markers(
         logger, hwnd, TEA_SELECT_MARKERS, timeout=TEA_SELECT_TIMEOUT_SEC, stop_check=stop_check
@@ -1286,7 +1284,7 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
         entry_hit = _ocr_best_match(logger, ("午后茶憩",), hwnd, min_conf=0.55)
         if entry_hit:
             _pyautogui_click_guarded(*entry_hit["center"])
-            logger.info(f"[白荆回廊·日常] 点击休息室「午后茶憩」文字 @ {entry_hit['center']}")
+            logger.info('[白荆回廊·日常] 点击休息室「午后茶憩」文字 @ %s', entry_hit['center'])
         else:
             _click_ratio(logger, hwnd, REST_ROOM_TEA_ENTRY, "休息室「午后茶憩」立牌卡")
         time.sleep(2.0)
@@ -1300,7 +1298,7 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
             logger.warning("[白荆回廊·日常] 休息室点「午后茶憩」后未见角色选择页（可能直接进场景）")
     else:
         logger.warning(
-            f"[白荆回廊·日常] {TEA_SELECT_TIMEOUT_SEC:.0f}s 内未进入角色选择页/休息室"
+            '[白荆回廊·日常] %.0fs 内未进入角色选择页/休息室', TEA_SELECT_TIMEOUT_SEC
         )
         # 失败时落截图 + 当帧 OCR 文字，下次从 flow_failures 直接看真实页面。
         _record_step_failure(
@@ -1403,8 +1401,10 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
             # 2026-11-28：画面还在变（对话在往后推）就继续点；连续 idle 秒不变才收
             if not progress.feed(texts):
                 logger.info(
-                    f"[白荆回廊·日常] 第 {rnd} 杯：画面 {TEA_DRINK_POLL_SEC:.0f}s 未推进，"
-                    f"停止点对话框（累计点对话框 {dialogue_clicks} 次）"
+                    '[白荆回廊·日常] 第 %s 杯：画面 %.0fs 未推进，停止点对话框（累计点对话框 %s 次）',
+                    rnd,
+                    TEA_DRINK_POLL_SEC,
+                    dialogue_clicks,
                 )
                 break
             action = _tea_advance_once(logger, hwnd, results, scene_seen)
@@ -1423,13 +1423,12 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
             _pyautogui_click_guarded(*drink_hit["center"])
             drink_clicks += 1
             logger.info(
-                f"[白荆回廊·日常] 第 {rnd} 杯：点击 {drink_hit['text']!r}"
-                f" @ {drink_hit['center']}"
+                '[白荆回廊·日常] 第 %s 杯：点击 %r @ %s', rnd, drink_hit['text'], drink_hit['center']
             )
             time.sleep(2.0)
             if _tea_cup_confirmed(logger, hwnd, stop_check=stop_check):
                 cup_confirmed = True
-                logger.info(f"[白荆回廊·日常] 第 {rnd} 杯已被游戏受理（画面推进到话题/摘要）")
+                logger.info('[白荆回廊·日常] 第 %s 杯已被游戏受理（画面推进到话题/摘要）', rnd)
         else:
             if rnd > 1 and cup_confirmed:
                 # 2026-11-30 #559（11-29 #547 同款）：第 2 杯轮询结束时画面已
@@ -1437,11 +1436,10 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
                 # 本会话没有再提供「喝茶/再来一杯」，是会话自然结束，不是卡死。
                 # 直接进「结束茶憩」摘要，成功与否仍以摘要为硬证据。
                 logger.info(
-                    f"[白荆回廊·日常] 第 {rnd} 杯：本会话未再提供「喝茶/再来一杯」，"
-                    "按会话自然结束处理（前一杯已受理），进入结束茶憩"
+                    '[白荆回廊·日常] 第 %s 杯：本会话未再提供「喝茶/再来一杯」，按会话自然结束处理（前一杯已受理），进入结束茶憩', rnd
                 )
                 break
-            logger.warning(f"[白荆回廊·日常] 第 {rnd} 杯：未轮询到喝茶按钮（可能按钮形态与文字不符）")
+            logger.warning('[白荆回廊·日常] 第 %s 杯：未轮询到喝茶按钮（可能按钮形态与文字不符）', rnd)
             # 2026-11-22 拍板：轮询没命中就当场取证，别等退出后画面已不是茶憩
             _record_step_failure(
                 logger, hwnd, "午后茶憩",
@@ -1463,7 +1461,7 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
     # workflow.sqlite3 的 daily_progress 里 tea_break 仍是 0/1——点中按钮 ≠ 喝完，
     # 看见「茶憩纪念函」更不等于完成（10-25 假成功就是这么来的）。
     if frozen:
-        logger.warning(f"[白荆回廊·日常] 茶憩画面 {TEA_FREEZE_SEC:.0f}s 未变化，判卡死")
+        logger.warning('[白荆回廊·日常] 茶憩画面 %.0fs 未变化，判卡死', TEA_FREEZE_SEC)
         _record_step_failure(
             logger, hwnd, "午后茶憩",
             f"茶憩画面 {TEA_FREEZE_SEC:.0f}s 未变化，疑似卡在对话气泡/未响应交互",
@@ -1510,7 +1508,7 @@ def _claim_leaf_vein_rewards(logger: logging.Logger, hwnd, stop_check=None) -> b
     entered = False
     if tab:
         _pyautogui_click_guarded(*tab["center"])
-        logger.info(f"[白荆回廊·日常] 点击「叶脉联结」tab @ {tab['center']}")
+        logger.info('[白荆回廊·日常] 点击「叶脉联结」tab @ %s', tab['center'])
         entered = _wait_page_markers(
             logger, hwnd, LEAF_PAGE_MARKERS, timeout=8.0, stop_check=stop_check
         )
@@ -1530,7 +1528,7 @@ def _claim_leaf_vein_rewards(logger: logging.Logger, hwnd, stop_check=None) -> b
     hit = _ocr_best_match(logger, ("任务总览",), hwnd, min_conf=0.55)
     if hit:
         _pyautogui_click_guarded(*hit["center"])
-        logger.info(f"[白荆回廊·日常] 点击「任务总览」@ {hit['center']}")
+        logger.info('[白荆回廊·日常] 点击「任务总览」@ %s', hit['center'])
     else:
         _click_ratio(logger, hwnd, LEAF_OVERVIEW_BTN, "「任务总览」（比例兜底）")
     time.sleep(1.5)
@@ -1538,7 +1536,7 @@ def _claim_leaf_vein_rewards(logger: logging.Logger, hwnd, stop_check=None) -> b
     hit = _ocr_best_match(logger, ("全部领取",), hwnd, min_conf=0.55)
     if hit:
         _pyautogui_click_guarded(*hit["center"])
-        logger.info(f"[白荆回廊·日常] 点击「全部领取」@ {hit['center']}")
+        logger.info('[白荆回廊·日常] 点击「全部领取」@ %s', hit['center'])
     else:
         _click_ratio(logger, hwnd, LEAF_CLAIM_ALL_BTN, "「全部领取」（比例兜底）")
     time.sleep(2.0)
@@ -1578,14 +1576,13 @@ def _click_quick_battle_entry(logger: logging.Logger, hwnd, stop_check=None) -> 
         hit = _pick_result(logger, hwnd, results, IMAGING_QUICK_BATTLE_TEXTS, min_conf=0.45)
     if hit:
         _pyautogui_click_guarded(*hit["center"])
-        logger.info(f"[白荆回廊·日常] 点击关卡页「快速战斗」[ocr] @ {hit['center']}")
+        logger.info('[白荆回廊·日常] 点击关卡页「快速战斗」[ocr] @ %s', hit['center'])
         return True
     dump = "｜".join(
         f"{r.get('text')}@{(r.get('center') or (0, 0))[1]}" for r in (results or [])[-14:]
     )
     logger.warning(
-        f"[白荆回廊·日常] 关卡页未 OCR 到「快速战斗」，不点写死坐标（点下去就是真扣体力）"
-        f"｜{dump or '本帧无文本'}"
+        '[白荆回廊·日常] 关卡页未 OCR 到「快速战斗」，不点写死坐标（点下去就是真扣体力）｜%s', dump or '本帧无文本'
     )
     _record_step_failure(
         logger, hwnd, "关卡页快速战斗入口",
@@ -1619,10 +1616,10 @@ def _handle_stage_battle_task(
     if not goto_pos:
         return False
     _pyautogui_click_guarded(goto_pos[0], goto_pos[1])
-    logger.info(f"[白荆回廊·日常] 点击{task_label}任务「前往」@ {goto_pos}")
+    logger.info('[白荆回廊·日常] 点击%s任务「前往」@ %s', task_label, goto_pos)
     # 2) 等关卡选择页
     if not _wait_page_markers(logger, hwnd, IMAGING_STAGE_MARKERS, timeout=10.0, stop_check=stop_check):
-        logger.warning(f"[白荆回廊·日常] 未进入{task_label}关卡页")
+        logger.warning('[白荆回廊·日常] 未进入%s关卡页', task_label)
         return _return_to_task_panel(logger, hwnd, stop_check=stop_check)
     time.sleep(1.0)
     # 3) 第一次点「快速战斗」→ 设置弹窗（只认 OCR 命中；没点到就直接回面板报失败，
@@ -1680,15 +1677,15 @@ def _handle_stage_battle_task(
             min_conf=0.5,
         )
         if confirmed:
-            logger.info(f"[白荆回廊·日常] 指定次数已设置为 {int(battle_count)}")
+            logger.info('[白荆回廊·日常] 指定次数已设置为 %s', int(battle_count))
         else:
             logger.warning(
-                f"[白荆回廊·日常] 未确认到指定次数={int(battle_count)}，按当前设置继续"
+                '[白荆回廊·日常] 未确认到指定次数=%s，按当前设置继续', int(battle_count)
             )
     hit = _ocr_best_match(logger, ("快速战斗",), hwnd, min_conf=0.6)
     if hit:
         _pyautogui_click_guarded(*hit["center"])
-        logger.info(f"[白荆回廊·日常] 点击弹窗内「快速战斗」确认 @ {hit['center']}")
+        logger.info('[白荆回廊·日常] 点击弹窗内「快速战斗」确认 @ %s', hit['center'])
     else:
         _click_ratio(logger, hwnd, IMAGING_DIALOG_OK_BTN, "「快速战斗」确认（弹窗，比例兜底）")
     # 5) 等战斗结算页 → 随意点击（战斗播放 + 结算加载预留时间）
@@ -1758,7 +1755,7 @@ def _handle_friend_gift_popup(logger: logging.Logger, hwnd, stop_check=None) -> 
         if hit:
             popup_seen = True
             _pyautogui_click_guarded(*hit["center"])
-            logger.info(f"[白荆回廊·日常] 好友赠礼弹窗点击 {hit['text']!r} @ {hit['center']}")
+            logger.info('[白荆回廊·日常] 好友赠礼弹窗点击 %r @ %s', hit['text'], hit['center'])
             time.sleep(1.0)
             continue
         if _ocr_best_match(logger, FRIEND_PAGE_MARKERS, hwnd, min_conf=0.55):
@@ -1782,7 +1779,7 @@ def _do_friend_medal_on_page(logger: logging.Logger, hwnd, stop_check=None) -> b
         _return_to_task_panel(logger, hwnd, stop_check=stop_check)
         return False
     _pyautogui_click_guarded(*btn["center"])
-    logger.info(f"[白荆回廊·日常] 点击「一键领取/赠送」@ {btn['center']}")
+    logger.info('[白荆回廊·日常] 点击「一键领取/赠送」@ %s', btn['center'])
     time.sleep(2.0)
     gift_ok = _handle_friend_gift_popup(logger, hwnd, stop_check=stop_check)
     if not gift_ok:
@@ -1797,7 +1794,7 @@ def _handle_friend_medal_task(logger: logging.Logger, hwnd, stop_check=None) -> 
     goto_pos = _find_row_button(logger, hwnd, "友情勋章", "前往", stop_check=stop_check)
     if goto_pos:
         _pyautogui_click_guarded(goto_pos[0], goto_pos[1])
-        logger.info(f"[白荆回廊·日常] 点击友情勋章任务「前往」@ {goto_pos}")
+        logger.info('[白荆回廊·日常] 点击友情勋章任务「前往」@ %s', goto_pos)
         if _wait_page_markers(
             logger, hwnd, FRIEND_PAGE_MARKERS, timeout=8.0, stop_check=stop_check
         ):

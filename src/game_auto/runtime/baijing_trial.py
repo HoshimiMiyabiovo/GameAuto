@@ -199,7 +199,7 @@ def _close_skill_intro(logger: logging.Logger, hwnd) -> None:
 
         _click_skill_intro_close(logger, hwnd)
     except Exception as exc:  # noqa: BLE001 - 关浮层失败不能拖垮试玩链
-        logger.debug(f"{LOG_TAG} 关闭技能介绍浮层异常（已忽略）: {exc}")
+        logger.debug('%s 关闭技能介绍浮层异常（已忽略）: %s', LOG_TAG, exc)
 
 
 # 角色特性介绍弹窗（2026-12-08 #704 补登记）：#664 技能浮层的姊妹弹窗，判据
@@ -221,7 +221,7 @@ def _close_trait_intro(logger: logging.Logger, hwnd) -> None:
 
         _click_trait_intro_close(logger, hwnd)
     except Exception as exc:  # noqa: BLE001 - 关弹窗失败不能拖垮试玩链
-        logger.debug(f"{LOG_TAG} 关闭特性介绍弹窗异常（已忽略）: {exc}")
+        logger.debug('%s 关闭特性介绍弹窗异常（已忽略）: %s', LOG_TAG, exc)
 
 
 def _is_trial_result_page(items) -> bool:
@@ -242,9 +242,9 @@ def _press_esc_dismiss(logger: logging.Logger, hwnd) -> None:
 
         _focus_game_window(logger, hwnd)
         pyautogui.press("escape")
-        logger.info(f"{LOG_TAG} 结算面板点空白无效，按 ESC 退关（#522 同族实证）")
+        logger.info('%s 结算面板点空白无效，按 ESC 退关（#522 同族实证）', LOG_TAG)
     except Exception as exc:  # noqa: BLE001 - 退场失败不拖垮等待循环
-        logger.debug(f"{LOG_TAG} ESC 退关异常（已忽略）: {exc}")
+        logger.debug('%s ESC 退关异常（已忽略）: %s', LOG_TAG, exc)
 
 
 def _dismiss_trial_result(logger: logging.Logger, hwnd, attempt: int) -> bool:
@@ -312,8 +312,7 @@ def _window_unusable(hwnd) -> bool:
 def _abort_dead_window(logger: logging.Logger, hwnd) -> str:
     """死窗口止损：打 ERROR 并返回哨兵页名，等待循环立即退出（不等超时）。"""
     logger.error(
-        f"{LOG_TAG} ❌ 游戏窗口已关闭/最小化且无法还原（HWND={hwnd}），"
-        f"中止等待（不再空等到超时；窗口恢复后下批按周期门控重跑）"
+        '%s ❌ 游戏窗口已关闭/最小化且无法还原（HWND=%s），中止等待（不再空等到超时；窗口恢复后下批按周期门控重跑）', LOG_TAG, hwnd
     )
     return "dead_window"
 
@@ -343,7 +342,7 @@ def _wait_trial_page(
         if page == want or page in also_ok:
             return True, page, items
         time.sleep(1.0)
-    logger.warning(f"{LOG_TAG} 等「{want}」超时 {timeout:.0f}s，停在「{last_page}」")
+    logger.warning('%s 等「%s」超时 %.0fs，停在「%s」', LOG_TAG, want, timeout, last_page)
     return False, last_page, last_items
 
 
@@ -363,11 +362,11 @@ def _record_failure(logger: logging.Logger, hwnd, step: str, detail: str, items)
             extra={"kind": "baijing_trial_periodic"},
         )
     except Exception as exc:  # noqa: BLE001 - 取证失败不能拖垮主流程
-        logger.debug(f"{LOG_TAG} 失败取证写入失败（已忽略）: {exc}")
+        logger.debug('%s 失败取证写入失败（已忽略）: %s', LOG_TAG, exc)
 
 
 def _fail(logger, hwnd, step, detail, items, out):
-    logger.error(f"{LOG_TAG} {step}: {detail}")
+    logger.error('%s %s: %s', LOG_TAG, step, detail)
     _record_failure(logger, hwnd, step, detail, items)
     out.update(ok=False, detail=f"{step}: {detail}", step=step)
     return out
@@ -383,17 +382,17 @@ def _ocr_click(
 ) -> bool:
     """OCR 定位点击（区域限定），未命中走比例兜底；FORBIDDEN 入口直接拒点。"""
     if keyword in FORBIDDEN_TEXTS:
-        logger.error(f"{LOG_TAG} 拒点抽卡入口「{keyword}」")
+        logger.error('%s 拒点抽卡入口「%s」', LOG_TAG, keyword)
         return False
     hit = _ocr_best_match(logger, [keyword], hwnd, frac_region=frac_region,
                           min_conf=MIN_CONF, exclude=FORBIDDEN_TEXTS)
     if hit and hit.get("center"):
         _pyautogui_click_guarded(*hit["center"])
-        logger.info(f"{LOG_TAG} 点击{label}「{hit.get('text')}」@ {hit['center']}")
+        logger.info('%s 点击%s「%s」@ %s', LOG_TAG, label, hit.get('text'), hit['center'])
         return True
     if fallback is not None:
         return bool(_click(logger, hwnd, fallback, label))
-    logger.warning(f"{LOG_TAG} OCR 未命中{label}「{keyword}」（区域 {frac_region}），不盲点")
+    logger.warning('%s OCR 未命中%s「%s」（区域 %s），不盲点', LOG_TAG, label, keyword, frac_region)
     return False
 
 
@@ -437,11 +436,15 @@ def _start_battle_flexible(
         page, items = _trial_page_now(logger, hwnd)
         last_page, last_items = page, items
         if page in ("battle", "result") or page not in ("team", "deploy"):
-            logger.info(f"{LOG_TAG} 开始战斗第 {attempt} 次点击生效（页面={page}）")
+            logger.info('%s 开始战斗第 %s 次点击生效（页面=%s）', LOG_TAG, attempt, page)
             return True, page, items, attempt
         logger.warning(
-            f"{LOG_TAG} 开始战斗第 {attempt}/{BATTLE_START_MAX_ATTEMPTS} 次点击后仍停在"
-            f"「{page}」{'，准备补点' if attempt < BATTLE_START_MAX_ATTEMPTS else ''}"
+            '%s 开始战斗第 %s/%s 次点击后仍停在「%s」%s',
+            LOG_TAG,
+            attempt,
+            BATTLE_START_MAX_ATTEMPTS,
+            page,
+            '，准备补点' if attempt < BATTLE_START_MAX_ATTEMPTS else '',
         )
     return False, last_page, last_items, BATTLE_START_MAX_ATTEMPTS
 
@@ -503,11 +506,11 @@ def _wait_battle_settled(
                                   REGION_RESUME, fallback=P_RESUME):
                         last_resume = time.time()
         elif page == "trial" and seen_battle:
-            logger.info(f"{LOG_TAG} 战斗结束直接回到试玩页（未见结算页）")
+            logger.info('%s 战斗结束直接回到试玩页（未见结算页）', LOG_TAG)
             return True, "trial", items
         now = time.time()
         if now - last_heartbeat >= BATTLE_HEARTBEAT_SEC:
-            logger.info(f"{LOG_TAG} 挂机中… 页面={page}")
+            logger.info('%s 挂机中… 页面=%s', LOG_TAG, page)
             last_heartbeat = now
         time.sleep(1.0)
     return False, last_page, last_items
@@ -570,7 +573,7 @@ def _back_to_trial_page(
             if not _click(logger, hwnd, P_RESULT_CONTINUE, "结算页点空白"):
                 return False, page, items
         time.sleep(1.0)
-    logger.warning(f"{LOG_TAG} 等回试玩页超时，停在「{last_page}」")
+    logger.warning('%s 等回试玩页超时，停在「%s」', LOG_TAG, last_page)
     return False, last_page, last_items
 
 
@@ -592,7 +595,7 @@ def _run_single_slot(
     if not ok:
         if page == "trial":
             # 槽位不可打（未开放/已领完等）时点击可能原地不动——跳过该槽，不算失败
-            logger.info(f"{LOG_TAG} 点「开始试玩」后仍在试玩页，跳过该槽位")
+            logger.info('%s 点「开始试玩」后仍在试玩页，跳过该槽位', LOG_TAG)
             return "skipped"
         _fail(logger, hwnd, "编队页", f"未进入编队页（{page}）", items, out)
         return "failed"
@@ -622,14 +625,14 @@ def _run_single_slot(
             # 2026-12-05 #664：加载完先弹技能介绍浮层（右上 X），不点掉永远等不到
             # 布阵页；点掉后重新判页，而不是把 when-unknown 混进来。
             closed_intro += 1
-            logger.info(f"{LOG_TAG} 开战前技能介绍浮层，点右上 X 关闭（第 {closed_intro} 次）")
+            logger.info('%s 开战前技能介绍浮层，点右上 X 关闭（第 %s 次）', LOG_TAG, closed_intro)
             _close_skill_intro(logger, hwnd)
             continue
         if page == "trait_intro":
             # 2026-12-08 #704：加载完也可能弹特性介绍弹窗（技能浮层姊妹弹窗，
             # X 在左半屏），不点掉同样等不到布阵/战斗页，超时判失败。
             closed_intro += 1
-            logger.info(f"{LOG_TAG} 开战前特性介绍弹窗，点右上 X 关闭（第 {closed_intro} 次）")
+            logger.info('%s 开战前特性介绍弹窗，点右上 X 关闭（第 %s 次）', LOG_TAG, closed_intro)
             _close_trait_intro(logger, hwnd)
             continue
         time.sleep(1.0)
@@ -709,7 +712,7 @@ def run_trial_activity(
             if not ok:
                 return _fail(logger, hwnd, "打开试玩关卡", f"未进入试玩页（{page}）", items, out)
 
-        logger.info(f"{LOG_TAG} 已进入试玩页，开始逐槽位处理 {len(SLOT_POINTS)} 个槽位")
+        logger.info('%s 已进入试玩页，开始逐槽位处理 %s 个槽位', LOG_TAG, len(SLOT_POINTS))
         for idx, pt in enumerate(SLOT_POINTS, 1):
             if _stopped(stop_check):
                 out.update(ok=False, detail="用户停止", step=f"槽位{idx}")
@@ -729,25 +732,30 @@ def run_trial_activity(
                 # 2026-12-05 P2：一次失败只落一条记录时看不出卡在哪个槽，
                 # 这里补槽位级日志（修完一页很可能马上撞下一槽的新页）。
                 logger.info(
-                    f"{LOG_TAG} 槽位 {idx}/{len(SLOT_POINTS)}「{slot_name}」failed，"
-                    f"后续槽位未执行（已完成 {len(fought)} 场）"
+                    '%s 槽位 %s/%s「%s」failed，后续槽位未执行（已完成 %s 场）', LOG_TAG, idx, len(SLOT_POINTS), slot_name, len(fought)
                 )
                 return out
             slot_states.append({"slot": idx, "name": slot_name, "state": state})
             done_now = len(fought) + (1 if state == "done" else 0)
             logger.info(
-                f"{LOG_TAG} 槽位 {idx}/{len(SLOT_POINTS)}「{slot_name}」→ {state}"
-                f"（已完成 {done_now} 场，跳过 {len(slot_states) - done_now} 槽）"
+                '%s 槽位 %s/%s「%s」→ %s（已完成 %s 场，跳过 %s 槽）',
+                LOG_TAG,
+                idx,
+                len(SLOT_POINTS),
+                slot_name,
+                state,
+                done_now,
+                len(slot_states) - done_now,
             )
             if state == "skipped":
-                logger.info(f"{LOG_TAG} {slot_name} 跳过（未开战/不可打）")
+                logger.info('%s %s 跳过（未开战/不可打）', LOG_TAG, slot_name)
                 continue
             fought.append(slot_name)
-            logger.info(f"{LOG_TAG} {slot_name} 完成（{len(fought)} 场）")
+            logger.info('%s %s 完成（%s 场）', LOG_TAG, slot_name, len(fought))
 
         out.update(ok=True, step="done",
                    detail=f"角色试玩完成 {len(fought)} 场（跳过 {len(slot_states) - len(fought)} 槽）")
-        logger.info(f"{LOG_TAG} {out['detail']}")
+        logger.info('%s %s', LOG_TAG, out['detail'])
         return out
     finally:
         # 2026-11-22 #447/#456：收尾「返回」只有确认还在试玩链上才点。主界面左上
@@ -757,14 +765,13 @@ def run_trial_activity(
         try:
             last_page, _items = _trial_page_now(logger, hwnd)
         except Exception as exc:  # noqa: BLE001 - 判页失败按不在试玩链处理
-            logger.debug(f"{LOG_TAG} 收尾判页异常（按不在试玩链处理）: {exc}")
+            logger.debug('%s 收尾判页异常（按不在试玩链处理）: %s', LOG_TAG, exc)
         try:
             if last_page in ("trial", "hub"):
                 _click(logger, hwnd, P_BACK, "试玩页返回")
             else:
                 logger.info(
-                    f"{LOG_TAG} 收尾页面「{last_page}」不在试玩链，跳过左上「返回」"
-                    "（那个坐标在主界面是邮件图标）"
+                    '%s 收尾页面「%s」不在试玩链，跳过左上「返回」（那个坐标在主界面是邮件图标）', LOG_TAG, last_page
                 )
             from .baijing_scene import _ensure_main_ui
 
@@ -772,7 +779,7 @@ def run_trial_activity(
                 logger, hwnd, stop_check=stop_check, attempts=CLEANUP_MAIN_ATTEMPTS
             )
         except Exception as exc:  # noqa: BLE001 - 收尾异常不改变本轮结论
-            logger.debug(f"{LOG_TAG} 收尾返回异常（已忽略）: {exc}")
+            logger.debug('%s 收尾返回异常（已忽略）: %s', LOG_TAG, exc)
 
 
 def trial_due(last_value: Optional[str], today: Optional[_dt.date] = None) -> bool:

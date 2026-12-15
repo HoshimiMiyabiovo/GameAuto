@@ -171,7 +171,7 @@ class FlashClassifier:
         if self._session is not None:
             return True
         if not os.path.isfile(self.model_path):
-            LOGGER.warning(f"[{LABEL}] 闪光模型不存在: {self.model_path}")
+            LOGGER.warning('[%s] 闪光模型不存在: %s', LABEL, self.model_path)
             return False
         try:
             import onnxruntime as ort
@@ -184,12 +184,11 @@ class FlashClassifier:
             if len(shape) == 4 and isinstance(shape[2], int) and isinstance(shape[3], int):
                 self._height, self._width = int(shape[2]), int(shape[3])
             LOGGER.info(
-                f"[{LABEL}] 闪光模型已加载 {os.path.basename(self.model_path)} "
-                f"输入 {self._width}x{self._height}"
+                '[%s] 闪光模型已加载 %s 输入 %sx%s', LABEL, os.path.basename(self.model_path), self._width, self._height
             )
             return True
         except Exception as exc:  # noqa: BLE001 - 模型加载失败按"没得用"处理
-            LOGGER.error(f"[{LABEL}] 闪光模型加载失败: {exc}")
+            LOGGER.error('[%s] 闪光模型加载失败: %s', LABEL, exc, exc_info=True)
             return False
 
     @staticmethod
@@ -219,7 +218,7 @@ class FlashClassifier:
             idx = int(np.argmax(scores))
             return idx if float(scores[idx]) >= self.conf else -1
         except Exception as exc:  # noqa: BLE001 - 单帧推理失败不该中断战斗
-            LOGGER.debug(f"[{LABEL}] 闪光推理失败: {exc}")
+            LOGGER.debug('[%s] 闪光推理失败: %s', LABEL, exc)
             return -1
 
 
@@ -295,7 +294,7 @@ class ZzzBattleAssist:
         try:
             shot = pyautogui.screenshot(region=(left, top, width, height))
         except Exception as exc:  # noqa: BLE001 - 截屏失败（锁屏/RDP）按没画面处理
-            self.logger.debug(f"[{LABEL}] 截屏失败: {exc}")
+            self.logger.debug('[%s] 截屏失败: %s', LABEL, exc)
             return None
         return np.array(shot.convert("RGB"))
 
@@ -351,7 +350,7 @@ class ZzzBattleAssist:
         try:
             res = cv2.matchTemplate(part.astype(np.float32), tpl, cv2.TM_CCOEFF_NORMED)
         except Exception as exc:  # noqa: BLE001 - 尺寸不合法等，按未命中
-            self.logger.debug(f"[{LABEL}] 模板匹配异常 {template}: {exc}")
+            self.logger.debug('[%s] 模板匹配异常 %s: %s', LABEL, template, exc)
             return False
         return float(res.max()) >= threshold
 
@@ -512,7 +511,7 @@ class ZzzBattleAssist:
             try:
                 value = zas.read_agent_state(screen, agent, self._position)
             except Exception as exc:  # noqa: BLE001 - 状态读失败按读不到处理
-                self.logger.debug(f"[{LABEL}] 读取 {agent} 状态失败: {exc}")
+                self.logger.debug('[%s] 读取 %s 状态失败: %s', LABEL, agent, exc)
                 value = None
             self._last_states[agent] = value
 
@@ -554,15 +553,15 @@ class ZzzBattleAssist:
     def _execute(self, action: str) -> None:
         """执行一拍动作。长按类动作用 OneDragon 的时长（3.5s / 3s / 2.5s）。"""
         if action == "phoenix_burst":
-            self.logger.info(f"[{LABEL}] 菲欧妮 燔焰满 → 长按普攻放焚罪（{PHOENIX_BURST_SEC}s）")
+            self.logger.info('[%s] 菲欧妮 燔焰满 → 长按普攻放焚罪（%ss）', LABEL, PHOENIX_BURST_SEC)
             self.do_hold("mouse_left", PHOENIX_BURST_SEC)
             self.stats["bursts"] += 1
         elif action == "velina_hold":
-            self.logger.info(f"[{LABEL}] 维琳娜 风华高 → 长按普攻（{VELINA_HOLD_SEC}s）")
+            self.logger.info('[%s] 维琳娜 风华高 → 长按普攻（%ss）', LABEL, VELINA_HOLD_SEC)
             self.do_hold("mouse_left", VELINA_HOLD_SEC)
             self.stats["holds"] += 1
         elif action == "remielle_hold":
-            self.logger.info(f"[{LABEL}] 蕾米埃尔 浮晖满 → 长按强化特殊技（{REMIELLE_HOLD_SEC}s）")
+            self.logger.info('[%s] 蕾米埃尔 浮晖满 → 长按强化特殊技（%ss）', LABEL, REMIELLE_HOLD_SEC)
             self.do_hold("e", REMIELLE_HOLD_SEC)
             self.stats["holds"] += 1
             self.do_switch()   # 模板结尾自带「切下一个」，这里同步位置
@@ -588,7 +587,7 @@ class ZzzBattleAssist:
         """
         start = time.time()
         self._focus(force=True)
-        self.logger.info(f"[{LABEL}] 开始（超时 {timeout_sec:.0f}s）")
+        self.logger.info('[%s] 开始（超时 %.0fs）', LABEL, timeout_sec)
 
         idle_frames = 0
         while True:

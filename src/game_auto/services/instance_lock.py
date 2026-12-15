@@ -65,7 +65,7 @@ def acquire_instance_lock() -> Optional[int]:
         lock_path.touch(exist_ok=True)
     except OSError as exc:
         _logger.error(
-            "[实例锁] 创建锁文件失败，单实例保护失效，放行启动: %s (%s)", lock_path, exc)
+            "[实例锁] 创建锁文件失败，单实例保护失效，放行启动: %s (%s)", lock_path, exc, exc_info=True)
         return None
 
     # 读取已有 PID（用于错误消息）

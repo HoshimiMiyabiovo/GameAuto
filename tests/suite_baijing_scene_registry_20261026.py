@@ -45,6 +45,11 @@
       机制词双证据 + 排除词互斥，右上 X 与技能浮层同位 0.806,0.323——
       #704 目测的左半屏 0.404 系误判，12-09 #729 实锤修正）——试玩链与
       每日流程场景恢复同帧双双不认（试玩 20s 超时、恢复落假失败）
+19. 2026-12-14 #810：拟合回归活动主页（「拟合开始」+ 正文独有词双证据；
+      「拟合回归」「返回」都不作页特征）——拟合跑完点「返回」没走掉，
+      「过场遮罩」点掉后底下仍是这页，恢复认不出落假失败（12-01/12-02
+      两次同款现场已在 flow_failures）；退出点左上「返回」，本轮复检仍在
+      页则 ESC 兜底（11:17:09 那一下 ESC 实锤有效）
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_baijing_scene_registry_20261026.py
 """
@@ -303,6 +308,29 @@ class Screen:
                     "异核可降低目标雷元素抗性，并提高自身伤害": (430, 570),
                     "触发元素反应时可获得护盾，拥有护盾时提高额外攻击力": (430, 620),
                     "24919904": (1660, 1068), "305-33-20008": (1792, 1068)}
+        elif self.state == "fitting_home":
+            # 2026-12-14 11:17:02 #810 生产当帧（23 个文本区域，摘录关键行）：
+            # 拟合回归活动主页——拟合第 2 场打完点「返回」没走掉、过场遮罩点掉
+            # 后底下仍是这一页，恢复认不出落 unknown 假失败。
+            data = {"返回": BACK_XY, "GD拟合回归": (230, 130),
+                    "本期词条": (1310, 130),
+                    "敌人的[极道精神]效果在本关内不": (1530, 190),
+                    "被动禁用": (1310, 200), "生效。": (1450, 205),
+                    "攻击充能": (1310, 340),
+                    "0奖励将在6天16小时43分后刷新": (250, 505),
+                    "本周累积波次 50/50": (250, 605),
+                    "已领 60/60": (250, 663), "已领 25000/25000": (600, 663),
+                    "本周最高波次 25": (250, 735),
+                    "在该模式中，开启自动战斗后，同调者会更频繁地使用技能": (1500, 730),
+                    "拟合开始": (1600, 822), "MENU": (1890, 850),
+                    "24919904": (1660, 1069)}
+        elif self.state == "fitting_home_no_back":
+            # 变体：本页但左上「返回」被 OCR 漏掉（转场压暗/低置信），
+            # 退出必须落到 ESC 兜底而不是盲点比例坐标。
+            data = {t: xy for t, xy in (
+                ("本期词条", (1310, 130)), ("本周累积波次 50/50", (250, 605)),
+                ("本周最高波次 25", (250, 735)), ("拟合开始", (1600, 822)),
+            )}
         elif self.state == "panel":
             # 任务列表里也有「午后茶憩」任务行文字，绝不能被当成休息室特征
             data = {"累计活跃度": ACTIVITY_XY, "午后茶憩": TEA_ROW_XY}
@@ -389,6 +417,10 @@ class Screen:
         elif self.state == "trait_intro" and _near((x, y), TRAIT_CLOSE_XY):
             # 关掉特性介绍弹窗（同族姊妹弹窗）；桩里用 main 表示"已不在弹窗"
             self.state = "main"
+        elif self.state == "fitting_home" and _near((x, y), BACK_XY):
+            # #810 当帧：左上「返回」本来该回主界面（11:16:52 那次被过场吃掉，
+            # 但 12-14 之后这条退出链要能收敛，桩按正常生效处理）
+            self.state = "main"
         elif self.state == "friend" and _near((x, y), BACK_XY):
             # 好友入口在主界面左上图标行，返回即到家
             self.state = "main"
@@ -409,6 +441,9 @@ class Screen:
         self.esc += 1
         # 2026-11-27 #522/#524：结算页与外勤作战中心都吃 ESC 一次退
         if key == "escape" and self.state in ("battle_result", "outer_combat"):
+            self.state = "main"
+        # 2026-12-14 #810：拟合回归主页也吃 ESC（11:17:09 那一下实锤回主界面）
+        elif key == "escape" and self.state in ("fitting_home", "fitting_home_no_back"):
             self.state = "main"
 
     def record_failure(self, logger, hwnd, step, detail):
@@ -1193,6 +1228,83 @@ def test_trait_intro_20261208():
     check("关闭弹窗后回到主界面", state == "main", state)
 
 
+# ── 4.16 2026-12-14 #810：拟合回归活动主页 ─────────────────────────
+def test_fitting_home_20261214():
+    print("[4.16] 12-14 #810：拟合回归活动主页（拟合开始+正文独有词，返回/ESC 两道退出）")
+    # 生产当帧（#810 的 23 个区域，摘录关键行）：拟合跑完点「返回」没走掉，
+    # 遮罩点掉后底下仍是这页，恢复认不出 → unknown 假失败。
+    real = [
+        {"text": "返回", "confidence": 1.0, "center": BACK_XY},
+        {"text": "GD拟合回归", "confidence": 0.88, "center": (230, 130)},
+        {"text": "本期词条", "confidence": 1.0, "center": (1310, 130)},
+        {"text": "敌人的[极道精神]效果在本关内不", "confidence": 0.98, "center": (1530, 190)},
+        {"text": "被动禁用", "confidence": 0.96, "center": (1310, 200)},
+        {"text": "攻击充能", "confidence": 1.0, "center": (1310, 340)},
+        {"text": "0奖励将在6天16小时43分后刷新", "confidence": 0.99, "center": (250, 505)},
+        {"text": "本周累积波次 50/50", "confidence": 0.98, "center": (250, 605)},
+        {"text": "已领 60/60", "confidence": 0.95, "center": (250, 663)},
+        {"text": "本周最高波次 25", "confidence": 0.95, "center": (250, 735)},
+        {"text": "拟合开始", "confidence": 1.0, "center": (1600, 822)},
+        {"text": "24919904", "confidence": 1.0, "center": (1660, 1069)},
+    ]
+    rule, _hit = bd._match_scene_rule(LOG, 1, real)
+    check("真帧命中「拟合回归主页」",
+          rule is not None and rule["name"] == "拟合回归主页",
+          rule["name"] if rule else None)
+
+    # 铁律双证据：只有「拟合开始」按钮不许认领（别的页/浮层也可能读到半截字）
+    only_btn = [{"text": "拟合开始", "confidence": 1.0, "center": (1600, 822)}]
+    check("只有「拟合开始」不判拟合回归主页",
+          bd._fitting_home_hit(LOG, 1, only_btn) is None,
+          bd._fitting_home_hit(LOG, 1, only_btn))
+    # 只有正文词、没有按钮也不许认领（暂停/遮挡帧只剩正文）
+    only_body = [{"text": "本周累积波次 50/50", "confidence": 0.98, "center": (250, 605)}]
+    check("只有正文词不判拟合回归主页",
+          bd._fitting_home_hit(LOG, 1, only_body) is None,
+          bd._fitting_home_hit(LOG, 1, only_body))
+
+    # 负样本①：任务列表里的「拟合回归」任务行（外勤页/任务面板都有同名入口）
+    task_row = [{"text": "拟合回归 0/2", "confidence": 1.0, "center": (1200, 400)},
+                {"text": "累计活跃度", "confidence": 1.0, "center": ACTIVITY_XY}]
+    rule_t, _ = bd._match_scene_rule(LOG, 1, task_row)
+    check("任务列表「拟合回归」行不被判成拟合回归主页",
+          rule_t is None or rule_t["name"] != "拟合回归主页",
+          rule_t["name"] if rule_t else None)
+    # 负样本②：#524 外勤作战中心帧里也有「拟合回归」入口，必须仍判外勤作战中心
+    outer = [{"text": "外勤作战中心", "confidence": 1.0, "center": (1390, 455)},
+             {"text": "拟合回归", "confidence": 1.0, "center": (1090, 700)},
+             {"text": "天隙勘测", "confidence": 1.0, "center": (1120, 620)}]
+    rule_o, _ = bd._match_scene_rule(LOG, 1, outer)
+    check("外勤作战中心帧不被拟合回归主页抢走",
+          rule_o is not None and rule_o["name"] == "外勤作战中心",
+          rule_o["name"] if rule_o else None)
+
+    # 页特征里不许出现「拟合回归」「返回」「已领」这类遍地都有的词
+    check("页特征不含「拟合回归」（任务行/外勤地图同词）",
+          all("拟合回归" not in m for m in bd.FITTING_HOME_MARKERS),
+          bd.FITTING_HOME_MARKERS)
+    check("页特征不含「返回」（遍地都是，只用来点退出）",
+          all("返回" not in m for m in bd.FITTING_HOME_MARKERS),
+          bd.FITTING_HOME_MARKERS)
+
+    # 退出：点左上「返回」→ 主界面，零 ESC
+    scr = Screen(state="fitting_home")
+    state, acted = scr.run(lambda: bd.recover_scene(LOG, 1, context="t-fitting-home"))
+    check("拟合回归主页点左上「返回」", scr.clicks == [BACK_XY], scr.clicks)
+    check("拟合回归主页零 ESC（返回生效就不按）", scr.esc == 0, scr.esc)
+    check("拟合回归主页做过动作", acted is True, acted)
+    check("返回后回到主界面", state == "main", state)
+    check("不落失败证据", scr.failures == [], scr.failures)
+
+    # 变体：「返回」被 OCR 漏掉 → ESC 兜底（不盲点比例坐标）
+    scr2 = Screen(state="fitting_home_no_back")
+    state2, acted2 = scr2.run(lambda: bd.recover_scene(LOG, 1, context="t-fitting-home-no-back"))
+    check("认不到「返回」时按 ESC 兜底", scr2.esc == 1, scr2.esc)
+    check("认不到「返回」时不盲点", scr2.clicks == [], scr2.clicks)
+    check("ESC 兜底后回到主界面", state2 == "main", state2)
+    check("ESC 兜底不落失败证据", scr2.failures == [], scr2.failures)
+
+
 # ── 8. 登记表顺序 ─────────────────────────────────────────────────
 def test_rule_order():
     print("[8] 登记表顺序：面板特征优先，绝不在任务面板上点「返回」")
@@ -1206,6 +1318,7 @@ def test_rule_order():
                                                               "计划等级提升", "定巡之礼", "茶憩摘要", "关注特写",
                                                               "休息室", "烙痕详情", "烙痕列表", "茶憩房间",
                                                               "有猫零售", "邮件/公告面板", "外勤作战中心",
+                                                              "拟合回归主页",
                                                               "好友页"],
           [r["name"] for r in bd.SCENE_RULES])
     check("休息室特征不含「午后茶憩」（任务行也有这四个字）",
@@ -1344,6 +1457,7 @@ def main():
     test_trial_team_page_20261203()
     test_skill_intro_20261205()
     test_trait_intro_20261208()
+    test_fitting_home_20261214()
     test_event_announce_20261107()
     test_single_ocr_per_round()
     test_unknown_scene_evidence()

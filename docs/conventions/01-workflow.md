@@ -19,6 +19,8 @@
 - Prefer logs at user action boundaries and IO boundaries: start, key step, success summary, failure reason.
 - Do not write full secrets such as cookies or tokens into logs. Use masked account identifiers or short summaries instead.
 - **日志长期保留，不自动删除**：`logs/auto_runner.log` 按天轮转，`log.backup_count=0` 表示永久保留历史文件；禁止把默认值改回正数或新增日志清理逻辑。看门狗 dump 超过 5MB 只归档为带时间戳的副本，不覆盖旧内容。
+- **日志调用一律延迟格式化**：用 `logger.info("xx %s", value)`，禁止 `logger.info(f"xx {value}")`——f-string 在调用前就求值，日志级别过滤时仍白拼字符串（轮询循环里的 `logger.debug` 最明显）。`src/game_auto` 已于 2026-12-15 全量清理（1084 处），新增/改动沿用 `%s` 占位写法。
+- **`except` 里记 `error`/`critical` 必须带 `exc_info=True`**（或直接用 `logger.exception(...)`）：只打 `{e}`/`str(e)` 会丢异常类型与完整堆栈；只有同一处理块里记录与当前异常无关的现场信息才可不带（2026-12-15 补齐 42 处）。
 - **禁止无说明的 `except Exception: pass`**：预期异常用窄类型并写明原因；非预期异常至少记 `logger.debug`；只有日志/信号基础设施自身失败才允许静默，且必须注释说明（2026-10-28 已清理 123 处）。2026-12-17 二次复核 `src/game_auto`：`except` 体只有 `pass` 的处理点 65 处（AST 扫描，含窄类型），其中宽口径（`Exception`/`BaseException`）27 处。高风险吞业务异常的一律补 `logger.debug`/`exception`（事件回调、DB 计数、会话收尾），基础设施自身的保留 `pass` 但写清"为什么不能记日志（递归）"，防御性枚举/清理按调用面窄化成 `psutil.Error`/`OSError` 或补 debug。**残留口径**：这 27 处不要求一次性全补注释（历史遗留集中在抽卡缓存解码、Qt 对象生命周期、日志桥接这类"到这儿也没别的可做"的面），按「改到哪清到哪」处理；新增或本次改动到的点必须带原因注释或已窄化。审计口径提醒：搜索工具对含空格的短语（`except Exception`）返回空，用 `Exception:` 查行号再本地复核。
 ## Scope Notes
 
@@ -79,6 +81,13 @@
     配置文件做断言。2026-12-10 已清空全部 52 个读配置的套件（纯配置断言函数删除，
     混合测试改为内联固定样例），并删除 `tests/flow_config_contract.py` 与
     `suite_zzz_monthly_main_screen_20261021.py`。新增套件再写配置内容断言视为违规。
+  - **套件不读本机流程开关（2026-12-14 起）**：`is_periodic_flow_enabled` 第一级读
+    `app_config.periodic_flow_switches`（GUI「随日常自动执行」卡片写入），优先于
+    `flow_configs.json` 的 `enabled`，只打桩第二级的套件会被本机个人开关短路。
+    调 `is_periodic_flow_enabled` / `_run_pending_*_flow` 的套件在 `sys.path.insert`
+    后加 `from isolate_periodic_switches import install; install()`（测试进程内剔除该键，
+    生产行为不变）。读库门控同理：`WORKFLOW_DB_PATH` 指向临时库，别读生产
+    `workflow.sqlite3` 的当日标记。
   - **沙箱临时目录垫片（2026-11-22 起）**：DSH workspace-write 沙箱下
     `tempfile.mkdtemp/TemporaryDirectory` 的 mode=0700 会建出受保护 DACL，
     受限令牌写不进自己建的目录（WinError 5，约 40 套件假红；默认权限

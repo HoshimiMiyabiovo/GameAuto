@@ -308,6 +308,47 @@ def test_max_template_region():
     check("区域里没命中 → None（交给比例兜底）", center is None, center)
 
 
+def test_sold_out_before_afford_gate():
+    print("[10] 售罄卡先于「买不起」判定（2026-12-13 蓝原实锤）")
+    step = {"afford_gate": {"currency_label": "星轨", "currency_slot": 1}}
+    clicks = []
+    out = {}
+    with mock.patch.object(shop, "_locate_item", return_value=(1800, 640)), \
+         mock.patch.object(shop, "_read_card_badges", return_value=(False, True)), \
+         mock.patch.object(shop, "_afford_shortage") as afford, \
+         mock.patch.object(ffr, "_click_window_local",
+                           side_effect=lambda hwnd, x, y, clicks=1: clicks_list.append((x, y))):
+        clicks_list = clicks
+        result = shop._buy_once(
+            LOG, 1, {"name": "璀璨忆痕", "ocr_text": "璀璨忆痕"}, "confirm.png",
+            [], [], None, label="星轨兑换", step=step, detail_out=out,
+        )
+    check("售罄卡 → SOLD_OUT", result == shop.SOLD_OUT, result)
+    check("售罄卡 → 不再走买不起判定（价格红字不再误报余额不足）",
+          afford.call_count == 0, afford.call_count)
+    check("售罄卡 → 一次点击都没有", clicks == [], clicks)
+
+    with mock.patch.object(shop, "_locate_item", return_value=(572, 274)), \
+         mock.patch.object(shop, "_read_card_badges", return_value=(True, False)), \
+         mock.patch.object(ffr, "_click_window_local") as click:
+        result = shop._buy_once(
+            LOG, 1, {"name": "邦布券", "ocr_text": "邦布券"}, "confirm.png",
+            [], [], None, label="邦布币兑换",
+        )
+    check("不限购仍 → NON_MONTHLY_CARD（绝区零口径不变）",
+          result == shop.NON_MONTHLY_CARD, result)
+    check("不限购仍不点击", click.call_count == 0, click.call_count)
+
+    items = [{"name": "璀璨忆痕", "ocr_text": "璀璨忆痕", "count": 1}]
+    with mock.patch.object(mx, "_buy_once", return_value=mx.SOLD_OUT):
+        ok, summaries = mx._buy_items(
+            LOG, 1, items, "confirm.png", "星轨兑换", [], [], None,
+            scroll_search=False, step={"buy_mode": "max", "max_buy_rounds": 3},
+        )
+    check("售罄 → 判本月已完成（不判未买满）",
+          ok and summaries and "已完成" in summaries[0], summaries)
+
+
 def main():
     test_nav_drag()
     test_buy_items_max()
@@ -317,6 +358,7 @@ def main():
     test_close_item_panel()
     test_buy_items_insufficient()
     test_max_template_region()
+    test_sold_out_before_afford_gate()
     print("-" * 60)
     if FAILS:
         print(f"FAILED: {len(FAILS)} 项 → {FAILS}")

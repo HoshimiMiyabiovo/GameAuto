@@ -53,6 +53,7 @@ from .zzz_monthly_shop import (
     NOT_FULL,
     PURCHASE_UNVERIFIED,
     REWARD_POPUP_STUCK,
+    SOLD_OUT,
     STOPPED,
     _buy_once,
     _dismiss_reward_popup,
@@ -158,7 +159,7 @@ def _content_markers_present(
 
         items = ocr_window_content(logger, hwnd)
     except Exception as exc:  # noqa: BLE001 - OCR 失败按未确认处理
-        logger.debug(f"[每月兑换] 页签内容校验 OCR 失败: {exc}")
+        logger.debug('[每月兑换] 页签内容校验 OCR 失败: %s', exc)
         return None
     for item in items or []:
         text = str(item.get("text") or "")
@@ -186,16 +187,15 @@ def _abs_template(path: str) -> str:
     return cand if os.path.exists(cand) else path
 
 
-def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> None:
-    """可中断等待：停止请求最迟 0.2s 生效。"""
-    end = time.time() + max(0.0, float(seconds))
-    while True:
-        remaining = end - time.time()
-        if remaining <= 0:
-            return
-        if stop_check is not None and stop_check():
-            return
-        time.sleep(min(0.2, remaining))
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 + 续任务
+    心跳）；保留模块级别名是为了既有套件 `patch.object(mx, "_sleep", ...)` 继续生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
 
 
 def _press_escape(hwnd: int) -> None:
@@ -252,7 +252,7 @@ def _check_forbidden_texts(
     try:
         results = _visible_texts(logger, hwnd)
     except Exception as exc:
-        logger.warning(f"[{label}] 错页签校验 OCR 失败，跳过这道额外校验: {exc}")
+        logger.warning('[%s] 错页签校验 OCR 失败，跳过这道额外校验: %s', label, exc)
         return True, ""
 
     for item in results:
@@ -267,7 +267,7 @@ def _check_forbidden_texts(
         for bad in forbidden:
             if bad in compact:
                 logger.error(
-                    f"[{label}] 检测到「{text}」({confidence:.2f})，当前不在目标页签，放弃购买"
+                    '[%s] 检测到「%s」(%.2f)，当前不在目标页签，放弃购买', label, text, confidence
                 )
                 return False, f"检测到「{text}」，当前不在目标页签"
     return True, ""
@@ -380,7 +380,7 @@ def _tab_brightness(logger: logging.Logger, hwnd: int, center: Tuple[int, int]) 
         patch = pyautogui.screenshot(region=box).convert("L")
         return float(ImageStat.Stat(patch).mean[0])
     except Exception as exc:
-        logger.debug(f"[每月兑换] 读取页签亮度失败: {exc}")
+        logger.debug('[每月兑换] 读取页签亮度失败: %s', exc)
         return None
 
 
@@ -423,13 +423,13 @@ def _select_tab(
     if content_markers:
         hit = _content_markers_present(logger, hwnd, content_markers)
         if hit:
-            logger.info(f"[{label}] 已在「{tab_text}」（页面出现专属商品「{hit}」）")
+            logger.info('[%s] 已在「%s」（页面出现专属商品「%s」）', label, tab_text, hit)
             return True, f"已在「{tab_text}」"
         # 页签文字被 OCR 认错（异环「迷迭兑换」→「迷送兑换」）时按固定比例坐标点，
         # 点完仍要用专属商品验证，坐标只负责"点哪里"。
         center = _frac_point(hwnd, tab_point_frac) if tab_point_frac else None
         if center:
-            logger.info(f"[{label}] 按固定比例坐标定位「{tab_text}」页签 @ {center}")
+            logger.info('[%s] 按固定比例坐标定位「%s」页签 @ %s', label, tab_text, center)
         if center is None:
             center = _locate_ocr(logger, hwnd, tab_text, SHORT_WAIT_SEC, stop_check)
         if center is None and len(between) >= 2:
@@ -438,7 +438,7 @@ def _select_tab(
             if left and right:
                 center = ((left[0] + right[0]) // 2, (left[1] + right[1]) // 2)
                 logger.info(
-                    f"[{label}] 页签文字未识别，按相邻「{between[0]}」「{between[1]}」中点定位 @ {center}"
+                    '[%s] 页签文字未识别，按相邻「%s」「%s」中点定位 @ %s', label, between[0], between[1], center
                 )
         if center is None:
             return False, f"未找到「{tab_text}」页签"
@@ -446,13 +446,13 @@ def _select_tab(
             if stop_check is not None and stop_check():
                 return False, "用户停止"
             _click_window_local(hwnd, center[0], center[1], clicks=1)
-            logger.info(f"[{label}] 已点击「{tab_text}」页签 @ {center}（内容校验，第 {attempt} 次）")
+            logger.info('[%s] 已点击「%s」页签 @ %s（内容校验，第 %s 次）', label, tab_text, center, attempt)
             _sleep(1.0, stop_check)
             hit = _content_markers_present(logger, hwnd, content_markers)
             if hit:
-                logger.info(f"[{label}] 内容确认已在「{tab_text}」（看到专属商品「{hit}」）")
+                logger.info('[%s] 内容确认已在「%s」（看到专属商品「%s」）', label, tab_text, hit)
                 return True, f"已切换到「{tab_text}」"
-            logger.warning(f"[{label}] 点击后仍看不到「{tab_text}」专属商品，重试")
+            logger.warning('[%s] 点击后仍看不到「%s」专属商品，重试', label, tab_text)
         return False, (
             f"未确认在「{tab_text}」"
             f"（未看到 {'/'.join(content_markers)} 等专属商品），未购买"
@@ -460,7 +460,7 @@ def _select_tab(
 
     center = _frac_point(hwnd, tab_point_frac) if tab_point_frac else None
     if center:
-        logger.info(f"[{label}] 按固定比例坐标定位「{tab_text}」页签 @ {center}")
+        logger.info('[%s] 按固定比例坐标定位「%s」页签 @ %s', label, tab_text, center)
     unselected = None
     if center is None:
         unselected = _locate(hwnd, tab_template, scales, confidences, TAB_WAIT_SEC, stop_check) if has_template else None
@@ -473,7 +473,7 @@ def _select_tab(
         if left and right:
             center = ((left[0] + right[0]) // 2, (left[1] + right[1]) // 2)
             logger.info(
-                f"[{label}] 页签文字未识别，按相邻「{between[0]}」「{between[1]}」中点定位 @ {center}"
+                '[%s] 页签文字未识别，按相邻「%s」「%s」中点定位 @ %s', label, between[0], between[1], center
             )
     if center is None:
         return False, f"未找到「{tab_text}」页签"
@@ -483,12 +483,12 @@ def _select_tab(
             if stop_check is not None and stop_check():
                 return False, "用户停止"
             _click_window_local(hwnd, center[0], center[1], clicks=1)
-            logger.info(f"[{label}] 已点击「{tab_text}」页签 @ {center}（第 {attempt} 次）")
+            logger.info('[%s] 已点击「%s」页签 @ %s（第 %s 次）', label, tab_text, center, attempt)
             if _wait_gone(hwnd, tab_template, scales, confidences, TAB_SWITCH_SEC, stop_check):
-                logger.info(f"[{label}] 页签已切换（未选中态模板消失）")
+                logger.info('[%s] 页签已切换（未选中态模板消失）', label)
                 _sleep(0.5, stop_check)
                 return True, f"已切换到「{tab_text}」"
-            logger.warning(f"[{label}] 点击后「{tab_text}」仍是未选中态，重试")
+            logger.warning('[%s] 点击后「%s」仍是未选中态，重试', label, tab_text)
             unselected = _locate(hwnd, tab_template, scales, confidences, SHORT_WAIT_SEC, stop_check)
             if unselected is None:
                 return True, f"已切换到「{tab_text}」"
@@ -498,18 +498,18 @@ def _select_tab(
     # 模板不命中：已在目标页签，或模板/分辨率导致失效 —— 用亮度确认
     brightness = _tab_brightness(logger, hwnd, center)
     if brightness is not None and brightness >= threshold:
-        logger.info(f"[{label}] 「{tab_text}」已是选中态（亮度 {brightness:.0f} ≥ {threshold:.0f}）")
+        logger.info('[%s] 「%s」已是选中态（亮度 %.0f ≥ %.0f）', label, tab_text, brightness, threshold)
         return True, f"「{tab_text}」已处于选中态"
 
     for attempt in range(1, TAB_ATTEMPTS + 1):
         if stop_check is not None and stop_check():
             return False, "用户停止"
         _click_window_local(hwnd, center[0], center[1], clicks=1)
-        logger.info(f"[{label}] 已点击「{tab_text}」页签 @ {center}（亮度判定路径，第 {attempt} 次）")
+        logger.info('[%s] 已点击「%s」页签 @ %s（亮度判定路径，第 %s 次）', label, tab_text, center, attempt)
         _sleep(0.8, stop_check)
         brightness = _tab_brightness(logger, hwnd, center)
         if brightness is not None and brightness >= threshold:
-            logger.info(f"[{label}] 页签已选中（亮度 {brightness:.0f} ≥ {threshold:.0f}）")
+            logger.info('[%s] 页签已选中（亮度 %.0f ≥ %.0f）', label, brightness, threshold)
             return True, f"已切换到「{tab_text}」"
 
     if brightness is None:
@@ -534,7 +534,7 @@ def _dismiss_login_popup_if_present(
     try:
         results = _visible_texts(logger, hwnd)
     except Exception as exc:  # noqa: BLE001 - OCR 不可用就交给原有 ESC 兜底
-        logger.debug(f"[{label}] 登录浮层检测 OCR 失败，跳过: {exc}")
+        logger.debug('[%s] 登录浮层检测 OCR 失败，跳过: %s', label, exc)
         return
     for item in results:
         try:
@@ -546,7 +546,7 @@ def _dismiss_login_popup_if_present(
         text = str(item.get("text") or "").replace(" ", "")
         for marker in LOGIN_POPUP_MARKERS:
             if marker in text:
-                logger.info(f"[{label}] 检测到登录奖励浮层（命中「{marker}」），点空白关闭")
+                logger.info('[%s] 检测到登录奖励浮层（命中「%s」），点空白关闭', label, marker)
                 _dismiss_reward_popup(logger, hwnd, label)
                 _sleep(0.5, stop_check)
                 return
@@ -589,7 +589,7 @@ def _open_exchange_page(
         if entry:
             break
         # 看不到商店入口：多半还停在大世界（需要 ESC 打开菜单），逐次 ESC 退一层再找
-        logger.info(f"[{label}] 未见「{shop_text}」入口，按 ESC 打开主菜单（第 {attempt} 次）")
+        logger.info('[%s] 未见「%s」入口，按 ESC 打开主菜单（第 %s 次）', label, shop_text, attempt)
         _press_escape(hwnd)
         _sleep(1.5, stop_check)
     if entry is None:
@@ -606,7 +606,7 @@ def _open_exchange_page(
         return False, f"未找到主菜单「{shop_text}」入口"
 
     _click_window_local(hwnd, entry[0], entry[1], clicks=1)
-    logger.info(f"[{label}] 已点击「{shop_text}」入口 @ {entry}")
+    logger.info('[%s] 已点击「%s」入口 @ %s', label, shop_text, entry)
     _sleep(PAGE_SETTLE_SEC, stop_check)
 
     # 横向导航条的游戏（蓝色星原）：目标分类在屏幕外，先把底栏向左拖一屏。
@@ -635,10 +635,10 @@ def _open_exchange_page(
                 )
             if nav:
                 _click_window_local(hwnd, nav[0], nav[1], clicks=1)
-                logger.info(f"[{label}] 已点击左侧「{nav_text}」@ {nav}")
+                logger.info('[%s] 已点击左侧「%s」@ %s', label, nav_text, nav)
                 _sleep(PAGE_SETTLE_SEC, stop_check)
             else:
-                logger.warning(f"[{label}] 商店页未识别到「{nav_text}」（第 {attempt} 次）")
+                logger.warning('[%s] 商店页未识别到「%s」（第 %s 次）', label, nav_text, attempt)
 
         if tab_text:
             tab_ok, tab_msg = _select_tab(
@@ -648,7 +648,7 @@ def _open_exchange_page(
             if tab_ok:
                 return True, tab_msg
             last_reason = tab_msg
-            logger.warning(f"[{label}] {tab_msg}（第 {attempt} 次）")
+            logger.warning('[%s] %s（第 %s 次）', label, tab_msg, attempt)
         else:
             # 没有页签要求：确认导航点过即可
             if nav:
@@ -707,7 +707,7 @@ def _scroll_shop_list(
             pyautogui.scroll(step)
             _sleep(SCROLL_TICK_PAUSE_SEC, stop_check)
     except Exception as exc:  # noqa: BLE001 - 滚不动不影响主流程
-        logger.debug(f"[每月兑换] 滚动商品列表失败: {exc}")
+        logger.debug('[每月兑换] 滚动商品列表失败: %s', exc)
         return False
     _sleep(SCROLL_SETTLE_SEC, stop_check)
     return True
@@ -814,9 +814,9 @@ def _drag_shop_nav(
             pyautogui.mouseUp()
             _sleep(settle, stop_check)
     except Exception as exc:  # noqa: BLE001 - 拖不动按未执行处理，交给后续 OCR 判定
-        logger.warning(f"[每月兑换] 拖动商店底部导航失败: {exc}")
+        logger.warning('[每月兑换] 拖动商店底部导航失败: %s', exc)
         return False
-    logger.info(f"[每月兑换] 已将底部导航从 {start} 拖到 {end}（{times} 次）")
+    logger.info('[每月兑换] 已将底部导航从 %s 拖到 %s（%s 次）', start, end, times)
     return True
 
 
@@ -847,7 +847,7 @@ def _drag_shop_scrollbar(
         pyautogui.moveTo(x, int(top + height * y_to), duration=0.35)
         pyautogui.mouseUp()
     except Exception as exc:  # noqa: BLE001 - 拖不动就如实返回 False
-        logger.debug(f"[每月兑换] 拖动滚动条失败: {exc}")
+        logger.debug('[每月兑换] 拖动滚动条失败: %s', exc)
         return False
     _sleep(SCROLL_SETTLE_SEC, stop_check)
     return True
@@ -883,7 +883,7 @@ def _scroll_list_to_edge(
             pyautogui.scroll(step, _pause=False)
             _sleep(SCROLL_BOTTOM_TICK_SEC, stop_check)
     except Exception as exc:  # noqa: BLE001 - 滚不动就如实返回 False
-        logger.debug(f"[每月兑换] 一次滚到列表边缘失败: {exc}")
+        logger.debug('[每月兑换] 一次滚到列表边缘失败: %s', exc)
         return False
     _sleep(SCROLL_SETTLE_SEC, stop_check)
     return True
@@ -981,7 +981,7 @@ def _scroll_find_item(
             # 2026-11-04：三月七 `ember_exchange.py` 的做法是「顶部整屏扫一遍 →
             # 一次性滚 120 格到底 → 底部补扫」，没有命中才继续别的尝试。
             # 实锤清单商品就在最底下；我们先补这一刀，8 屏逐格滚动留作兜底。
-            logger.info(f"[{label}] 先按三月七口径一次滚到列表底部补扫")
+            logger.info('[%s] 先按三月七口径一次滚到列表底部补扫', label)
             if _scroll_list_to_edge(
                 logger, hwnd, True, SCROLL_TO_BOTTOM_ANCHOR, stop_check
             ):
@@ -990,7 +990,7 @@ def _scroll_find_item(
                     ocr_timeout=SCROLL_LOCATE_OCR_TIMEOUT,
                 )
                 if bottom_center:
-                    logger.info(f"[{label}] 列表底部补扫命中商品 @ {bottom_center}")
+                    logger.info('[%s] 列表底部补扫命中商品 @ %s', label, bottom_center)
                     diag["effective_pages"] = max(1, effective)
                     return bottom_center
                 # 底部也没有 → 滚回顶部，继续原来的逐屏查找
@@ -1005,7 +1005,7 @@ def _scroll_find_item(
             else:
                 advanced = _scroll_shop_list(logger, hwnd, SCROLL_STEP, anchor, stop_check)
             if not advanced:
-                logger.warning(f"[{label}] 商品列表滚不动（{mode} 未执行），停止翻页")
+                logger.warning('[%s] 商品列表滚不动（%s 未执行），停止翻页', label, mode)
                 break
             cur = _list_thumb(hwnd, anchor)
             last_diff = _thumb_diff(prev, cur)
@@ -1016,23 +1016,22 @@ def _scroll_find_item(
                 # 降级：拿不到文字签名时仍按旧的像素差判断
                 changed = cur is not None and last_diff >= SCROLL_DIFF_THRESHOLD
             logger.info(
-                f"[{label}] 翻页第 {page} 屏（{mode}）：像素差 {last_diff:.1f}，"
-                f"列表文字{'变化' if changed else '未变'}"
+                '[%s] 翻页第 %s 屏（%s）：像素差 %.1f，列表文字%s', label, page, mode, last_diff, '变化' if changed else '未变'
             )
             if not changed:
                 static_streak += 1
                 logger.warning(
-                    f"[{label}] 第 {page} 次 {mode} 后列表内容没变（像素差 {last_diff:.1f}）"
+                    '[%s] 第 %s 次 %s 后列表内容没变（像素差 %.1f）', label, page, mode, last_diff
                 )
                 if sig_enabled and mode == "wheel" and static_streak >= SCROLL_STATIC_STREAK:
                     # 像素差大但文字一行没换 = 背景动画，滚轮其实没滚列表。
                     # 截图右缘有滚动条 → 直接拖滑块再试，别再空烧 8 屏 OCR。
-                    logger.warning(f"[{label}] 滚轮对该网格无效，改用拖动右侧滚动条")
+                    logger.warning('[%s] 滚轮对该网格无效，改用拖动右侧滚动条', label)
                     mode = "drag"
                     static_streak = 0
                 elif static_streak >= SCROLL_STATIC_STREAK:
                     logger.warning(
-                        f"[{label}] 连续 {static_streak} 次翻不动，停止翻页（不再空等 OCR）"
+                        '[%s] 连续 %s 次翻不动，停止翻页（不再空等 OCR）', label, static_streak
                     )
                     break
             else:
@@ -1046,7 +1045,7 @@ def _scroll_find_item(
                 ocr_timeout=SCROLL_LOCATE_OCR_TIMEOUT,
             )
             if center:
-                logger.info(f"[{label}] 翻到第 {page} 屏后找到商品 @ {center}")
+                logger.info('[%s] 翻到第 %s 屏后找到商品 @ %s', label, page, center)
                 # 不滚回去：返回的坐标马上要用来点击，回滚会点错位置
                 diag["effective_pages"] = effective
                 return center
@@ -1062,7 +1061,7 @@ def _scroll_find_item(
         _record_scroll_failure(logger, hwnd, label, item_name, scrolled, last_diff)
         return None
     except Exception as exc:  # noqa: BLE001 - 翻页兜底失败不能拖垮采购
-        logger.warning(f"[{label}] 翻页查找异常（已忽略）: {exc}")
+        logger.warning('[%s] 翻页查找异常（已忽略）: %s', label, exc)
         return None
 
 
@@ -1096,7 +1095,7 @@ def _record_scroll_failure(
             extra={"kind": "monthly_shop_scroll", "scrolled_pages": scrolled},
         )
     except Exception as exc:  # noqa: BLE001 - 取证失败不能影响采购
-        logger.debug(f"[{label}] 翻页失败取证写入失败（已忽略）: {exc}")
+        logger.debug('[%s] 翻页失败取证写入失败（已忽略）: %s', label, exc)
 
 
 def _close_item_panel(
@@ -1130,10 +1129,10 @@ def _close_item_panel(
         _press_escape(hwnd)
         _sleep(1.0, stop_check)
         if _content_markers_present(logger, hwnd, markers) is None:
-            logger.info(f"[{label}] 已按 ESC 关闭商品详情面板（第 {attempt} 次）")
+            logger.info('[%s] 已按 ESC 关闭商品详情面板（第 %s 次）', label, attempt)
             return
     logger.warning(
-        f"[{label}] 商品详情面板按 2 次 ESC 仍未关闭，下一件商品可能被遮挡"
+        '[%s] 商品详情面板按 2 次 ESC 仍未关闭，下一件商品可能被遮挡', label
     )
 
 
@@ -1197,8 +1196,7 @@ def _buy_items(
         max_rounds = 3
     if max_mode:
         logger.info(
-            f"[{label}] 买满模式：每件最多 {max_rounds} 轮「MAX → 兑换」，"
-            "以卡片「本月限购」剩余数归零为准"
+            '[%s] 买满模式：每件最多 %s 轮「MAX → 兑换」，以卡片「本月限购」剩余数归零为准', label, max_rounds
         )
 
     for raw in items:
@@ -1259,7 +1257,7 @@ def _buy_items(
                         )
                     if remain is None or remain <= 0:
                         break
-                    logger.info(f"[{label}] {name} 还剩 {remain} 个，继续兑换")
+                    logger.info('[%s] %s 还剩 %s 个，继续兑换', label, name, remain)
                 continue
             if result == STOPPED:
                 return False, summaries + [f"{name}: 用户停止"]
@@ -1302,6 +1300,12 @@ def _buy_items(
             if result == PURCHASE_UNVERIFIED:
                 reason = "点完确认但限购/库存数字未变，疑似假成功"
                 break
+            if result == SOLD_OUT:
+                # 2026-12-13 蓝原实锤：卡片自己挂着「已售罄」= 本月份额买完（含手动买完），
+                # 是正证据，直接收口；它在 `_buy_once` 里已排在「买不起」之前判定，
+                # 否则售罄卡的红字价格会把它误报成余额不足。
+                sold_out_done = True
+                break
             if result == NON_MONTHLY_CARD:
                 # 2026-12-03：定位到的卡带「不限购」= 常驻券，不是本月折扣券
                 # （绝区零邦布币页改版后主货架多出原价常驻券，月度券挪到底部
@@ -1320,32 +1324,32 @@ def _buy_items(
         if max_mode:
             if sold_out_done:
                 # 2026-12-03：只剩「不限购」常驻券且月度券已售罄 = 本月份额买完
-                logger.info(f"[{label}] {name}: 月度券已售罄，本月已完成（不买常驻券）")
+                logger.info('[%s] %s: 月度券已售罄，本月已完成（不买常驻券）', label, name)
                 summaries.append(f"{name}: 月度券已售罄，本月已完成")
             elif bought and remain is not None and remain <= 0:
-                logger.info(f"[{label}] {name} 已买满（{bought} 轮）")
+                logger.info('[%s] %s 已买满（%s 轮）', label, name, bought)
                 summaries.append(f"{name}: 买满（{bought} 轮）")
             elif bought and remain is None:
                 # 「本月限购」角标读不到（卡片消失/OCR 失败）：按 MAX 兑换成功收口，
                 # 但不写「买满」，避免把读不到证据的情况说成已清空。
-                logger.info(f"[{label}] {name} 已兑换（{bought} 轮，剩余数未读到）")
+                logger.info('[%s] %s 已兑换（%s 轮，剩余数未读到）', label, name, bought)
                 summaries.append(f"{name}: 已兑换（{bought} 轮，剩余数未读到）")
             elif not bought and reason in ALREADY_BOUGHT_REASONS:
-                logger.info(f"[{label}] {name}: 已无剩余（{reason}）")
+                logger.info('[%s] %s: 已无剩余（%s）', label, name, reason)
                 summaries.append(f"{name}: 已无剩余（{reason}）")
             else:
                 if bought and remain:
                     reason = f"页面仍显示剩余 {remain}，未买满"
-                logger.warning(f"[{label}] {name}: 未买满（{reason or '未知'}）")
+                logger.warning('[%s] %s: 未买满（%s）', label, name, reason or '未知')
                 summaries.append(f"{name}: 未买满（{reason or '未知'}）")
                 all_ok = False
         elif sold_out_done:
             # 2026-12-03（口径）：月度券已售罄 = 本月份额买完（含手动买完），
             # 判完成、写月度标记，不再因为「没买到」每月重跑。
-            logger.info(f"[{label}] {name}: 月度券已售罄，本月已完成（不买常驻券）")
+            logger.info('[%s] %s: 月度券已售罄，本月已完成（不买常驻券）', label, name)
             summaries.append(f"{name}: 月度券已售罄，本月已完成")
         elif bought >= count:
-            logger.info(f"[{label}] {name} 完成 {bought}/{count}")
+            logger.info('[%s] %s 完成 %s/%s', label, name, bought, count)
             summaries.append(f"{name}: {bought}/{count}")
         else:
             log_fn = logger.info if reason in ALREADY_BOUGHT_REASONS else logger.warning
@@ -1357,8 +1361,7 @@ def _buy_items(
     if items and missing_count == len(items):
         # 整张清单一件都没看到：按口径算"本月已买完"，但要留一条可排查的日志
         logger.warning(
-            f"[{label}] 清单 {len(items)} 项全部未在页面上出现，按本月已购买处理"
-            "（如确认没买过，请检查商品模板 / OCR 文字）"
+            '[%s] 清单 %s 项全部未在页面上出现，按本月已购买处理（如确认没买过，请检查商品模板 / OCR 文字）', label, len(items)
         )
 
     return all_ok, summaries
@@ -1380,7 +1383,7 @@ def _leave_to_main_world(
     marker = _abs_template(str(step.get("exit_marker_template") or ""))
     if not marker or not os.path.isfile(marker):
         # 没配到达标志时按两次 ESC 兜底（商店 → 菜单 → 主世界）
-        logger.warning(f"[{label}] 未配置 exit_marker_template，按 ESC 两次兜底返回主界面")
+        logger.warning('[%s] 未配置 exit_marker_template，按 ESC 两次兜底返回主界面', label)
         for _ in range(2):
             if stop_check is not None and stop_check():
                 return False
@@ -1400,7 +1403,7 @@ def _leave_to_main_world(
         return False
     if _locate(hwnd, marker, scales, confidences, EXIT_CHECK_SEC, stop_check):
         return True
-    logger.warning(f"[{label}] ESC 后仍未确认回到主界面（下一步会再校验主世界特征）")
+    logger.warning('[%s] ESC 后仍未确认回到主界面（下一步会再校验主世界特征）', label)
     return False
 
 
@@ -1446,7 +1449,7 @@ def buy_monthly_exchange(
 
     items = [it for it in (step.get("items") or []) if isinstance(it, dict)]
     if not items:
-        logger.info(f"[{label}] 兑换清单待定（items 为空），本月跳过兑换（不打开商店）")
+        logger.info('[%s] 兑换清单待定（items 为空），本月跳过兑换（不打开商店）', label)
         return True, "兑换清单待定（未配置商品），跳过本月兑换"
 
     if stop_check is not None and stop_check():
@@ -1471,7 +1474,7 @@ def buy_monthly_exchange(
             return False, (
                 f"未确认在目标页签（未看到 {'/'.join(content_markers)} 等专属商品），未购买"
             )
-        logger.info(f"[{label}] 购买前内容复核通过（看到「{hit}」）")
+        logger.info('[%s] 购买前内容复核通过（看到「%s」）', label, hit)
 
     guard_ok, guard_msg = _check_forbidden_texts(logger, hwnd, step, label)
     if not guard_ok:

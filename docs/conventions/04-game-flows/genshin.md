@@ -57,6 +57,49 @@
   90 分钟超时属那条链路，别把两者混为一谈。
 - 回归：`tests/suite_login_agreement_scroll_20261104.py` [1][2]。
 
+### 原神重跑只领委托/派遣，领完直接收工（2026-12-18 用户定案）
+
+- **口径（原话）**：「以后如果原神第一遍失败，重跑领完委托/派遣不管失败与否直接杀。
+  狗粮一天不能捡两次，第二遍纯白跑。」
+- **为什么**：BetterGI 一条龙里「狗粮」是**每天一次**的采集，重跑时它照样带着跑，
+  时间全花在捡不回来的东西上；第一遍失败后重跑真正有价值的只剩「领取每日委托奖励」
+  和「探索派遣」这两件**可幂等领取**的事。
+- **判据（`task_batch_runner._is_genshin_second_pass`）**：这次是不是「当天第二遍」。
+  两个来源任一成立即算：① 统一重试显式传 `retry_pass=True`；②
+  `_has_script_run_today()` 在当日进度表里看到该游戏已有 `script_` 行（GUI「只重跑
+  未完成」、定时补跑、手动再点一次都靠这条兜住）。只读当日表，读不到/异常一律
+  按"第一遍"处理。
+- **只有"本次运行"的新行才算数**（关键防线）：`BetterGILogMonitor.start()` 会先
+  回放当天的历史日志（`_initialize_from_existing_logs` 从 offset 0 读），第一遍的
+  「已领到」就在里面。若拿日级标记当收工判据，重试一开跑就"两项都已领到"被秒杀，
+  一个动作都不会做。所以 `_process_line(line, live=...)` 多一个 live 参数：
+  watch 循环读的新行 `live=True`，回放一律 False，只有 live 行才置
+  `run_commission_settled` / `run_expedition_settled`（`run_claims_settled` 是收工
+  判据）；日级 `claims_settled` 仍记全部行，供摘要与 `_apply_bettergi_verdict` 用。
+- **执行（两层）**：`_run_single_task` 判定后把 `retry_short_circuit` 一路传到
+  `_run_monitored_stage`，给 `BetterGILogMonitor` 置 `retry_short_circuit=True`；
+  `_monitor_game` 每轮调 `poll_retry_claims_done()`，一旦 `run_claims_settled`（本次运行内
+  委托奖励与探索派遣**都有结论**：完成行，或 BetterGI 那句「未完成或者已领取 / 未探索完成或
+  已领取」跳过行）就立刻杀游戏+脚本进程，`end_reason="genshin_retry_claims_done"`。
+- **成败仍由日志说了算**：这个出口只决定"什么时候收工"，`_apply_bettergi_verdict`
+  事后照旧双向判定——两项都拿到 → 判成功（不会再触发更多重跑）；有跳过项 → 如实
+  判失败并写明原因（**不**为它跑第三遍：狗粮那边的收益已经没了，第三遍同样是白跑）。
+- **收工出口不落失败取证**：这是按计划提前结束，不是事故现场，所以只打
+  `[原神] 重跑只认委托/派遣：…立即结束` 日志，不写 `flow_failures` 截图
+  （与 `bettergi_stall` 那个"提前强杀"出口刻意区分开）。
+- **已知取舍**：若第一遍压根没跑到狗粮（例如启动就失败），第二遍也不会再捡狗粮——
+  按用户口径接受这个损失，不要"聪明"地判断第一遍是否捡过。
+- 回归：`tests/suite_genshin_retry_short_20261218.py`（`claims_settled` 四态 /
+  `poll_retry_claims_done` 门控与文案 / 监控层接线与"先杀后返回"顺序 /
+  `_settle_task_result` 文案映射 / 第二遍判定 / 当日表读取五种情形 / 批次透传锚点 /
+  `_run_monitored_stage` 行为级打开标志）。
+
+> ⚠ 本改动**未跑回归**（2026-12-18 会话：命令沙箱 `WORKSPACE_COMMAND_START_FAILED
+> stage=workspace_access`、Python Cell `PYTHON_PREPARATION_FAILED stage=scratch_access`，
+> 起不了解释器），只经逐行回读核对。下次有执行环境先跑
+> `python tests/suite_genshin_retry_short_20261218.py` 与
+> `tests/suite_bettergi_stall_kill_20261203.py`、`tests/suite_genshin_verdict_20261024.py`。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

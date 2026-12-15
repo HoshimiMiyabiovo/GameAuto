@@ -8,7 +8,7 @@
 
 覆盖：
 
-1. `detect_stage`：壳/登录/加载/选角/主世界五类页面判定；「进入游戏中」不能
+1. `detect_stage`：壳/登录/公告面板/加载/选角/主世界页面判定；「进入游戏中」不能
    误判成登录页；OCR 把「闯·荡江湖」拆出间隔点也要归一化；主世界要双 HUD 锚点；
 2. `find_entry`：窗口下半区过滤、登录页不点「闯荡江湖」、加载页不误命中、
    4 字标签单字 OCR 容错（「进人游戏」）；
@@ -17,9 +17,11 @@
 4. 已在主世界 / 已在登录页的幂等路径；
 5. 登录页无按钮、登录点不动、选角点不动、非管理员、用户停止 → 诚实收口；
 6. 启动器补拉一次、Launcher/壳进程已在时不重复拉（Electron 单实例锁）；
-7. 默认配置（480s）与控制器接线（只锁稳定标识符）。
+7. 默认配置（480s）与控制器接线（只锁稳定标识符）；
+8. 公告面板（12-13 19:39 实机帧）：判页、点底部「进入游戏」关闭、点不动/漏识
+   入口都诚实收口（旧逻辑判 UNKNOWN 白等 480s）。
 
-全部 mock，不碰真实窗口/鼠标/OCR；OCR 文本来自 12-08 实机帧。
+全部 mock，不碰真实窗口/鼠标/OCR；OCR 文本来自 12-08 / 12-13 实机帧。
 """
 
 import inspect
@@ -97,6 +99,44 @@ FIXTURES = {
         ("99(28)级", (1087, 993)),
         ("冲刺左Shift", (1675, 1036)),
     ),
+    # 2026-12-15 提权实跑失败帧（flow_failures #821 当帧 OCR）：进主世界几分钟后
+    # HUD 键位提示变半透明，4 个 HUD 锚点整帧漏读，只剩底部等级行「99(28)级」等
+    # 10 个文本 → 旧判据判 UNKNOWN，_back_to_main_world 盲按 ESC 把自己关进主菜单。
+    "main_hud_faded": make_items(
+        ("菠萝农场·种植", (233, 45)),
+        ("大理", (1705, 30)),
+        ("成熟后使用造型喷雾定", (250, 89)),
+        ("酉", (1864, 114)),
+        ("制外观", (167, 121)),
+        ("不同造型喷雾将随机不", (253, 156)),
+        ("同外观", (166, 189)),
+        ("1120,", (1722, 212)),
+        ("1525", (1772, 211)),
+        ("99(28)级", (1081, 994)),
+    ),
+    # 2026-12-15 实跑 #822：主世界按 ESC 打开的「主界面菜单」（角色/背包/任务…），
+    # 等级行被菜单遮掉「级」只剩「99(28)」→ 不能判主世界，否则 ESC 退菜单的自愈
+    # 路径会断（会把菜单当主世界继续操作）。
+    "main_menu_open": make_items(
+        ("菠萝农场种植", (234, 44)),
+        ("角色", (1872, 165)),
+        ("庄园", (1329, 244)),
+        ("派对", (1421, 244)),
+        ("剧组", (1511, 244)),
+        ("武功", (1637, 277)),
+        ("外观", (1767, 277)),
+        ("身份", (1330, 334)),
+        ("装备", (1770, 374)),
+        ("背包", (1872, 378)),
+        ("闲趣", (1332, 426)),
+        ("副本", (1430, 462)),
+        ("任务", (1524, 462)),
+        ("排行", (1630, 462)),
+        ("设置", (1730, 462)),
+        ("帮会", (1790, 500)),
+        ("教程", (1800, 560)),
+        ("99(28)", (1081, 994)),
+    ),
     # 过渡/过场页：只有零散字符
     "unknown": make_items(("A", (100, 100)), ("C", (140, 100))),
     # 2026-12-13 实机：登录成功后的开始页（UniSDK 日志证伪了「登录态失效」），
@@ -139,6 +179,37 @@ FIXTURES = {
         ("退出", (1851, 782)),
         ("进入游戏", (959, 550)),
     ),
+    # 2026-12-13 19:39 实机失败帧：登录后整屏「问题修正及功能优化公告」把开始页
+    # 完全盖住，只剩公告列表/正文 + 底部居中「进入游戏」（conf 0.94）。
+    # 旧判据全无锚点 → UNKNOWN，只等不点，白等满 480s。
+    "announcement": make_items(
+        ("问题修正及功能优化公告", (900, 200)),
+        ("【12月13日】", (560, 330)),
+        ("【12月11日】", (560, 500)),
+        ("2版本更新公告", (300, 545)),
+        ("进入游戏", (960, 820)),
+    ),
+    # 2026-12-13 16:56 / 20:51 实机帧：点「进入游戏」后 UniSDK 弹顶号确认框，
+    # 只有「提示 / 取消 / 该账号已经登录，是否顶号？/ 确认」四条文字。
+    # 旧判据没有这一屏 → UNKNOWN 只等不点，弹窗挂到窗口被关闭（#805/#806）。
+    "account_conflict": make_items(
+        ("提示", (202, 307)),
+        ("取消", (180, 535)),
+        ("该账号已经登录，是否顶号？", (958, 525)),
+        ("确认", (1737, 535)),
+    ),
+    # 2026-12-15 实机手控帧（启动器壳窗口 1280×780，窗口局部坐标）：点「闯荡江湖」后
+    # 本机可用内存仅 2.7GB 时壳弹的确认框——「提示 / 您的当前可用运行内存为…是否
+    # 继续启动游戏？/ 取消 / 继续启动」。旧逻辑只认入口文案 → 这一屏找不到入口，
+    # 空等到超时；必须点右侧「继续启动」（绝不点左侧「取消」）。
+    "low_memory": make_items(
+        ("提示", (202, 307)),
+        ("您的当前可用运行内存为2.7GB", (600, 390)),
+        ("会导致游戏运行不稳定，建议您在", (600, 405)),
+        ("是否继续启动游戏？", (600, 420)),
+        ("取消", (507, 527)),
+        ("继续启动", (770, 527)),
+    ),
 }
 
 
@@ -160,6 +231,14 @@ class Env:
         self.login_has_entry = True
         self.login_locked = False
         self.character_locked = False
+        self.announcement_has_entry = True
+        self.announcement_locked = False
+        self.account_conflict_locked = False
+        self.account_conflict_has_confirm = True
+        # 壳「可用内存不足，是否继续启动游戏？」：点闯荡江湖后先弹框，点「继续启动」才起本体
+        self.low_memory_prompt = False
+        self.low_memory_pending = False
+        self.low_memory_no_button = False
         self._orig = None
 
     def install(self):
@@ -209,6 +288,14 @@ class Env:
         if not hwnd:
             return []
         if hwnd == self.shell_hwnd:
+            if self.low_memory_pending:
+                if self.low_memory_no_button:
+                    return make_items(
+                        ("提示", (202, 307)),
+                        ("您的当前可用运行内存为2.7GB", (600, 390)),
+                        ("取消", (507, 527)),
+                    )
+                return FIXTURES["low_memory"]
             return FIXTURES["shell"]
         if hwnd == self.game_hwnd:
             if self.game_stage == "loading":
@@ -224,6 +311,19 @@ class Env:
                     ("使用其他账号登录", (959, 705)),
                     ("退出", (1851, 782)),
                 )
+            if self.game_stage == "announcement" and not self.announcement_has_entry:
+                # 公告面板漏识底部按钮（仅剩正文），用于验证止损收口
+                return make_items(
+                    ("问题修正及功能优化公告", (900, 200)),
+                    ("【12月13日】", (560, 330)),
+                )
+            if self.game_stage == "account_conflict" and not self.account_conflict_has_confirm:
+                # 顶号框漏识「确认」（只剩提示语/取消），用于验证 45s 止损
+                return make_items(
+                    ("提示", (202, 307)),
+                    ("取消", (180, 535)),
+                    ("该账号已经登录，是否顶号？", (958, 525)),
+                )
             return FIXTURES.get(self.game_stage, FIXTURES["unknown"])
         return []
 
@@ -232,15 +332,34 @@ class Env:
         if hwnd == self.update_hwnd:
             self.update_hwnd = 0
         elif hwnd == self.shell_hwnd:
-            # 壳里点「闯荡江湖」成功 → 本体窗口出现，进入登录页
-            self.game_hwnd = 321
-            self.game_stage = "login"
+            if self.low_memory_pending:
+                # 确认框上只有点「继续启动」才真正拉起本体
+                if point == (770, 527):
+                    self.low_memory_pending = False
+                    self.game_hwnd = 321
+                    self.game_stage = "login"
+            elif self.low_memory_prompt:
+                # 点「闯荡江湖」→ 壳弹内存不足确认框（本体还没起）
+                self.low_memory_prompt = False
+                self.low_memory_pending = True
+            else:
+                # 壳里点「闯荡江湖」成功 → 本体窗口出现，进入登录页
+                self.game_hwnd = 321
+                self.game_stage = "login"
         elif hwnd == self.game_hwnd:
             if self.game_stage in ("login_locked", "start_page_misread", "start_page_with_popup"):
                 # 登录后的开始页点「闯荡江湖」→ 进加载页
                 self.game_stage = "loading"
                 self.loading_frames = 0
             elif self.game_stage == "login" and not self.login_locked:
+                self.game_stage = "loading"
+                self.loading_frames = 0
+            elif self.game_stage == "announcement" and not self.announcement_locked:
+                # 公告面板点底部「进入游戏」→ 关面板进加载页
+                self.game_stage = "loading"
+                self.loading_frames = 0
+            elif self.game_stage == "account_conflict" and not self.account_conflict_locked:
+                # 顶号框点「确认」→ 进加载页
                 self.game_stage = "loading"
                 self.loading_frames = 0
             elif self.game_stage == "character_select" and not self.character_locked:
@@ -298,7 +417,11 @@ def test_stage_detection():
         "loading": nl.STAGE_LOADING,
         "character_select": nl.STAGE_CHARACTER_SELECT,
         "main": nl.STAGE_MAIN,
+        "main_hud_faded": nl.STAGE_MAIN,
+        "main_menu_open": nl.STAGE_UNKNOWN,
         "unknown": nl.STAGE_UNKNOWN,
+        "announcement": nl.STAGE_ANNOUNCEMENT,
+        "account_conflict": nl.STAGE_ACCOUNT_CONFLICT,
     }
     for name, stage in expect.items():
         got = nl.detect_stage(FIXTURES[name])
@@ -327,6 +450,20 @@ def test_stage_detection():
     # 主世界要 ≥2 个 HUD 锚点，单个「跳跃」不算
     only_one_hud = make_items(("跳跃空格", (1856, 888)), ("资讯", (1790, 687)))
     check("单 HUD 锚点不算主世界", nl.detect_stage(only_one_hud) != nl.STAGE_MAIN)
+
+    # 2026-12-15 提权实跑：HUD 键位提示淡出被 OCR 整帧漏读时，底部等级行照样判主世界；
+    # 但「丢了级的 99(28)」与其它页面的等级写法（86级/等级87可得/小镇已满级）不算。
+    other_levels = make_items(
+        ("86级", (1028, 225)), ("等级87可得", (1620, 420)), ("小镇已满级", (300, 300)),
+    )
+    check("非「数字(数字)级」等级写法不判主世界",
+          nl.detect_stage(other_levels) != nl.STAGE_MAIN, nl.detect_stage(other_levels))
+    check("等级行丢了「级」不判主世界（主界面菜单帧）",
+          nl.detect_stage(FIXTURES["main_menu_open"]) != nl.STAGE_MAIN,
+          nl.detect_stage(FIXTURES["main_menu_open"]))
+    fullwidth_level = make_items(("99（28）级", (1081, 994)))
+    check("全角括号等级行也认主世界",
+          nl.detect_stage(fullwidth_level) == nl.STAGE_MAIN, nl.detect_stage(fullwidth_level))
 
     # 右侧栏「退出」偶发漏识：使用其他账号登录 + 进入游戏 仍是登录页
     login_no_exit = make_items(
@@ -360,6 +497,22 @@ def test_stage_detection():
           nl.detect_stage(login_decorated) == nl.STAGE_LOGIN,
           nl.detect_stage(login_decorated))
 
+    # 顶号框：专属词「顶号」单独够用；「已经登录 + 确认」双证据也认；
+    # 只有「已经登录」而没有确认按钮的帧不得判成顶号框（避免误判正常页面）。
+    check("顶号框带「顶号」即认",
+          nl.detect_stage(FIXTURES["account_conflict"]) == nl.STAGE_ACCOUNT_CONFLICT)
+    only_message = make_items(
+        ("账号已经登录", (958, 525)),
+        ("确认", (1737, 535)),
+    )
+    check("顶号框双证据（已经登录 + 确认）",
+          nl.detect_stage(only_message) == nl.STAGE_ACCOUNT_CONFLICT,
+          nl.detect_stage(only_message))
+    message_only = make_items(("账号已经登录", (958, 525)))
+    check("只有「已经登录」不判顶号框",
+          nl.detect_stage(message_only) != nl.STAGE_ACCOUNT_CONFLICT,
+          nl.detect_stage(message_only))
+
 
 def test_find_entry():
     print("[2] find_entry：下半区过滤 / 不点装饰位 / 不误命中加载页 / 单字容错")
@@ -383,6 +536,17 @@ def test_find_entry():
 
     check("窗口上半区不点击",
           nl.find_entry(FIXTURES["login"], ("进入游戏",), min_y=700) is None)
+
+    confirm = nl.find_confirm_button(FIXTURES["account_conflict"], 1920, 1080)
+    check("顶号框点右侧「确认」", confirm == (1737, 535), confirm)
+    check("顶号框绝不点左侧「取消」", confirm != (180, 535), confirm)
+    # 确认跑到左半边（OCR 框跨到取消一侧）时也不点：区域闸按窗宽 0.62 起
+    shifted = make_items(
+        ("取消", (300, 535)),
+        ("确认", (1000, 535)),
+        ("该账号已经登录，是否顶号？", (958, 525)),
+    )
+    check("确认在左半边不点", nl.find_confirm_button(shifted, 1920, 1080) is None)
 
 
 def test_update_dialog_then_full_chain():
@@ -569,6 +733,107 @@ def test_start_page_with_popup_chain():
     check("进主世界", "主世界" in msg, msg)
 
 
+def test_announcement_popup_chain():
+    print("[19] 整屏公告面板（19:39 实机帧）→ 点底部「进入游戏」进游戏")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "announcement"
+    ok, msg = run(env)
+    check("返回 True", ok is True, msg)
+    check("首点公告底部「进入游戏」", env.clicks and env.clicks[0] == (321, (960, 820)),
+          env.clicks)
+    check("进主世界", "主世界" in msg, msg)
+
+
+def test_announcement_stuck():
+    print("[20] 公告面板「进入游戏」点不动 → 3 次后诚实失败")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "announcement"
+    env.announcement_locked = True
+    ok, msg = run(env)
+    check("返回 False", ok is False, msg)
+    check("说明公告面板点不动", "公告面板" in msg, msg)
+    check("点了 3 次", len(env.clicks) == 3, env.clicks)
+
+
+def test_announcement_without_entry():
+    print("[21] 公告面板漏识「进入游戏」→ 45s 内无入口诚实失败")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "announcement"
+    env.announcement_has_entry = False
+    ok, msg = run(env)
+    check("返回 False", ok is False, msg)
+    check("说明没有可点入口", "找不到可点的" in msg and "进入游戏" in msg, msg)
+    check("零点击", not env.clicks, env.clicks)
+
+
+def test_account_conflict_chain():
+    print("[22] 顶号确认框（16:56/20:51 实机帧）→ 点「确认」顶掉旧会话进游戏")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "account_conflict"
+    ok, msg = run(env)
+    check("返回 True", ok is True, msg)
+    check("首点右侧「确认」", env.clicks and env.clicks[0] == (321, (1737, 535)),
+          env.clicks)
+    check("绝不点左侧「取消」", all(c[1] != (180, 535) for c in env.clicks), env.clicks)
+    check("进主世界", "主世界" in msg, msg)
+
+
+def test_account_conflict_stuck():
+    print("[23] 顶号框「确认」点不动 → 3 次后诚实失败")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "account_conflict"
+    env.account_conflict_locked = True
+    ok, msg = run(env)
+    check("返回 False", ok is False, msg)
+    check("说明顶号框点不动", "顶号确认框" in msg, msg)
+    check("点了 3 次", len(env.clicks) == 3, env.clicks)
+
+
+def test_account_conflict_without_confirm():
+    print("[24] 顶号框漏识「确认」→ 45s 内无按钮诚实失败")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "account_conflict"
+    env.account_conflict_has_confirm = False
+    ok, msg = run(env)
+    check("返回 False", ok is False, msg)
+    check("说明找不到「确认」", "找不到「确认」" in msg, msg)
+    check("零点击", not env.clicks, env.clicks)
+
+
+def test_shell_low_memory_prompt():
+    print("[25] 壳低内存确认框（12-15 实机帧）→ 点「继续启动」才进本体")
+    env = Env()
+    env.shell_hwnd = 111
+    env.low_memory_prompt = True
+    ok, msg = run(env, shell_wait_sec=2.0, game_wait_sec=2.0, login_wait_sec=2.0)
+    check("返回 True", ok is True, msg)
+    check("点击顺序：壳闯荡江湖 → 继续启动 → 登录 → 选角",
+          [c[0] for c in env.clicks] == [111, 111, 321, 321], env.clicks)
+    check("第二下点在「继续启动」位置（弹框里不重按闯荡江湖）",
+          len(env.clicks) >= 2 and env.clicks[1][1] == (770, 527), env.clicks)
+    check("绝不点左侧「取消」", all(c[1] != (507, 527) for c in env.clicks), env.clicks)
+    check("进主世界", "主世界" in msg, msg)
+
+
+def test_shell_low_memory_without_button():
+    print("[26] 低内存确认框漏识「继续启动」→ 诚实失败（不乱点、不空等）")
+    env = Env()
+    env.shell_hwnd = 111
+    env.low_memory_prompt = True
+    env.low_memory_no_button = True
+    ok, msg = run(env, shell_wait_sec=0.6, game_wait_sec=0.6, timeout_sec=5.0)
+    check("返回 False", ok is False, msg)
+    check("弹框后除了首下「闯荡江湖」不再空点",
+          [c[1] for c in env.clicks] == [(1392, 821)], env.clicks)
+    check("失败文案带超时与最后页面", "未出现游戏窗口" in msg, msg)
+
+
 def test_wiring():
     print("[14] 默认配置与控制器接线")
     app = DEFAULT_APPS.get("Nshm") or {}
@@ -594,6 +859,8 @@ def test_wiring():
     joined = repr(app)
     check("默认配置不含按名清理名单",
           "close_flow_processes" not in joined and "window_process_names" not in joined)
+    check("通用名 Launcher.exe 只按 PID 清理（12-14 预清理误杀后补开）",
+          app.get("cleanup_by_pid_only") is True, app.get("cleanup_by_pid_only"))
 
 
 def main():
@@ -615,6 +882,14 @@ def main():
     test_start_page_click_stuck()
     test_start_page_misread_chain()
     test_start_page_with_popup_chain()
+    test_announcement_popup_chain()
+    test_announcement_stuck()
+    test_announcement_without_entry()
+    test_account_conflict_chain()
+    test_account_conflict_stuck()
+    test_account_conflict_without_confirm()
+    test_shell_low_memory_prompt()
+    test_shell_low_memory_without_button()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

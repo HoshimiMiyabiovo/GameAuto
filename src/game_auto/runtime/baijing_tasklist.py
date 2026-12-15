@@ -215,7 +215,7 @@ def _read_activity_number(logger: logging.Logger, hwnd) -> Optional[int]:
         try:
             results = ocr_window_content(logger, hwnd=hwnd)
         except Exception as exc:
-            logger.debug(f"[白荆回廊·日常] 面板活跃度 OCR 失败: {exc}")
+            logger.debug('[白荆回廊·日常] 面板活跃度 OCR 失败: %s', exc)
             continue
         # 先确认当前屏确实是每日任务面板，避免面板被关掉后误读其它数字
         texts = [_normalize_text(str(r.get("text") or "")) for r in results]
@@ -253,12 +253,11 @@ def _read_activity_number(logger: logging.Logger, hwnd) -> Optional[int]:
     if not positives:
         if readings:
             logger.warning(
-                f"[白荆回廊·日常] 面板活跃度只读到 0（可能仍在入场动画）{readings}，"
-                f"退回目录核算"
+                '[白荆回廊·日常] 面板活跃度只读到 0（可能仍在入场动画）%s，退回目录核算', readings
             )
         return None
     chosen = max(positives)
-    logger.info(f"[白荆回廊·日常] 面板累计活跃度读取: {readings} → 采用 {chosen}")
+    logger.info('[白荆回廊·日常] 面板累计活跃度读取: %s → 采用 %s', readings, chosen)
     return chosen
 
 
@@ -303,7 +302,7 @@ def _wait_task_list(
         hit = _ocr_best_match(logger, TASK_LIST_MARKERS, hwnd, min_conf=0.55)
         if hit:
             logger.info(
-                f"[白荆回廊·日常] 任务列表已打开（特征文字 {hit['text']!r} @ {hit['center']}）"
+                '[白荆回廊·日常] 任务列表已打开（特征文字 %r @ %s）', hit['text'], hit['center']
             )
             if snapshot:
                 _capture_daily_list_snapshot(logger, hwnd)
@@ -456,8 +455,12 @@ def scan_daily_task_states(
                 logger, hwnd, prefix=f"{capture_prefix}_{i + 1}"
             )
         logger.info(
-            f"[白荆回廊·日常] 任务扫描第 {i + 1} 屏: 识别 {len(found)} 行, "
-            f"新增 {len(new_keys)} 个任务, 累计 {len(states)}/{len(DAILY_TASK_CATALOG)}"
+            '[白荆回廊·日常] 任务扫描第 %s 屏: 识别 %s 行, 新增 %s 个任务, 累计 %s/%s',
+            i + 1,
+            len(found),
+            len(new_keys),
+            len(states),
+            len(DAILY_TASK_CATALOG),
         )
         # 首屏零行 + 全窗 OCR 连列表强特征都没有 = 扫的根本不是任务列表
         # （2026-10-25 事故：面板被误关后重扫对着非列表页滚了 6 屏全 0 行、
@@ -490,7 +493,7 @@ def scan_daily_task_states(
         else:
             scroll_pos = (960, 540)
         logger.info(
-            f"[白荆回廊·日常] 列表下滚 {abs(TASK_SCROLL_STEPS)} 格 @ {scroll_pos}"
+            '[白荆回廊·日常] 列表下滚 %s 格 @ %s', abs(TASK_SCROLL_STEPS), scroll_pos
         )
         if not _scroll_list_with_verify(logger, hwnd, TASK_SCROLL_STEPS):
             logger.warning(
@@ -501,8 +504,7 @@ def scan_daily_task_states(
     if len(states) < len(DAILY_TASK_CATALOG):
         missing = [t["name"] for t in DAILY_TASK_CATALOG if t["key"] not in states]
         logger.warning(
-            f"[白荆回廊·日常] 扫描覆盖不全 ({len(states)}/{len(DAILY_TASK_CATALOG)}): "
-            f"未识别 {missing}（列表滚动可能无效）"
+            '[白荆回廊·日常] 扫描覆盖不全 (%s/%s): 未识别 %s（列表滚动可能无效）', len(states), len(DAILY_TASK_CATALOG), missing
         )
     return states
 
@@ -522,7 +524,7 @@ def _ensure_daily_tab(logger: logging.Logger, hwnd, stop_check=None) -> bool:
         logger.warning("[白荆回廊·日常] 未找到「日常」tab，可能面板未打开")
         return False
     _pyautogui_click_guarded(*tab["center"])
-    logger.info(f"[白荆回廊·日常] 点击左侧「日常」tab @ {tab['center']}")
+    logger.info('[白荆回廊·日常] 点击左侧「日常」tab @ %s', tab['center'])
     # tab 切换有 1-2s 过渡；原实现固定等 1.2s 只查一次，2026-10-20 实操中
     # 任务面板默认停在「叶脉联结」，点日常后检查失败但页面随后已切到日常。
     for _ in range(3):
@@ -563,7 +565,7 @@ def _find_row_button_once(
         text = _normalize_text(str(r.get("text") or ""))
         if btn in text and abs(r["center"][1] - row_y) <= 45:
             logger.info(
-                f"[白荆回廊·日常] 定位到 {row_keyword!r} 行的 {button_text!r} 按钮 @ {r['center']}"
+                '[白荆回廊·日常] 定位到 %r 行的 %r 按钮 @ %s', row_keyword, button_text, r['center']
             )
             return (int(r["center"][0]), int(r["center"][1]))
     return None
@@ -579,7 +581,7 @@ def _scroll_row_list_to_top(logger: logging.Logger, hwnd) -> bool:
     sx, sy = region[0] + region[2] // 2, region[1] + region[3] // 2
     # 扫描最多下滚 TASK_SCROLL_MAX 次；回顶按“满量 + 2 屏”发，确保从底部也能 clamp 到顶。
     notches = abs(TASK_SCROLL_STEPS) * (TASK_SCROLL_MAX + 2)
-    logger.info(f"[白荆回廊·日常] 回滚任务列表到顶部（向上 {notches} 格）")
+    logger.info('[白荆回廊·日常] 回滚任务列表到顶部（向上 %s 格）', notches)
     ok = _wheel_real(logger, hwnd, sx, sy, notches)
     if not ok:
         ok = _wheel_post(logger, hwnd, sx, sy, notches)
@@ -606,11 +608,11 @@ def _find_row_button(
     if pos:
         return pos
     if not _abs_region(hwnd, TASK_ROW_REGION):
-        logger.warning(f"[白荆回廊·日常] 未找到含 {row_keyword!r} 的任务行")
+        logger.warning('[白荆回廊·日常] 未找到含 %r 的任务行', row_keyword)
         return None
     # 1) 足量回顶（顶部 clamp，滚过头无害）
     if not _scroll_row_list_to_top(logger, hwnd):
-        logger.warning(f"[白荆回廊·日常] 无法回滚任务列表顶部，放弃定位 {row_keyword!r}")
+        logger.warning('[白荆回廊·日常] 无法回滚任务列表顶部，放弃定位 %r', row_keyword)
         return None
     pos = _find_row_button_once(logger, hwnd, row_keyword, button_text)
     if pos:
@@ -631,7 +633,7 @@ def _find_row_button(
                 break
             retried_from_top = True
             logger.info(
-                f"[白荆回廊·日常] 已扫到列表底部仍未找到 {row_keyword!r}，回顶重扫一轮"
+                '[白荆回廊·日常] 已扫到列表底部仍未找到 %r，回顶重扫一轮', row_keyword
             )
             if not _scroll_row_list_to_top(logger, hwnd):
                 break
@@ -641,12 +643,12 @@ def _find_row_button(
             continue
         moved_screens += 1
         logger.info(
-            f"[白荆回廊·日常] 未找到 {row_keyword!r} 行，列表下滚重试 ({attempt}/{TASK_SCROLL_MAX + 1})"
+            '[白荆回廊·日常] 未找到 %r 行，列表下滚重试 (%s/%s)', row_keyword, attempt, TASK_SCROLL_MAX + 1
         )
         pos = _find_row_button_once(logger, hwnd, row_keyword, button_text)
         if pos:
             return pos
-    logger.warning(f"[白荆回廊·日常] 滚动后仍未找到 {row_keyword!r} 行的 {button_text!r} 按钮")
+    logger.warning('[白荆回廊·日常] 滚动后仍未找到 %r 行的 %r 按钮', row_keyword, button_text)
     return None
 
 
@@ -679,7 +681,7 @@ def _return_to_task_panel(logger: logging.Logger, hwnd, stop_check=None, max_att
             if found:
                 (x, y), method = found
                 _pyautogui_click_guarded(x, y)
-                logger.info(f"[白荆回廊·日常] 重新点击「任务」按钮 [{method}] @ ({x},{y})")
+                logger.info('[白荆回廊·日常] 重新点击「任务」按钮 [%s] @ (%s,%s)', method, x, y)
                 time.sleep(2.0)
                 if _ocr_best_match(logger, TASK_LIST_CORE_MARKERS, hwnd, min_conf=0.55):
                     return _ensure_daily_tab(logger, hwnd, stop_check=stop_check)
@@ -698,7 +700,7 @@ def _return_to_task_panel(logger: logging.Logger, hwnd, stop_check=None, max_att
             if not _same_click_target(pos, last_cont):
                 last_cont = pos
                 _pyautogui_click_guarded(*pos)
-                logger.info(f"[白荆回廊·日常] 返回途中点击「点击屏幕继续」@ {pos}")
+                logger.info('[白荆回廊·日常] 返回途中点击「点击屏幕继续」@ %s', pos)
                 time.sleep(1.5)
                 continue
             # 同一坐标反复出现 = 点不动的静态文字，落到下面走 ESC
@@ -713,7 +715,7 @@ def _return_to_task_panel(logger: logging.Logger, hwnd, stop_check=None, max_att
             else:
                 last_confirm = pos
                 _pyautogui_click_guarded(*pos)
-                logger.info(f"[白荆回廊·日常] 点击退出确认框「确认」@ {pos}")
+                logger.info('[白荆回廊·日常] 点击退出确认框「确认」@ %s', pos)
                 time.sleep(1.5)
                 if _ocr_best_match(logger, TASK_LIST_CORE_MARKERS, hwnd, min_conf=0.55):
                     return _ensure_daily_tab(logger, hwnd, stop_check=stop_check)
@@ -729,7 +731,7 @@ def _return_to_task_panel(logger: logging.Logger, hwnd, stop_check=None, max_att
             else:
                 last_back = pos
                 _pyautogui_click_guarded(*pos)
-                logger.info(f"[白荆回廊·日常] 点击页面左上角「返回」@ {pos}")
+                logger.info('[白荆回廊·日常] 点击页面左上角「返回」@ %s', pos)
                 time.sleep(1.5)
                 if _ocr_best_match(logger, TASK_LIST_CORE_MARKERS, hwnd, min_conf=0.55):
                     return _ensure_daily_tab(logger, hwnd, stop_check=stop_check)
@@ -737,7 +739,7 @@ def _return_to_task_panel(logger: logging.Logger, hwnd, stop_check=None, max_att
         # 6) ESC 退一层（不清 last_confirm：同一坐标的「确认」本次返回不再重复点）
         _focus_game_window(logger, hwnd)
         pyautogui.press("escape")
-        logger.info(f"[白荆回廊·日常] 按 ESC 返回上一层 (#{attempt}/{max_attempts})")
+        logger.info('[白荆回廊·日常] 按 ESC 返回上一层 (#%s/%s)', attempt, max_attempts)
         time.sleep(1.5)
     return _ocr_best_match(logger, TASK_LIST_CORE_MARKERS, hwnd, min_conf=0.55) is not None
 
@@ -756,12 +758,12 @@ def open_daily_task_list(logger: logging.Logger, hwnd, stop_check=None) -> bool:
         _focus_game_window(logger, hwnd)
         found = _find_task_button(logger, hwnd, stop_check)
         if not found:
-            logger.warning(f"[白荆回廊·日常] 第 {attempt}/{MAX_OPEN_ATTEMPTS} 次：未找到「任务」按钮")
+            logger.warning('[白荆回廊·日常] 第 %s/%s 次：未找到「任务」按钮', attempt, MAX_OPEN_ATTEMPTS)
             time.sleep(1.5)
             continue
         (x, y), method = found
         _pyautogui_click_guarded(x, y)
-        logger.info(f"[白荆回廊·日常] 已点击「任务」按钮 [{method}] @ ({x},{y})")
+        logger.info('[白荆回廊·日常] 已点击「任务」按钮 [%s] @ (%s,%s)', method, x, y)
         if _wait_task_list(logger, hwnd, timeout=8.0, stop_check=stop_check):
             # 面板可能停在其它 tab，确保切到「日常」
             if _ensure_daily_tab(logger, hwnd, stop_check=stop_check):
@@ -770,7 +772,7 @@ def open_daily_task_list(logger: logging.Logger, hwnd, stop_check=None) -> bool:
             logger.warning("[白荆回廊·日常] 任务面板已打开但未能切到日常页")
             return False
         logger.warning(
-            f"[白荆回廊·日常] 第 {attempt}/{MAX_OPEN_ATTEMPTS} 次点击后未确认任务列表打开，重试"
+            '[白荆回廊·日常] 第 %s/%s 次点击后未确认任务列表打开，重试', attempt, MAX_OPEN_ATTEMPTS
         )
         time.sleep(1.5)
     return False
@@ -796,7 +798,7 @@ def _claim_rewards_midway(logger: logging.Logger, hwnd, stop_check=None) -> int:
     if not hit:
         return 0
     _pyautogui_click_guarded(*hit["center"])
-    logger.info(f"[白荆回廊·日常] 中途「一键领取」@ {hit['center']}")
+    logger.info('[白荆回廊·日常] 中途「一键领取」@ %s', hit['center'])
     time.sleep(1.5)
     # 奖励弹窗处理：先试模板（点击屏幕继续/关闭），再屏幕中心随意点
     _dismiss_overlay(logger, hwnd)
@@ -805,7 +807,7 @@ def _claim_rewards_midway(logger: logging.Logger, hwnd, stop_check=None) -> int:
     if region:
         cx, cy = region[0] + region[2] // 2, region[1] + region[3] // 2
         _pyautogui_click_guarded(cx, cy)
-        logger.info(f"[白荆回廊·日常] 领取后屏幕中心随意点（关可能存在的奖励弹窗）@ ({cx},{cy})")
+        logger.info('[白荆回廊·日常] 领取后屏幕中心随意点（关可能存在的奖励弹窗）@ (%s,%s)', cx, cy)
         time.sleep(0.8)
     return 1
 

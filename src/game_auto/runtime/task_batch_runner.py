@@ -16,6 +16,9 @@
   4. 统一重试：首轮失败项等 8 秒重试一次（user 停止/FailSafe 除外）；
       断线类失败（取证截图 OCR 命中断线弹窗关键词，2026-12-05 #662）先等
       网络恢复再重试，到上限未恢复则跳过该项（runtime/network_recovery.py）。
+      原神重跑缩短（2026-12-18）：当天已经跑过一遍的原神，重跑只等「委托奖励 /
+      探索派遣」，两项有结论就立刻杀进程收工——狗粮每天只能捡一次，第二遍
+      跟着捡纯属白跑；成败仍由 `_apply_bettergi_verdict` 事后判定。
 
 **收敛兜底铁律**：邮件、自动关机、每日进度刷新、WebUI 状态复位全部必须放在
 调用方（bridge._run_automation_backend）的 finally 里——任何任务内未捕获异常
@@ -170,6 +173,40 @@ def _is_game_script_done_today(app_key: str) -> bool:
         return False
     except Exception:
         return False
+
+
+def _has_script_run_today(app_key: str) -> bool:
+    """今日该游戏的脚本是否已经跑过一遍（成功/失败都算）。
+
+    2026-12-18 原神重跑缩短的触发条件之一。判据刻意用「今天已经跑过」而不是
+    「这次是不是统一重试」：首轮失败后的统一重试、GUI「只重跑未完成」、定时
+    补跑、手动再点一次，对游戏来说都是当天的第二遍，走同一套缩短逻辑。
+    只读当日进度表（script_ 前缀行），任何异常按"没跑过"处理（保持旧行为）。
+    """
+    try:
+        game_key = resolve_game_key(app_key)
+        if not game_key:
+            return False
+        snapshot = get_tracker(WORKFLOW_DB_PATH).load_today()
+        for game in snapshot.games:
+            if game.game_key != game_key:
+                continue
+            return any(t.task_key.startswith("script_") for t in game.tasks)
+        return False
+    except Exception:
+        return False
+
+
+def _is_genshin_second_pass(app_key: str, retry_pass: bool = False) -> bool:
+    """本次原神运行是否是当天的第二遍（→ 只领委托/派遣，领完直接收工）。
+
+    2026-12-18 用户定案：「原神第一遍失败，重跑领完委托/派遣不管失败与否直接杀。
+    狗粮一天不能捡两次，第二遍纯白跑。」`retry_pass` 由统一重试显式传入，
+    进度表判据兜住当天其它入口的第二次运行。
+    """
+    if app_key != "GenshinImpact":
+        return False
+    return bool(retry_pass) or _has_script_run_today(app_key)
 
 
 # 每月商店流程：月初随对应游戏的日常一起跑，用户不必再单独勾
@@ -529,8 +566,9 @@ def _sweep_pending_version_cycle_flows(
 # ── N 天周期流程（2026-12-12）：终末地战争回响两档 ─────────────────────────
 # 与月度/每周/版本周期同构，门控是「距上次成功 ≥ N 天」（background_template_runner
 # 的 interval_flow 纯函数）。战争回响每 14 天轮换一期，任务内部按星级跳过已
-# 通关的档，重复执行无副作用；执行走 ok-ef 的 launcher_options 方案
-# WarEchoDirect（ok-ef.exe -t WarEchoBothTask -e，类名匹配对任务列表排序免疫），
+# 通关的档，重复执行无副作用；执行走 ok-ef 的调度层专用方案 WarEchoDirect
+# （app_config 的 periodic_launch_options，不进 GUI「启动方式」下拉；
+# ok-ef.exe -t WarEchoBothTask -e，类名匹配对任务列表排序免疫），
 # 成功后写 interval_flow:<KEY>=YYYY-MM-DD；失败不写标记，下次批次自动重试。
 _INTERVAL_FLOW_BY_APP: Dict[str, Tuple[str, str, int, str]] = {
     "ArknightsEndfield": ("EF_WAR_ECHO", "终末地战争回响两档", 14, "WarEchoDirect"),
@@ -953,7 +991,7 @@ def ensure_qbittorrent_running(controller) -> bool:
             controller.logger.info("qBittorrent 启动成功")
             return True
         except Exception as exc:
-            controller.logger.error(f"qBittorrent 启动失败: {str(exc)}")
+            controller.logger.error('qBittorrent 启动失败: %s', str(exc), exc_info=True)
             return False
     controller.logger.debug("qBittorrent 已在运行")
     return True
@@ -1075,9 +1113,9 @@ def _all_wool_subflows_skipped(message: str) -> bool:
 
 
 def _is_module_mode(app_config: Dict[str, Any]) -> bool:
-    """是否模块模式脚本（ok-ww / ok-hna）。
+    """是否模块模式脚本（ok-ww / ok-hna / ok-sp）。
 
-    模块模式（ok-ww / ok-hna runner）的结论来自 runner 的 task 返回值，
+    模块模式（ok-ww / ok-hna / ok-sp runner）的结论来自 runner 的 task 返回值，
     所以既不用日志标记复核，也不吃 MIN_RUN_TIME 的短时长 warning。
     ok-ef/ok-nte 等走日志标记的脚本不在此列（script_name 不在白名单里）。
     """
@@ -1085,7 +1123,7 @@ def _is_module_mode(app_config: Dict[str, Any]) -> bool:
     return (
         isinstance(_module_mode_cfg, dict)
         and bool(_module_mode_cfg.get("enabled"))
-        and str(app_config.get("script_name") or "") in ("ok-ww", "ok-hna")
+        and str(app_config.get("script_name") or "") in ("ok-ww", "ok-hna", "ok-sp")
     )
 
 
@@ -1199,7 +1237,8 @@ def _failsafe_task_result(
 
 
 def _run_monitored_stage(
-    controller, app_key: str, app_config: Dict[str, Any], script_choice: Optional[str]
+    controller, app_key: str, app_config: Dict[str, Any], script_choice: Optional[str],
+    *, retry_short_circuit: bool = False,
 ) -> _TaskExecution:
     """常规脚本（原神 BetterGI/崩铁 March7th/绝区零 OneDragon/暖暖 whimbox）。
 
@@ -1207,6 +1246,9 @@ def _run_monitored_stage(
     ——旧代码这两处裸露在 try 外，_matching_files 竞态炸掉就是整批不跑
     （2026-11-09 审计 P2-1）。启动失败降级为"监控不可用"：原神走
     fail-closed 判定（log_found=False），暖暖走 monitor 超时兜底。
+
+    retry_short_circuit=True（原神当天第二遍跑）时给 monitor 打开缩短模式：
+    委托奖励/探索派遣一有结论就结束任务，不再等一条龙把狗粮跑完。
     """
     bettergi_monitor = None
     nikki_completion_monitor = None
@@ -1214,8 +1256,14 @@ def _run_monitored_stage(
         try:
             bettergi_monitor = start_bettergi_log_monitor(app_config, controller.logger)
         except Exception as exc:
-            controller.logger.error(f"[GI监控] BetterGI 日志监控启动失败（按监控不可用处理）: {exc}", exc_info=True)
+            controller.logger.error('[GI监控] BetterGI 日志监控启动失败（按监控不可用处理）: %s', exc, exc_info=True)
             bettergi_monitor = None
+        if bettergi_monitor is not None and retry_short_circuit:
+            bettergi_monitor.retry_short_circuit = True
+            controller.logger.info(
+                "[GI监控] 今日已是第二遍跑：只等委托奖励/探索派遣，两项有结论即收工"
+                "（狗粮每天只能捡一次，第二遍不产出）"
+            )
         # 挂载给 execute_task/_monitor_game：每轮 poll_stall() 轮询
         # "等待主界面 + 日志停滞"，命中即提前强杀（2026-12-03 #629）。
         controller.active_bettergi_monitor = bettergi_monitor
@@ -1227,7 +1275,7 @@ def _run_monitored_stage(
                 stop_game_on_completion=True,
             )
         except Exception as exc:
-            controller.logger.error(f"[CJ流程] 奇想盒日志监控启动失败（完成回调不可用）: {exc}", exc_info=True)
+            controller.logger.error('[CJ流程] 奇想盒日志监控启动失败（完成回调不可用）: %s', exc, exc_info=True)
             nikki_completion_monitor = None
 
     try:
@@ -1265,6 +1313,8 @@ def _execute_task_stage(
     app_config: Dict[str, Any],
     script_choice: Optional[str],
     display_name: str,
+    *,
+    retry_short_circuit: bool = False,
 ) -> _TaskExecution:
     """单任务的"执行"阶段：standalone / ok 脚本 / 常规脚本三选一。
 
@@ -1302,7 +1352,10 @@ def _execute_task_stage(
             ok_script_attempt=ok_script_attempt,
         )
 
-    return _run_monitored_stage(controller, app_key, app_config, script_choice)
+    return _run_monitored_stage(
+        controller, app_key, app_config, script_choice,
+        retry_short_circuit=retry_short_circuit,
+    )
 
 
 def _apply_post_verdicts(
@@ -1394,6 +1447,7 @@ def _persist_task_outcome(
     message: str,
     duration: int,
     ok_script_attempt: Optional[OkScriptAttemptResult],
+    started_at: float = 0.0,
 ) -> None:
     """失败取证 + 每日进度落库（CLI/QML/Flet 通用，避免只在 Flet 里记录）。
 
@@ -1401,24 +1455,40 @@ def _persist_task_outcome(
     出错把已经跑完的任务判死。
     """
     # 失败取证（结构化落库，供事后聚合分析"哪一步最常失败"）。
-    # 这里拿不到窗口句柄（脚本层失败多在进程/接口层），所以不抓截图，只记文字证据。
+    # 这里拿不到窗口句柄（脚本层失败多为进程/接口层且进程已清），不能现拍截图；
+    # 改为复用同轮流程内趁窗口活着落下的带图取证（如逆水寒 NSHM_DAILY /
+    # NSHM_BATTLE_PASS / 登录接管），否则汇总行永远「无截图」，顶端聚合把已经
+    # 有图的失败也显示成「无截图」（2026-12-14 用户质询：逆水寒失败一张图没有）。
     if state == "failed":
         try:
-            from .flow_diagnostics import record_failure
+            from .flow_diagnostics import latest_failure_evidence, record_failure
 
+            game_key = resolve_game_key(app_key)
+            evidence = None
+            if started_at and float(started_at) > 0:
+                evidence = latest_failure_evidence(
+                    controller.logger,
+                    game_key=game_key,
+                    flow_key=app_key,
+                    since_ts=max(0.0, float(started_at) - 1.0),
+                )
             _fail_reason = str(ok_script_attempt.failure_reason) if ok_script_attempt else ""
+            _extra = {
+                "duration_sec": int(duration or 0),
+                "ok_script_failure_reason": _fail_reason,
+                "kind": "script_task",
+            }
+            if evidence:
+                _extra["reused_evidence_id"] = evidence.get("id")
             record_failure(
                 controller.logger,
                 flow_key=app_key,
                 step=script_name,
                 error=f"{message}" + (f"｜{_fail_reason}" if _fail_reason else ""),
-                game_key=resolve_game_key(app_key),
+                game_key=game_key,
                 save_image=False,
-                extra={
-                    "duration_sec": int(duration or 0),
-                    "ok_script_failure_reason": _fail_reason,
-                    "kind": "script_task",
-                },
+                reuse_evidence=evidence,
+                extra=_extra,
             )
         except Exception as exc:
             controller.logger.debug("[%s] 记录脚本失败诊断异常: %s", script_name, exc)
@@ -1463,6 +1533,8 @@ def _run_single_task(
     controller,
     app_key: str,
     script_choice: Optional[str],
+    *,
+    retry_pass: bool = False,
 ) -> TaskAppResult:
     """执行单个应用并产出结果行（run_task_batch 的核心编排点）。
 
@@ -1483,6 +1555,8 @@ def _run_single_task(
 
     本函数只管单个任务：重聚（CJ）前台流程、统一重试、月商店/周常/版本商店
     补跑全在 `run_task_batch` 里，别在这里加回"单任务内触发别的流程"。
+
+    retry_pass=True 由统一重试传入（原神据此认定"当天第二遍"）。
     """
     # 模块任务子项快照（ok-hna DailyItems）只对本次任务有效：execute_task 只在
     # 模块模式下写它、从不清理，残留值会让后面每个任务把上一个游戏的子项写到
@@ -1502,8 +1576,20 @@ def _run_single_task(
     script_name = get_script_display_name(app_key, effective_script_choice)
     label = f"{display_name}({script_name})"
 
+    # 原神第二遍跑（首轮失败后的重试 / 当天第二次运行）：只等委托奖励与探索派遣，
+    # 两项一有结论就杀进程收工——狗粮一天只能捡一次，第二遍跟着捡纯白等
+    # （2026-12-18 用户口径）。其它游戏此值为 False，零行为变化。
+    _second_pass = _is_genshin_second_pass(app_key, retry_pass)
+    if _second_pass:
+        controller.logger.info(
+            "[%s] 今日已是第二遍跑：只领委托奖励/探索派遣，领完即收工"
+            "（狗粮每天只能捡一次，第二遍不产出）", display_name)
+
+    _task_started_at = time.time()
     _execution = _execute_task_stage(
-        controller, app_key, app_config, script_choice, display_name)
+        controller, app_key, app_config, script_choice, display_name,
+        retry_short_circuit=_second_pass,
+    )
     if _execution.abort_result is not None:
         return _execution.abort_result
     success, message, duration = _execution.success, _execution.message, _execution.duration
@@ -1561,6 +1647,11 @@ def _run_single_task(
 
     if app_key == "GenshinImpact":
         report_lines.extend(format_bettergi_daily_reward_summary(bettergi_summary))
+        if _second_pass:
+            report_lines.append(
+                "  重跑缩短：本次只认委托奖励/探索派遣，两项有结论即结束"
+                "（狗粮每天只能捡一次，第二遍不产出）"
+            )
 
     if app_key == "InfinityNikki":
         report_lines.extend(whimbox_lines)
@@ -1574,6 +1665,7 @@ def _run_single_task(
         message=message,
         duration=duration,
         ok_script_attempt=ok_script_attempt,
+        started_at=_task_started_at,
     )
 
     # 脚本状态与 API 进度分开看：成功必查；鸣潮/终末地/异环即使脚本
@@ -1803,7 +1895,9 @@ def run_task_batch(
             controller.logger.info("[%s] 统一重试开始", r.display_name)
             if hooks.on_before_app is not None:
                 hooks.on_before_app(r.app_key, r.display_name, r.script_name)
-            new_result = _run_single_task(controller, r.app_key, r.script_choice)
+            # 重试显式带 retry_pass：原神据此认定"当天第二遍"，只等委托/派遣，
+            # 领完直接杀（狗粮一天只能捡一次，第二遍纯白跑——2026-12-18 用户口径）。
+            new_result = _run_single_task(controller, r.app_key, r.script_choice, retry_pass=True)
             if new_result.state == "success":
                 new_result.report_lines.insert(0, f"{r.display_name:20} ℹ️ 首次失败后重试成功")
             report.extend(new_result.report_lines)
@@ -1832,6 +1926,6 @@ def run_task_batch(
         if _release_onnxocr_engine:
             _release_onnxocr_engine(controller.logger)
     except Exception as exc:
-        controller.logger.debug(f"[批次收尾] OCR 引擎释放异常（不影响结果）: {exc}")
+        controller.logger.debug('[批次收尾] OCR 引擎释放异常（不影响结果）: %s', exc)
 
     return TaskBatchResult(report=report, warnings=warnings, startup_lines=startup_lines)

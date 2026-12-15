@@ -359,7 +359,11 @@ def test_wiring():
           '("baijing_joint_training.py", "_is_joint_zone_page")' in policy_src)
     ci = (PROJECT / "tests/ci_suites.txt").read_text(encoding="utf-8")
     check("ci_suites.txt 登记本套件", "suite_baijing_joint_training_20261115.py" in ci)
-    changelog = (PROJECT / "docs/changelog.md").read_text(encoding="utf-8")
+    changelog_files = [
+        PROJECT / "docs/changelog.md",
+        *sorted((PROJECT / "docs/changelog").glob("*.md")),
+    ]
+    changelog = "\n".join(p.read_text(encoding="utf-8") for p in changelog_files)
     check("changelog 提及联合训练场", "联合训练场" in changelog)
 
 

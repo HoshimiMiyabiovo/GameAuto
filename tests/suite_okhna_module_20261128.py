@@ -201,9 +201,11 @@ def test_static_wiring():
     check("session 不再传 humanize 配置", "humanize" not in session_src.lower())
     check("session 透传 --runtime-name", '"--runtime-name"' in session_src)
     check("session 透传停滞阈值", '"GAMEAUTO_OKWW_STALL_LOG_SEC"' in session_src)
+    # 2026-12-14 接入 ok-sp 后白名单变成三个名字：这里按「ok-hna 在集合里」断言，
+    # 别写死整段字面量（写死的话每接一个新工程这条都会红）
     check(
         "批次 runner 认可 ok-hna",
-        'in ("ok-ww", "ok-hna")' in batch_src,
+        'in ("ok-ww", "ok-hna"' in batch_src,
         "module 判定缺 ok-hna",
     )
     check("批次 runner 模块结果优先于日志复核", "not _module_mode" in batch_src)

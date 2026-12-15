@@ -297,6 +297,21 @@
   `completion_state` 记 failed（不能因为活跃度 0/100 显示「未刷新」而掩盖失败）。
   **查询成功但返回 0 不是「未刷新」**，只有查询失败/接口频繁才是。
   回归 `tests/suite_daily_progress_script_failed_20261102.py`。
+- **ok-ap 汇总有两代落点（2026-12-13）**：旧版写 `%TEMP%/ok-ap/一键日常/`，2026-12
+  起的新版写 `<ok-ap 根>/data/apps/ok-ap/working/user_data/reports/ok-ap/一键日常/`
+  （安装根从 `app_config.apps.AzurPromilia.launcher` 反推）。`ok_ap_daily_parser`
+  两处都要扫、跨目录按文件名时间戳取当天最新；只盯 `%TEMP%` 会让蓝原的逐项任务、
+  日志复核（`_verify_script_log_result`）与短时长复核（`_script_daily_completed_since`）
+  一起失明——12-01~12-13 实际就失明了两周，日报只剩一行「默认脚本」。
+  回归 `tests/suite_ok_ap_report_dir_20261213.py`。
+- **ok-ap headless 英文任务名归一（2026-12-14）**：`--headless` 下 ok-ap 不走 GUI 的
+  `ui_config.json` 语言设置，locale 取默认 `en_US`，汇总里的任务名被它自己的 i18n
+  翻成 `Home Daily / Commission Daily / Daily Claim` 直接透传到每日进度卡片。
+  `ok_ap_daily_parser` 解析时用 `_TASK_NAME_ZH` 归一成 ok-ap 配置里的中文原名
+  （家园每日 / 委托每日 / 每日收菜），失败明细/错误文本里的任务名同步归一；别改
+  ok-ap 安装目录（会被自动更新覆盖）。回归 `tests/suite_ok_ap_daily_20261126.py`、
+  `tests/suite_ok_ap_report_dir_20261213.py`。
+
 ### 关键判定任务分两类口径 (重要)
 
 - **计数型** → `KEY_PROGRESS_TASKS`：API 返回 X/Y（wuwa 今日活跃、nikki 朝夕心愿、

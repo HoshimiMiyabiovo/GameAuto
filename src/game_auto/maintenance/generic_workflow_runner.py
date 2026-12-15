@@ -41,12 +41,12 @@ class GenericWorkflowRunner:
             return False
         wf = self.db.get_workflow_by_name(workflow_name)
         if not wf:
-            self.logger.error(f"未找到可用流程: {workflow_name}")
+            self.logger.error('未找到可用流程: %s', workflow_name)
             return False
 
         steps = self.db.get_steps(int(wf["id"]))
         if not steps:
-            self.logger.error(f"流程无步骤: {workflow_name}")
+            self.logger.error('流程无步骤: %s', workflow_name)
             return False
 
         if not self._launch(wf):
@@ -54,37 +54,37 @@ class GenericWorkflowRunner:
 
         hwnd = self._wait_window(wf.get("window_title_keyword", ""), int(wf.get("wait_window_timeout", 60)))
         if not hwnd:
-            self.logger.error(f"[{workflow_name}] 未找到窗口: {wf.get('window_title_keyword', '')}")
+            self.logger.error('[%s] 未找到窗口: %s', workflow_name, wf.get('window_title_keyword', ''))
             return False
 
         self._activate_window(hwnd)
         time.sleep(float(wf.get("startup_delay", 2.0)))
         os.makedirs(screenshot_dir, exist_ok=True)
 
-        self.logger.info(f"[{workflow_name}] 开始执行步骤，共 {len(steps)} 步")
+        self.logger.info('[%s] 开始执行步骤，共 %s 步', workflow_name, len(steps))
         for step in steps:
             ok = self._run_step(workflow_name, step, screenshot_dir)
             if ok:
                 continue
             on_fail = step.get("on_fail", "stop")
             if on_fail == "continue":
-                self.logger.warning(f"[{workflow_name}] 步骤失败但继续: {step.get('name') or step['step_type']}")
+                self.logger.warning('[%s] 步骤失败但继续: %s', workflow_name, step.get('name') or step['step_type'])
                 continue
-            self.logger.error(f"[{workflow_name}] 步骤失败并停止: {step.get('name') or step['step_type']}")
+            self.logger.error('[%s] 步骤失败并停止: %s', workflow_name, step.get('name') or step['step_type'])
             return False
 
-        self.logger.info(f"[{workflow_name}] 流程执行完成")
+        self.logger.info('[%s] 流程执行完成', workflow_name)
         return True
 
     def _launch(self, wf: Dict[str, Any]) -> bool:
         exe_path = wf["exe_path"]
         if not os.path.exists(exe_path):
-            self.logger.error(f"EXE 不存在: {exe_path}")
+            self.logger.error('EXE 不存在: %s', exe_path)
             return False
         work_dir = wf.get("work_dir") or os.path.dirname(exe_path)
         args = self._safe_json_load(wf.get("args_json", "[]"), default=[])
         cmd = [exe_path] + args
-        self.logger.info(f"启动流程程序: {' '.join(cmd)}")
+        self.logger.info('启动流程程序: %s', ' '.join(cmd))
         try:
             subprocess.Popen(
                 cmd,
@@ -95,14 +95,14 @@ class GenericWorkflowRunner:
             )
             return True
         except Exception as e:
-            self.logger.error(f"启动失败: {str(e)}")
+            self.logger.error('启动失败: %s', str(e), exc_info=True)
             return False
 
     def _run_step(self, workflow_name: str, step: Dict[str, Any], screenshot_dir: str) -> bool:
         step_type = step["step_type"]
         params = self._safe_json_load(step.get("params_json", "{}"), default={})
         step_name = step.get("name") or step_type
-        self.logger.info(f"[{workflow_name}] 步骤: {step_name}")
+        self.logger.info('[%s] 步骤: %s', workflow_name, step_name)
 
         if step_type == "sleep":
             time.sleep(float(params.get("seconds", 1.0)))
@@ -139,7 +139,7 @@ class GenericWorkflowRunner:
                 time.sleep(float(params.get("delay_after", 0.8)))
             return True
 
-        self.logger.error(f"未知步骤类型: {step_type}")
+        self.logger.error('未知步骤类型: %s', step_type)
         return False
 
     def _click_point(self, params: Dict[str, Any]) -> bool:
@@ -154,7 +154,7 @@ class GenericWorkflowRunner:
             time.sleep(delay_after)
             return True
         except Exception as e:
-            self.logger.error(f"click_point 失败: {str(e)}")
+            self.logger.error('click_point 失败: %s', str(e), exc_info=True)
             return False
 
     def _wait_image(
@@ -165,7 +165,7 @@ class GenericWorkflowRunner:
         region: Optional[Tuple[int, int, int, int]],
     ) -> Optional[Tuple[int, int]]:
         if not image_path or not os.path.exists(image_path):
-            self.logger.error(f"图片不存在: {image_path}")
+            self.logger.error('图片不存在: %s', image_path)
             return None
         end_time = time.time() + timeout
         while time.time() < end_time:
@@ -185,7 +185,7 @@ class GenericWorkflowRunner:
                 except Exception as exc:
                     self.logger.debug("[等待图片] 定位失败 %s: %s", image_path, exc)
             time.sleep(0.4)
-        self.logger.warning(f"等待图片超时: {image_path}")
+        self.logger.warning('等待图片超时: %s', image_path)
         return None
 
     def _wait_window(self, title_keyword: str, timeout: int) -> Optional[int]:
@@ -219,17 +219,17 @@ class GenericWorkflowRunner:
                 win32gui.ShowWindow(hwnd, 9)
             ctypes.windll.user32.SetForegroundWindow(hwnd)
         except Exception as e:
-            self.logger.warning(f"激活窗口失败: {str(e)}")
+            self.logger.warning('激活窗口失败: %s', str(e))
 
     def _capture(self, screenshot_dir: str, prefix: str) -> bool:
         ts = time.strftime("%Y%m%d_%H%M%S")
         out = os.path.join(screenshot_dir, f"{prefix}_{ts}.png")
         try:
             pyautogui.screenshot(out)
-            self.logger.info(f"截图保存: {out}")
+            self.logger.info('截图保存: %s', out)
             return True
         except Exception as e:
-            self.logger.error(f"截图失败: {str(e)}")
+            self.logger.error('截图失败: %s', str(e), exc_info=True)
             return False
 
     @staticmethod

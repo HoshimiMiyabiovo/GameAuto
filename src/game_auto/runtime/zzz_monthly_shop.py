@@ -95,6 +95,9 @@ PURCHASE_UNVERIFIED = "purchase_unverified"  # 点完确认但余额/库存没�
 STOPPED = "stopped"              # 用户请求停止
 # 定位到的卡片是「不限购」常驻商品，不是本月折扣券 —— 不点击，由上层结合售罄标记收口。
 NON_MONTHLY_CARD = "non_monthly_card"
+# 定位到的卡片自己就挂着「已售罄」= 本月份额买完的正证据（含用户手动买完），不点击。
+# 与 NON_MONTHLY_CARD 分开：那个只是"这张不是月度券"，还得再找一次月度券的售罄标记。
+SOLD_OUT = "sold_out"
 # 卡片价格显示红字 = 货币买不起（2026-12-06 蓝色星原实锤，见 _afford_shortage）。
 # 与 CONFIRM_GONE_FAIL 区分开：这是"没钱"这条稳定的业务事实，不是界面异常，
 # 日志与失败摘要要能一眼看出来，别再把用户引到"弹窗卡住"的死胡同。
@@ -294,7 +297,7 @@ def _ocr_bottom_confirm(
         try:
             items = ocr_window_content(logger, hwnd=hwnd, region=region) or []
         except Exception as exc:  # noqa: BLE001 - OCR 失败按未命中处理，下一轮重试
-            LOGGER.debug(f"[商店采购] 底部确认按钮 OCR 失败: {exc}")
+            LOGGER.debug('[商店采购] 底部确认按钮 OCR 失败: %s', exc)
             items = []
         cands = []
         for item in items:
@@ -341,8 +344,7 @@ def _locate_confirm_button(
         return center, "template"
     if center:
         logger.warning(
-            f"[商店采购] 确认按钮模板命中 y={center[1]} < 底部下界 {min_y}，"
-            "疑似弹窗标题「兑换确认」，不点击，改走 OCR 底部兜底"
+            '[商店采购] 确认按钮模板命中 y=%s < 底部下界 %s，疑似弹窗标题「兑换确认」，不点击，改走 OCR 底部兜底', center[1], min_y
         )
     else:
         logger.info("[商店采购] 确认按钮模板未命中，改走 OCR 底部兜底")
@@ -350,7 +352,7 @@ def _locate_confirm_button(
         logger, hwnd, min_y, CONFIRM_OCR_RETRY_SEC, stop_check, texts=texts,
     )
     if local:
-        logger.info(f"[商店采购] OCR 命中底部确认按钮「{text}」@ {local}")
+        logger.info('[商店采购] OCR 命中底部确认按钮「%s」@ %s', text, local)
         return local, "ocr"
     return None, None
 
@@ -377,7 +379,7 @@ def _confirm_button_still_at(
             logger, hwnd=hwnd, region=_confirm_bottom_region(hwnd, min_y),
         ) or []
     except Exception as exc:  # noqa: BLE001 - 取不到证据就不拦，交给模板 _wait_gone
-        LOGGER.debug(f"[商店采购] 确认按钮消失复核 OCR 失败: {exc}")
+        LOGGER.debug('[商店采购] 确认按钮消失复核 OCR 失败: %s', exc)
         return False
     for item in items:
         text = str(item.get("text") or "")
@@ -416,7 +418,7 @@ def _read_verify_signature(
     try:
         items = ocr_window_content(logger, hwnd=hwnd) or []
     except Exception as exc:  # noqa: BLE001 - 取不到证据就不拦
-        LOGGER.debug(f"[商店采购] 购买证据 OCR 失败: {exc}")
+        LOGGER.debug('[商店采购] 购买证据 OCR 失败: %s', exc)
         return None
     numbers = []
     for item in items:
@@ -466,7 +468,7 @@ def _frac_point(hwnd: int, frac) -> Optional[Tuple[int, int]]:
             return None
         return (int(fx * width), int(fy * height))
     except Exception as exc:  # noqa: BLE001 - 取不到窗口就当定位失败
-        LOGGER.debug(f"[商店采购] 比例坐标换算失败 {frac}: {exc}")
+        LOGGER.debug('[商店采购] 比例坐标换算失败 %s: %s', frac, exc)
         return None
 
 
@@ -512,12 +514,12 @@ def _locate_item(
             use_color=use_color,
         )
         if center and use_color:
-            logger.info(f"[{label}] {item_name} 彩色模板命中 @ {center}")
+            logger.info('[%s] %s 彩色模板命中 @ %s', label, item_name, center)
     if center is None and ocr_text:
         if stop_check is not None and stop_check():
             return None
         way = "OCR文字定位（无模板）" if not has_template else "OCR兜底（模板未命中）"
-        logger.info(f"[{label}] {item_name} 改用{way}: {ocr_text}")
+        logger.info('[%s] %s 改用%s: %s', label, item_name, way, ocr_text)
         center = _locate_ocr(
             logger, hwnd, ocr_text, int(ocr_timeout or OCR_TIMEOUT_SEC), stop_check
         )
@@ -565,7 +567,7 @@ def _read_item_remaining(
 
         results = ocr_window_content(logger, hwnd=hwnd) or []
     except Exception as exc:  # noqa: BLE001 - 读不到就交给旧口径，不能拖垮采购
-        LOGGER.debug(f"[商店采购] 读取商品剩余数量失败: {exc}")
+        LOGGER.debug('[商店采购] 读取商品剩余数量失败: %s', exc)
         return None
     cx, cy = int(center[0]), int(center[1])
     own = str(item_text or "").replace(" ", "").strip()
@@ -600,7 +602,7 @@ def _read_item_remaining(
         # 坐标附近没有商品自己的名字：点中的多半是别的东西（卡片已消失），
         # 邻卡的剩余数量不可信，按"读不到"处理。
         LOGGER.debug(
-            f"[商店采购] 坐标 {center} 附近未找到商品名「{own}」，剩余数量不可信"
+            '[商店采购] 坐标 %s 附近未找到商品名「%s」，剩余数量不可信', center, own
         )
         return None
     return best_val
@@ -635,7 +637,7 @@ def _read_card_badges(
     try:
         results = ocr_window_content(logger, hwnd=hwnd) or []
     except Exception as exc:  # noqa: BLE001 - 读不到就交给旧路径，不能拖垮采购
-        LOGGER.debug(f"[商店采购] 读取卡片限购角标失败: {exc}")
+        LOGGER.debug('[商店采购] 读取卡片限购角标失败: %s', exc)
         return False, False
 
     cx, cy = int(center[0]), int(center[1])
@@ -686,7 +688,7 @@ def _monthly_share_sold_out(
     try:
         results = ocr_window_content(logger, hwnd=hwnd) or []
     except Exception as exc:  # noqa: BLE001 - 读不到就当没有，交回诚实失败
-        LOGGER.debug(f"[商店采购] 读取售罄标记失败: {exc}")
+        LOGGER.debug('[商店采购] 读取售罄标记失败: %s', exc)
         return False
 
     names: List[Tuple[int, int]] = []
@@ -710,7 +712,7 @@ def _monthly_share_sold_out(
         for sx, sy in sold:
             if abs(sx - nx) <= name_radius and abs(sy - ny) <= name_radius:
                 LOGGER.info(
-                    f"[商店采购] 检测到「邦布券」已售罄 @ ({nx},{ny})/售罄标记 ({sx},{sy})"
+                    '[商店采购] 检测到「邦布券」已售罄 @ (%s,%s)/售罄标记 (%s,%s)', nx, ny, sx, sy
                 )
                 return True
     return False
@@ -782,15 +784,14 @@ def _dismiss_reward_popup(logger: logging.Logger, hwnd: int, label: str):
             break
         if confirm_center is not None:
             logger.info(
-                f"[{label}] 检测到「获得」弹窗，点确认按钮关闭（第 {attempt} 次）"
-                f"@ 局部 {confirm_center}"
+                '[%s] 检测到「获得」弹窗，点确认按钮关闭（第 %s 次）@ 局部 %s', label, attempt, confirm_center
             )
             _click_window_local(hwnd, confirm_center[0], confirm_center[1], clicks=1)
         else:
-            logger.info(f"[{label}] 检测到「获得物品」浮层，点空白关闭（第 {attempt} 次）@ ({x},{y})")
+            logger.info('[%s] 检测到「获得物品」浮层，点空白关闭（第 %s 次）@ (%s,%s)', label, attempt, x, y)
             _click_window_local(hwnd, x, y, clicks=1)
         time.sleep(REWARD_POPUP_SETTLE_SEC)
-    logger.error(f"[{label}] 「获得物品」浮层点了 {REWARD_POPUP_DISMISS_TRIES} 次仍在，停止本商品采购")
+    logger.error('[%s] 「获得物品」浮层点了 %s 次仍在，停止本商品采购', label, REWARD_POPUP_DISMISS_TRIES)
     return False
 
 
@@ -872,7 +873,7 @@ def _read_card_price_color(
     try:
         results = ocr_window_content(logger, hwnd=hwnd) or []
     except Exception as exc:  # noqa: BLE001 - 读不到价格就放行，绝不拦死购买
-        logger.debug(f"[商店采购] 读取商品价格失败: {exc}")
+        logger.debug('[商店采购] 读取商品价格失败: %s', exc)
         return None
     best = None
     for result in results:
@@ -911,7 +912,7 @@ def _read_card_price_color(
                     red += 1
             red_ratio = (red / total) if total else 0.0
     except Exception as exc:  # noqa: BLE001 - 取色失败按"看不出红字"处理
-        logger.debug(f"[商店采购] 价格取色失败: {exc}")
+        logger.debug('[商店采购] 价格取色失败: %s', exc)
         return None
     return {"price": best.get("price"), "red_ratio": red_ratio}
 
@@ -942,7 +943,7 @@ def _read_currency_balances(
     try:
         results = ocr_window_content(logger, hwnd=hwnd, region=region) or []
     except Exception as exc:  # noqa: BLE001 - 只影响日志，读不到就空
-        logger.debug(f"[商店采购] 读取顶部货币失败: {exc}")
+        logger.debug('[商店采购] 读取顶部货币失败: %s', exc)
         return []
     found: List[Tuple[int, int]] = []
     for result in results:
@@ -995,8 +996,7 @@ def _afford_shortage(
         balance = balances[slot]
     if balance is not None and price is not None and balance >= price:
         logger.warning(
-            f"[{label}] {item_name} 价格 {price} 取色偏红，但{currency}余额 {balance} ≥ {price}，"
-            "按可买继续（红字判据让步）"
+            '[%s] %s 价格 %s 取色偏红，但%s余额 %s ≥ %s，按可买继续（红字判据让步）', label, item_name, price, currency, balance, price
         )
         return None
     if balance is not None and price is not None:
@@ -1008,7 +1008,7 @@ def _afford_shortage(
     if balances:
         detail += f"，顶部货币 {'/'.join(str(v) for v in balances)}"
     logger.warning(
-        f"[{label}] {item_name} {detail} → 跳过本件，不点商品（余额不足，不是界面异常）"
+        '[%s] %s %s → 跳过本件，不点商品（余额不足，不是界面异常）', label, item_name, detail
     )
     return detail
 
@@ -1093,13 +1093,29 @@ def _buy_once(
     if center is None and scroll_finder is not None:
         if stop_check is not None and stop_check():
             return STOPPED
-        logger.info(f"[{label}] {item_name} 当前视图没找到，翻页再找")
+        logger.info('[%s] %s 当前视图没找到，翻页再找', label, item_name)
         center = scroll_finder(logger, hwnd, item, scales, confidences, stop_check, label)
     if center is None:
         if stop_check is not None and stop_check():
             return STOPPED
-        logger.warning(f"[{label}] {item_name} 定位失败（模板/OCR 均未命中）")
+        logger.warning('[%s] %s 定位失败（模板/OCR 均未命中）', label, item_name)
         return ITEM_MISSING
+
+    # 2026-12-03 护栏：定位到的卡片带「不限购」= 常驻商品，不是本月折扣券。
+    # 绝区零邦布币页两张券图标相同，模板只认图标 → 必须靠文字区分，命中就绝不点击
+    # （点一次白扣 40 币且防假成功签名不变，会每批重跑再扣）。翻页兜底找回来的
+    # 卡片同样要在点之前过这道闸。
+    # **必须排在「买不起」之前**（2026-12-13 蓝色星原实锤）：售罄卡的价格同样是红字，
+    # 先过 afford_gate 会把「本月份额已买完」误报成余额不足 → 月度标记不写、每轮重跑。
+    unlimited, sold_out_near = _read_card_badges(logger, hwnd, center)
+    if sold_out_near:
+        logger.info('[%s] %s 卡片已标「已售罄」，本月份额买完', label, item_name)
+        return SOLD_OUT
+    if unlimited:
+        logger.warning(
+            '[%s] %s 卡片标记「不限购」，不是本月折扣券，拒绝点击', label, item_name
+        )
+        return NON_MONTHLY_CARD
 
     # 买不起就别点（2026-12-06 蓝色星原 #680）：价格红字 = 货币不足，点「兑换」什么
     # 都不会发生，面板还赖着不走，旧链路会把它报成"确认后弹窗未关"。这一步在点商品
@@ -1111,20 +1127,6 @@ def _buy_once(
             if detail_out is not None:
                 detail_out["reason"] = shortage
             return INSUFFICIENT_CURRENCY
-
-    # 2026-12-03 护栏：定位到的卡片带「不限购」= 常驻商品，不是本月折扣券。
-    # 绝区零邦布币页两张券图标相同，模板只认图标 → 必须靠文字区分，命中就绝不点击
-    # （点一次白扣 40 币且防假成功签名不变，会每批重跑再扣）。翻页兜底找回来的
-    # 卡片同样要在点之前过这道闸。
-    unlimited, sold_out_near = _read_card_badges(logger, hwnd, center)
-    if unlimited:
-        logger.warning(
-            f"[{label}] {item_name} 卡片标记「不限购」，不是本月折扣券，拒绝点击"
-        )
-        return NON_MONTHLY_CARD
-    if sold_out_near:
-        logger.info(f"[{label}] {item_name} 卡片附近已标「已售罄」，本月份额买完")
-        return NON_MONTHLY_CARD
 
     _click_window_local(hwnd, center[0], center[1], clicks=1)
     time.sleep(SETTLE_SEC)
@@ -1142,7 +1144,7 @@ def _buy_once(
         time.sleep(RETRY_SETTLE_SEC)
         retry_center = _locate_item(logger, hwnd, item, scales, confidences, stop_check, label)
         if retry_center:
-            logger.info(f"[{label}] {item_name} 首次点击未弹确认，重新定位再点一次 @ {retry_center}")
+            logger.info('[%s] %s 首次点击未弹确认，重新定位再点一次 @ %s', label, item_name, retry_center)
             _click_window_local(hwnd, retry_center[0], retry_center[1], clicks=1)
             time.sleep(SETTLE_SEC)
             confirm_center, confirm_method = _locate_confirm_button(
@@ -1159,10 +1161,10 @@ def _buy_once(
         remain = _read_item_remaining(logger, hwnd, center, item_text=own_text)
         if remain is not None and remain > 0:
             logger.warning(
-                f"[{label}] {item_name} 点击无弹窗，但页面仍显示剩余 {remain} 个 → 判未买满"
+                '[%s] %s 点击无弹窗，但页面仍显示剩余 %s 个 → 判未买满', label, item_name, remain
             )
             return NOT_FULL
-        logger.info(f"[{label}] 点击商品后未弹出兑换确认（可能已达上限），结束该商品")
+        logger.info('[%s] 点击商品后未弹出兑换确认（可能已达上限），结束该商品', label)
         return NO_POPUP
 
     # 蓝色星原：兑换弹窗带数量滑条 + MIN/-/+/MAX，买满先点 MAX（2026-11-29）。
@@ -1192,10 +1194,10 @@ def _buy_once(
             max_center = _frac_point(hwnd, max_point_frac)
             max_way = "比例坐标"
         if max_center is None:
-            logger.warning(f"[{label}] {item_name} 未定位到数量 MAX 按钮，按默认数量兑换")
+            logger.warning('[%s] %s 未定位到数量 MAX 按钮，按默认数量兑换', label, item_name)
         else:
             _click_window_local(hwnd, max_center[0], max_center[1], clicks=1)
-            logger.info(f"[{label}] {item_name} 已点数量 MAX（{max_way}）@ {max_center}")
+            logger.info('[%s] %s 已点数量 MAX（%s）@ %s', label, item_name, max_way, max_center)
             time.sleep(SETTLE_SEC)
 
     # 成交判据换成数字（step.confirm_verify_numbers）：在**点兑换之前**读一次签名，
@@ -1205,7 +1207,7 @@ def _buy_once(
     if verify_by_numbers:
         sig_before = _read_verify_signature(logger, hwnd, verify)
         if sig_before is None:
-            logger.info(f"[{label}] {item_name} 读不到「本月限购」数字，成交判定退回按钮消失口径")
+            logger.info('[%s] %s 读不到「本月限购」数字，成交判定退回按钮消失口径', label, item_name)
             verify_by_numbers = False
 
     _click_window_local(hwnd, confirm_center[0], confirm_center[1], clicks=1)
@@ -1219,11 +1221,10 @@ def _buy_once(
             if stop_check is not None and stop_check():
                 return STOPPED
             logger.warning(
-                f"[{label}] {item_name} 点「兑换」后本月限购仍是 {sig_before}、"
-                "也没出现「获得物品」浮层 —— 本次没成交"
+                '[%s] %s 点「兑换」后本月限购仍是 %s、也没出现「获得物品」浮层 —— 本次没成交', label, item_name, sig_before
             )
             return CONFIRM_GONE_FAIL
-        logger.info(f"[{label}] {item_name} 成交证据：{evidence}")
+        logger.info('[%s] %s 成交证据：%s', label, item_name, evidence)
         # 数字已经变了就是真成交，下面那次"前后签名一致=假成功"的复核不用再跑。
         before = None
         gone = True
@@ -1241,12 +1242,12 @@ def _buy_once(
         if stop_check is not None and stop_check():
             return STOPPED
         if not _reward_popup_present(logger, hwnd):
-            logger.warning(f"[{label}] 已点确认但弹窗未关闭（可能余额不足或界面异常）")
+            logger.warning('[%s] 已点确认但弹窗未关闭（可能余额不足或界面异常）', label)
             return CONFIRM_GONE_FAIL
         # 购买已成功：复核命中的是奖励弹窗自带的「确认」按钮（ZZZ 获得弹窗，
         # 2026-11-10 实锤）。这里若返回，浮层会盖住商店让后续商品全看不见；
         # 放行到下面的关浮层 + 购买证据复核。
-        logger.info(f"[{label}] 确认复核未过但检测到「获得」奖励弹窗，按买成功处理并关浮层")
+        logger.info('[%s] 确认复核未过但检测到「获得」奖励弹窗，按买成功处理并关浮层', label)
     # 等「获得物品」浮层散掉：不等的话下一次 OCR 会命中浮层上的商品名，
     # 点过去不是商品卡、等不到确认弹窗，就被误判成"已达上限"（2026-11-03 实锤）。
     time.sleep(POST_BUY_SETTLE_SEC)
@@ -1262,8 +1263,7 @@ def _buy_once(
         after = _read_verify_signature(logger, hwnd, verify)
         if after is not None and after == before:
             logger.error(
-                f"[{label}] {item_name} 点完确认但购买证据未变化（{before}），"
-                "疑似点到弹窗标题的假成功，本次不计入已购买"
+                '[%s] %s 点完确认但购买证据未变化（%s），疑似点到弹窗标题的假成功，本次不计入已购买', label, item_name, before
             )
             return PURCHASE_UNVERIFIED
     return BOUGHT
@@ -1293,11 +1293,11 @@ def _leave_shop_to_main(
         if stop_check is not None and stop_check():
             return False
         if _locate(hwnd, marker, scales, confidences, EXIT_CHECK_SEC, stop_check):
-            logger.info(f"[{label}] 已退回主世界")
+            logger.info('[%s] 已退回主世界', label)
             return True
         press_key_scancode("escape")
         time.sleep(1.2)
-    logger.warning(f"[{label}] 采购完成，但按 {EXIT_MAX_ESC} 次 ESC 没确认回到主世界")
+    logger.warning('[%s] 采购完成，但按 %s 次 ESC 没确认回到主世界', label, EXIT_MAX_ESC)
     return False
 
 
@@ -1353,22 +1353,22 @@ def buy_shop_groups(
         if tab_selected_template and os.path.isfile(tab_selected_template):
             if _locate(hwnd, tab_selected_template, scales, confidences,
                        TAB_SELECTED_TIMEOUT_SEC, stop_check):
-                logger.info(f"[商店采购] {group_name} 已在目标页签")
+                logger.info('[商店采购] %s 已在目标页签', group_name)
             else:
-                logger.warning(f"[商店采购] {group_name} 未确认到选中态页签，继续尝试商品匹配")
+                logger.warning('[商店采购] %s 未确认到选中态页签，继续尝试商品匹配', group_name)
 
         # 2) 需要时点击页签切换（协会物资）
         if tab_template and os.path.isfile(tab_template):
             center = _locate(hwnd, tab_template, scales, confidences, TAB_TIMEOUT_SEC, stop_check)
             if center is not None:
                 _click_window_local(hwnd, center[0], center[1], clicks=1)
-                logger.info(f"[商店采购] {group_name} 已点击页签切换")
+                logger.info('[商店采购] %s 已点击页签切换', group_name)
                 time.sleep(TAB_SWITCH_SETTLE_SEC)
             else:
                 if stop_check is not None and stop_check():
                     stopped = True
                     break
-                logger.warning(f"[商店采购] {group_name} 页签未匹配（可能已在目标页），继续")
+                logger.warning('[商店采购] %s 页签未匹配（可能已在目标页），继续', group_name)
 
         # 3) 逐商品购买
         for item in group.get("items", []) or []:
@@ -1386,12 +1386,12 @@ def buy_shop_groups(
 
             has_template = bool(item_template) and os.path.isfile(item_template)
             if not has_template and not ocr_text:
-                logger.error(f"[商店采购] {group_name}/{item_name} 模板缺失且无 OCR 兜底，跳过: {item_template}")
+                logger.error('[商店采购] %s/%s 模板缺失且无 OCR 兜底，跳过: %s', group_name, item_name, item_template)
                 summaries.append(f"{group_name}/{item_name}: 模板缺失跳过")
                 all_ok = False
                 continue
             if not has_template:
-                logger.info(f"[商店采购] {group_name}/{item_name} 无模板，使用 OCR 文字定位: {ocr_text}")
+                logger.info('[商店采购] %s/%s 无模板，使用 OCR 文字定位: %s', group_name, item_name, ocr_text)
 
             total_items += 1
 
@@ -1409,6 +1409,9 @@ def buy_shop_groups(
                 if result == STOPPED:
                     stopped = True
                     reason = "用户停止"
+                    break
+                if result == SOLD_OUT:
+                    reason = "月度券已售罄，按本月已完成处理"
                     break
                 if result == NO_POPUP:
                     # `_buy_once` 内部已重试过一次（浮层遮挡可重试成功），仍无弹窗按上限处理
@@ -1437,7 +1440,7 @@ def buy_shop_groups(
                     break
 
             if bought >= count:
-                logger.info(f"[商店采购] {group_name}/{item_name} 完成 {bought}/{count}")
+                logger.info('[商店采购] %s/%s 完成 %s/%s', group_name, item_name, bought, count)
                 summaries.append(f"{group_name}/{item_name}: {bought}/{count}")
             else:
                 log_fn = logger.info if reason in ALREADY_BOUGHT_REASONS else logger.warning
@@ -1452,8 +1455,7 @@ def buy_shop_groups(
     if total_items and missing_count == total_items:
         # 整张清单一件都没看到：按口径算"本月已买完"，但留一条可排查的日志
         logger.warning(
-            f"[商店采购] 清单 {total_items} 项全部未在页面上出现，按本月已购买处理"
-            "（如确认没买过，请检查商品模板 / OCR 文字）"
+            '[商店采购] 清单 %s 项全部未在页面上出现，按本月已购买处理（如确认没买过，请检查商品模板 / OCR 文字）', total_items
         )
 
     # 采购后证据：仍停在商店页，能看到剩余月上限；stopped 时也留，记下停在哪

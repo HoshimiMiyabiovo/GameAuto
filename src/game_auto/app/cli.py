@@ -162,7 +162,7 @@ def main():
         controller.logger.warning("用户中断操作")
     except Exception as e:
         report.append(f"!! 系统错误: {str(e)} !!")
-        controller.logger.critical(f"系统错误: {str(e)}", exc_info=True)
+        controller.logger.critical('系统错误: %s', str(e), exc_info=True)
     finally:
         controller._cleanup_key_listener()
         controller.logger.info("\n" + "="*40 + "\n任务执行报告:")

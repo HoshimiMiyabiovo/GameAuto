@@ -91,7 +91,7 @@ class FileCompletionMonitor:
             return self
         self._offsets = self._snapshot_offsets()
         self.logger.info(
-            f"[CJ流程] 开始监控奇想盒日志完成标记: {self.log_dir}\\{self.file_pattern}"
+            '[CJ流程] 开始监控奇想盒日志完成标记: %s\\%s', self.log_dir, self.file_pattern
         )
         self._thread = threading.Thread(target=self._watch_loop, name="WhimboxLogMonitor", daemon=True)
         self._thread.start()
@@ -138,7 +138,7 @@ class FileCompletionMonitor:
         try:
             self.on_complete(self)
         except Exception as exc:
-            self.logger.error(f"[CJ流程] 奇想盒完成回调执行失败: {str(exc)}")
+            self.logger.error('[CJ流程] 奇想盒完成回调执行失败: %s', str(exc), exc_info=True)
 
     def _parse_task_status_line(self, line: str) -> Optional[tuple[str, str]]:
         candidates = (
@@ -180,9 +180,9 @@ class FileCompletionMonitor:
             if "一条龙任务完成" in line and self.RESULT_HEADER_MARKER not in line:
                 # 异常结束（如「一条龙任务完成: 前往页面 「地图」 失败」）：没有汇总块，
                 # 成败由日志复核层判，这里只把「脚本已退出」这件事记成 ERROR 便于排查
-                self.logger.error(f"[CJ流程] 奇想盒一条龙异常结束: {line} ({path.name})")
+                self.logger.error('[CJ流程] 奇想盒一条龙异常结束: %s (%s)', line, path.name)
             else:
-                self.logger.info(f"[CJ流程] 检测到奇想盒完成标记: {marker} ({path.name})")
+                self.logger.info('[CJ流程] 检测到奇想盒完成标记: %s (%s)', marker, path.name)
             self._maybe_invoke_completion_callback()
 
         if not self._capture_result_block:
@@ -205,14 +205,14 @@ class FileCompletionMonitor:
             try:
                 missing_dir_warned = self._watch_once(missing_dir_warned)
             except Exception as exc:
-                self.logger.error(f"[CJ流程] 监控轮询异常（继续下一轮）: {exc}", exc_info=True)
+                self.logger.error('[CJ流程] 监控轮询异常（继续下一轮）: %s', exc, exc_info=True)
             self.stop_event.wait(self.poll_interval)
 
     def _watch_once(self, missing_dir_warned: bool) -> bool:
         """单轮轮询；返回 missing_dir_warned 的新值。"""
         if not self.log_dir.exists():
             if not missing_dir_warned:
-                self.logger.warning(f"[CJ流程] 奇想盒日志目录不存在，继续等待: {self.log_dir}")
+                self.logger.warning('[CJ流程] 奇想盒日志目录不存在，继续等待: %s', self.log_dir)
                 return True
             return missing_dir_warned
 
@@ -236,10 +236,10 @@ class FileCompletionMonitor:
             chunk, exc = read_file_with_timeout(path, previous_offset, self.encoding, self.read_timeout)
             if chunk is None and exc is None:
                 self.logger.warning(
-                    f"[CJ流程] 读取超时({self.read_timeout:.0f}s)，本轮跳过: {path.name}")
+                    '[CJ流程] 读取超时(%.0fs)，本轮跳过: %s', self.read_timeout, path.name)
                 continue
             if exc is not None:
-                self.logger.debug(f"[CJ流程] 读取奇想盒日志失败 {path}: {str(exc)}")
+                self.logger.debug('[CJ流程] 读取奇想盒日志失败 %s: %s', path, str(exc))
                 continue
 
             self._offsets[file_key] = current_size
@@ -302,15 +302,16 @@ def start_infinity_nikki_log_monitor(
             return
 
         logger.info(
-            f"[CJ流程] 奇想盒完成回调触发，准备按精确进程名结束暖暖: {game_process_name} "
-            f"(来源: {Path(monitor.matched_file).name if monitor.matched_file else '未知日志'})"
+            '[CJ流程] 奇想盒完成回调触发，准备按精确进程名结束暖暖: %s (来源: %s)',
+            game_process_name,
+            Path(monitor.matched_file).name if monitor.matched_file else '未知日志',
         )
         matched_procs = ProcessSupervisor.find_processes(game_process_name, exact_name=True)
         if not matched_procs:
             logger.info("[CJ流程] 检测到奇想盒完成标记，但暖暖游戏进程已退出")
             return
 
-        logger.info(f"[CJ流程] 奇想盒一条龙已完成，终止暖暖游戏进程以切换到下一步，共命中 {len(matched_procs)} 个进程")
+        logger.info('[CJ流程] 奇想盒一条龙已完成，终止暖暖游戏进程以切换到下一步，共命中 %s 个进程', len(matched_procs))
         for proc in matched_procs:
             ProcessSupervisor.safe_kill_process(proc.pid)
 

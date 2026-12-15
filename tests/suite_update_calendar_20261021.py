@@ -305,7 +305,7 @@ def test_prelaunch_guard():
         tbr.get_app_display_name = lambda app_key: "绝区零"
         tbr.get_script_display_name = lambda app_key, choice: "默认脚本"
         ctl = SimpleNamespace(logger=logging.getLogger("test"))
-        result = tbr._run_single_task(ctl, "ZenlessZoneZero", None, cj_should_run=False)
+        result = tbr._run_single_task(ctl, "ZenlessZoneZero", None)
     finally:
         cal.get_maintenance_state = old_maint
         for key, value in saved.items():
@@ -422,7 +422,8 @@ def test_unfired_includes_retry(tmp_dir: Path):
     # main 顺序里 test_fallback_window 先跑且把 get_update_info 桩改成 None 不还原；
     # 继承 None 桩时走"无公告→维护窗口兜底"分支，CI 时钟下不建条目 → 这里重打固定公告桩，
     # 本组变纯逻辑测试，不依赖网络/缓存/前序组状态（2026-11-16 CI 实锤）。
-    open_dt = datetime.now(cal.CN_TZ) + timedelta(minutes=10)
+    base_now = datetime.now(cal.CN_TZ).replace(hour=12, minute=0, second=0, microsecond=0)
+    open_dt = base_now + timedelta(minutes=10)
     bridge_mod.get_update_info = lambda app_key, now=None: {
         "version": "3.3", "title": "3.3版本更新通知",
         "maintenance_start_dt": open_dt - timedelta(hours=5),
@@ -434,7 +435,7 @@ def test_unfired_includes_retry(tmp_dir: Path):
         app_key="ZenlessZoneZero", script_choice=None,
         state="skipped", message="游戏更新中，跳过", success=False,
     )
-    b._handle_update_retry_result(skip_result)
+    b._handle_update_retry_result(skip_result, now=base_now)
     check("有未完成补跑", b._has_unfired_scheduled_today() is True)
     check("pending 能查到绝区零", b._has_pending_update_retry("ZenlessZoneZero") is True)
 

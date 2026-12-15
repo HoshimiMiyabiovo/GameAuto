@@ -109,16 +109,15 @@ def _stopped(stop_check: Optional[Callable[[], bool]]) -> bool:
         return False
 
 
-def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]]) -> bool:
-    """可中断睡眠：返回 True 表示「被叫停了」。"""
-    deadline = time.monotonic() + max(0.0, float(seconds))
-    while True:
-        if _stopped(stop_check):
-            return True
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        time.sleep(min(0.1, remaining))
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`；本模块调用点已按
+    「not _sleep(...) 即停止」书写。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
 
 
 # ---------------------------------------------------------------------------
@@ -437,12 +436,12 @@ class OcrHistoryCollector:
                 if _stopped(self.stop_check):
                     return False
                 pyautogui.scroll(direction)
-                if _sleep(SCROLL_TICK_PAUSE_SEC, self.stop_check):
+                if not _sleep(SCROLL_TICK_PAUSE_SEC, self.stop_check):
                     return False
         except Exception as exc:  # noqa: BLE001 - 滚不动由签名判据兜底
             self.logger.debug("%s 滚动失败: %s", LOG_TAG, exc)
             return False
-        return not _sleep(SCROLL_SETTLE_SEC, self.stop_check)
+        return _sleep(SCROLL_SETTLE_SEC, self.stop_check)
 
     # ── 准备 ───────────────────────────────────────────────────────
 
@@ -542,7 +541,7 @@ class OcrHistoryCollector:
                 return True
             if time.monotonic() >= deadline:
                 return False
-            if _sleep(PAGE_POLL_INTERVAL_SEC, self.stop_check):
+            if not _sleep(PAGE_POLL_INTERVAL_SEC, self.stop_check):
                 self._stopped = True
                 return False
 

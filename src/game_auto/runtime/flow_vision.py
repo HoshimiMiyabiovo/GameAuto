@@ -223,7 +223,7 @@ def _ocr_locate_labeled_in_window(
         left, top, _, _ = rect
         return (matched, (center[0] - left, center[1] - top))
     except Exception as e:
-        logger.debug(f"OCR定位失败: {str(e)}")
+        logger.debug('OCR定位失败: %s', str(e))
     return None
 
 

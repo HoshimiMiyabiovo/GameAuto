@@ -10,9 +10,9 @@
    到期执行 execute_task(方案 WarEchoDirect)/成功写标记/失败不写标记/
    异常不拖垮批次；
 4. run_task_batch 三处接线（两条出口 + 收尾补漏）；
-5. 本机 app_config.json 的 launcher_options：首项 DailyDefault 与
-   games/endfield.py default_app 等价（日常行为不变），WarEchoDirect
-   参数指向 ok_tasks 任务类名；
+5. 本机 app_config.json 的启动方案：launcher_options 只留日常 DailyDefault
+   （与 games/endfield.py default_app 等价，GUI 下拉数据源），WarEchoDirect
+   在调度层专用 periodic_launch_options 且参数指向 ok_tasks 任务类名；
 6. 跨仓库契约：ok_tasks/war_echo_both_task.py 定义 WarEchoBothTask 类
    （本机路径从 app_config._discovery.launcher 推导，缺席跳过不判红）。
 
@@ -37,8 +37,11 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 from sandbox_temp import install  # noqa: E402
+from isolate_periodic_switches import install as _install_periodic_switches  # noqa: E402
 
 install()  # 沙箱 mkdtemp 垫片（0700 目录坑）
+# 本机 app_config.periodic_flow_switches 不参与调度断言（2026-12-14）
+_install_periodic_switches()
 
 import game_auto.runtime.background_template_runner as btr  # noqa: E402
 import game_auto.runtime.task_batch_runner as tbr  # noqa: E402
@@ -264,9 +267,9 @@ def test_wiring_locks():
 # 5. 本机 app_config 镜像（launcher_options 等价性）
 # ---------------------------------------------------------------------------
 def test_app_config_launcher_options():
-    print("== app_config launcher_options 镜像 ==")
+    print("== app_config 启动方案镜像 ==")
     from game_auto.games.endfield import PROFILE  # noqa
-    from game_auto.settings import get_app_config  # noqa
+    from game_auto.settings import get_app_config, get_script_display_name  # noqa
     from game_auto.runtime.automation_controller import AutomationController  # noqa
 
     default_params = PROFILE.default_app.get("launcher_params")
@@ -278,19 +281,24 @@ def test_app_config_launcher_options():
         check("本机 app_config 已配 launcher_options", False, "缺 launcher_options（本机配置未写入？）")
         return
     names = [o.get("name") for o in opts]
-    check("方案顺序：首项必须是日常", names[0] == "DailyDefault", str(names))
+    check("GUI 下拉只留日常一项", names == ["DailyDefault"], str(names))
     daily = opts[0]
     check("日常方案参数等价 default_app",
           daily.get("launcher_params") == default_params
           and daily.get("type") == PROFILE.default_app.get("type")
           and daily.get("script_process_name") == PROFILE.default_app.get("script_process_name"),
           str(daily))
-    war = next((o for o in opts if o.get("name") == "WarEchoDirect"), None)
-    check("WarEchoDirect 方案存在", war is not None)
+
+    # 2026-12-13：WarEchoDirect 移出 launcher_options（下拉选它会顶替当天日常），
+    # 改放调度层专用 periodic_launch_options，14 天周期流程仍按名字点名。
+    periodic = cfg.get("periodic_launch_options") or []
+    war = next((o for o in periodic if o.get("name") == "WarEchoDirect"), None)
+    check("WarEchoDirect 在 periodic_launch_options", war is not None, str(periodic))
     if war:
         check("WarEchoDirect 参数指向任务类名",
               war.get("launcher_params") == ["-t", "WarEchoBothTask", "-e"],
               str(war.get("launcher_params")))
+    check("WarEchoDirect 不在下拉数据源里", "WarEchoDirect" not in names, str(names))
 
     # 运行时解析等价性
     lc0, st0, sc0 = AutomationController._select_launch_config(cfg, None)
@@ -304,6 +312,10 @@ def test_app_config_launcher_options():
           and lc1.get("timeouts") == lc0.get("timeouts"))
     lc2, st2, sc2 = AutomationController._select_launch_config(cfg, "NoSuchChoice")
     check("无效方案名收口", lc2 is None and sc2 == "NoSuchChoice")
+    check("周期方案展示名", get_script_display_name("ArknightsEndfield", "WarEchoDirect") == "战争回响两档",
+          get_script_display_name("ArknightsEndfield", "WarEchoDirect"))
+    check("日常展示名不变", get_script_display_name("ArknightsEndfield", "DailyDefault") == "日常（ok-ef 一条龙）",
+          get_script_display_name("ArknightsEndfield", "DailyDefault"))
 
 
 # ---------------------------------------------------------------------------

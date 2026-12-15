@@ -340,16 +340,11 @@ def _stopped(stop_check: Optional[Callable[[], bool]]) -> bool:
         return False
 
 
-def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]]) -> bool:
-    """可被停止打断的睡眠；返回 False = 期间收到停止请求。"""
-    try:
-        from .foreground_flow_runner import _sleep_interruptible
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。"""
+    from .foreground_flow_runner import _sleep_interruptible
 
-        return bool(_sleep_interruptible(seconds, stop_check))
-    except Exception as exc:  # noqa: BLE001 - 退回裸睡，不让流程因心跳层异常中断
-        LOGGER.debug("%s 可中断睡眠异常（退回裸睡）: %s", LOG_PREFIX, exc)
-        time.sleep(max(0.0, seconds))
-        return True
+    return _sleep_interruptible(seconds, stop_check)
 
 
 def _scan(logger: logging.Logger, hwnd: int) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:

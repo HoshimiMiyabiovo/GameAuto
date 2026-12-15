@@ -36,6 +36,17 @@
   执行走 `controller.execute_task(app_key, "WarEchoDirect")`（完整任务链：
   启动器+游戏+ok_script 日志监控+看门狗+按 PID 收尾），成功才写标记，
   失败不写、下次批次自动重试。
+- **WarEchoDirect 属于调度层专用方案 `periodic_launch_options`，不在
+  `launcher_options` 里**（2026-12-13 摘出）：GUI「启动方式」下拉只读
+  `launcher_options`，摘出后终末地那一行只剩日常一项。此前下拉里能选到它，
+  选中即**顶替当天日常一条龙**（那一行只跑战争回响），结果还按常规任务链
+  `record_script_run` 落库，而 `_is_game_script_done_today` 只按 game_key 判
+  `script_` 任务是否全 success，可能把没跑过的当天日常记成「今日已完成」；
+  同批里周期流程看到 14 天到期还会再跑一次（下拉路径不写
+  `interval_flow` 标记）。`_select_launch_config` 在 `launcher_options`
+  里找不到名字时再查 `periodic_launch_options`；`get_script_display_name`
+  同口径取展示名。GUI 里没有手动按钮，要手动跑就按上面那条 `ok-ef.exe -t
+  WarEchoBothTask -e` 直接拉。
 - 接线三处（月度同款）：跳过「今日已完成」出口、日常跑完出口、批次收尾
   `_sweep_pending_interval_flows` 补漏（当天没进批次也要跑）。维护窗口顺延。
 - **GUI 开关（2026-12-12，全部周期流程统一）**：`background_template_runner.
@@ -52,13 +63,16 @@
   还是旧状态）。关掉的流程调度层直接 None（不写 ❌ 不写标记），周期记录
   不受影响；重新打开后按标记正常补跑。
 - 回归：`tests/suite_endfield_war_echo_20261212.py`（门控纯函数矩阵、
-  标记读写、调度层打桩全链、三处接线锁、本机 launcher_options 镜像、
-  跨仓库任务类名契约）+ `tests/suite_periodic_flow_switches_20261212.py`
+  标记读写、调度层打桩全链、三处接线锁、本机启动方案镜像——下拉只留日常 /
+  WarEchoDirect 在 `periodic_launch_options`、跨仓库任务类名契约）+ `tests/suite_periodic_flow_switches_20261212.py`
   （三级回落、注册表 11 条、四层短路、bridge roundtrip、组件离屏渲染与
   setSwitch 信号、接线锚点）。同批把 `suite_monthly_auto_schedule_20261101`
   / `suite_hsr_version_shop_20261112` / `suite_weekly_flow_disabled_20261111`
   的 runner 桩补上 `stop_check=`（12-12 凌晨累积提交 b1a9ef9 加
   stop_check 后一直红的基线）并清理 ruff 存量 F401，三套本机直跑恢复 ALL PASS。
+  调度套件统一经 `tests/isolate_periodic_switches.py` 在进程内剔除本机
+  `app_config.periodic_flow_switches`，个人 GUI 开关不再短路段件里的 flow_configs
+  打桩（2026-12-14：5 套件因此假红）。
 
 ## 历史复盘
 

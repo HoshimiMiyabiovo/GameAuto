@@ -119,7 +119,7 @@ def _wgc_thread_main():
 
         cap.start()   # 阻塞直到 control.stop()
     except Exception as e:
-        logging.getLogger("GameAutomation").warning(f"[WGC] 捕获线程异常，回退 pyautogui: {e}")
+        logging.getLogger("GameAutomation").warning('[WGC] 捕获线程异常，回退 pyautogui: %s', e)
     finally:
         # 退出必须清帧（审计 P2-4）：不清的话下次 ensure_started 会被旧帧
         # 秒过判定"已就绪"，OCR 拿死会话的陈旧屏幕内容做匹配点击
@@ -193,7 +193,7 @@ def grab_screen(region=None):
             )
             return pyautogui.screenshot(region=region)
         except Exception as e:
-            logging.getLogger("GameAutomation").warning(f"[WGC] 帧转换失败，回退 pyautogui: {e}")
+            logging.getLogger("GameAutomation").warning('[WGC] 帧转换失败，回退 pyautogui: %s', e)
     if region is not None:
         return pyautogui.screenshot(region=region)
     return pyautogui.screenshot()
@@ -543,7 +543,10 @@ def _ensure_tesseract_cmd(logger: logging.Logger) -> bool:
 
 
 def _normalize_text(text: str) -> str:
-    return re.sub(r"\s+", "", text or "").lower()
+    """OCR 文本归一化：委托 ocr_text.normalize_ocr_text（全项目唯一口径）。"""
+    from .ocr_text import normalize_ocr_text
+
+    return normalize_ocr_text(text)
 
 
 # ── OCR 结构化匹配（2026-10-31）──────────────────────────────────────────────
@@ -1004,7 +1007,7 @@ def _save_match_debug(
         safe_tag = re.sub(r'[\\/:*?"<>|\s]+', "_", key)[:80] or "ocr"
         out = os.path.join(PROJECT_OCR_DEBUG_DIR, f"ocr_match_{safe_tag}_{int(now * 1000)}.jpg")
         base.convert("RGB").save(out, quality=82)
-        _LOGGER.info(f"[OCR标注] 候选标注图已保存: {out}")
+        _LOGGER.info('[OCR标注] 候选标注图已保存: %s', out)
         return out
     except Exception as exc:
         _LOGGER.debug("[OCR标注] 保存候选标注图失败: %s", exc)
@@ -1021,27 +1024,27 @@ def _find_by_template(
     region: Optional[Tuple[int, int, int, int]] = None,
 ) -> Optional[Tuple[int, int]]:
     if not template_path or not os.path.exists(template_path):
-        logger.warning(f"模板文件不存在: {template_path}")
+        logger.warning('模板文件不存在: %s', template_path)
         return None
     template_img = None
     try:
         # 用 PIL 先加载模板，规避 OpenCV 在 Windows 上读取中文路径失败的问题
         template_img = Image.open(template_path)
     except Exception as e:
-        logger.warning(f"模板加载失败: {template_path}, error: {str(e)}")
+        logger.warning('模板加载失败: %s, error: %s', template_path, str(e))
         return None
     # 先高置信匹配，失败再降低阈值；confidence 依赖 opencv，异常时回退无 confidence
     for conf in (0.9, 0.85, 0.8):
         try:
             pt = pyautogui.locateCenterOnScreen(template_img, region=region, confidence=conf)
             if pt:
-                logger.info(f"模板匹配成功(conf={conf}): {template_path}")
+                logger.info('模板匹配成功(conf=%s): %s', conf, template_path)
                 return (pt.x, pt.y)
         except Exception:
             try:
                 pt = pyautogui.locateCenterOnScreen(template_img, region=region)
                 if pt:
-                    logger.info(f"模板匹配成功(无confidence): {template_path}")
+                    logger.info('模板匹配成功(无confidence): %s', template_path)
                     return (pt.x, pt.y)
             except Exception as exc:
                 logger.debug("[OCR] 模板定位失败 %s: %s", template_path, exc)
@@ -1102,7 +1105,7 @@ def _activate_window(hwnd: int, logger: logging.Logger):
         ctypes.windll.user32.SetForegroundWindow(hwnd)
         logger.info("测试窗口已激活")
     except Exception as e:
-        logger.warning(f"激活窗口失败: {str(e)}")
+        logger.warning('激活窗口失败: %s', str(e))
 
 
 # ── OCR 防护：日志特征文本识别 ────────────────────────────────────────────────
@@ -1176,7 +1179,7 @@ def _check_log_contamination(logger: logging.Logger, results: List[Dict]) -> Lis
     kept = [r for r in results if not _is_log_signature_text(str(r.get("text") or ""))]
     dropped = len(results) - len(kept)
     logger.info(
-        f"[OCR防护] 🚫 硬拦截日志污染文本 {dropped} 条，不参与匹配（保留 {len(kept)} 条）"
+        '[OCR防护] 🚫 硬拦截日志污染文本 %s 条，不参与匹配（保留 %s 条）', dropped, len(kept)
     )
     return kept
 
@@ -1190,7 +1193,7 @@ def _alert_log_contamination(logger: logging.Logger, hits: List[str]) -> None:
     _last_log_alert_ts = now
     preview = " | ".join(h[:40] for h in hits[:5])
     logger.warning(
-        f"[OCR防护] ⚠️ 识别区域疑似包含日志/控制台窗口（命中 {len(hits)} 条特征文本）: {preview}"
+        '[OCR防护] ⚠️ 识别区域疑似包含日志/控制台窗口（命中 %s 条特征文本）: %s', len(hits), preview
     )
     logger.warning(
         "[OCR防护] 该文本会被当成界面文字参与匹配，可能导致假命中。"
@@ -1309,7 +1312,7 @@ def _alert_window_obscured(logger: logging.Logger, hwnd: int, ratio: float) -> N
     except Exception as exc:
         logger.debug("[OCR防护] 读取窗口标题失败: %s", exc)
     logger.warning(
-        f"[OCR防护] ⚠️ 目标窗口被遮挡约 {ratio * 100:.0f}%（HWND={hwnd} 标题={title!r}）"
+        '[OCR防护] ⚠️ 目标窗口被遮挡约 %.0f%%（HWND=%s 标题=%r）', ratio * 100, hwnd, title
     )
     logger.warning(
         "[OCR防护] 截图是屏幕合成结果，被遮挡区域会把遮挡窗口的文字一起识别进来。"
@@ -1451,7 +1454,7 @@ def _find_text_center(target_text: str, region: Optional[Tuple[int, int, int, in
                                 center_y += region[1]
                             return center_x, center_y
         except Exception as e:
-            logging.getLogger("GameAutomation").debug(f"OCR识别失败，回退到Tesseract: {str(e)}")
+            logging.getLogger("GameAutomation").debug('OCR识别失败，回退到Tesseract: %s', str(e))
 
     # 备选：使用 Tesseract OCR
     if pytesseract is None:
@@ -1584,7 +1587,7 @@ def _click_text_with_retry(
             if not center:
                 center = _find_by_template(logger, template_path, region=None)
             if center:
-                logger.info(f"通过模板识别到 [{text}]，点击坐标: {center}")
+                logger.info('通过模板识别到 [%s]，点击坐标: %s', text, center)
                 _guarded_click(center[0], center[1], button="left")
                 time.sleep(1.0)
                 return True
@@ -1595,7 +1598,7 @@ def _click_text_with_retry(
             center = _find_text_center(text, region=None)
         if center:
             x, y = int(center[0]), int(center[1])
-            logger.info(f"识别到文本 [{text}]，点击坐标: ({x}, {y})")
+            logger.info('识别到文本 [%s]，点击坐标: (%s, %s)', text, x, y)
             _guarded_click(x, y, button="left")
             time.sleep(1.0)
             return True
@@ -1605,7 +1608,7 @@ def _click_text_with_retry(
         debug_file = os.path.join(debug_dir, f"ocr_fail_{_normalize_text(text)}_{int(time.time())}.png")
         shot = grab_screen(region=region) if region else grab_screen()
         shot.save(debug_file)
-        logger.warning(f"已保存失败截图: {debug_file}")
+        logger.warning('已保存失败截图: %s', debug_file)
         # 额外输出 OCR 框选叠加图，便于定位识别偏差
         try:
             # 优先输出 onnxocr v6 的调试信息
@@ -1636,7 +1639,7 @@ def _click_text_with_retry(
             _save_ocr_overlay(shot, data, debug_dir, _normalize_text(text))
         except Exception as exc:
             logger.debug("[OCR] 保存点击调试图失败: %s", exc)
-    logger.error(f"超时未识别到文本: {text}")
+    logger.error('超时未识别到文本: %s', text)
     return False
 
 
@@ -1675,7 +1678,7 @@ def _wait_running_with_retry_start(
         # 二次确认：运行中连续命中，且开始按钮已消失，才判定成功
         if running_center and not start_center:
             stable_running_hits += 1
-            logger.info(f"运行中确认中: {stable_running_hits}/{confirm_hits_required}")
+            logger.info('运行中确认中: %s/%s', stable_running_hits, confirm_hits_required)
             if stable_running_hits >= confirm_hits_required:
                 logger.info("检测到[运行中]稳定状态，流程确认成功")
                 return True
@@ -1686,7 +1689,7 @@ def _wait_running_with_retry_start(
         if start_tpl and (time.time() - last_retry_click >= retry_click_interval):
             if start_center:
                 sx, sy = int(start_center[0]), int(start_center[1])
-                logger.info(f"未检测到稳定运行中，重试点击[开始]: ({sx}, {sy})")
+                logger.info('未检测到稳定运行中，重试点击[开始]: (%s, %s)', sx, sy)
                 _guarded_click(sx, sy, button="left")
                 last_retry_click = time.time()
                 time.sleep(1.0)
@@ -1699,7 +1702,7 @@ def _wait_running_with_retry_start(
 
 def run_xm_seer_test(logger: logging.Logger, exe_path: str) -> bool:
     if not os.path.exists(exe_path):
-        logger.error(f"测试EXE不存在: {exe_path}")
+        logger.error('测试EXE不存在: %s', exe_path)
         return False
     if pytesseract is None:
         logger.error("缺少 pytesseract，请先安装: pip install pytesseract")
@@ -1710,10 +1713,10 @@ def run_xm_seer_test(logger: logging.Logger, exe_path: str) -> bool:
         logger.error("[XM Seer 测试] 该独立测试工具需要 tesseract.exe；主流程 OCR 用 RapidOCR")
         return False
 
-    logger.info(f"以管理员模式启动测试程序: {exe_path}")
+    logger.info('以管理员模式启动测试程序: %s', exe_path)
     result = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe_path, None, os.path.dirname(exe_path), 1)
     if result <= 32:
-        logger.error(f"管理员启动失败，错误码: {result}")
+        logger.error('管理员启动失败，错误码: %s', result)
         return False
 
     logger.info("等待程序界面加载...")
@@ -1727,7 +1730,7 @@ def run_xm_seer_test(logger: logging.Logger, exe_path: str) -> bool:
         time.sleep(1)
         region = _get_window_region(hwnd)
         if region:
-            logger.info(f"将在窗口区域内识别: {region}")
+            logger.info('将在窗口区域内识别: %s', region)
 
     debug_dir = PROJECT_OCR_DEBUG_DIR
     for text in ["进入脱机", "登录", "开始"]:
@@ -1785,9 +1788,9 @@ def _ocr_scan(
                 _last_dead_window_alert["ts"] = now
                 _last_dead_window_alert["hwnd"] = hwnd
                 logger.error(
-                    f"[OCR防护] ❌ 窗口不可用（已最小化或已关闭）HWND={hwnd}，"
-                    f"还原失败，拒绝回退全屏识别，本次返回空结果"
-                    f"（上层将按未匹配重试，并借 _refresh_flow_window 重新枚举窗口）"
+                    '[OCR防护] ❌ 窗口不可用（已最小化或已关闭）HWND=%s，还原失败，拒绝回退全屏识别，本次返回空结果（上层将按未匹配'
+                    '重试，并借 _refresh_flow_window 重新枚举窗口）',
+                    hwnd,
                 )
             return [], None, None
     else:
@@ -1808,9 +1811,9 @@ def _ocr_scan(
                     window_frame = _grab_window_wgc(logger, hwnd)
                     if window_frame is None:
                         logger.error(
-                            f"[OCR防护] ❌ 目标窗口几乎完全被遮挡（{ratio * 100:.0f}%），"
-                            f"置顶后仍不可见且窗口 WGC 不可用，本次拒绝识别（返回空结果），"
-                            f"避免把遮挡窗口的文字当成目标"
+                            '[OCR防护] ❌ 目标窗口几乎完全被遮挡（%.0f%%），置顶后仍不可见且窗口 WGC 不可用，本次拒绝识别（返回空结'
+                            '果），避免把遮挡窗口的文字当成目标',
+                            ratio * 100,
                         )
                         return [], None, None
                     logger.debug(
@@ -1836,8 +1839,13 @@ def _ocr_scan(
             rw, rh = current_region[2], current_region[3]
             if rw > sw or rh > sh:
                 logger.warning(
-                    f"[OCR防护] ⚠️ 识别区域({rw}x{rh})超出截图({sw}x{sh})，"
-                    f"可能因显示器缩放/多屏导致坐标错位 region={current_region} hwnd={hwnd}"
+                    '[OCR防护] ⚠️ 识别区域(%sx%s)超出截图(%sx%s)，可能因显示器缩放/多屏导致坐标错位 region=%s hwnd=%s',
+                    rw,
+                    rh,
+                    sw,
+                    sh,
+                    current_region,
+                    hwnd,
                 )
     except Exception as exc:
         logger.debug("[OCR防护] 坐标系自检失败: %s", exc)
@@ -1876,13 +1884,13 @@ def _ocr_scan(
                         elapse_ms = sum(float(e) for e in elapse) * 1000
                     else:
                         elapse_ms = float(elapse or 0) * 1000
-                    logger.debug(f"[onnxocr v6] 识别到 {len(results)} 个文本区域，耗时 {elapse_ms:.1f}ms")
+                    logger.debug('[onnxocr v6] 识别到 %s 个文本区域，耗时 %.1fms', len(results), elapse_ms)
                     if len(results) <= 5:  # 只在数量少时输出详细信息
                         for i, r in enumerate(results):
-                            logger.debug(f"  [{i+1}] \"{r['text']}\" ({r['confidence']:.2f}) @ {r['center']}")
+                            logger.debug('  [%s] "%s" (%.2f) @ %s', i+1, r['text'], r['confidence'], r['center'])
                     return _check_log_contamination(logger, results), screenshot, current_region
         except Exception as e:
-            logger.debug(f"onnxocr v6 识别失败: {str(e)}")
+            logger.debug('onnxocr v6 识别失败: %s', str(e))
 
     # 备选：使用 Tesseract
     if pytesseract and _ensure_tesseract_cmd(logger):
@@ -1919,10 +1927,10 @@ def _ocr_scan(
                 except Exception:
                     continue
             if results:
-                logger.debug(f"[Tesseract] 识别到 {len(results)} 个文本区域")
+                logger.debug('[Tesseract] 识别到 %s 个文本区域', len(results))
         except Exception as e:
             if not _tesseract_error_logged:  # 只记录一次错误
-                logger.warning(f"Tesseract初始化失败: {str(e)}")
+                logger.warning('Tesseract初始化失败: %s', str(e))
                 logger.warning("后续将仅使用 onnxocr v6 进行识别")
                 _tesseract_error_logged = True
 
@@ -2001,7 +2009,7 @@ def ocr_find_any_text(
             for r in results:
                 text_normalized = _normalize_text(r["text"])
                 if any(term and term in text_normalized for term in excluded):
-                    logger.debug(f"[OCR匹配] 跳过排除词命中: \"{r['text']}\"")
+                    logger.debug('[OCR匹配] 跳过排除词命中: "%s"', r['text'])
                     continue
                 filtered.append(r)
             results = filtered
@@ -2024,7 +2032,7 @@ def ocr_find_any_text(
             if found is not None:
                 break
         if found is None:
-            logger.debug(f"[OCR匹配] 未找到: {candidates} (扫描了 {len(results)} 个区域)")
+            logger.debug('[OCR匹配] 未找到: %s (扫描了 %s 个区域)', candidates, len(results))
         # legacy 也支持候选标注：用 smart 视角把全量候选和分数画出来，
         # 但选中框仍然是 legacy 实际命中的那个（避免调试图与实际行为不一致）。
         debug_image = None
@@ -2064,8 +2072,11 @@ def ocr_find_any_text(
             )
         if found is not None:
             logger.info(
-                f"[OCR匹配] ✅ 找到 \"{matched_target}\" -> \"{found['text']}\" "
-                f"({found['confidence']:.2f}) @ {found['center']} [模式=legacy]"
+                '[OCR匹配] ✅ 找到 "%s" -> "%s" (%.2f) @ %s [模式=legacy]',
+                matched_target,
+                found['text'],
+                found['confidence'],
+                found['center'],
             )
             return {**found, "matched_target": matched_target, "debug_image": debug_image}
         return None
@@ -2108,7 +2119,7 @@ def ocr_find_any_text(
 
     if chosen is None:
         logger.debug(
-            f"[OCR匹配] 未找到: {candidates} (扫描了 {len(results)} 个区域，模式={mode})"
+            '[OCR匹配] 未找到: %s (扫描了 %s 个区域，模式=%s)', candidates, len(results), mode
         )
         return None
 
@@ -2125,9 +2136,13 @@ def ocr_find_any_text(
     if anchor_item is not None:
         matched["anchor_center"] = anchor_item["result"].get("center")
     logger.info(
-        f"[OCR匹配] ✅ 找到 \"{candidates[chosen['target_idx']]}\" -> \"{chosen['text']}\" "
-        f"({chosen['confidence']:.2f}) @ {chosen['result'].get('center')} "
-        f"[模式={mode} 等级={matched['match_tier']}]"
+        '[OCR匹配] ✅ 找到 "%s" -> "%s" (%.2f) @ %s [模式=%s 等级=%s]',
+        candidates[chosen['target_idx']],
+        chosen['text'],
+        chosen['confidence'],
+        chosen['result'].get('center'),
+        mode,
+        matched['match_tier'],
     )
     return matched
 
@@ -2151,7 +2166,7 @@ def ocr_find_text(
         if r["confidence"] >= min_confidence:
             # 正向匹配：OCR文本包含目标文本（如 target="登录" 在 OCR="登录账号" 中）
             if target_normalized in text_normalized:
-                logger.info(f"[OCR匹配] ✅ 找到 \"{target_text}\" -> \"{r['text']}\" ({r['confidence']:.2f}) @ {r['center']}")
+                logger.info('[OCR匹配] ✅ 找到 "%s" -> "%s" (%.2f) @ %s', target_text, r['text'], r['confidence'], r['center'])
                 return r
             # 反向匹配：目标文本包含OCR文本（如 OCR="脱机" 漏字后仍在 target="进入脱机" 中）
             # 要求OCR文本至少2字符且达到目标长度一半，避免单字误匹配（如"脱"匹配"进入脱机"命中窗口标题栏）
@@ -2159,11 +2174,11 @@ def ocr_find_text(
                 text_normalized in target_normalized
                 and len(text_normalized) >= max(2, len(target_normalized) // 2)
             ):
-                logger.info(f"[OCR匹配] ✅ 找到 \"{target_text}\" -> \"{r['text']}\" ({r['confidence']:.2f}) @ {r['center']}")
+                logger.info('[OCR匹配] ✅ 找到 "%s" -> "%s" (%.2f) @ %s', target_text, r['text'], r['confidence'], r['center'])
                 return r
 
     # 未找到时只输出简要信息（debug级别）
-    logger.debug(f"[OCR匹配] 未找到: \"{target_text}\" (扫描了 {len(results)} 个区域)")
+    logger.debug('[OCR匹配] 未找到: "%s" (扫描了 %s 个区域)', target_text, len(results))
     return None
 
 
@@ -2194,7 +2209,7 @@ def ocr_and_template_match(
             window_region = _get_window_region(hwnd)
             template_center = _find_by_template(logger, template_path, region=window_region)
         if template_center:
-            logger.info(f"[联合识别] 模板匹配成功: \"{target_text}\" @ {template_center}")
+            logger.info('[联合识别] 模板匹配成功: "%s" @ %s', target_text, template_center)
             return template_center, "template"
 
     # 策略2：OCR识别
@@ -2202,12 +2217,11 @@ def ocr_and_template_match(
     if ocr_result:
         center = ocr_result["center"]
         logger.info(
-            f"[联合识别] OCR匹配成功: \"{target_text}\" -> \"{ocr_result['text']}\" @ {center} "
-            f"(置信度: {ocr_result['confidence']:.2f})"
+            '[联合识别] OCR匹配成功: "%s" -> "%s" @ %s (置信度: %.2f)', target_text, ocr_result['text'], center, ocr_result['confidence']
         )
         return center, "ocr"
 
-    logger.warning(f"[联合识别] 未找到: \"{target_text}\" (模板匹配+OCR均失败)")
+    logger.warning('[联合识别] 未找到: "%s" (模板匹配+OCR均失败)', target_text)
     return None, None
 
 
@@ -2233,7 +2247,7 @@ def monitor_window_for_text(
         bool: 是否检测到目标文字
     """
     end_time = time.time() + timeout_sec
-    logger.info(f"[定期监控] 开始监控窗口，目标文字: {target_texts}, 间隔: {check_interval_sec}秒, 超时: {timeout_sec}秒")
+    logger.info('[定期监控] 开始监控窗口，目标文字: %s, 间隔: %s秒, 超时: %s秒', target_texts, check_interval_sec, timeout_sec)
 
     while time.time() < end_time:
         # 执行OCR识别
@@ -2245,7 +2259,7 @@ def monitor_window_for_text(
                 for r in results:
                     text_normalized = _normalize_text(r["text"])
                     if target_normalized in text_normalized or text_normalized in target_normalized:
-                        logger.info(f"[定期监控] ✅ 检测到目标文字: \"{target}\" (实际: \"{r['text']}\", 置信度: {r['confidence']:.2f})")
+                        logger.info('[定期监控] ✅ 检测到目标文字: "%s" (实际: "%s", 置信度: %.2f)', target, r['text'], r['confidence'])
                         if on_detected_callback:
                             on_detected_callback(target, r)
                         return True
@@ -2254,11 +2268,11 @@ def monitor_window_for_text(
             current_time = time.time()
             if int(current_time) % 60 < check_interval_sec:  # 大约每分钟输出一次
                 texts_found = [r["text"] for r in results[:15]]
-                logger.debug(f"[定期监控] 屏幕文字快照: {texts_found}")
+                logger.debug('[定期监控] 屏幕文字快照: %s', texts_found)
 
         time.sleep(check_interval_sec)
 
-    logger.warning(f"[定期监控] ⏰ 监控超时，未检测到目标文字: {target_texts}")
+    logger.warning('[定期监控] ⏰ 监控超时，未检测到目标文字: %s', target_texts)
     return False
 
 
@@ -2283,14 +2297,14 @@ def run_xm_enhanced_flow(
         enable_monitoring: 是否启用定期监控（默认True）
     """
     if not os.path.exists(exe_path):
-        logger.error(f"EXE不存在: {exe_path}")
+        logger.error('EXE不存在: %s', exe_path)
         return False
 
     logger.info("=" * 60)
     logger.info("[增强版XM流程] 开始执行")
-    logger.info(f"程序路径: {exe_path}")
-    logger.info(f"OCR备选: {'启用' if enable_ocr_fallback else '禁用'}")
-    logger.info(f"定期监控: {'启用' if enable_monitoring else '禁用'}")
+    logger.info('程序路径: %s', exe_path)
+    logger.info('OCR备选: %s', '启用' if enable_ocr_fallback else '禁用')
+    logger.info('定期监控: %s', '启用' if enable_monitoring else '禁用')
     logger.info("=" * 60)
 
     # 步骤配置：(目标文字, 模板路径, 描述)
@@ -2301,10 +2315,10 @@ def run_xm_enhanced_flow(
     ]
 
     # 启动程序
-    logger.info(f"[启动] 以管理员模式启动: {exe_path}")
+    logger.info('[启动] 以管理员模式启动: %s', exe_path)
     result = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe_path, None, os.path.dirname(exe_path), 1)
     if result <= 32:
-        logger.error(f"[启动] 管理员启动失败，错误码: {result}")
+        logger.error('[启动] 管理员启动失败，错误码: %s', result)
         return False
 
     logger.info("[启动] 等待程序界面加载...")
@@ -2322,13 +2336,13 @@ def run_xm_enhanced_flow(
     time.sleep(1)
     region = _get_window_region(hwnd)
     if region:
-        logger.info(f"[窗口] 窗口区域: {region}")
+        logger.info('[窗口] 窗口区域: %s', region)
 
     # 执行各步骤
     for idx, (target_text, template_path, description) in enumerate(steps_config):
         step_num = idx + 1
         logger.info("-" * 50)
-        logger.info(f"[步骤{step_num}] {description}: \"{target_text}\"")
+        logger.info('[步骤%s] %s: "%s"', step_num, description, target_text)
 
         if enable_ocr_fallback:
             # 使用OCR+模板匹配联合识别
@@ -2342,16 +2356,16 @@ def run_xm_enhanced_flow(
 
             if center:
                 x, y = int(center[0]), int(center[1])
-                logger.info(f"[步骤{step_num}] 点击 ({x}, {y}) [匹配方式: {match_method}]")
+                logger.info('[步骤%s] 点击 (%s, %s) [匹配方式: %s]', step_num, x, y, match_method)
                 _guarded_click(x, y, button="left")
                 time.sleep(1.5 if target_text == "登录" else 1.0)  # 登录后多等一会
             else:
-                logger.error(f"[步骤{step_num}] ❌ 未识别到 \"{target_text}\"")
+                logger.error('[步骤%s] ❌ 未识别到 "%s"', step_num, target_text)
                 return False
         else:
             # 仅使用原始的点击重试逻辑
             if not _click_text_with_retry(logger, target_text, timeout_sec=40, region=region, hwnd=hwnd):
-                logger.error(f"[步骤{step_num}] ❌ 点击失败: \"{target_text}\"")
+                logger.error('[步骤%s] ❌ 点击失败: "%s"', step_num, target_text)
                 return False
             if target_text == "登录":
                 time.sleep(3.0)
@@ -2371,7 +2385,7 @@ def run_xm_enhanced_flow(
         logger.info("[监控] 开始定期监控执行完毕状态...")
 
         def on_finish_detected(text, result):
-            logger.info(f"[监控] ✅✅✅ 检测到流程完成信号: \"{text}\"")
+            logger.info('[监控] ✅✅✅ 检测到流程完成信号: "%s"', text)
 
         finish_detected = monitor_window_for_text(
             target_texts=["选择任务已执行完毕", "执行完毕", "完毕"],
@@ -2389,10 +2403,10 @@ def run_xm_enhanced_flow(
                 for proc in psutil.process_iter(["pid", "name"]):
                     if proc.info["name"] and "xm seer" in proc.info["name"].lower():
                         proc.terminate()
-                        logger.info(f"[关闭] 已终止进程 PID={proc.info['pid']}")
+                        logger.info('[关闭] 已终止进程 PID=%s', proc.info['pid'])
                         break
             except Exception as e:
-                logger.warning(f"[关闭] 终止进程失败: {str(e)}")
+                logger.warning('[关闭] 终止进程失败: %s', str(e))
 
     logger.info("=" * 60)
     logger.info("[增强版XM流程] ✅ 流程执行完成")

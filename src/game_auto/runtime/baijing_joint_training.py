@@ -147,7 +147,7 @@ def _wait_zone_page(
         if sig not in seen:
             seen.append(sig)
         time.sleep(POLL_INTERVAL_SEC)
-    logger.warning(f"{LOG_TAG} 等防区页超时 {timeout:.0f}s")
+    logger.warning('%s 等防区页超时 %.0fs', LOG_TAG, timeout)
     return False, last_items, _frames_evidence(seen)
 
 
@@ -170,7 +170,7 @@ def _locate_joint_entry(logger: logging.Logger, hwnd) -> List[Tuple[str, Tuple[i
         if pt:
             chain.append(("模板", pt))
     except Exception as exc:  # noqa: BLE001 - 模板定位异常降级 OCR
-        logger.debug(f"{LOG_TAG} 模板定位异常（降级 OCR）: {exc}")
+        logger.debug('%s 模板定位异常（降级 OCR）: %s', LOG_TAG, exc)
     hit = _ocr_best_match(
         logger, HUB_ENTRY_TEXTS, hwnd, frac_region=HUB_ENTRY_REGION, min_conf=0.6,
     )
@@ -241,7 +241,7 @@ def _record_failure(logger: logging.Logger, hwnd, step: str, detail: str, items)
             extra={"kind": "baijing_joint_training"},
         )
     except Exception as exc:  # noqa: BLE001 - 取证失败不能拖垮主流程
-        logger.debug(f"{LOG_TAG} 失败取证写入失败（已忽略）: {exc}")
+        logger.debug('%s 失败取证写入失败（已忽略）: %s', LOG_TAG, exc)
 
 
 def _leave_zone_page(logger: logging.Logger, hwnd, stop_check=None) -> bool:
@@ -257,15 +257,15 @@ def _leave_zone_page(logger: logging.Logger, hwnd, stop_check=None) -> bool:
         )
         if hit:
             _pyautogui_click_guarded(*hit["center"])
-            logger.info(f"{LOG_TAG} 点左上「返回」@ {hit['center']}")
+            logger.info('%s 点左上「返回」@ %s', LOG_TAG, hit['center'])
         else:
             _click_ratio(logger, hwnd, P_ZONE_BACK, "防区页左上「返回」（比例兜底）")
         time.sleep(1.5)
     except Exception as exc:  # noqa: BLE001 - 退出异常交给 _ensure_main_ui 兜底
-        logger.debug(f"{LOG_TAG} 点返回异常（交给主界面恢复兜底）: {exc}")
+        logger.debug('%s 点返回异常（交给主界面恢复兜底）: %s', LOG_TAG, exc)
     ok = _ensure_main_ui(logger, hwnd, stop_check=stop_check)
     if not ok:
-        logger.warning(f"{LOG_TAG} 退出防区页后未回到主界面（需人工恢复）")
+        logger.warning('%s 退出防区页后未回到主界面（需人工恢复）', LOG_TAG)
     return ok
 
 
@@ -287,7 +287,7 @@ def run_joint_training_recon(logger: logging.Logger, hwnd, stop_check=None) -> D
     today = time.strftime("%Y-%m-%d")
     if today > EVENT_END:
         result["detail"] = f"活动已结束（{EVENT_END}），跳过联合训练场侦察"
-        logger.info(f"{LOG_TAG} {result['detail']}")
+        logger.info('%s %s', LOG_TAG, result['detail'])
         return result
     hwnd = _ensure_window(logger, hwnd)
     if not hwnd:
@@ -295,7 +295,7 @@ def run_joint_training_recon(logger: logging.Logger, hwnd, stop_check=None) -> D
         return result
     if not _ensure_main_ui(logger, hwnd, stop_check=stop_check):
         result.update(status="skipped", detail="多次尝试仍未回到主界面，跳过联合训练场")
-        logger.info(f"{LOG_TAG} {result['detail']}")
+        logger.info('%s %s', LOG_TAG, result['detail'])
         return result
 
     # 主界面 → 外勤作战中心（复用拟合回归的入口坐标与 field 页判定）
@@ -316,18 +316,18 @@ def run_joint_training_recon(logger: logging.Logger, hwnd, stop_check=None) -> D
     chain = _locate_joint_entry(logger, hwnd)
     if not chain:
         result["detail"] = "外勤页未见「联合训练场」入口（活动未开/已结束/版本改版）"
-        logger.info(f"{LOG_TAG} {result['detail']}")
+        logger.info('%s %s', LOG_TAG, result['detail'])
         return result
     result["entered"] = True
     zone_ok, items, evidence = False, [], ""
     for attempt, (how, pt) in enumerate(chain, 1):
         _pyautogui_click_guarded(*pt)
-        logger.info(f"{LOG_TAG} 点击「联合训练场」入口（{how}）@ {pt} [{attempt}/{len(chain)}]")
+        logger.info('%s 点击「联合训练场」入口（%s）@ %s [%s/%s]', LOG_TAG, how, pt, attempt, len(chain))
         time.sleep(1.0)  # 过场起步，随即进入逐帧轮询（短命页面也抓得到）
         zone_ok, items, evidence = _wait_zone_page(logger, hwnd, stop_check)
         if zone_ok:
             break
-        logger.info(f"{LOG_TAG} {how} 点击未见防区页，尝试下一个定位点")
+        logger.info('%s %s 点击未见防区页，尝试下一个定位点', LOG_TAG, how)
     if not zone_ok:
         result.update(
             status="failed",
@@ -351,7 +351,7 @@ def run_joint_training_recon(logger: logging.Logger, hwnd, stop_check=None) -> D
     )
     if zones["event_end"]:
         result["detail"] += f"，活动 {zones['event_end']} 结束"
-    logger.info(f"{LOG_TAG} 侦察完成：{result['detail']}")
+    logger.info('%s 侦察完成：%s', LOG_TAG, result['detail'])
 
     back_ok = _leave_zone_page(logger, hwnd, stop_check=stop_check)
     result["returned_main"] = back_ok

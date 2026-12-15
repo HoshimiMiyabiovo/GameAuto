@@ -82,16 +82,15 @@ def _abs_template(path: str) -> str:
     return cand if os.path.exists(cand) else path
 
 
-def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> None:
-    """可中断等待：停止请求最迟 0.2s 生效。"""
-    end = time.time() + max(0.0, float(seconds))
-    while True:
-        remaining = end - time.time()
-        if remaining <= 0:
-            return
-        if stop_check is not None and stop_check():
-            return
-        time.sleep(min(0.2, remaining))
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 + 续任务
+    心跳）；保留模块级别名是为了既有套件 `patch.object(hrc, "_sleep", ...)` 继续生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
 
 
 def _press_key(hwnd: int, key: str) -> None:
@@ -204,7 +203,7 @@ def _read_remaining(logger: logging.Logger, hwnd: int) -> Tuple[Optional[int], s
     try:
         items = _texts(logger, hwnd)
     except Exception as exc:  # noqa: BLE001 - OCR 失败按「读不到」处理
-        logger.debug(f"[{LABEL}] 读取「{REMAIN_KEYWORD}」OCR 失败: {exc}")
+        logger.debug('[%s] 读取「%s」OCR 失败: %s', LABEL, REMAIN_KEYWORD, exc)
         return None, ""
 
     for item in items:
@@ -259,7 +258,7 @@ def _button_state(
     try:
         items = _texts(logger, hwnd)
     except Exception as exc:  # noqa: BLE001 - OCR 失败走 unknown 兜底
-        logger.debug(f"[{LABEL}] 读取底部按钮 OCR 失败: {exc}")
+        logger.debug('[%s] 读取底部按钮 OCR 失败: %s', LABEL, exc)
         return "unknown", None
 
     region = step.get("craft_button_region_frac") or CRAFT_REGION_FRAC
@@ -292,7 +291,7 @@ def _bag_visible(logger: logging.Logger, hwnd: int, step: Dict, scales, confiden
     try:
         items = _texts(logger, hwnd)
     except Exception as exc:  # noqa: BLE001 - OCR 失败按未见处理
-        logger.debug(f"[{LABEL}] 背包标题 OCR 失败: {exc}")
+        logger.debug('[%s] 背包标题 OCR 失败: %s', LABEL, exc)
         return False
     return _find_text(items, ("背包",), hwnd=hwnd, region_frac=BAG_TITLE_REGION) is not None
 
@@ -312,7 +311,7 @@ def _capture_bag_evidence(logger: logging.Logger, hwnd: int, reason: str) -> Non
         try:
             results = ocr_window_content(logger, hwnd=hwnd)
         except Exception as exc:  # noqa: BLE001 - OCR 失败也要保住原图
-            logger.debug(f"[{LABEL}] 失败前画面 OCR 失败: {exc}")
+            logger.debug('[%s] 失败前画面 OCR 失败: %s', LABEL, exc)
             results = None
         raw, annotated = capture_failure_image(
             logger, hwnd=hwnd,
@@ -321,10 +320,10 @@ def _capture_bag_evidence(logger: logging.Logger, hwnd: int, reason: str) -> Non
         )
         if raw:
             logger.warning(
-                f"[{LABEL}] 失败前画面已存: {raw} / {annotated or '无标注图'}（原因: {reason}）"
+                '[%s] 失败前画面已存: %s / %s（原因: %s）', LABEL, raw, annotated or '无标注图', reason
             )
     except Exception as exc:  # noqa: BLE001 - 取证永远不能拖垮失败收尾
-        logger.debug(f"[{LABEL}] 失败前画面取证异常（已忽略）: {exc}")
+        logger.debug('[%s] 失败前画面取证异常（已忽略）: %s', LABEL, exc)
 
 
 def _scan_resin_grid(
@@ -372,7 +371,7 @@ def _scan_resin_grid(
             tried += 1
             if detail_visible():
                 logger.info(
-                    f"[{LABEL}] 网格扫描第 {tried} 格命中 @ 比例({fx:.3f},{fy:.3f}) → {point}"
+                    '[%s] 网格扫描第 %s 格命中 @ 比例(%.3f,%.3f) → %s', LABEL, tried, fx, fy, point
                 )
                 return True, f"网格扫描第 {tried} 格命中", point
     return False, f"网格扫描 {tried} 格仍未看到目标详情", None
@@ -388,7 +387,7 @@ def _open_bag(
 ) -> Tuple[bool, str]:
     """主界面按 B 打开背包；已经开着就直接过（避免 B 反而把背包关掉）。"""
     if _bag_visible(logger, hwnd, step, scales, confidences):
-        logger.info(f"[{LABEL}] 背包已打开，跳过按 B")
+        logger.info('[%s] 背包已打开，跳过按 B', LABEL)
         return True, "背包已打开"
 
     key = str(step.get("bag_open_key") or "b").strip() or "b"
@@ -396,7 +395,7 @@ def _open_bag(
         if stop_check is not None and stop_check():
             return False, "用户停止"
         _press_key(hwnd, key)
-        logger.info(f"[{LABEL}] 已按 {key.upper()} 打开背包（第 {attempt} 次）")
+        logger.info('[%s] 已按 %s 打开背包（第 %s 次）', LABEL, key.upper(), attempt)
         end = time.time() + BAG_WAIT_SEC
         while time.time() < end:
             if stop_check is not None and stop_check():
@@ -406,7 +405,7 @@ def _open_bag(
                 return True, "背包已打开"
             _sleep(0.5, stop_check)
         # 界面可能停在战斗/别的菜单，B 无效：ESC 清一层再试
-        logger.warning(f"[{LABEL}] 按 {key.upper()} 后没看到背包标题，按 ESC 清一层后重试")
+        logger.warning('[%s] 按 %s 后没看到背包标题，按 ESC 清一层后重试', LABEL, key.upper())
         _press_key(hwnd, "escape")
         _sleep(CLICK_SETTLE_SEC, stop_check)
     return False, "未能打开背包（按 B 后没出现背包标题）"
@@ -434,25 +433,25 @@ def _select_precious_tab(
     try:
         items = _texts(logger, hwnd)
     except Exception as exc:  # noqa: BLE001 - OCR 失败不影响后续定位
-        logger.debug(f"[{LABEL}] 分类标题 OCR 失败: {exc}")
+        logger.debug('[%s] 分类标题 OCR 失败: %s', LABEL, exc)
         items = []
     if _find_text(items, (tab_text,)) and _find_text(items, ("稀有度", "筛选")):
-        logger.info(f"[{LABEL}] 已在「{tab_text}」分类")
+        logger.info('[%s] 已在「%s」分类', LABEL, tab_text)
         return True, f"已在「{tab_text}」"
 
     center = None
     if tab_template and os.path.isfile(tab_template):
         center = _locate(hwnd, tab_template, scales, confidences, TAB_WAIT_SEC, stop_check)
         if center:
-            logger.info(f"[{LABEL}] 模板命中「{tab_text}」页签 @ {center}")
+            logger.info('[%s] 模板命中「%s」页签 @ %s', LABEL, tab_text, center)
     if center is None:
         center = _locate_ocr(logger, hwnd, tab_text, TAB_WAIT_SEC, stop_check)
         if center:
-            logger.info(f"[{LABEL}] OCR 命中「{tab_text}」页签 @ {center}")
+            logger.info('[%s] OCR 命中「%s」页签 @ %s', LABEL, tab_text, center)
     if center is None and isinstance(point_frac, (list, tuple)) and len(point_frac) == 2:
         center = _frac_point(hwnd, point_frac)
         if center:
-            logger.info(f"[{LABEL}] 「{tab_text}」改用固定比例坐标 @ {center}")
+            logger.info('[%s] 「%s」改用固定比例坐标 @ %s', LABEL, tab_text, center)
 
     if center is None:
         return False, f"未找到「{tab_text}」分类图标"
@@ -465,13 +464,12 @@ def _select_precious_tab(
     try:
         items = _texts(logger, hwnd)
     except Exception as exc:  # noqa: BLE001
-        logger.debug(f"[{LABEL}] 切换后校验 OCR 失败: {exc}")
+        logger.debug('[%s] 切换后校验 OCR 失败: %s', LABEL, exc)
         items = []
     if _find_text(items, (tab_text,)):
         return True, f"已切到「{tab_text}」"
     logger.warning(
-        f"[{LABEL}] 点完分类图标 @ {center} 后没看到「{tab_text}」标题，"
-        f"继续按物料定位（比例坐标可能已失效，需按当前截图重新校准）"
+        '[%s] 点完分类图标 @ %s 后没看到「%s」标题，继续按物料定位（比例坐标可能已失效，需按当前截图重新校准）', LABEL, center, tab_text
     )
     return True, f"已点击「{tab_text}」（未确认标题）"
 
@@ -499,25 +497,25 @@ def _select_resin(
         try:
             items = _texts(logger, hwnd)
         except Exception as exc:  # noqa: BLE001 - OCR 失败按未见处理
-            logger.debug(f"[{LABEL}] 详情区 OCR 失败: {exc}")
+            logger.debug('[%s] 详情区 OCR 失败: %s', LABEL, exc)
             return False
         return _find_text(items, (item_text,)) is not None and _find_text(
             items, ("获得途径", "消耗品")
         ) is not None
 
     if detail_visible():
-        logger.info(f"[{LABEL}] 详情区已显示「{item_text}」")
+        logger.info('[%s] 详情区已显示「%s」', LABEL, item_text)
         return True, "已在详情页"
 
     center = None
     if item_template and os.path.isfile(item_template):
         center = _locate(hwnd, item_template, scales, confidences, DETAIL_WAIT_SEC, stop_check)
         if center:
-            logger.info(f"[{LABEL}] 模板命中「{item_text}」格子 @ {center}")
+            logger.info('[%s] 模板命中「%s」格子 @ %s', LABEL, item_text, center)
     if center is None and isinstance(point_frac, (list, tuple)) and len(point_frac) == 2:
         center = _frac_point(hwnd, point_frac)
         if center:
-            logger.info(f"[{LABEL}] 「{item_text}」改用固定比例坐标 @ {center}")
+            logger.info('[%s] 「%s」改用固定比例坐标 @ %s', LABEL, item_text, center)
     if center is None:
         return False, f"未找到「{item_text}」格子（模板/比例坐标均不可用）"
 
@@ -536,8 +534,7 @@ def _select_resin(
     # 不再赌一个坐标，改在背包网格里逐格点选 + 每格复核详情，命中就把实际
     # 比例写进日志，下次可直接把校准后的值填回 item_point_frac。
     logger.warning(
-        f"[{LABEL}] 点击「{item_text}」格子 @ {center} 后 {DETAIL_WAIT_SEC}s 内"
-        f"详情区仍未出现，改用网格扫描定位"
+        '[%s] 点击「%s」格子 @ %s 后 %ss 内详情区仍未出现，改用网格扫描定位', LABEL, item_text, center, DETAIL_WAIT_SEC
     )
     grid = step.get("item_grid_frac")
     if not isinstance(grid, dict):
@@ -547,7 +544,7 @@ def _select_resin(
     )
     if ok:
         return True, f"已选中「{item_text}」（{scan_msg}）"
-    logger.warning(f"[{LABEL}] 固定比例坐标与网格扫描都没选中「{item_text}」：{scan_msg}")
+    logger.warning('[%s] 固定比例坐标与网格扫描都没选中「%s」：%s', LABEL, item_text, scan_msg)
     return False, f"点开后详情区没显示「{item_text}」（{scan_msg}）"
 
 
@@ -574,27 +571,27 @@ def _open_synthesizer(
         try:
             items = _texts(logger, hwnd)
         except Exception as exc:  # noqa: BLE001
-            logger.debug(f"[{LABEL}] 合成界面 OCR 失败: {exc}")
+            logger.debug('[%s] 合成界面 OCR 失败: %s', LABEL, exc)
             return False
         return _find_text(items, (REMAIN_KEYWORD, "所需材料")) is not None
 
     if synth_visible():
-        logger.info(f"[{LABEL}] 已在合成界面")
+        logger.info('[%s] 已在合成界面', LABEL)
         return True, "已在合成界面"
 
     center = None
     if source_template and os.path.isfile(source_template):
         center = _locate(hwnd, source_template, scales, confidences, SOURCE_WAIT_SEC, stop_check)
         if center:
-            logger.info(f"[{LABEL}] 模板命中「{source_text}」入口 @ {center}")
+            logger.info('[%s] 模板命中「%s」入口 @ %s', LABEL, source_text, center)
     if center is None:
         center = _locate_ocr(logger, hwnd, source_text, SOURCE_WAIT_SEC, stop_check)
         if center:
-            logger.info(f"[{LABEL}] OCR 命中「{source_text}」入口 @ {center}")
+            logger.info('[%s] OCR 命中「%s」入口 @ %s', LABEL, source_text, center)
     if center is None and isinstance(point_frac, (list, tuple)) and len(point_frac) == 2:
         center = _frac_point(hwnd, point_frac)
         if center:
-            logger.info(f"[{LABEL}] 「{source_text}」改用固定比例坐标 @ {center}")
+            logger.info('[%s] 「%s」改用固定比例坐标 @ %s', LABEL, source_text, center)
     if center is None:
         return False, f"未找到「{source_text}」入口（获得途径里那条）"
 
@@ -630,10 +627,10 @@ def _craft_loop(
 
     before, raw = _read_remaining(logger, hwnd)
     if before == 0:
-        logger.info(f"[{LABEL}] 本月还可合成 0（{raw or '已达上限'}），本月无需合成")
+        logger.info('[%s] 本月还可合成 0（%s），本月无需合成', LABEL, raw or '已达上限')
         return True, "本月已合成完（还可合成 0）"
     if before is None:
-        logger.warning(f"[{LABEL}] 读不到「{REMAIN_KEYWORD}」数字，改由按钮状态驱动合成")
+        logger.warning('[%s] 读不到「%s」数字，改由按钮状态驱动合成', LABEL, REMAIN_KEYWORD)
 
     last_known = before
     done = 0
@@ -645,10 +642,10 @@ def _craft_loop(
 
         state, center = _button_state(logger, hwnd, step, scales, confidences, stop_check)
         if state == "limit":
-            logger.info(f"[{LABEL}] 底部按钮已是「已达上限」，本月合成结束（本次 {done} 次）")
+            logger.info('[%s] 底部按钮已是「已达上限」，本月合成结束（本次 %s 次）', LABEL, done)
             return True, f"已达本月上限（本次合成 {done} 次）"
         if state == "no_material":
-            logger.info(f"[{LABEL}] 底部按钮显示「材料不足」，合成结束（本次 {done} 次）")
+            logger.info('[%s] 底部按钮显示「材料不足」，合成结束（本次 %s 次）', LABEL, done)
             return True, f"遗器残骸不足（本次合成 {done} 次）"
 
         if center is None and isinstance(fallback_frac, (list, tuple)) and len(fallback_frac) == 2:
@@ -665,14 +662,14 @@ def _craft_loop(
         if after is None:
             # 读不到计数：可能被弹窗遮住，按钮状态就是唯一依据，交给下一轮
             done += 1
-            logger.info(f"[{LABEL}] 点了一次合成（读不到计数，第 {round_no} 轮）")
+            logger.info('[%s] 点了一次合成（读不到计数，第 %s 轮）', LABEL, round_no)
             continue
 
         if last_known is None:
             # 点击前没读到、点击后读到了：以新读数为基准继续
             done += 1
             last_known = after
-            logger.info(f"[{LABEL}] 已合成 1 次，本月还可合成 {after}")
+            logger.info('[%s] 已合成 1 次，本月还可合成 %s', LABEL, after)
             if after == 0:
                 return True, f"已达本月上限（本次合成 {done} 次）"
             continue
@@ -680,21 +677,21 @@ def _craft_loop(
         if after < last_known:
             done += 1
             stuck = 0
-            logger.info(f"[{LABEL}] 已合成 1 次（本月还可合成 {last_known} → {after}）")
+            logger.info('[%s] 已合成 1 次（本月还可合成 %s → %s）', LABEL, last_known, after)
             last_known = after
             if after == 0:
-                logger.info(f"[{LABEL}] 本月还可合成已归零，合成结束（本次 {done} 次）")
+                logger.info('[%s] 本月还可合成已归零，合成结束（本次 %s 次）', LABEL, done)
                 return True, f"已达本月上限（本次合成 {done} 次）"
             continue
 
         stuck += 1
         logger.warning(
-            f"[{LABEL}] 点击后「{REMAIN_KEYWORD}」仍是 {after}（第 {stuck} 次未变化）"
+            '[%s] 点击后「%s」仍是 %s（第 %s 次未变化）', LABEL, REMAIN_KEYWORD, after, stuck
         )
         if stuck >= STUCK_LIMIT:
             return False, f"点了合成但计数一直停在 {after}，可能弹了确认框或按钮不可用"
 
-    logger.warning(f"[{LABEL}] 达到循环上限 {max_rounds} 轮仍未结束，停止合成")
+    logger.warning('[%s] 达到循环上限 %s 轮仍未结束，停止合成', LABEL, max_rounds)
     return True, f"达到循环上限 {max_rounds} 轮（本次合成 {done} 次）"
 
 
@@ -709,7 +706,7 @@ def _leave_to_main(
     """合成完逐层 ESC 回主世界，以主世界特征模板为到达标志（先查再按）。"""
     marker = _abs_template(str(step.get("exit_marker_template") or ""))
     if not marker or not os.path.isfile(marker):
-        logger.warning(f"[{LABEL}] 未配置 exit_marker_template，按 ESC 两次兜底返回主界面")
+        logger.warning('[%s] 未配置 exit_marker_template，按 ESC 两次兜底返回主界面', LABEL)
         for _ in range(2):
             if stop_check is not None and stop_check():
                 return False
@@ -729,7 +726,7 @@ def _leave_to_main(
         return False
     if _locate(hwnd, marker, scales, confidences, EXIT_CHECK_SEC, stop_check):
         return True
-    logger.warning(f"[{LABEL}] ESC 后仍未确认回到主界面（下一步会再校验主世界特征）")
+    logger.warning('[%s] ESC 后仍未确认回到主界面（下一步会再校验主世界特征）', LABEL)
     return False
 
 
@@ -766,7 +763,7 @@ def craft_self_modeling_resin(
     def fail(reason: str) -> Tuple[bool, str]:
         # 2026-11-03 实锤：以前这里只 return，日志里从"点格子"到"下一次流程启动"
         # 中间一片空白，flow_failures 也没记录。失败原因必须先落日志。
-        logger.warning(f"[{label}] 失败: {reason}")
+        logger.warning('[%s] 失败: %s', label, reason)
         # 2026-11-04：取证必须赶在 ESC 退回主界面之前，否则证据图里只有
         # 「观景车厢」，永远拿不到背包网格/页签坐标来校准 point_frac。
         _capture_bag_evidence(logger, hwnd, reason)
@@ -776,7 +773,7 @@ def craft_self_modeling_resin(
     ok, msg = _open_bag(logger, hwnd, step, scales, confidences, stop_check)
     if not ok:
         return fail(msg)
-    logger.info(f"[{label}] {msg}")
+    logger.info('[%s] %s', label, msg)
 
     ok, msg = _select_precious_tab(logger, hwnd, step, scales, confidences, stop_check)
     if not ok:

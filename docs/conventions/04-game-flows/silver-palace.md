@@ -42,6 +42,27 @@
   另：启动器里游戏目录可改（`app.conf.dat` 的 `SilverPalacerPath`），本体可能装在
   别的盘——磁盘统计只信真实进程路径，不要按启动器所在盘推。
 
+- 2026-12-15 **启动器「开始游戏」接管**（用户实机截图
+  `data/artifacts/ref_silver_palace_launcher_20261215.png`，1285x714）：
+  官方启动器就绪界面右下角是金色按钮「开始游戏」（按钮矩形
+  (988,551)-(1229,610)，onnxocr v6 文字框 (1083,566)-(1173,593) conf 1.00），
+  模板 `assets/templates/白银之城-开始游戏.png` 从该图裁 (986,549)-(1232,613)
+  （246x64，在参考图上匹配中心 (1109,581)，已登记 `TEXT_TEMPLATE_OCR_MEMORY`）。
+  新增 `flow_configs` 流程 `SilverPalaceLauncher`（双份配置同步）：
+  `exe_from_app: SilverPalace`（取 `apps.SilverPalace.launcher` 安装根
+  `Launcher.exe`）→ 按标题「白银之城」/进程 `SilverPalaceLauncherCN.exe`
+  接管启动器窗口（`reuse_existing_window: true`，`close_process_on_finish` /
+  `close_process_on_fail` 都关——复用用户已开启动器时不误杀）→ 点「开始游戏」
+  （模板 + OCR smart 兜底，180s 内等按钮，找不到如实失败取证）→ wait_process
+  等 `SilverPalaceClient-Win64-Shipping.exe`（900s）。档案 default_app 接
+  `prelaunch_flow: "SilverPalaceLauncher"`：GameAuto 在拉起脚本/模块 runner
+  前先点起来，模块模式的 `_ensure_game_running_for_module` 与 ok-sp runner
+  首帧才不空等；ok-sp `LauncherTask` 保留作为游戏未运行时的脚本侧兜底。
+  整条链提权：非管理员时流程 `_uipi_block_reason` 直接诚实失败（默认 UAC
+  策略机器需预提权）。**只处理就绪态「开始游戏」**：更新中/登录弹窗等其它
+  启动器界面尚无实机截图，不猜按钮文案。启动器界面与点击链路**未实机跑过**
+  （按截图定标；回归 `tests/suite_silver_palace_launcher_20261215.py`）。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

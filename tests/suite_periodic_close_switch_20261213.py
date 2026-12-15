@@ -21,11 +21,14 @@ GUI 完全没有入口（2026-12-13 复盘：蓝原月商店两键都是 false�
 
 import json
 import logging
+import os
 import sys
 import tempfile
 import time
 from pathlib import Path
 from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
@@ -242,6 +245,19 @@ def test_qml_offscreen():
     check("两行开关渲染（renderedCount）", root.property("renderedCount") == 2,
           str(root.property("renderedCount")))
     close_item = root.findChild(QObject, "periodicCloseSwitch_FLOW_A")
+    if close_item is None:
+        from PySide6.QtQuick import QQuickItem
+
+        def walk_visual(item):
+            yield item
+            if isinstance(item, QQuickItem):
+                for child in item.childItems():
+                    yield from walk_visual(child)
+
+        for item in walk_visual(root):
+            if item.objectName() == "periodicCloseSwitch_FLOW_A":
+                close_item = item
+                break
     check("每行有「跑完关游戏」开关", close_item is not None)
     if close_item is not None:
         check("关闭开关初始状态来自 close_on_finish",

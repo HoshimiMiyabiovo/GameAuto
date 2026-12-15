@@ -77,6 +77,7 @@ TEXT_TEMPLATE_OCR_MEMORY: Dict[str, Tuple[str, ...]] = {
     "CJ登录-1.png": ("登录",),
     "CJ登陆成功.png": ("退出",),
     "白荆回廊-开始游戏.png": ("开始游戏",),
+    "白银之城-开始游戏.png": ("开始游戏",),
     "trae-签到.png": ("签到",),
     "trae-签到弹窗.png": ("签到参与抽奖",),
     "trae-用户头像.png": ("用户",),
@@ -162,15 +163,39 @@ def _log_step_match(
     logger.info(message)
 
 
-def _normalize_flow_paths(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """把流程配置里的相对模板路径锚定到项目根目录，项目整体迁移不失效。
+# 步骤级模板字段：加载时把相对路径锚到 <BASE_DIR>。与
+# flow_config_schema.TEMPLATE_KEYS 保持同口径（那边负责"图不在就报红"，这边负责
+# 真正锚定），新增模板字段两处一起改。
+# marker_template(s) 是 2026-12-14 加游历任务标记时漏登记的两个字段。漏登记的代价
+# 不是"匹配不上"而是"文件不存在"：路径原样留相对串 → 运行期按进程 CWD 解析 →
+# 启动器把 CWD 定在仓库上一级时 os.path.exists 判否（2026-12-15 11:12 实机踩到，
+# 同一天 9 次误报，模板通道一次没成功过）。
+_STEP_TEMPLATE_KEYS: Tuple[str, ...] = (
+    "template",
+    "confirm_template",
+    "confirm_templates",
+    "shop_entry_template",
+    "tab_template",
+    "exit_marker_template",
+    "marker_template",
+    "marker_templates",
+)
+# 只按列表处理的字段：写成字符串时保持原样（不猜作者意图，也不把单值偷偷锚成绝对）
+_STEP_TEMPLATE_LIST_KEYS = frozenset({"confirm_templates", "marker_templates"})
+
+
+def _anchor_step_templates(step: Dict[str, Any]) -> Dict[str, Any]:
+    """把**单个**步骤 dict 里的模板字段锚到项目根（相对 → 绝对，只动确实存在的文件）。
+
+    单独抽成函数是因为**嵌套子步骤不在 `cfg["steps"]` 里**：`nshm_daily` 的
+    `step.youli` 是一份游历子步骤配置，`_normalize_flow_paths` 扫顶层扫不到它，
+    得由调用方（`nshm_daily._do_youli`）自己过一遍，否则子步骤里的
+    `marker_templates` 仍是相对串，又回到按 CWD 解析的老路。
 
     只处理相对路径且项目内确实存在的文件；绝对路径与外部程序路径不动。
-    覆盖：step.template / step.confirm_templates / step.confirm_template /
-    step.shop_entry_template / step.tab_template / step.exit_marker_template /
-    step.shop_groups[].tab_template / tab_selected_template / items[].template /
-    step.items[].template。
     """
+    if not isinstance(step, dict):
+        return step
     base = str(BASE_DIR)
 
     def _anchor(path: Any) -> Any:
@@ -180,32 +205,44 @@ def _normalize_flow_paths(cfg: Dict[str, Any]) -> Dict[str, Any]:
                 return cand
         return path
 
-    for step in cfg.get("steps", []) if isinstance(cfg, dict) else []:
-        if not isinstance(step, dict):
+    for key in _STEP_TEMPLATE_KEYS:
+        if key not in step:
             continue
-        if "template" in step:
-            step["template"] = _anchor(step.get("template"))
-        if "confirm_template" in step:
-            step["confirm_template"] = _anchor(step.get("confirm_template"))
-        cts = step.get("confirm_templates")
-        if isinstance(cts, list):
-            step["confirm_templates"] = [_anchor(p) for p in cts]
-        for key in ("shop_entry_template", "tab_template", "exit_marker_template"):
-            if key in step:
-                step[key] = _anchor(step.get(key))
-        for item in step.get("items", []) or []:
+        if key in _STEP_TEMPLATE_LIST_KEYS:
+            values = step.get(key)
+            if isinstance(values, list):
+                step[key] = [_anchor(p) for p in values]
+            continue
+        step[key] = _anchor(step.get(key))
+    for item in step.get("items", []) or []:
+        if isinstance(item, dict) and "template" in item:
+            item["template"] = _anchor(item.get("template"))
+    for group in step.get("shop_groups", []) or []:
+        if not isinstance(group, dict):
+            continue
+        if "tab_template" in group:
+            group["tab_template"] = _anchor(group.get("tab_template"))
+        if "tab_selected_template" in group:
+            group["tab_selected_template"] = _anchor(group.get("tab_selected_template"))
+        for item in group.get("items", []) or []:
             if isinstance(item, dict) and "template" in item:
                 item["template"] = _anchor(item.get("template"))
-        for group in step.get("shop_groups", []) or []:
-            if not isinstance(group, dict):
-                continue
-            if "tab_template" in group:
-                group["tab_template"] = _anchor(group.get("tab_template"))
-            if "tab_selected_template" in group:
-                group["tab_selected_template"] = _anchor(group.get("tab_selected_template"))
-            for item in group.get("items", []) or []:
-                if isinstance(item, dict) and "template" in item:
-                    item["template"] = _anchor(item.get("template"))
+    return step
+
+
+def _normalize_flow_paths(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """把流程配置里的相对模板路径锚定到项目根目录，项目整体迁移不失效。
+
+    覆盖（见 `_STEP_TEMPLATE_KEYS`）：step.template / confirm_template /
+    confirm_templates / shop_entry_template / tab_template / exit_marker_template /
+    marker_template / marker_templates，以及 step.items[].template、
+    step.shop_groups[].tab_template / tab_selected_template / items[].template。
+
+    **只走顶层 steps[]**：嵌套子步骤（如 `step.youli`）要调用方自己用
+    `_anchor_step_templates` 过一遍。
+    """
+    for step in cfg.get("steps", []) if isinstance(cfg, dict) else []:
+        _anchor_step_templates(step)
     return cfg
 
 
@@ -235,8 +272,7 @@ def _coerce_list_flow_fields(cfg: Dict[str, Any], flow_key: str = "") -> Dict[st
             if isinstance(parsed, (list, tuple)):
                 cfg[field] = list(parsed)
                 logging.getLogger(__name__).warning(
-                    f"[{flow_key}] 配置字段 {field} 是字符串，已按列表解析；"
-                    "请改成 JSON 数组写法"
+                    '[%s] 配置字段 %s 是字符串，已按列表解析；请改成 JSON 数组写法', flow_key, field
                 )
     return cfg
 
@@ -244,13 +280,13 @@ def _coerce_list_flow_fields(cfg: Dict[str, Any], flow_key: str = "") -> Dict[st
 def _load_flow_config(flow_key: str) -> Optional[Dict[str, Any]]:
     path = ensure_flow_config_path()
     if not os.path.exists(path):
-        logging.getLogger(__name__).warning(f"配置文件不存在: {path}")
+        logging.getLogger(__name__).warning('配置文件不存在: %s', path)
         return None
     with open(path, "r", encoding="utf-8") as f:
         all_cfg = json.load(f)
     cfg = all_cfg.get(flow_key)
     if cfg is None:
-        logging.getLogger(__name__).info(f"未找到流程key: {flow_key}, 可用keys: {list(all_cfg.keys())}")
+        logging.getLogger(__name__).info('未找到流程key: %s, 可用keys: %s', flow_key, list(all_cfg.keys()))
     else:
         cfg = _coerce_list_flow_fields(cfg, flow_key)
         cfg = _normalize_flow_paths(cfg)
@@ -330,8 +366,10 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
             return launcher_path
         if logger:
             logger.warning(
-                f"[{flow_key}] apps.{official_app}.official_launcher 未配置或路径不存在"
-                f"（当前: {launcher_path or '空'}），请先在「路径配置」页填写该游戏的官方启动器"
+                '[%s] apps.%s.official_launcher 未配置或路径不存在（当前: %s），请先在「路径配置」页填写该游戏的官方启动器',
+                flow_key,
+                official_app,
+                launcher_path or '空',
             )
 
     game_app = str(cfg.get("exe_from_game") or "").strip()
@@ -347,8 +385,10 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
             return game_path
         if logger:
             logger.warning(
-                f"[{flow_key}] apps.{game_app}._discovery.game_exe_path 未配置或路径不存在"
-                f"（当前: {game_path or '空'}），请先在设置里重新发现该游戏本体路径"
+                '[%s] apps.%s._discovery.game_exe_path 未配置或路径不存在（当前: %s），请先在设置里重新发现该游戏本体路径',
+                flow_key,
+                game_app,
+                game_path or '空',
             )
 
     app_key = str(cfg.get("exe_from_app") or "").strip()
@@ -362,8 +402,10 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
             return app_path
         if logger:
             logger.warning(
-                f"[{flow_key}] apps.{app_key}.launcher 未配置或路径不存在（当前: {app_path or '空'}），"
-                "请在「路径配置」页填写该游戏程序路径"
+                '[%s] apps.%s.launcher 未配置或路径不存在（当前: %s），请在「路径配置」页填写该游戏程序路径',
+                flow_key,
+                app_key,
+                app_path or '空',
             )
     override = _read_flow_exe_override(flow_key)
     if override:
@@ -372,7 +414,7 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
         if candidates:
             return candidates[0]
         if logger:
-            logger.warning(f"[{flow_key}] GUI 配置的 exe 路径无效: {override}")
+            logger.warning('[%s] GUI 配置的 exe 路径无效: %s', flow_key, override)
     if cfg.get("exe_path"):
         return cfg["exe_path"] if os.path.exists(cfg["exe_path"]) else None
     if cfg.get("exe_glob"):
@@ -400,12 +442,12 @@ def _launch_maybe_elevated(logger: logging.Logger, exe_path: str) -> Optional[in
         return proc.pid
     except OSError as e:
         if getattr(e, "winerror", None) != 740:
-            logger.error(f"启动失败: {str(e)}")
+            logger.error('启动失败: %s', str(e), exc_info=True)
             return None
         logger.info("检测到需要管理员权限，尝试 runas 提权启动")
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe_path, None, os.path.dirname(exe_path), 1)
         if ret <= 32:
-            logger.error(f"提权启动失败，错误码: {ret}")
+            logger.error('提权启动失败，错误码: %s', ret)
             return None
         target_name = os.path.basename(exe_path)
         end = time.time() + 25
@@ -541,10 +583,13 @@ def _find_window_by_filters(
                     or not _is_full_size_flow_window(hwnd):
                 if logger:
                     logger.warning(
-                        f"窗口归属不符已跳过: HWND={hwnd} PID={pid} "
-                        f"进程={_process_name_of(pid)!r} 标题={_window_title(hwnd)!r} "
-                        f"尺寸={_window_rect(hwnd)} "
-                        f"（标题需命中 {list(title_keywords)} 且够主窗尺寸）"
+                        '窗口归属不符已跳过: HWND=%s PID=%s 进程=%r 标题=%r 尺寸=%s （标题需命中 %s 且够主窗尺寸）',
+                        hwnd,
+                        pid,
+                        _process_name_of(pid),
+                        _window_title(hwnd),
+                        _window_rect(hwnd),
+                        list(title_keywords),
                     )
                 return
         candidates.append(hwnd)
@@ -670,7 +715,7 @@ def _wait_window_for_flow(
             if not title_keywords or title_matched or _is_full_size_flow_window(hwnd):
                 if title_keywords and not title_matched and logger:
                     logger.warning(
-                        f"检测到进程窗口但标题未命中关键词，按进程接管: PID={pid} HWND={hwnd} 标题={_window_title(hwnd)!r}"
+                        '检测到进程窗口但标题未命中关键词，按进程接管: PID=%s HWND=%s 标题=%r', pid, hwnd, _window_title(hwnd)
                     )
                 return hwnd, pid
 
@@ -695,7 +740,7 @@ def _wait_window_for_flow(
         if stale:
             if logger:
                 logger.warning(
-                    f"未找到本轮新窗口，复用已存在的陈旧窗口 HWND={stale[0]} PID={stale[1]}"
+                    '未找到本轮新窗口，复用已存在的陈旧窗口 HWND=%s PID=%s', stale[0], stale[1]
                 )
             return stale
     return None, None
@@ -937,17 +982,16 @@ def _reveal_hidden_window(hwnd: int, logger: logging.Logger, flow_key: str) -> b
         try:
             win32gui.SetForegroundWindow(hwnd)
         except Exception as exc:
-            logger.debug(f"[{flow_key}] 隐藏窗口 SetForegroundWindow 失败（恢复可见即可）: {exc}")
+            logger.debug('[%s] 隐藏窗口 SetForegroundWindow 失败（恢复可见即可）: %s', flow_key, exc)
         if win32gui.IsWindowVisible(hwnd):
             logger.info(
-                f"[{flow_key}] 主窗口被收进托盘（HWND={hwnd}），已唤回可见: "
-                f"标题={_window_title(hwnd)!r} 尺寸={_window_rect(hwnd)}"
+                '[%s] 主窗口被收进托盘（HWND=%s），已唤回可见: 标题=%r 尺寸=%s', flow_key, hwnd, _window_title(hwnd), _window_rect(hwnd)
             )
             return True
-        logger.warning(f"[{flow_key}] 唤回隐藏主窗口失败（仍不可见）HWND={hwnd}")
+        logger.warning('[%s] 唤回隐藏主窗口失败（仍不可见）HWND=%s', flow_key, hwnd)
         return False
     except Exception as exc:
-        logger.warning(f"[{flow_key}] 唤回隐藏主窗口异常: {exc}")
+        logger.warning('[%s] 唤回隐藏主窗口异常: %s', flow_key, exc)
         return False
 
 
@@ -1047,7 +1091,7 @@ def _recover_flow_window(
     if not alt or alt[0] == hwnd:
         return None, None
     logger.info(
-        f"[{flow_key}] 目标窗口已失效（HWND={hwnd}），按进程名重新接管到 HWND={alt[0]} PID={alt[1]}"
+        '[%s] 目标窗口已失效（HWND=%s），按进程名重新接管到 HWND=%s PID=%s', flow_key, hwnd, alt[0], alt[1]
     )
     return alt[0], alt[1]
 
@@ -1079,8 +1123,7 @@ def _follow_process_window(
     if not hwnd or hwnd == current_hwnd:
         return None
     logger.info(
-        f"[{flow_key}] 等待期间目标进程已出现，窗口锚切换: {process_name} "
-        f"PID={proc.pid} HWND={hwnd}"
+        '[%s] 等待期间目标进程已出现，窗口锚切换: %s PID=%s HWND=%s', flow_key, process_name, proc.pid, hwnd
     )
     return hwnd, proc.pid
 
@@ -1541,8 +1584,11 @@ def _template_hit_corroborated(
     if offset <= limit:
         return True
     logger.warning(
-        f"模板命中 @ {center} 与页面特征命中 @ {tuple(feature_center)} 相距 {offset}px，"
-        f"超出容差 {int(limit)}px（页面对、控件错），丢弃本次模板命中，改走 OCR 判定"
+        '模板命中 @ %s 与页面特征命中 @ %s 相距 %spx，超出容差 %spx（页面对、控件错），丢弃本次模板命中，改走 OCR 判定',
+        center,
+        tuple(feature_center),
+        offset,
+        int(limit),
     )
     return False
 
@@ -1603,13 +1649,15 @@ def _locate_with_ocr_fallback(
                 gate = None
             if not gate:
                 logger.warning(
-                    f"[{target_label}] 模板命中 @ {center} 未通过页面特征校验"
-                    f"（{required} 不在场，或离命中点超出容差），"
-                    "判为误命中（不在错误页面/错误控件上闭眼点击），改走 OCR 判定"
+                    '[%s] 模板命中 @ %s 未通过页面特征校验（%s 不在场，或离命中点超出容差），判为误命中（不在错误页面/错误控件上闭眼'
+                    '点击），改走 OCR 判定',
+                    target_label,
+                    center,
+                    required,
                 )
                 center = None
         if center:
-            logger.info(f"[{target_label}] 模板匹配成功 @ {center}")
+            logger.info('[%s] 模板匹配成功 @ %s', target_label, center)
             return center, "template"
 
     if enable_ocr and (target_candidates or dismiss_candidates):
@@ -1633,10 +1681,10 @@ def _locate_with_ocr_fallback(
             matched, center = hit
             if matched in dismiss_candidates:
                 logger.info(
-                    f"[{target_label}] OCR检测到弹窗「{matched}」 @ {center}（等待途中点掉）"
+                    '[%s] OCR检测到弹窗「%s」 @ %s（等待途中点掉）', target_label, matched, center
                 )
                 return center, "ocr_dismiss"
-            logger.info(f"[{target_label}] OCR匹配成功 @ {center}")
+            logger.info('[%s] OCR匹配成功 @ %s', target_label, center)
             return center, "ocr"
 
     return None, None
@@ -1690,7 +1738,7 @@ def _stale_target_reason(
             ambiguous_action="first",
         )
     except Exception as exc:  # OCR 引擎异常不能拦点击（只是复核）
-        logger.debug(f"[时效围栏] 复核 OCR 失败，放行点击: {exc}")
+        logger.debug('[时效围栏] 复核 OCR 失败，放行点击: %s', exc)
         return None
     if hit:
         return None
@@ -2088,7 +2136,7 @@ def confirm_disappear(
     """
     import time as _time
 
-    logger.debug(f"[{step_name}] [消失型确认] 最长等待 {timeout_sec}秒（每 2 秒轮询）...")
+    logger.debug('[%s] [消失型确认] 最长等待 %s秒（每 2 秒轮询）...', step_name, timeout_sec)
 
     # 轮询直到元素消失或超时。早期实现只在 +3s 单次检查——Qoder 领取成功后的
     # 弹窗要 ~30s 才关闭，单次检查必误判"元素仍存在"→ 假失败（2026-10-21 事故：
@@ -2113,19 +2161,19 @@ def confirm_disappear(
             break
         if _time.time() >= deadline:
             logger.warning(
-                f"[{step_name}] ❌ [消失型] 目标元素仍存在（已等待 {timeout_sec}s）→ 可能未点击成功")
+                '[%s] ❌ [消失型] 目标元素仍存在（已等待 %ss）→ 可能未点击成功', step_name, timeout_sec)
             return False, f"元素仍存在（{timeout_sec}s 未消失）"
         _time.sleep(2.0)
 
     if confirm_templates:
         remaining_timeout = max(int(deadline - _time.time()), 2)
         if _wait_any_template(hwnd, confirm_templates, remaining_timeout, scales, confidences):
-            logger.info(f"[{step_name}] ✅ [消失型] 原元素消失且确认模板出现 → 操作成功")
+            logger.info('[%s] ✅ [消失型] 原元素消失且确认模板出现 → 操作成功', step_name)
             return True, "元素消失且确认模板匹配"
-        logger.warning(f"[{step_name}] ❌ [消失型] 原元素已消失，但未等到确认模板出现")
+        logger.warning('[%s] ❌ [消失型] 原元素已消失，但未等到确认模板出现', step_name)
         return False, "元素已消失但确认模板未出现"
 
-    logger.info(f"[{step_name}] ✅ [消失型] 目标元素已消失 → 操作成功")
+    logger.info('[%s] ✅ [消失型] 目标元素已消失 → 操作成功', step_name)
     return True, "元素已消失"
 
 
@@ -2162,8 +2210,8 @@ def confirm_text_change(
     """
     import time as _time
 
-    logger.debug(f"[{step_name}] [文字变化确认] 首次等待 {wait_time}秒，最长 {timeout_sec}秒...")
-    logger.info(f"[{step_name}] [文字变化] 期望: \"{target_text_before}\" → \"{expected_text_after}\"")
+    logger.debug('[%s] [文字变化确认] 首次等待 %s秒，最长 %s秒...', step_name, wait_time, timeout_sec)
+    logger.info('[%s] [文字变化] 期望: "%s" → "%s"', step_name, target_text_before, expected_text_after)
     deadline = _time.time() + max(int(timeout_sec), 1)
     _time.sleep(max(0, min(int(wait_time), max(int(timeout_sec), 1))))
 
@@ -2181,10 +2229,10 @@ def confirm_text_change(
                     ocr_kwargs["hwnd"] = hwnd
                 new_text_found = ocr_find_text(**ocr_kwargs)
                 if new_text_found:
-                    logger.info(f"[{step_name}] ✅ [文字变化] 检测到新文字 \"{expected_text_after}\"")
+                    logger.info('[%s] ✅ [文字变化] 检测到新文字 "%s"', step_name, expected_text_after)
                     return True, f"文字变化为:{expected_text_after}"
             except Exception as e:
-                logger.debug(f"[{step_name}] OCR检测失败: {str(e)}")
+                logger.debug('[%s] OCR检测失败: %s', step_name, str(e))
         if _time.time() >= deadline:
             break
         _time.sleep(2.0)
@@ -2192,16 +2240,16 @@ def confirm_text_change(
     # 策略B：使用确认模板匹配（OCR 轮询耗尽剩余时间后再查）
     if confirm_templates:
         remaining_timeout = max(int(deadline - _time.time()), 2)
-        logger.debug(f"[{step_name}] [文字变化] 检查确认模板 ({remaining_timeout}秒)...")
+        logger.debug('[%s] [文字变化] 检查确认模板 (%s秒)...', step_name, remaining_timeout)
 
         template_found = _wait_any_template(hwnd, confirm_templates, remaining_timeout, scales, confidences)
 
         if template_found:
-            logger.info(f"[{step_name}] ✅ [文字变化] 确认模板匹配成功")
+            logger.info('[%s] ✅ [文字变化] 确认模板匹配成功', step_name)
             return True, "确认模板匹配"
 
     # 都没找到
-    logger.warning(f"[{step_name}] ❌ [文字变化] 未检测到变化（期望:\"{expected_text_after}\"）")
+    logger.warning('[%s] ❌ [文字变化] 未检测到变化（期望:"%s"）', step_name, expected_text_after)
     return False, "未检测到文字变化"
 
 
@@ -2219,7 +2267,7 @@ def confirm_none(
     逻辑：
     - 直接认为成功，不做任何验证
     """
-    logger.info(f"[{step_name}] ℹ️ [无确认] 跳过验证，默认认为操作成功")
+    logger.info('[%s] ℹ️ [无确认] 跳过验证，默认认为操作成功', step_name)
     return True, "无验证-默认成功"
 
 
@@ -2265,7 +2313,7 @@ def execute_confirm_strategy(
             # 有确认模板 → 使用模板匹配（兼容旧配置）
             confirm_type = "template_match"
 
-    logger.debug(f"[{step_name}] 确认策略: {confirm_type}")
+    logger.debug('[%s] 确认策略: %s', step_name, confirm_type)
 
     # 路由到对应的确认策略
     if confirm_type == "disappear":
@@ -2311,10 +2359,10 @@ def execute_confirm_strategy(
         if confirm_templates:
             found = _wait_any_template(hwnd, confirm_templates, confirm_timeout, scales, confidences, stop_check=stop_check)
             if found:
-                logger.info(f"[{step_name}] ✅ [模板匹配] 确认模板找到")
+                logger.info('[%s] ✅ [模板匹配] 确认模板找到', step_name)
                 return True, "确认模板匹配"
             else:
-                logger.warning(f"[{step_name}] ❌ [模板匹配] 未找到确认模板")
+                logger.warning('[%s] ❌ [模板匹配] 未找到确认模板', step_name)
                 return False, "确认模板未找到"
         else:
             # 无模板，降级为无确认
@@ -2322,7 +2370,7 @@ def execute_confirm_strategy(
 
     else:
         # 未知类型，降级为无确认
-        logger.warning(f"[{step_name}] ⚠️ 未知的确认类型 '{confirm_type}'，降级为无确认")
+        logger.warning("[%s] ⚠️ 未知的确认类型 '%s'，降级为无确认", step_name, confirm_type)
         return confirm_none(logger=logger, step_name=step_name)
 
 
@@ -2430,20 +2478,20 @@ def close_flow_processes(
     if pid and int(pid) not in protected:
         try:
             ProcessSupervisor.safe_kill_process(int(pid), timeout=3)
-            logger.info(f"[{flow_key}] 已关闭流程进程树 PID={pid}")
+            logger.info('[%s] 已关闭流程进程树 PID=%s', flow_key, pid)
         except Exception as exc:
-            logger.warning(f"[{flow_key}] 关闭流程进程 PID={pid} 失败: {exc}")
+            logger.warning('[%s] 关闭流程进程 PID=%s 失败: %s', flow_key, pid, exc)
 
     for name in process_names or []:
         for proc in _iter_processes_by_exact_name(name):
             if proc.pid in protected:
-                logger.info(f"[{flow_key}] 跳过受保护进程 {name} PID={proc.pid}（当前进程树）")
+                logger.info('[%s] 跳过受保护进程 %s PID=%s（当前进程树）', flow_key, name, proc.pid)
                 continue
             try:
                 ProcessSupervisor.safe_kill_process(proc.pid, timeout=3)
-                logger.info(f"[{flow_key}] 已清理残留进程 {name} PID={proc.pid}")
+                logger.info('[%s] 已清理残留进程 %s PID=%s', flow_key, name, proc.pid)
             except Exception as exc:
-                logger.warning(f"[{flow_key}] 清理残留进程 {name} PID={proc.pid} 失败: {exc}")
+                logger.warning('[%s] 清理残留进程 %s PID=%s 失败: %s', flow_key, name, proc.pid, exc)
 
 
 
@@ -2512,16 +2560,16 @@ def _run_retry_prev_recover(
         if kind != "escape":
             # 配置拼错时显式告警而不是静默忽略，避免「以为配了清场其实没生效」
             logger.warning(
-                f"[{flow_key}] retry_prev_recover 未知动作 {item!r}，跳过"
+                '[%s] retry_prev_recover 未知动作 %r，跳过', flow_key, item
             )
             continue
         try:
             if hwnd:
                 _focus_window(hwnd)
             press_key_scancode("escape")
-            logger.info(f"[{flow_key}] 回退重试前已发 ESC 收残留弹层")
+            logger.info('[%s] 回退重试前已发 ESC 收残留弹层', flow_key)
         except Exception as exc:  # noqa: BLE001 - 清场失败不应阻断回退本身
-            logger.debug(f"[{flow_key}] 回退前发 ESC 失败（忽略）: {exc}")
+            logger.debug('[%s] 回退前发 ESC 失败（忽略）: %s', flow_key, exc)
         time.sleep(1.0)  # 留给菜单收起动画，避免下一次点击又落在弹层上
 
 
@@ -2787,8 +2835,7 @@ def _act_press_key(ctx: _StepActionContext) -> _StepActionResult:
             if i < presses - 1:
                 time.sleep(interval)
         ctx.logger.info(
-            f"[{ctx.flow_key}] 步骤{ctx.step_no}已按 {key} ×{presses}"
-            f"（扫描码，第 {attempt} 次）"
+            '[%s] 步骤%s已按 %s ×%s（扫描码，第 %s 次）', ctx.flow_key, ctx.step_no, key, presses, attempt
         )
         if not verify_texts:
             return True, f"已按 {key} ×{presses}", ctx.hwnd, ctx.pid
@@ -2799,7 +2846,7 @@ def _act_press_key(ctx: _StepActionContext) -> _StepActionResult:
                 return False, "用户已请求停止", ctx.hwnd, ctx.pid
             if _ocr_locate_in_window(ctx.logger, ctx.hwnd, verify_texts):
                 ctx.logger.info(
-                    f"[{ctx.flow_key}] 步骤{ctx.step_no}按键生效（OCR 见 {verify_texts}）"
+                    '[%s] 步骤%s按键生效（OCR 见 %s）', ctx.flow_key, ctx.step_no, verify_texts
                 )
                 verified = True
                 break
@@ -2807,8 +2854,7 @@ def _act_press_key(ctx: _StepActionContext) -> _StepActionResult:
         if verified:
             return True, f"已按 {key}，页面特征已出现", ctx.hwnd, ctx.pid
         ctx.logger.warning(
-            f"[{ctx.flow_key}] 步骤{ctx.step_no}按 {key} 后 {verify_timeout:.0f}s "
-            f"未见 {verify_texts}，重按"
+            '[%s] 步骤%s按 %s 后 %.0fs 未见 %s，重按', ctx.flow_key, ctx.step_no, key, verify_timeout, verify_texts
         )
     return False, f"按 {key} ×{attempts} 轮后未见 {verify_texts}", ctx.hwnd, ctx.pid
 
@@ -2852,8 +2898,7 @@ def _act_wait_for_log(ctx: _StepActionContext) -> _StepActionResult:
     # 提速用的前置步把整条流程判死。
     if bool(step.get("optional_if_missing", False)):
         ctx.logger.warning(
-            f"[{ctx.flow_key}] 步骤{ctx.step_no}日志等待未命中，按 optional 跳过: "
-            f"{ctx.name} ({msg})"
+            '[%s] 步骤%s日志等待未命中，按 optional 跳过: %s (%s)', ctx.flow_key, ctx.step_no, ctx.name, msg
         )
         return True, "", ctx.hwnd, ctx.pid
     return False, str(msg or ""), ctx.hwnd, ctx.pid
@@ -2946,11 +2991,15 @@ _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
     # 逐个验证的候选比例坐标，两样都没配就诚实失败（见 runtime/nshm_youli.py）。
     "nshm_youli": _module_action(
         ".nshm_youli", "run_youli_daily", "游历完成"),
-    # 逆水寒手游：日课「青崖书看板」——推荐区五卡状态（亮度判可领/已领 + OCR 认卡名）
+    # 逆水寒手游：日课「青崖书看板」——推荐区五卡状态（OCR 认「领取」水印判可领 + 卡名）
     # → 逐个领取 → 游历 / 朋友圈子任务（无固定先后，每轮重新读板再挑）→ 不认识的卡
     # 点右上角刷新 → 点左下 100 进度节点 → ESC 回大世界。见 runtime/nshm_daily.py。
     "nshm_daily": _module_action(
         ".nshm_daily", "run_daily_board", "日课完成"),
+    # 逆水寒手游：回赞（主世界 ESC → 主页 → 详情 → 记录 → 当天记录点头像 → 进入个人主页
+    # → 点赞 → ESC 一次回记录 → 重复 → 回主世界）。见 runtime/nshm_like_back.py。
+    "nshm_like_back": _module_action(
+        ".nshm_like_back", "run_like_back", "回赞完成"),
     # 脚本任务清单同步：点标签页 → 滚动扫描 → 勾选新出现条目（XM/CJ）
     "script_checklist_sync": _custom_action(_act_script_checklist_sync, "清单同步完成"),
     # 通用扫描码按键（内部自带 OCR 复验与重按循环，成功日志由实现自己打）
@@ -3022,12 +3071,21 @@ def _dispatch_step_action(
         steps_hit_ts=steps_hit_ts,
         flow_started_ts=flow_started_ts,
     )
-    ok, msg, hwnd, pid = _run_step_action(spec, ctx)
+    # 2026-12-13 #802/#804：内建动作抛异常时，模块自己的取证点多半在 return 路径上，
+    # 异常会直接穿过去（日课看板就是二元解包当场炸，_record_failure 一行没跑）。这里是
+    # 25 个内建动作的唯一入口，注册表 _STEP_ACTION_SPECS 以后新增动作自动被覆盖。
+    # 守卫只负责在窗口还活着时留证（截图 + 当帧 OCR），异常原样抛给调用方照旧收口。
+    from .evidence_guard import evidence_on_exception
+
+    with evidence_on_exception(
+        logger, flow_key, f"步骤{step_no} {name}（{action}）", hwnd=hwnd
+    ):
+        ok, msg, hwnd, pid = _run_step_action(spec, ctx)
     if ok:
         # label 为空 = 该动作自己打过程日志；msg 为空 = 没什么好汇报的（如
         # wait_for_log 的 optional 跳过），都不补成功行。
         if spec.label and msg:
-            logger.info(f"[{flow_key}] 步骤{step_no}{spec.label}: {msg}")
+            logger.info('[%s] 步骤%s%s: %s', flow_key, step_no, spec.label, msg)
         return True, "", hwnd, pid
     return False, f"[{flow_key}] 步骤失败: {name} ({msg})", hwnd, pid
 
@@ -3065,12 +3123,12 @@ def _collect_failure_evidence(
             try:
                 prec_engine = _get_precision_engine(logger)
             except Exception as exc:
-                logger.debug(f"[{flow_key}] 取证高精度引擎获取失败: {exc}")
+                logger.debug('[%s] 取证高精度引擎获取失败: %s', flow_key, exc)
         results = ocr_window_content(logger, hwnd=hwnd, engine=prec_engine)
         if results:
-            logger.warning(f"[{flow_key}] 步骤失败时屏幕文字:")
+            logger.warning('[%s] 步骤失败时屏幕文字:', flow_key)
             for r in results[:10]:
-                logger.warning(f"  - \"{r['text']}\" (置信度: {r['confidence']:.2f}) @ {r['center']}")
+                logger.warning('  - "%s" (置信度: %.2f) @ %s', r['text'], r['confidence'], r['center'])
         ocr_results = results
     except Exception as exc:
         logger.debug("[%s] 输出 OCR 失败样本异常: %s", flow_key, exc)
@@ -3137,8 +3195,7 @@ def _resolve_start_guard(
             ):
                 start_index = max(0, min(skip_to - 1, max(0, steps_len - 1)))
                 logger.info(
-                    f"[{flow_key}] 已在主界面（{os.path.basename(guard_tpl)} 命中），"
-                    f"跳过前 {start_index} 步"
+                    '[%s] 已在主界面（%s 命中），跳过前 %s 步', flow_key, os.path.basename(guard_tpl), start_index
                 )
     proc_guard = cfg.get("skip_steps_if_process")
     if isinstance(proc_guard, dict) and str(proc_guard.get("process_name") or "").strip():
@@ -3158,8 +3215,7 @@ def _resolve_start_guard(
                     continue
             if skip_indices:
                 logger.info(
-                    f"[{flow_key}] 进程 {proc_name} 已在运行，跳过步骤 "
-                    f"{sorted(n + 1 for n in skip_indices)}（不再走启动器）"
+                    '[%s] 进程 %s 已在运行，跳过步骤 %s（不再走启动器）', flow_key, proc_name, sorted(n + 1 for n in skip_indices)
                 )
     return start_index, skip_indices
 
@@ -3197,14 +3253,13 @@ def _log_script_version(flow_key: str, exe_path: str, logger: logging.Logger) ->
     except FileNotFoundError:
         pass
     except Exception as exc:  # noqa: BLE001 - 状态文件损坏只影响提示，不影响流程
-        logger.debug(f"[{flow_key}] 读取脚本版本状态失败: {exc}")
+        logger.debug('[%s] 读取脚本版本状态失败: %s', flow_key, exc)
     if prev and prev != version:
         logger.info(
-            f"[{flow_key}] 脚本版本变化: {prev} -> {version}"
-            f"（更新后首跑；更新提示由前置「检查更新」步骤自动点掉）"
+            '[%s] 脚本版本变化: %s -> %s（更新后首跑；更新提示由前置「检查更新」步骤自动点掉）', flow_key, prev, version
         )
     else:
-        logger.info(f"[{flow_key}] 脚本版本: {version}")
+        logger.info('[%s] 脚本版本: %s', flow_key, version)
     if prev != version:
         try:
             state[flow_key] = version
@@ -3212,7 +3267,7 @@ def _log_script_version(flow_key: str, exe_path: str, logger: logging.Logger) ->
             _SCRIPT_VERSION_STATE.write_text(
                 json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as exc:  # noqa: BLE001 - 同上，展示性状态，失败不影响流程
-            logger.debug(f"[{flow_key}] 写脚本版本状态失败: {exc}")
+            logger.debug('[%s] 写脚本版本状态失败: %s', flow_key, exc)
 
 
 def _script_ver_tuple(version: str) -> Tuple[int, ...]:
@@ -3309,7 +3364,7 @@ def _find_newer_script_exe(exe_path: str, *, since_ts: float = 0.0) -> str:
                 continue
             if not _pe_file_complete(str(cand)):
                 # 下载中途的半成品：版本号再新也不能用（2026-11-15 XM 截断事故 #357）
-                logging.getLogger("GameAutomation").debug(f"跳过未下载完整的脚本 exe: {cand}")
+                logging.getLogger("GameAutomation").debug('跳过未下载完整的脚本 exe: %s', cand)
                 continue
             cand_ver = _detect_script_version(cand.name)
             cand_tuple = _script_ver_tuple(cand_ver) if cand_ver else None
@@ -3326,7 +3381,7 @@ def _find_newer_script_exe(exe_path: str, *, since_ts: float = 0.0) -> str:
                 if m >= since_ts and (best_key is None or m > best_key):
                     best, best_key = str(cand), m
     except OSError as exc:
-        logging.getLogger("GameAutomation").debug(f"扫描脚本目录失败: {exc}")
+        logging.getLogger("GameAutomation").debug('扫描脚本目录失败: %s', exc)
         return ""
     return best
 
@@ -3350,7 +3405,7 @@ def _wait_script_update_exe(
         if newer:
             return newer
         time.sleep(5)
-    logger.info(f"[{flow_key}] 等待新版本 exe 超时（{timeout_sec}s）")
+    logger.info('[%s] 等待新版本 exe 超时（%ss）', flow_key, timeout_sec)
     return ""
 
 
@@ -3362,11 +3417,11 @@ def _delete_old_script_exe(
         return
     try:
         os.remove(old_exe_path)
-        logger.info(f"[{flow_key}] 已删除旧版本脚本: {old_exe_path}")
+        logger.info('[%s] 已删除旧版本脚本: %s', flow_key, old_exe_path)
     except FileNotFoundError:
         pass
     except Exception as exc:  # noqa: BLE001 - 旧文件可能被占用/权限不足，删除失败不影响流程
-        logger.warning(f"[{flow_key}] 删除旧版本脚本失败（不影响使用）: {exc}")
+        logger.warning('[%s] 删除旧版本脚本失败（不影响使用）: %s', flow_key, exc)
 
 
 # ── 全屏遮罩/活动弹窗兜底（2026-11-26 WorkBuddy 成长计划事故）──────────────
@@ -3476,16 +3531,16 @@ def _run_anchor_click(
         action.get("anchor_texts") or action.get("anchor")
     )
     if not texts:
-        logger.warning(f"[{flow_key}] 遮罩兜底：anchor_click 未配置 anchor_texts")
+        logger.warning('[%s] 遮罩兜底：anchor_click 未配置 anchor_texts', flow_key)
         return False
     try:
         results = ocr_window_content(logger, hwnd=hwnd) or []
     except Exception as exc:  # noqa: BLE001 - 扫描失败就当没找到
-        logger.debug(f"[{flow_key}] 遮罩兜底：anchor_click OCR 失败: {exc}")
+        logger.debug('[%s] 遮罩兜底：anchor_click OCR 失败: %s', flow_key, exc)
         return False
     anchor, matched = find_text_anchor(results, rect, texts, band=action.get("band"))
     if anchor is None:
-        logger.info(f"[{flow_key}] 遮罩兜底：锚点文字 {texts} 不在场，跳过 anchor_click")
+        logger.info('[%s] 遮罩兜底：锚点文字 %s 不在场，跳过 anchor_click', flow_key, texts)
         return False
     try:
         off = action.get("offset") or (0, 0)
@@ -3502,12 +3557,17 @@ def _run_anchor_click(
     left, top, win_w, win_h = rect
     lx, ly = px - left, py - top
     if not (0 <= lx < win_w and 0 <= ly < win_h):
-        logger.info(f"[{flow_key}] 遮罩兜底：anchor_click 目标点出窗 ({lx},{ly})，跳过")
+        logger.info('[%s] 遮罩兜底：anchor_click 目标点出窗 (%s,%s)，跳过', flow_key, lx, ly)
         return False
     clicked = _click_window_local(hwnd, lx, ly, clicks=1, background=False)
     logger.info(
-        f"[{flow_key}] 遮罩兜底：anchor_click 锚点「{matched}」-> 点击 "
-        f"{'精修X' if refined else '偏移点'} 窗口内({lx},{ly}) -> {clicked}"
+        '[%s] 遮罩兜底：anchor_click 锚点「%s」-> 点击 %s 窗口内(%s,%s) -> %s',
+        flow_key,
+        matched,
+        '精修X' if refined else '偏移点',
+        lx,
+        ly,
+        clicked,
     )
     return clicked is not False
 
@@ -3547,7 +3607,7 @@ def _run_uia_close(
         if str(n or "").strip()
     ]
     if not names:
-        logger.warning(f"[{flow_key}] 遮罩兜底：uia_close 未配置 names")
+        logger.warning('[%s] 遮罩兜底：uia_close 未配置 names', flow_key)
         return False
     excludes = [
         str(w).strip()
@@ -3558,7 +3618,7 @@ def _run_uia_close(
         import comtypes
         import comtypes.client
     except ImportError as exc:
-        logger.debug(f"[{flow_key}] 遮罩兜底：uia_close 缺 comtypes 依赖，跳过: {exc}")
+        logger.debug('[%s] 遮罩兜底：uia_close 缺 comtypes 依赖，跳过: %s', flow_key, exc)
         return False
     try:
         comtypes.CoInitialize()
@@ -3577,7 +3637,7 @@ def _run_uia_close(
         )
         found = root.FindAll(UIAC.TreeScope_Descendants, cond)
     except Exception as exc:  # noqa: BLE001 - 句柄失效/树不可用都按没找到处理
-        logger.debug(f"[{flow_key}] 遮罩兜底：uia_close 控件树不可用: {exc}")
+        logger.debug('[%s] 遮罩兜底：uia_close 控件树不可用: %s', flow_key, exc)
         return False
 
     rect = _window_rect(hwnd)
@@ -3613,16 +3673,16 @@ def _run_uia_close(
                 if not (x0 <= fx <= x1 and y0 <= fy <= y1):
                     continue
         if rect is None:
-            logger.debug(f"[{flow_key}] 遮罩兜底：uia_close 窗口 rect 不可用，跳过点击")
+            logger.debug('[%s] 遮罩兜底：uia_close 窗口 rect 不可用，跳过点击', flow_key)
             return False
         lx, ly = cx - rect[0], cy - rect[1]
         clicked = _click_window_local(hwnd, lx, ly, clicks=1, background=False)
         logger.info(
-            f"[{flow_key}] 遮罩兜底：uia_close 按钮「{name}」@ 局部({lx},{ly}) -> {clicked}"
+            '[%s] 遮罩兜底：uia_close 按钮「%s」@ 局部(%s,%s) -> %s', flow_key, name, lx, ly, clicked
         )
         return clicked is not False
     logger.info(
-        f"[{flow_key}] 遮罩兜底：uia_close 遍历 {count} 个按钮，无 Name 匹配 {names} 的目标"
+        '[%s] 遮罩兜底：uia_close 遍历 %s 个按钮，无 Name 匹配 %s 的目标', flow_key, count, names
     )
     return False
 
@@ -3648,7 +3708,7 @@ def _run_overlay_action(
             press_key_scancode(key)
             if idx < presses - 1:
                 time.sleep(0.8)
-        logger.info(f"[{flow_key}] 遮罩兜底：已按 {key} ×{presses}（扫描码）")
+        logger.info('[%s] 遮罩兜底：已按 %s ×%s（扫描码）', flow_key, key, presses)
         return True
     if kind == "anchor_click":
         return _run_anchor_click(logger, flow_key, hwnd, action)
@@ -3658,7 +3718,7 @@ def _run_overlay_action(
         path = _resolve_overlay_template(str(action.get("template") or ""))
         if not path:
             logger.warning(
-                f"[{flow_key}] 遮罩兜底：关闭模板不存在 {action.get('template')!r}"
+                '[%s] 遮罩兜底：关闭模板不存在 %r', flow_key, action.get('template')
             )
             return False
         center = _locate_template_in_window(
@@ -3670,13 +3730,13 @@ def _run_overlay_action(
         )
         if not center:
             logger.info(
-                f"[{flow_key}] 遮罩兜底：关闭模板 {os.path.basename(path)} 未命中"
+                '[%s] 遮罩兜底：关闭模板 %s 未命中', flow_key, os.path.basename(path)
             )
             return False
         clicked = _click_window_local(hwnd, center[0], center[1], clicks=1, background=False)
         region_tag = f" [region={action.get('region')}]" if action.get("region") else ""
         logger.info(
-            f"[{flow_key}] 遮罩兜底：点击 {os.path.basename(path)} @ {center}{region_tag} -> {clicked}"
+            '[%s] 遮罩兜底：点击 %s @ %s%s -> %s', flow_key, os.path.basename(path), center, region_tag, clicked
         )
         return clicked is not False
     if kind == "click_frac":
@@ -3691,10 +3751,10 @@ def _run_overlay_action(
         x, y = int(rect[2] * fx), int(rect[3] * fy)
         clicked = _click_window_local(hwnd, x, y, clicks=1, background=False)
         logger.info(
-            f"[{flow_key}] 遮罩兜底：比例点击 ({fx:.3f},{fy:.3f}) -> 窗口内({x},{y}) -> {clicked}"
+            '[%s] 遮罩兜底：比例点击 (%.3f,%.3f) -> 窗口内(%s,%s) -> %s', flow_key, fx, fy, x, y, clicked
         )
         return clicked is not False
-    logger.warning(f"[{flow_key}] 遮罩兜底：未知动作类型 {kind!r}")
+    logger.warning('[%s] 遮罩兜底：未知动作类型 %r', flow_key, kind)
     return False
 
 
@@ -3751,7 +3811,7 @@ def _dismiss_external_popups(
     try:
         conf = get_popup_dismiss_config()
     except Exception as exc:  # noqa: BLE001
-        logger.debug(f"[{flow_key}] 弹窗复检读配置失败: {exc}")
+        logger.debug('[%s] 弹窗复检读配置失败: %s', flow_key, exc)
         return 0
     if not isinstance(conf, dict) or not conf.get("enabled"):
         return 0
@@ -3771,7 +3831,7 @@ def _dismiss_external_popups(
         if isinstance(kws, str):
             kws = [kws]
         if _flow_owns_window(cfg or {}, kws):
-            logger.debug(f"[{flow_key}] 弹窗复检：规则 {kws} 属于本流程自己的窗口，跳过")
+            logger.debug('[%s] 弹窗复检：规则 %s 属于本流程自己的窗口，跳过', flow_key, kws)
             continue
         rules.append(rule)
     if not rules:
@@ -3779,10 +3839,10 @@ def _dismiss_external_popups(
     try:
         handled = dismiss_blocking_popups({**conf, "rules": rules}, logger)
     except Exception as exc:  # noqa: BLE001 - 清理弹窗失败绝不阻断流程
-        logger.debug(f"[{flow_key}] 弹窗复检失败: {exc}")
+        logger.debug('[%s] 弹窗复检失败: %s', flow_key, exc)
         return 0
     if handled:
-        logger.info(f"[{flow_key}] 流程中复检清理挡路弹窗 {handled} 个")
+        logger.info('[%s] 流程中复检清理挡路弹窗 %s 个', flow_key, handled)
     return handled
 
 
@@ -3829,7 +3889,7 @@ def _dismiss_flow_overlay(
         else:
             hits = _overlay_signature_hits(logger, hwnd, texts)
     except Exception as exc:  # noqa: BLE001 - 遮罩探测失败按"没有遮罩"处理
-        logger.debug(f"[{flow_key}] 遮罩特征扫描失败: {exc}")
+        logger.debug('[%s] 遮罩特征扫描失败: %s', flow_key, exc)
         return False
     if len(hits) < require:
         return False
@@ -3839,13 +3899,13 @@ def _dismiss_flow_overlay(
     if state is not None:
         state["count"] = int(state.get("count", 0)) + 1
     logger.warning(
-        f"[{flow_key}] 检测到全屏遮罩/活动弹窗（命中 {hits}，阈值 {require} 条），尝试关闭"
+        '[%s] 检测到全屏遮罩/活动弹窗（命中 %s，阈值 %s 条），尝试关闭', flow_key, hits, require
     )
     for action in actions:
         try:
             _run_overlay_action(logger, flow_key, hwnd, action, scales, confidences)
         except Exception as exc:  # noqa: BLE001 - 单个动作失败继续试下一个
-            logger.warning(f"[{flow_key}] 遮罩关闭动作异常: {exc}")
+            logger.warning('[%s] 遮罩关闭动作异常: %s', flow_key, exc)
         if not _sleep_interruptible(settle, stop_check):
             return False
         try:
@@ -3857,12 +3917,11 @@ def _dismiss_flow_overlay(
             remain = []
         if len(remain) < require:
             logger.info(
-                f"[{flow_key}] 全屏遮罩已关闭（剩余特征 {remain}），继续执行当前步骤"
+                '[%s] 全屏遮罩已关闭（剩余特征 %s），继续执行当前步骤', flow_key, remain
             )
             return True
     logger.warning(
-        f"[{flow_key}] 遮罩关闭失败（{len(actions)} 个动作都没生效），"
-        "继续按未匹配处理；补新手段请加 overlay_guard.actions"
+        '[%s] 遮罩关闭失败（%s 个动作都没生效），继续按未匹配处理；补新手段请加 overlay_guard.actions', flow_key, len(actions)
     )
     return False
 
@@ -4055,7 +4114,7 @@ def _locate_step_target(
     while time.time() < end:
         # 步骤搜索期间响应停止请求：直接退出，由 finally 按既有 close_on_exit 规则收尾
         if _stop_requested(stop_check):
-            logger.info(f"[{flow_key}] 用户已请求停止，中断步骤{spec.no}「{spec.name}」")
+            logger.info('[%s] 用户已请求停止，中断步骤%s「%s」', flow_key, spec.no, spec.name)
             return _StepLocateResult(None, None, hwnd, pid, local_region, stopped=True)
         # 每轮匹配续命：wait_template 的 timeout_sec 可达 1200~3600s，
         # 无心跳会被任务看门狗误判卡死强杀（2026-11-09 审计 P1-2）
@@ -4076,13 +4135,13 @@ def _locate_step_target(
                         stop_check=stop_check,
                     )
                     if switched_hwnd:
-                        logger.info(f"[{flow_key}] 已切换到进程窗口: {spec.process_name} PID={proc.pid} HWND={switched_hwnd}")
+                        logger.info('[%s] 已切换到进程窗口: %s PID=%s HWND=%s', flow_key, spec.process_name, proc.pid, switched_hwnd)
                         pid = proc.pid
                         hwnd = switched_hwnd
                         local_region = None
                         step_local_region.pop(spec.index, None)
                     else:
-                        logger.warning(f"[{flow_key}] 目标进程已出现，但未找到可见窗口: {spec.process_name} PID={proc.pid}")
+                        logger.warning('[%s] 目标进程已出现，但未找到可见窗口: %s PID=%s', flow_key, spec.process_name, proc.pid)
                 break
         else:
             # 等待期间目标进程自启（2026-12-03）：NTE_MONTHLY 点完
@@ -4108,8 +4167,12 @@ def _locate_step_target(
             )
             if refreshed_hwnd and refreshed_hwnd != hwnd:
                 logger.info(
-                    f"[{flow_key}] 匹配期间窗口已切换: {hwnd} -> {refreshed_hwnd} "
-                    f"{_window_rect(hwnd)} -> {_window_rect(refreshed_hwnd)}"
+                    '[%s] 匹配期间窗口已切换: %s -> %s %s -> %s',
+                    flow_key,
+                    hwnd,
+                    refreshed_hwnd,
+                    _window_rect(hwnd),
+                    _window_rect(refreshed_hwnd),
                 )
                 hwnd = refreshed_hwnd
                 local_region = None
@@ -4142,9 +4205,11 @@ def _locate_step_target(
                     window_dead_since = now
                 elif now - window_dead_since >= dead_window_timeout:
                     logger.warning(
-                        f"[{flow_key}] 步骤{spec.no}「{spec.name}」窗口连续 "
-                        f"{now - window_dead_since:.0f}s 不可用（最小化/句柄失效），"
-                        f"提前结束本轮匹配，转入重试/失败取证"
+                        '[%s] 步骤%s「%s」窗口连续 %.0fs 不可用（最小化/句柄失效），提前结束本轮匹配，转入重试/失败取证',
+                        flow_key,
+                        spec.no,
+                        spec.name,
+                        now - window_dead_since,
                     )
                     break
             else:
@@ -4157,8 +4222,12 @@ def _locate_step_target(
                 center = _fixed_click_point(hwnd, step)
                 if center is None:
                     logger.error(
-                        f"[{flow_key}] 步骤{spec.no}「{spec.name}」固定点击坐标无效: "
-                        f"x_frac={step.get('x_frac')!r}, y_frac={step.get('y_frac')!r}"
+                        '[%s] 步骤%s「%s」固定点击坐标无效: x_frac=%r, y_frac=%r',
+                        flow_key,
+                        spec.no,
+                        spec.name,
+                        step.get('x_frac'),
+                        step.get('y_frac'),
                     )
                     break
                 match_method = "fixed"
@@ -4178,7 +4247,7 @@ def _locate_step_target(
                     confidences=confidences,
                 )
                 if center:
-                    logger.info(f"[{spec.target_label}] 全屏模板匹配成功 @ {center}")
+                    logger.info('[%s] 全屏模板匹配成功 @ %s', spec.target_label, center)
                     match_method = "template_screen"
                 elif spec.enable_ocr and spec.target_texts:
                     center = _ocr_locate_in_window(
@@ -4195,7 +4264,7 @@ def _locate_step_target(
                         save_debug=spec.ocr_debug,
                     )
                     if center:
-                        logger.info(f"[{spec.target_label}] 全屏OCR匹配成功 @ {center}")
+                        logger.info('[%s] 全屏OCR匹配成功 @ %s', spec.target_label, center)
                         match_method = "ocr_screen"
             else:
                 # 步骤级 OCR 区域（窗口相对，实时换算）：紧裁剪让小字特征
@@ -4214,7 +4283,7 @@ def _locate_step_target(
                         )
                         step_engine = _get_precision_engine(logger)
                     except Exception as exc:
-                        logger.debug(f"[{flow_key}] 高精度引擎获取失败: {exc}")
+                        logger.debug('[%s] 高精度引擎获取失败: %s', flow_key, exc)
                 center, match_method = _locate_with_ocr_fallback(
                     logger=logger,
                     hwnd=hwnd,
@@ -4251,13 +4320,16 @@ def _locate_step_target(
                                               background=False, hold_sec=dismiss_hold)
                 if clicked is False:
                     logger.warning(
-                        f"[{flow_key}] 步骤{spec.no}「{spec.name}」弹窗点击被防护闸拦下，"
-                        "本轮不发输入，继续等待目标"
+                        '[%s] 步骤%s「%s」弹窗点击被防护闸拦下，本轮不发输入，继续等待目标', flow_key, spec.no, spec.name
                     )
                 else:
                     logger.info(
-                        f"[{flow_key}] 步骤{spec.no}「{spec.name}」已点击弹窗 "
-                        f"({center[0]}, {center[1]}) [方式: ocr_dismiss]，继续等待"
+                        '[%s] 步骤%s「%s」已点击弹窗 (%s, %s) [方式: ocr_dismiss]，继续等待',
+                        flow_key,
+                        spec.no,
+                        spec.name,
+                        center[0],
+                        center[1],
                     )
                 center = None
                 match_method = None
@@ -4301,14 +4373,13 @@ def _click_step_target(
             hovered = _hover_window_local(hwnd, center[0], center[1])
         if hovered is False:
             logger.warning(
-                f"[{flow_key}] 步骤{spec.no}「{spec.name}」悬停被防护闸拦下，"
-                "目标窗口不在前台，未移动鼠标"
+                '[%s] 步骤%s「%s」悬停被防护闸拦下，目标窗口不在前台，未移动鼠标', flow_key, spec.no, spec.name
             )
         else:
-            logger.info(f"[{flow_key}] 已悬停: ({center[0]}, {center[1]}) [方式: {match_method}]")
+            logger.info('[%s] 已悬停: (%s, %s) [方式: %s]', flow_key, center[0], center[1], match_method)
         return True, "", hwnd, local_region
     if spec.no_click:
-        logger.info(f"[{flow_key}] 仅确认不点击: {spec.name}")
+        logger.info('[%s] 仅确认不点击: %s', flow_key, spec.name)
         return True, "", hwnd, local_region
 
     # 新人像点击的「先等再点」（2026-12-09 WorkBuddy）：App 在窗口
@@ -4337,11 +4408,10 @@ def _click_step_target(
             ), hwnd, local_region
         if settled_center != center:
             logger.info(
-                f"[{flow_key}] 步骤{spec.no}等待 {settle_sec:.1f}s 后窗口已移动，"
-                f"点击点重算: {center} -> {settled_center}"
+                '[%s] 步骤%s等待 %.1fs 后窗口已移动，点击点重算: %s -> %s', flow_key, spec.no, settle_sec, center, settled_center
             )
         else:
-            logger.info(f"[{flow_key}] 步骤{spec.no}已等待 {settle_sec:.1f}s（App 状态回填），准备点击")
+            logger.info('[%s] 步骤%s已等待 %.1fs（App 状态回填），准备点击', flow_key, spec.no, settle_sec)
         center = settled_center
     # 2026-11-04：所有前台点击默认极短按住（见 DEFAULT_CLICK_HOLD_SEC）。
     # 未配置 → None 用全局默认；显式 0 → 瞬时；>0 → 指定时长（绝区零 0.08）。
@@ -4367,8 +4437,15 @@ def _click_step_target(
     else:
         shown = DEFAULT_CLICK_HOLD_SEC if effective_hold is None else effective_hold
         hold_tag = f"[按住: {shown:.2f}s]" if shown > 0 else "[瞬时]"
-    logger.info(f"[{flow_key}] 已点击: ({center[0]}, {center[1]}) "
-                f"[方式: {match_method}][点击: {'后台' if spec.use_background else '前台'}]{hold_tag}")
+    logger.info(
+        '[%s] 已点击: (%s, %s) [方式: %s][点击: %s]%s',
+        flow_key,
+        center[0],
+        center[1],
+        match_method,
+        '后台' if spec.use_background else '前台',
+        hold_tag,
+    )
 
     refreshed_hwnd = _refresh_flow_window(
         pid,
@@ -4378,8 +4455,7 @@ def _click_step_target(
     )
     if refreshed_hwnd and refreshed_hwnd != hwnd:
         logger.info(
-            f"[{flow_key}] 点击后检测到窗口切换: {hwnd} -> {refreshed_hwnd} "
-            f"{_window_rect(hwnd)} -> {_window_rect(refreshed_hwnd)}"
+            '[%s] 点击后检测到窗口切换: %s -> %s %s -> %s', flow_key, hwnd, refreshed_hwnd, _window_rect(hwnd), _window_rect(refreshed_hwnd)
         )
         hwnd = refreshed_hwnd
         local_region = None
@@ -4407,9 +4483,9 @@ def _next_step_after_failure(
     if step_attempts[index] > spec.max_attempts:
         return None
     if spec.on_fail == "retry_prev" and index > 0:
-        logger.warning(f"[{flow_key}] 步骤{spec.no}{reason}，回退到上一步重试")
+        logger.warning('[%s] 步骤%s%s，回退到上一步重试', flow_key, spec.no, reason)
         return index - 1
-    logger.warning(f"[{flow_key}] 步骤{spec.no}{reason}，重试当前步骤")
+    logger.warning('[%s] 步骤%s%s，重试当前步骤', flow_key, spec.no, reason)
     return index
 
 
@@ -4487,9 +4563,9 @@ def run_flow(
     blocking_issues = _config_errors(config_issues)
     for issue in config_issues:
         if issue in blocking_issues:
-            logger.error(f"[{flow_key}] 流程配置校验未通过: {issue}")
+            logger.error('[%s] 流程配置校验未通过: %s', flow_key, issue)
         else:
-            logger.warning(f"[{flow_key}] 流程配置校验提示: {issue}")
+            logger.warning('[%s] 流程配置校验提示: %s', flow_key, issue)
     if blocking_issues:
         return False, (
             f"[{flow_key}] 流程配置校验未通过，已拒绝启动："
@@ -4500,8 +4576,7 @@ def run_flow(
         for s in cfg.get("steps") or []
     ):
         logger.warning(
-            f"[{flow_key}] stop_after_step={stop_after_step!r} 在本流程里没有同名步骤，"
-            "本次会一直跑到最后一步"
+            '[%s] stop_after_step=%r 在本流程里没有同名步骤，本次会一直跑到最后一步', flow_key, stop_after_step
         )
 
     close_on_exit = bool(cfg.get("close_process_on_finish", False))
@@ -4518,7 +4593,7 @@ def run_flow(
     # Popen 不认 .lnk（WinError 193），进程名字段也要对得上真实进程名。
     resolved_exe = _resolve_shortcut_target(exe_path)
     if resolved_exe != exe_path:
-        logger.info(f"[{flow_key}] 快捷方式已解析: {exe_path} -> {resolved_exe}")
+        logger.info('[%s] 快捷方式已解析: %s -> %s', flow_key, exe_path, resolved_exe)
         exe_path = resolved_exe
 
     window_title_keywords = cfg.get("window_title_keywords", []) or []
@@ -4564,7 +4639,7 @@ def run_flow(
             pid = existing[1]
             launch_ts = 0.0
             reused_window = True
-            logger.info(f"[{flow_key}] 发现已存在的窗口，直接复用 HWND={existing[0]} PID={pid}，跳过启动")
+            logger.info('[%s] 发现已存在的窗口，直接复用 HWND=%s PID=%s，跳过启动', flow_key, existing[0], pid)
         else:
             # 2026-12-08 灵犀：主窗被用户关进托盘后只剩 16×16 壳窗可见，单实例应用
             # 重新启动 exe 只会把进程唤醒再退出（窗口仍隐藏）。先按进程找「标题命中
@@ -4583,20 +4658,20 @@ def run_flow(
                 pid = hidden_pid
                 launch_ts = 0.0
                 reused_window = True
-                logger.info(f"[{flow_key}] 复用唤回的托盘主窗口 HWND={hidden} PID={pid}，跳过启动")
+                logger.info('[%s] 复用唤回的托盘主窗口 HWND=%s PID=%s，跳过启动', flow_key, hidden, pid)
     if pid is None:
         launch_ts = time.time()
         pid = _launch_maybe_elevated(logger, exe_path)
         if not pid:
             return False, f"[{flow_key}] 启动失败"
-        logger.info(f"[{flow_key}] 已启动: {exe_path} PID={pid}")
+        logger.info('[%s] 已启动: %s PID=%s', flow_key, exe_path, pid)
     _log_script_version(flow_key, exe_path, logger)
 
     def _abort_for_stop() -> Tuple[bool, str]:
         """启动阶段收到停止请求：按既有 close_on_exit 规则收尾，避免残留进程。"""
         if close_on_exit:
             close_flow_processes(logger, flow_key, pid, window_process_names)
-        logger.info(f"[{flow_key}] 用户已请求停止，终止流程")
+        logger.info('[%s] 用户已请求停止，终止流程', flow_key)
         return False, f"[{flow_key}] 用户已请求停止"
 
     # 复用已存在窗口时跳过启动等待（窗口已经在那了，步骤自带超时）
@@ -4647,14 +4722,14 @@ def run_flow(
                 },
             )
         except Exception as exc:
-            logger.debug(f"[{flow_key}] 等窗口失败落库异常: {exc}")
+            logger.debug('[%s] 等窗口失败落库异常: %s', flow_key, exc)
         # 失败也按 close_on_fail 清理（WuwaLauncher finish=false 但 fail 默认 true）。
         # 否则残留启动器进程导致下一轮 launched_after 永远错过，变成无限未找到窗口。
         if close_on_exit or close_on_fail:
             close_flow_processes(logger, flow_key, pid, window_process_names)
         return False, reason
     if window_pid and window_pid != pid:
-        logger.info(f"[{flow_key}] 窗口由新进程承载: PID {pid} -> {window_pid}")
+        logger.info('[%s] 窗口由新进程承载: PID %s -> %s', flow_key, pid, window_pid)
         pid = window_pid
 
     # UIPI 护栏：目标进程管理员运行而本程序普通权限时，合成点击会被 Windows
@@ -4662,7 +4737,7 @@ def run_flow(
     # 全是"未匹配模板"，会把权限问题误导成 UI 改版。
     block_reason = _uipi_block_reason(pid)
     if block_reason:
-        logger.error(f"[{flow_key}] {block_reason}")
+        logger.error('[%s] %s', flow_key, block_reason)
         if close_on_exit or close_on_fail:
             close_flow_processes(logger, flow_key, pid, window_process_names)
         return False, f"[{flow_key}] {block_reason}"
@@ -4684,9 +4759,9 @@ def run_flow(
                 current_hwnd=hwnd,
                 title_keywords=window_title_keywords,
             ) or hwnd
-            logger.info(f"[{flow_key}] 已按配置最大化窗口 HWND={hwnd}")
+            logger.info('[%s] 已按配置最大化窗口 HWND=%s', flow_key, hwnd)
         except Exception as exc:
-            logger.warning(f"[{flow_key}] 最大化窗口失败: {exc}")
+            logger.warning('[%s] 最大化窗口失败: %s', flow_key, exc)
 
     scales = cfg.get("match_scales", [1.0, 1.25, 0.8])
     confidences = cfg.get("match_confidences", [0.9, 0.85, 0.8])
@@ -4720,7 +4795,7 @@ def run_flow(
     try:
         while i < len(steps):
             if i in skip_step_indices:
-                logger.info(f"[{flow_key}] 步骤{i + 1} 因游戏进程已在运行跳过")
+                logger.info('[%s] 步骤%s 因游戏进程已在运行跳过', flow_key, i + 1)
                 i += 1
                 continue
             step = steps[i]
@@ -4747,7 +4822,7 @@ def run_flow(
                     # 检查更新本轮没点过任何提示（已是最新版）→ 不等新 exe，直接过。
                     # 本循环是手动索引制：跳过必须 i += 1 再 continue，否则死循环。
                     logger.info(
-                        f"[{flow_key}] 本轮未点过更新提示（{require_hit} 未命中），跳过更新换血"
+                        '[%s] 本轮未点过更新提示（%s 未命中），跳过更新换血', flow_key, require_hit
                     )
                     i += 1
                     continue
@@ -4761,12 +4836,12 @@ def run_flow(
                 )
                 if not new_exe:
                     if spec.optional_if_missing:
-                        logger.info(f"[{flow_key}] 未检测到新版本脚本，跳过更新换血")
+                        logger.info('[%s] 未检测到新版本脚本，跳过更新换血', flow_key)
                         i += 1
                         continue
                     return False, f"[{flow_key}] 更新换血失败: 等待新版本 exe 超时"
                 old_exe = exe_path
-                logger.info(f"[{flow_key}] 检测到新版本脚本: {new_exe}，关闭旧进程并换血")
+                logger.info('[%s] 检测到新版本脚本: %s，关闭旧进程并换血', flow_key, new_exe)
                 if close_on_exit or close_on_fail:
                     close_flow_processes(logger, flow_key, pid, window_process_names)
                 launch_ts = time.time()
@@ -4808,8 +4883,12 @@ def run_flow(
             )
             if refreshed_hwnd and refreshed_hwnd != hwnd:
                 logger.info(
-                    f"[{flow_key}] 检测到窗口切换: {hwnd} -> {refreshed_hwnd} "
-                    f"{_window_rect(hwnd)} -> {_window_rect(refreshed_hwnd)}"
+                    '[%s] 检测到窗口切换: %s -> %s %s -> %s',
+                    flow_key,
+                    hwnd,
+                    refreshed_hwnd,
+                    _window_rect(hwnd),
+                    _window_rect(refreshed_hwnd),
                 )
                 hwnd = refreshed_hwnd
                 step_local_region.pop(i, None)
@@ -4832,10 +4911,16 @@ def run_flow(
             if spec.ocr_near:
                 ocr_strategy_note += " [几何约束已配置]"
             logger.info(
-                f"[{flow_key}] 步骤{spec.no}: {spec.name} ({spec.action}) [目标文字: \"{spec.target_label}\"] "
-                f"[当前尝试: {step_attempts.get(i, 0) + 1}] "
-                f"[搜索范围: {spec.search_scope}] [OCR备选: {'启用' if spec.enable_ocr else '禁用'}]"
-                f"{ocr_strategy_note}"
+                '[%s] 步骤%s: %s (%s) [目标文字: "%s"] [当前尝试: %s] [搜索范围: %s] [OCR备选: %s]%s',
+                flow_key,
+                spec.no,
+                spec.name,
+                spec.action,
+                spec.target_label,
+                step_attempts.get(i, 0) + 1,
+                spec.search_scope,
+                '启用' if spec.enable_ocr else '禁用',
+                ocr_strategy_note,
             )
 
             # 全屏遮罩/活动弹窗兜底（2026-11-26 WorkBuddy 成长计划事故）：应用自己弹的
@@ -4883,7 +4968,7 @@ def run_flow(
             )
             if not matched:
                 if spec.optional_if_missing:
-                    logger.info(f"[{flow_key}] 可选步骤{spec.no}未出现，跳过: {spec.name}")
+                    logger.info('[%s] 可选步骤%s未出现，跳过: %s', flow_key, spec.no, spec.name)
                     step_attempts[i] = 0
                     step_local_region.pop(i, None)
                     i += 1
@@ -4929,7 +5014,7 @@ def run_flow(
                 local_region = _calc_local_search_region(center, spec.template, hwnd, scale=2.0)
                 step_local_region[i] = local_region
                 if local_region:
-                    logger.debug(f"[{flow_key}] 步骤{spec.no} 局部搜索区域: {local_region}")
+                    logger.debug('[%s] 步骤%s 局部搜索区域: %s', flow_key, spec.no, local_region)
 
             # 点击前时效围栏（2026-12-09 WorkBuddy 卡片轮换实锤）：匹配到目标后、
             # 真正发点击之前，再确认一次目标文字还在点击区域里。只在步骤显式配置
@@ -4944,8 +5029,7 @@ def run_flow(
                 stale_reason = _stale_target_reason(logger, hwnd, step, center)
                 if stale_reason:
                     logger.warning(
-                        f"[{flow_key}] 步骤{spec.no}「{spec.name}」点击前复核未通过: {stale_reason}，"
-                        "放弃本次点击，重新定位"
+                        '[%s] 步骤%s「%s」点击前复核未通过: %s，放弃本次点击，重新定位', flow_key, spec.no, spec.name, stale_reason
                     )
                     center = None
                     match_method = None
@@ -4970,9 +5054,9 @@ def run_flow(
                 if not clicked:
                     return False, click_msg
             elif spec.action == "wait_template":
-                logger.info(f"[{flow_key}] 状态确认通过: {spec.name}")
+                logger.info('[%s] 状态确认通过: %s', flow_key, spec.name)
             elif spec.action == "wait_process":
-                logger.info(f"[{flow_key}] 目标进程已出现: {spec.process_name}")
+                logger.info('[%s] 目标进程已出现: %s', flow_key, spec.process_name)
             elif spec.action in _BUILTIN_ACTIONS:
                 dispatch_ok, dispatch_msg, hwnd, pid = _dispatch_step_action(
                     logger=logger,
@@ -4995,13 +5079,13 @@ def run_flow(
                     if "用户停止" in str(dispatch_msg):
                         # 用户主动停止不是故障：只留一行日志，不写 flow_failures
                         # （否则每次手动停止都多一条假失败记录）。
-                        logger.info(f"[{flow_key}] 步骤{spec.no}由用户停止: {spec.name}")
+                        logger.info('[%s] 步骤%s由用户停止: %s', flow_key, spec.no, spec.name)
                         return False, dispatch_msg
                     if is_updating_skip(dispatch_msg):
                         # 客户端/游戏在更新：外部原因，不是失败。不写失败取证、
                         # 不重试，直接把跳过语缀带回上层记 skipped（2026-12-07 #694）。
                         logger.warning(
-                            f"[{flow_key}] 步骤{spec.no}因更新跳过: {spec.name} ({dispatch_msg})"
+                            '[%s] 步骤%s因更新跳过: %s (%s)', flow_key, spec.no, spec.name, dispatch_msg
                         )
                         return False, dispatch_msg
                     # 2026-12-10 WorkBuddy #744/#748：wait_for_log 等内建动作的
@@ -5018,8 +5102,12 @@ def run_flow(
                         step_attempts[i] = step_attempts.get(i, 0) + 1
                         _run_retry_prev_recover(logger, flow_key, hwnd, step)
                         logger.warning(
-                            f"[{flow_key}] 步骤{spec.no}执行失败({dispatch_msg})，"
-                            f"回退到上一步重试 ({step_attempts[i]}/{spec.max_attempts})"
+                            '[%s] 步骤%s执行失败(%s)，回退到上一步重试 (%s/%s)',
+                            flow_key,
+                            spec.no,
+                            dispatch_msg,
+                            step_attempts[i],
+                            spec.max_attempts,
                         )
                         i = spec.index - 1
                         continue
@@ -5027,7 +5115,7 @@ def run_flow(
                     # 只留日报一行 ❌，连 flow_failures 都没记录。这里补日志 + 统一取证
                     # （截图 + 当帧 OCR 写库），下次首跑失败能直接看图定位。
                     logger.error(
-                        f"[{flow_key}] 步骤{spec.no}执行失败: {spec.name} ({dispatch_msg})"
+                        '[%s] 步骤%s执行失败: %s (%s)', flow_key, spec.no, spec.name, dispatch_msg
                     )
                     _collect_failure_evidence(
                         logger=logger,
@@ -5072,7 +5160,7 @@ def run_flow(
                         # 只覆盖「未匹配模板/OCR」(2456) 与「内建动作失败」(2574) 两条路径，
                         # 确认失败重试耗尽直接 return，事后完全查不出当时窗口长什么样。
                         logger.error(
-                            f"[{flow_key}] 步骤{spec.no}确认失败且重试耗尽: {spec.name} ({reason})"
+                            '[%s] 步骤%s确认失败且重试耗尽: %s (%s)', flow_key, spec.no, spec.name, reason
                         )
                         _collect_failure_evidence(
                             logger=logger,
@@ -5092,7 +5180,7 @@ def run_flow(
                         return False, f"[{flow_key}] 步骤失败: {spec.name} ({reason})（超过重试上限）"
                     i = next_i
                     continue
-                logger.info(f"[{flow_key}] 步骤{spec.no}确认成功 [{reason}]")
+                logger.info('[%s] 步骤%s确认成功 [%s]', flow_key, spec.no, reason)
 
             # 薅羊毛成功取证（2026-12-13）：判成功也要留帧 + 当帧 OCR 原文，
             # 否则"领到了"同样只是一句自证。只对领取/核验动作生效，失败不影响流程。
@@ -5106,7 +5194,7 @@ def run_flow(
             if stop_after_step and spec.name == stop_after_step:
                 _sleep_interruptible(spec.post_delay, stop_check)
                 close_on_exit = False
-                logger.info(f"[{flow_key}] 已达到提前返回步骤: {stop_after_step}，保持流程进程继续运行")
+                logger.info('[%s] 已达到提前返回步骤: %s，保持流程进程继续运行', flow_key, stop_after_step)
                 return True, f"[{flow_key}] 已完成到步骤: {stop_after_step}"
 
             _sleep_interruptible(spec.post_delay, stop_check)
@@ -5148,9 +5236,9 @@ def run_flow(
         # 就是为接管已运行游戏设计的）。只有自己启动的才按配置关闭；确实要连
         # 复用窗口一起关，显式配 close_reused_window: true。
         if close_on_exit and reused_window and not cfg.get("close_reused_window", False):
-            logger.info(f"[{flow_key}] 复用已运行窗口，保留游戏进程")
+            logger.info('[%s] 复用已运行窗口，保留游戏进程', flow_key)
         elif close_on_exit and (flow_ok or close_on_fail):
             close_flow_processes(logger, flow_key, pid, window_process_names)
         elif close_on_exit:
-            logger.info(f"[{flow_key}] 流程未成功，按配置保留进程(close_process_on_fail=false)")
+            logger.info('[%s] 流程未成功，按配置保留进程(close_process_on_fail=false)', flow_key)
     return True, f"[{flow_key}] 流程执行成功"

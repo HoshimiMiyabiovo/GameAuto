@@ -448,6 +448,57 @@ class WorkflowDB:
             out.append(item)
         return out
 
+    def latest_flow_failure_with_image(
+        self,
+        since_ts: float = 0.0,
+        *,
+        game_key: str = "",
+        flow_key: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """取 since_ts 之后、同游戏/流程最近一条带截图的失败记录。
+
+        给批次层汇总失败（script_task）复用同轮细分取证用：汇总行落库时进程
+        已经清掉、截不到图，但流程内已经趁窗口活着落过带图记录（如逆水寒
+        NSHM_DAILY / NSHM_BATTLE_PASS / 登录接管），汇总行直接引用那一张，
+        避免界面出现「顶端聚合 无截图」的假缺口。
+        """
+        clauses = ["image_path != ''"]
+        params: List[Any] = []
+        if since_ts and float(since_ts) > 0:
+            clauses.append("ts >= ?")
+            params.append(float(since_ts))
+        owners = []
+        if game_key:
+            owners.append("game_key = ?")
+            params.append(str(game_key))
+        if flow_key:
+            owners.append("flow_key = ?")
+            params.append(str(flow_key))
+        if owners:
+            clauses.append("(" + " OR ".join(owners) + ")")
+        with self._connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT id, ts, flow_key, game_key, step, error, hwnd, window_title,
+                       image_path, ocr_texts, extra_json
+                FROM flow_failures
+                WHERE {' AND '.join(clauses)}
+                ORDER BY ts DESC, id DESC
+                LIMIT 1
+                """,
+                tuple(params),
+            ).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        for key, default in (("ocr_texts", []), ("extra_json", {})):
+            raw = item.pop(key)
+            try:
+                item[key.replace("_json", "")] = json.loads(raw) if raw else default
+            except Exception:
+                item[key.replace("_json", "")] = default
+        return item
+
     def summarize_flow_failures(
         self, days: int = 7, group_limit: int = 20
     ) -> List[Dict[str, Any]]:

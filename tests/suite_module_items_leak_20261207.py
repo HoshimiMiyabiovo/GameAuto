@@ -15,7 +15,6 @@
 import logging
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -94,8 +93,8 @@ def run_pair():
          patch.object(tbr, "_verify_script_log_result", lambda *a, **k: None), \
          patch("game_auto.services.game_update_calendar.get_maintenance_state", lambda *a, **k: None), \
          patch.object(dpt, "get_tracker", lambda *a, **k: tracker):
-        tbr._run_single_task(controller, "NexusAnima", None, cj_should_run=False)
-        tbr._run_single_task(controller, "QoderFlow", None, cj_should_run=False)
+        tbr._run_single_task(controller, "NexusAnima", None)
+        tbr._run_single_task(controller, "QoderFlow", None)
     return controller, tracker
 
 
@@ -125,7 +124,7 @@ def main():
          patch.object(tbr, "_auto_query_daily_progress", lambda *a, **k: None), \
          patch.object(tbr, "_verify_script_log_result", lambda *a, **k: None), \
          patch.object(dpt, "get_tracker", lambda *a, **k: tracker2):
-        tbr._run_single_task(stale, "QoderFlow", None, cj_should_run=False)
+        tbr._run_single_task(stale, "QoderFlow", None)
     check("QoderFlow 名下 0 条子项", tracker2.tasks == [], tracker2.tasks)
     check("QoderFlow 仍记脚本运行", len(tracker2.script_runs) == 1, tracker2.script_runs)
 

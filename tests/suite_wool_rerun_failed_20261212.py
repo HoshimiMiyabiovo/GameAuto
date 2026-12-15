@@ -22,6 +22,7 @@ OCR 匹配、关窗口），一轮十几分钟，而且重跑还会把用户正�
 
 import io
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -94,6 +95,7 @@ class _WoolEnv:
                 side_effect=self.cfg,
             ),
             patch.object(btr, "_close_wool_flow", return_value=False),
+            patch.dict(os.environ, {"GAMEAUTO_WOOL_STATE_PATH": str(self.state_path)}),
             patch.object(wp, "STATE_PATH", self.state_path),
         ]
         for p in self._patches:
@@ -297,6 +299,7 @@ def test_pending_filter_gates():
             return {"enabled": True}
 
         with patch.object(wp, "STATE_PATH", path), \
+                patch.dict(os.environ, {"GAMEAUTO_WOOL_STATE_PATH": str(path)}), \
                 patch("game_auto.runtime.foreground_flow_runner._load_flow_config", side_effect=_cfg):
             keys = btr.pending_wool_keys(["MINIMAX", "WORKBUDDY", "QODER"])
         check("禁用的项不进清单", "WORKBUDDY" not in keys, keys)
@@ -322,7 +325,7 @@ def test_wiring_anchors():
         "skip_done_today" in _src(view._run_wool_backend),
     )
     check("WebUI 暴露当日状态端点", any(getattr(r, "path", "").endswith("/state") for r in wool_api.router.routes))
-    check("批次 WoolFlow 分支用 skip_done_today", "skip_done_today" in _src(tbr._run_single_task))
+    check("批次 WoolFlow 分支用 skip_done_today", "skip_done_today" in _src(tbr._dispatch_standalone_flow))
     check("集合入口支持 skip_done_today 参数", "skip_done_today" in btr.run_wool_background.__code__.co_varnames)
     check("待补跑挑项口径外露", hasattr(btr, "pending_wool_keys"))
     check("GUI 用统一挑项口径", "pending_wool_keys" in _src(view.runWoolFailedOnly))

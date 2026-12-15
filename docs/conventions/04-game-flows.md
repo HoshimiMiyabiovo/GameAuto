@@ -20,7 +20,7 @@
 | 终末地 | [endfield.md](04-game-flows/endfield.md) | 战争回响两档 N 天周期流程 |
 | 蓝色星原：旅谣 | [azur.md](04-game-flows/azur.md) | 启动链与日常流程 |
 | 星布谷地（Petit Planet） | [petit-planet.md](04-game-flows/petit-planet.md) | 启动链与日常流程 |
-| 逆水寒手游 | [nshm.md](04-game-flows/nshm.md) | 启动链与日常流程 |
+| 逆水寒手游 | [nshm.md](04-game-flows/nshm.md) | 启动链、日常与回赞流程 |
 | 白银之城（Silver Palace） | [silver-palace.md](04-game-flows/silver-palace.md) | 启动链与日常流程 |
 
 ## 统一入口：所有流程必须从主世界/主界面开始（2026-11-04 定规）

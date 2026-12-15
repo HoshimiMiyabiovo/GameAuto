@@ -1,7 +1,15 @@
 """ok-ap 一键日常汇总解析器。
 
-ok-ap 在 ``%TEMP%/ok-ap/一键日常/`` 写执行汇总，区分完成、部分失败、
-异常结束和未开始；只有状态为「完成」且至少一项成功、没有失败项才判成功。
+ok-ap 有两代汇总落点，都要扫：
+
+1. 旧版：``%TEMP%/ok-ap/一键日常/``（≤ 2026-11 的 ok-script）；
+2. 2026-12 起的新版：``<ok-ap 安装根>/data/apps/ok-ap/working/user_data/reports/ok-ap/一键日常/``，
+   安装根从 app_config 里 AzurPromilia 的启动器路径反推。
+
+只盯 %TEMP% 会让蓝原的日常明细、日志复核与短时长复核从 2026-12-01 起全部失明
+（2026-12-13 事故：日报里只剩一行「默认脚本」，看不出是委托每日挂了）。汇总按
+「执行状态」区分完成、部分失败、异常结束和未开始；只有状态为「完成」且至少一项
+成功、没有失败项才判成功。
 """
 
 from __future__ import annotations
@@ -22,28 +30,107 @@ _REPORT_NAME_RE = re.compile(r"^一键日常_(\d{8}_\d{6})(?:_\d+)?\.txt$")
 _FAILURE_DETAIL_RE = re.compile(r"^-\s*(.+?)\s*:\s*(.+)$")
 _STATUS_PRIORITY = {"skipped": 1, "success": 2, "failed": 3}
 
+# ok-ap 以 --headless 启动时 locale 取默认 en_US（未走 GUI 的 ui_config 语言设置），
+# 汇总里的任务名会被它自己的 i18n 翻成英文。UI 不能直接展示这些名字，统一归一成
+# ok-ap 配置与中文汇总里的原名；映射键覆盖三种 DailyTask 子任务。
+_TASK_NAME_ZH: Dict[str, str] = {
+    "Home Daily": "家园每日",
+    "Commission Daily": "委托每日",
+    "Daily Claim": "每日收菜",
+}
+
+
+def _localize_task_name(name: str) -> str:
+    cleaned = name.strip()
+    return _TASK_NAME_ZH.get(cleaned, cleaned)
+
 
 def _today_key() -> str:
     """今天的日期键（按 RESET_HOUR=4 分界，凌晨 4 点前算前一天）。"""
     return today_key(RESET_HOUR)
 
 
-def _report_dir(base_dir: str | Path | None = None) -> Path:
+def _temp_roots() -> List[Path]:
+    """旧版汇总的临时根目录候选（去重、只留存在的；全都没有时回退默认 temp）。"""
+    raw_candidates = [
+        os.environ.get("TEMP"),
+        os.environ.get("TMP"),
+        tempfile.gettempdir(),
+    ]
+    if os.name == "nt":
+        raw_candidates.append(str(Path.home() / "AppData" / "Local" / "Temp"))
+    roots: List[Path] = []
+    seen: set[str] = set()
+    for raw in raw_candidates:
+        if not raw:
+            continue
+        path = Path(raw)
+        key = os.path.normcase(str(path))
+        if key in seen or not path.is_dir():
+            continue
+        seen.add(key)
+        roots.append(path)
+    return roots or [Path(tempfile.gettempdir())]
+
+
+def _ok_ap_install_root() -> Optional[Path]:
+    """从 app_config 反推 ok-ap 安装根；拿不到配置返回 None。
+
+    新版 ok-ap 把汇总写在安装目录自己的 ``data/apps/ok-ap/working/user_data/``
+    下，不再写 %TEMP%。这里只反推目录，存在性交给查找函数判断——配置读失败
+    不能拖垮日志解析，退化成只扫临时目录（旧版行为）。
+    """
+    try:
+        from ..settings import get_app_config
+
+        config = get_app_config("AzurPromilia") or {}
+    except Exception as exc:  # noqa: BLE001 - 配置层异常不该让日常解析整段失败
+        LOGGER.debug("[ok-ap] 读取应用配置失败，只扫临时目录: %s", exc)
+        return None
+    discovery = config.get("_discovery")
+    discovery = discovery if isinstance(discovery, dict) else {}
+    for raw in (
+        config.get("launcher"),
+        config.get("script_exe_path"),
+        discovery.get("launcher"),
+        discovery.get("script_exe_path"),
+    ):
+        text = str(raw or "").strip()
+        if text:
+            return Path(text).parent
+    return None
+
+
+def _report_dirs(base_dir: str | Path | None = None) -> List[Path]:
+    """所有可能存放 ok-ap「一键日常」汇总的目录（保序去重）。
+
+    base_dir 是测试/显式指定入口：把临时根换成它，等价于旧版只看一处。
+    """
     if base_dir is not None:
-        root = Path(base_dir)
-    else:
-        candidates = [
-            os.environ.get("TEMP"),
-            os.environ.get("TMP"),
-            tempfile.gettempdir(),
-        ]
-        if os.name == "nt":
-            candidates.append(str(Path.home() / "AppData" / "Local" / "Temp"))
-        root = next(
-            (Path(item) for item in candidates if item and Path(item).is_dir()),
-            Path(tempfile.gettempdir()),
+        return [Path(base_dir) / "ok-ap" / "一键日常"]
+    dirs: List[Path] = [root / "ok-ap" / "一键日常" for root in _temp_roots()]
+    install_root = _ok_ap_install_root()
+    if install_root is not None:
+        dirs.append(
+            install_root
+            / "data"
+            / "apps"
+            / "ok-ap"
+            / "working"
+            / "user_data"
+            / "reports"
+            / "ok-ap"
+            / "一键日常"
         )
-    return root / "ok-ap" / "一键日常"
+    unique: List[Path] = []
+    seen: set[str] = set()
+    for path in dirs:
+        key = os.path.normcase(str(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(path)
+    return unique
 
 
 def _report_stamp(path: Path) -> str:
@@ -60,21 +147,26 @@ def _report_sort_key(path: Path) -> tuple[str, float, str]:
 
 
 def find_today_ok_ap_report(base_dir: str | Path | None = None) -> Optional[Path]:
-    """返回今天最新的一份 ok-ap 汇总；同秒冲突文件按 mtime 取最新。"""
+    """返回今天最新的一份 ok-ap 汇总；新旧目录都扫，跨目录按时间戳取最新。
+
+    文件名时间戳（``一键日常_YYYYMMDD_HHMMSS``）是唯一排序依据：旧目录里残留
+    的隔天文件本来就会被 today 过滤掉，同秒冲突再按 mtime 兜底。
+    """
     today = _today_key().replace("-", "")
-    report_dir = _report_dir(base_dir)
-    if not report_dir.exists():
-        return None
-    candidates = [
-        path for path in report_dir.glob("一键日常_*.txt")
-        if path.is_file() and _report_stamp(path).startswith(today)
-    ]
+    candidates: List[Path] = []
+    for report_dir in _report_dirs(base_dir):
+        if not report_dir.is_dir():
+            continue
+        for path in report_dir.glob("一键日常_*.txt"):
+            if path.is_file() and _report_stamp(path).startswith(today):
+                candidates.append(path)
     return max(candidates, key=_report_sort_key) if candidates else None
 
 
 def _parse_task_list(text: str) -> List[str]:
     return [
-        item.strip() for item in text.split(",")
+        _localize_task_name(item)
+        for item in text.split(",")
         if item.strip() and item.strip() != "无"
     ]
 
@@ -130,7 +222,7 @@ def parse_ok_ap_report(file_path: str | Path) -> Optional[Dict[str, Any]]:
 
         detail_match = _FAILURE_DETAIL_RE.match(stripped)
         if detail_match:
-            task_name = detail_match.group(1).strip()
+            task_name = _localize_task_name(detail_match.group(1))
             message = detail_match.group(2).strip()
             failure_details.setdefault(task_name, []).append(message)
             continue

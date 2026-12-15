@@ -161,7 +161,7 @@ def read_bar(
     try:
         hsv_img = cv2.cvtColor(part, cv2.COLOR_RGB2HSV)
     except Exception as exc:  # noqa: BLE001 - 颜色空间转换失败按读不到处理
-        LOGGER.debug(f"[{LABEL}] HSV 转换失败: {exc}")
+        LOGGER.debug('[%s] HSV 转换失败: %s', LABEL, exc)
         return None
 
     (h_lo, h_hi), (s_lo, s_hi), (v_lo, v_hi) = _hsv_bounds(hsv, diff)

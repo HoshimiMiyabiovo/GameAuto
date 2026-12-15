@@ -33,6 +33,8 @@ import logging
 import time
 from typing import List, Optional, Sequence, Tuple
 
+from .ocr_poll import claim_budget, wait_for_ocr
+from .ocr_text import normalize_ocr_text as _norm_text
 from .window_ops import (
     click_window_local as _click,
     ensure_visible as _ensure_visible,
@@ -75,11 +77,6 @@ MERGED_BUTTON_INSET_BOTTOM = 12
 CARD_WAIT_SEC = 30.0      # 主界面出来后等卡片（WebView 首帧渲染可能滞后）
 VERIFY_POLL_SEC = 20.0    # 点击后等「领取成功」/已领取态
 CLOSE_WAIT_SEC = 5.0      # 关闭成功弹窗的等待预算
-
-
-def _norm_text(text) -> str:
-    """OCR 子串匹配前的归一化：去全部空白 + 去截断省略号 + 小写。"""
-    return "".join(str(text or "").split()).replace("…", "").lower()
 
 
 def _in_region(item: dict, rect, x_min: float, x_max: float, y_min: float, y_max: float) -> bool:
@@ -235,21 +232,9 @@ def _wait_for(
     """轮询 OCR 直到 judge(results) 返回非 None；超时返回 None。
 
     judge 收到的是**未过滤**的全窗 OCR 结果（区域闸在 judge 内部做，便于纯函数
-    直接测）；每轮先打任务心跳并尊重 stop_check。
+    直接测）。实现统一在 ocr_poll.wait_for_ocr（含任务心跳/停止检查）。
     """
-    from .foreground_flow_runner import _heartbeat_beat
-
-    end = time.time() + max(1.0, float(timeout_sec))
-    while time.time() < end:
-        _heartbeat_beat()
-        if stop_check and stop_check():
-            return None
-        results = _ocr(logger, hwnd)
-        verdict = judge(results)
-        if verdict is not None:
-            return verdict
-        time.sleep(interval)
-    return None
+    return wait_for_ocr(logger, hwnd, judge, timeout_sec, interval, stop_check, ocr=_ocr)
 
 
 def _close_success_dialog(
@@ -309,14 +294,7 @@ def claim_daily(
     rect = _window_rect(hwnd)
     if not rect:
         return False, "未找到灵犀AI助手窗口"
-    deadline = time.time() + max(30, int(timeout_sec))
-
-    def budgeted(sec: float) -> float:
-        """分相等待按剩余总预算封顶（最少 1s，让 judge 至少跑一轮再判超时）。"""
-        return max(1.0, min(sec, deadline - time.time()))
-
-    def stopped() -> bool:
-        return bool(stop_check and stop_check())
+    _deadline, budgeted, stopped = claim_budget(timeout_sec, stop_check)
 
     visible, reason = _ensure_visible(hwnd)
     if not visible:

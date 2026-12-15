@@ -223,7 +223,7 @@ def _ocr(logger: logging.Logger, hwnd) -> List[Dict]:
     try:
         return ocr_window_content(logger, hwnd=hwnd) or []
     except Exception as exc:  # noqa: BLE001 - OCR 失败按未知页处理，下一轮重试
-        logger.debug(f"{LOG_TAG} OCR 失败: {exc}")
+        logger.debug('%s OCR 失败: %s', LOG_TAG, exc)
         return []
 
 
@@ -258,7 +258,7 @@ def _wait_page(
         if page == want or page in also_ok:
             return True, page, items
         time.sleep(POLL_INTERVAL_SEC)
-    logger.warning(f"{LOG_TAG} 等「{want}」超时 {timeout:.0f}s，停在「{last_page}」")
+    logger.warning('%s 等「%s」超时 %.0fs，停在「%s」', LOG_TAG, want, timeout, last_page)
     return False, last_page, last_items
 
 
@@ -286,11 +286,11 @@ def _record_failure(logger: logging.Logger, hwnd, step: str, detail: str, items)
             extra={"kind": "baijing_fitting_weekly"},
         )
     except Exception as exc:  # noqa: BLE001 - 取证失败不能拖垮主流程
-        logger.debug(f"{LOG_TAG} 失败取证写入失败（已忽略）: {exc}")
+        logger.debug('%s 失败取证写入失败（已忽略）: %s', LOG_TAG, exc)
 
 
 def _fail(logger, hwnd, step, detail, items, runs, claimed):
-    logger.error(f"{LOG_TAG} {step}: {detail}")
+    logger.error('%s %s: %s', LOG_TAG, step, detail)
     _record_failure(logger, hwnd, step, detail, items)
     return {"ok": False, "detail": f"{step}: {detail}", "runs": runs,
             "claimed": claimed, "step": step}
@@ -334,10 +334,10 @@ def _wait_deploy_settled(
     deadline = time.monotonic() + DEPLOY_SETTLE_SEC
     while time.monotonic() < deadline:
         if _stopped(stop_check):
-            logger.info(f"{LOG_TAG} 布阵页稳定等待被用户停止")
+            logger.info('%s 布阵页稳定等待被用户停止', LOG_TAG)
             return False
         time.sleep(min(POLL_INTERVAL_SEC, max(0.0, deadline - time.monotonic())))
-    logger.info(f"{LOG_TAG} 布阵页已稳定 {DEPLOY_SETTLE_SEC:.0f}s，开始点「开始战斗」")
+    logger.info('%s 布阵页已稳定 %.0fs，开始点「开始战斗」', LOG_TAG, DEPLOY_SETTLE_SEC)
     return True
 
 
@@ -361,11 +361,15 @@ def _start_battle_with_retry(
         page, items = _page_now(logger, hwnd)
         last_page, last_items = page, items
         if page in BATTLE_OK_PAGES:
-            logger.info(f"{LOG_TAG} 开始战斗第 {attempt} 次点击生效（页面={page}）")
+            logger.info('%s 开始战斗第 %s 次点击生效（页面=%s）', LOG_TAG, attempt, page)
             return True, page, items, attempt
         logger.warning(
-            f"{LOG_TAG} 开始战斗第 {attempt}/{BATTLE_START_MAX_ATTEMPTS} 次点击未进战斗"
-            f"（页面={page}）{'，准备补点' if attempt < BATTLE_START_MAX_ATTEMPTS else ''}"
+            '%s 开始战斗第 %s/%s 次点击未进战斗（页面=%s）%s',
+            LOG_TAG,
+            attempt,
+            BATTLE_START_MAX_ATTEMPTS,
+            page,
+            '，准备补点' if attempt < BATTLE_START_MAX_ATTEMPTS else '',
         )
     return False, last_page, last_items, BATTLE_START_MAX_ATTEMPTS
 
@@ -386,12 +390,12 @@ def _wait_battle_result(
         page, items = _page_now(logger, hwnd)
         last_page, last_items = page, items
         if page == "result":
-            logger.info(f"{LOG_TAG} 作战完成（{int(time.time() - (deadline - timeout))}s）")
+            logger.info('%s 作战完成（%ss）', LOG_TAG, int(time.time() - (deadline - timeout)))
             return True, page, items
         now = time.time()
         if now - last_heartbeat >= BATTLE_HEARTBEAT_SEC:
             wave_text = next((t for t in _texts(items) if "当前波次" in t), "")
-            logger.info(f"{LOG_TAG} 挂机中… 页面={page} {wave_text}")
+            logger.info('%s 挂机中… 页面=%s %s', LOG_TAG, page, wave_text)
             last_heartbeat = now
         time.sleep(POLL_INTERVAL_SEC)
     return False, last_page, last_items
@@ -410,19 +414,19 @@ def _claim_wave_rewards(
     if page == "item_popup":
         # 2026-11-08 实锤：本周奖励已领完时点里程碑弹「物品详情」浮层（不是没反应
         # 也不是奖励页），属于「本周已领」的实锤形态——按 already 收口，不算失败
-        logger.info(f"{LOG_TAG} 左下角奖励已领过（点里程碑弹出物品详情浮层）")
+        logger.info('%s 左下角奖励已领过（点里程碑弹出物品详情浮层）', LOG_TAG)
         _dismiss_item_popup(logger, hwnd)
         return True, "already", items
     if page != "reward":
         # 图标已全是对勾时点击不会弹窗，属于「本周已领」，不是失败
-        logger.info(f"{LOG_TAG} 左下角奖励已领过（未弹奖励页）")
+        logger.info('%s 左下角奖励已领过（未弹奖励页）', LOG_TAG)
         return True, "already", items
     if not _click(logger, hwnd, P_REWARD_CONTINUE, "点击屏幕继续"):
         return False, "reward_continue_click_failed", items
     ok2, page2, items2 = _wait_page(logger, hwnd, "activity", WAIT_REWARD_CLOSED, stop_check)
     if not ok2:
         return False, page2, items2
-    logger.info(f"{LOG_TAG} 已领取左下角全部波次奖励")
+    logger.info('%s 已领取左下角全部波次奖励', LOG_TAG)
     return True, "claimed", items2
 
 
@@ -440,12 +444,11 @@ def _dismiss_item_popup(logger: logging.Logger, hwnd) -> None:
         time.sleep(1.0)
         page, _items = _page_now(logger, hwnd)
         if page == "item_popup":
-            logger.warning(f"{LOG_TAG} 物品详情浮层按 ESC 后仍在（不影响本轮结论，"
-                           "交由后续页面判定兜底；如频发请补实机关闭方式）")
+            logger.warning('%s 物品详情浮层按 ESC 后仍在（不影响本轮结论，交由后续页面判定兜底；如频发请补实机关闭方式）', LOG_TAG)
         else:
-            logger.info(f"{LOG_TAG} 物品详情浮层已关闭（当前页: {page}）")
+            logger.info('%s 物品详情浮层已关闭（当前页: %s）', LOG_TAG, page)
     except Exception as exc:  # noqa: BLE001 - 关浮层失败不改变"已领过"结论
-        logger.debug(f"{LOG_TAG} 关浮层异常（已忽略）: {exc}")
+        logger.debug('%s 关浮层异常（已忽略）: %s', LOG_TAG, exc)
 
 
 def _leave_to_hub(logger: logging.Logger, hwnd) -> None:
@@ -457,9 +460,9 @@ def _leave_to_hub(logger: logging.Logger, hwnd) -> None:
     """
     try:
         _click(logger, hwnd, P_BACK, "活动页返回")
-        logger.info(f"{LOG_TAG} 已点「返回」，交回白荆一条龙（后续步骤自行确认主界面）")
+        logger.info('%s 已点「返回」，交回白荆一条龙（后续步骤自行确认主界面）', LOG_TAG)
     except Exception as exc:  # noqa: BLE001 - 收尾异常不改变本轮结论
-        logger.debug(f"{LOG_TAG} 收尾返回异常（已忽略）: {exc}")
+        logger.debug('%s 收尾返回异常（已忽略）: %s', LOG_TAG, exc)
 
 
 def run_fitting_regression(
@@ -495,8 +498,7 @@ def run_fitting_regression(
         wave = parse_weekly_wave(items)
         need = runs_needed(wave)
         logger.info(
-            f"{LOG_TAG} 本周累积波次 {f'{wave[0]}/{wave[1]}' if wave else '读不到'}，"
-            f"本轮需打 {need} 场"
+            '%s 本周累积波次 %s，本轮需打 %s 场', LOG_TAG, f'{wave[0]}/{wave[1]}' if wave else '读不到', need
         )
 
         for seq in range(need):
@@ -529,7 +531,7 @@ def run_fitting_regression(
                 if not ok:
                     return _fail(logger, hwnd, step, f"挂机未结算（{page}）", items, runs, claimed)
             runs += 1
-            logger.info(f"{LOG_TAG} {step} 完成（{runs}/{need}）")
+            logger.info('%s %s 完成（%s/%s）', LOG_TAG, step, runs, need)
             # 5) 结算页点空白 → 回活动页（中间有加载过场）
             if not _click(logger, hwnd, P_RESULT_CONTINUE, "结算页点空白"):
                 return _fail(logger, hwnd, step, "结算页点击失败", [], runs, claimed)
@@ -548,7 +550,7 @@ def run_fitting_regression(
             f"左下角奖励{'已领取' if claimed else '本周已领过'}"
             f"（{int(time.time() - started)}s）"
         )
-        logger.info(f"{LOG_TAG} {detail}")
+        logger.info('%s %s', LOG_TAG, detail)
         return {"ok": True, "detail": detail, "runs": runs, "claimed": claimed, "step": "done"}
     finally:
         # finally 收尾：无论成功/失败/用户停止，都点一次「返回」把游戏从子页面
@@ -556,4 +558,4 @@ def run_fitting_regression(
         try:
             _leave_to_hub(logger, hwnd)
         except Exception as exc:  # noqa: BLE001 - 收尾异常不改变本轮结论
-            logger.debug(f"{LOG_TAG} finally 收尾异常（已忽略）: {exc}")
+            logger.debug('%s finally 收尾异常（已忽略）: %s', LOG_TAG, exc)

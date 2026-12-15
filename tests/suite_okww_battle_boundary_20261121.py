@@ -239,11 +239,11 @@ class _Logger:
     def __init__(self):
         self.lines = []
 
-    def debug(self, msg):
-        self.lines.append(("debug", msg))
+    def debug(self, msg, *args, **kwargs):
+        self.lines.append(("debug", msg % args if args else msg))
 
-    def info(self, msg):
-        self.lines.append(("info", msg))
+    def info(self, msg, *args, **kwargs):
+        self.lines.append(("info", msg % args if args else msg))
 
 
 class _TaskDisabled(Exception):

@@ -148,9 +148,7 @@ def build_maintenance_hint(app_key: str, logger) -> Optional[Callable[[], bool]]
         open_dt = state.get("open_at_dt")
         open_txt = open_dt.strftime("%H:%M") if open_dt else "?"
         logger.info(
-            f"[{app_key}] 官方公告维护中"
-            f"（{state.get('version') or '版本更新'}），预计 {open_txt} 开服，"
-            f"本次跳过等待"
+            '[%s] 官方公告维护中（%s），预计 %s 开服，本次跳过等待', app_key, state.get('version') or '版本更新', open_txt
         )
         return True
 

@@ -521,7 +521,7 @@ class AutomationController:
 
         activated = foreground_hwnd == hwnd
         if activation_errors and not activated:
-            self.logger.debug(f"窗口激活未完全成功 HWND={hwnd}: {'; '.join(activation_errors)}")
+            self.logger.debug('窗口激活未完全成功 HWND=%s: %s', hwnd, '; '.join(activation_errors))
         return activated
 
     def _is_pid_running(self, pid: int) -> bool:
@@ -535,7 +535,7 @@ class AutomationController:
         if snapshot is None:
             return
         suffix = f" [来源: {source}]" if source else ""
-        self.logger.info(f"{role}识别结果{suffix}: {ProcessSupervisor.describe_process(snapshot)}")
+        self.logger.info('%s识别结果%s: %s', role, suffix, ProcessSupervisor.describe_process(snapshot))
 
     def _collect_process_family_snapshots(self, root_pid: Optional[int]) -> List[ProcessSnapshot]:
         if not root_pid:
@@ -578,7 +578,7 @@ class AutomationController:
                 preferred_snapshot = snapshot
 
         if descendants:
-            self.logger.info(f"脚本入口进程为包装器，当前子进程: {'; '.join(descendants[:5])}")
+            self.logger.info('脚本入口进程为包装器，当前子进程: %s', '; '.join(descendants[:5]))
 
         if preferred_snapshot is None:
             self.logger.warning("脚本入口进程仍是包装器，跳过将包装器当作脚本本体")
@@ -694,20 +694,26 @@ class AutomationController:
         start = time.time()
 
         if raw_configured_name and not configured_name:
-            self.logger.warning(f"[{app_name}] 当前 game.process_name 为包装器进程 {raw_configured_name}，本轮忽略该配置并改用真实游戏识别")
+            self.logger.warning(
+                '[%s] 当前 game.process_name 为包装器进程 %s，本轮忽略该配置并改用真实游戏识别',
+                app_name,
+                raw_configured_name,
+            )
         elif raw_configured_name and configured_name and configured_name.lower() != raw_configured_name.lower():
             self.logger.warning(
-                f"[{app_name}] 当前 game.process_name 为包装器进程 {raw_configured_name}，"
-                f"本轮改用 game.exe_path 推导出的精确进程名 {configured_name}"
+                '[%s] 当前 game.process_name 为包装器进程 %s，本轮改用 game.exe_path 推导出的精确进程名 %s',
+                app_name,
+                raw_configured_name,
+                configured_name,
             )
         elif not raw_configured_name and raw_game_exe and configured_name:
-            self.logger.info(f"[{app_name}] 未配置 game.process_name，本轮改用 game.exe_path 推导出的精确进程名 {configured_name}")
+            self.logger.info('[%s] 未配置 game.process_name，本轮改用 game.exe_path 推导出的精确进程名 %s', app_name, configured_name)
 
         if not configured_name:
-            self.logger.error(f"[{app_name}] 未配置可精确识别的游戏进程名，已禁用未知窗口/未知进程兜底")
+            self.logger.error('[%s] 未配置可精确识别的游戏进程名，已禁用未知窗口/未知进程兜底', app_name)
             return None, ""
 
-        self.logger.info(f"等待游戏进程启动: {configured_name} (超时: {timeout}秒)")
+        self.logger.info('等待游戏进程启动: %s (超时: %s秒)', configured_name, timeout)
 
         last_log = 0.0
         polls = 0
@@ -748,9 +754,11 @@ class AutomationController:
                     engine_missing_since = now
                 elif now - engine_missing_since >= SCRIPT_ENGINE_MISSING_GRACE_SEC:
                     self.logger.error(
-                        f"[{app_name}] 脚本引擎进程始终未出现（{engine_patterns}），"
-                        f"判定脚本已提前退出，不再等待游戏进程 "
-                        f"{configured_name}（已浪费 {int(now - start)}s）"
+                        '[%s] 脚本引擎进程始终未出现（%s），判定脚本已提前退出，不再等待游戏进程 %s（已浪费 %ss）',
+                        app_name,
+                        engine_patterns,
+                        configured_name,
+                        int(now - start),
                     )
                     return None, "script_exited"
 
@@ -762,12 +770,11 @@ class AutomationController:
                     if progress_hint():
                         last_update_seen = now
                         if update_timeout <= 0:
-                            self.logger.warning(f"[{app_name}] 检测到游戏正在更新，跳过本次等待")
+                            self.logger.warning('[%s] 检测到游戏正在更新，跳过本次等待', app_name)
                             return None, "updating"
                         if not updating_announced:
                             self.logger.info(
-                                f"[{app_name}] 游戏正在更新，按更新预算等待"
-                                f"（最长 {update_timeout // 60} 分钟），更新完继续跑")
+                                '[%s] 游戏正在更新，按更新预算等待（最长 %s 分钟），更新完继续跑', app_name, update_timeout // 60)
                             updating_announced = True
                 except Exception as exc:
                     self.logger.debug("[%s] 检查更新状态失败: %s", app_name, exc)
@@ -781,9 +788,9 @@ class AutomationController:
             remaining = int(limit - (now - start))
             if time.time() - last_log >= 2:
                 if updating:
-                    self.logger.debug(f"等待游戏更新完成... (已等待: {elapsed}s，更新预算剩余: {remaining}s)")
+                    self.logger.debug('等待游戏更新完成... (已等待: %ss，更新预算剩余: %ss)', elapsed, remaining)
                 else:
-                    self.logger.debug(f"等待游戏进程中... (已等待: {elapsed}s, 剩余: {remaining}s)")
+                    self.logger.debug('等待游戏进程中... (已等待: %ss, 剩余: %ss)', elapsed, remaining)
                 last_log = time.time()
             # 任务线程心跳：这里是「等游戏进程 / 等版本更新」的长轮询，必须和
             # _monitor_game 主循环一样每轮上报。2026-11-05 异环更新补跑连撞
@@ -796,9 +803,9 @@ class AutomationController:
         # 预算耗尽时如果更新行还新鲜（超大更新超过 update 上限），记跳过而非失败，
         # 免得失败重试再烧几个小时
         if last_update_seen and (time.time() - last_update_seen) <= 180:
-            self.logger.warning(f"[{app_name}] 更新预算耗尽仍未见游戏进程，本次跳过")
+            self.logger.warning('[%s] 更新预算耗尽仍未见游戏进程，本次跳过', app_name)
             return None, "updating"
-        self.logger.warning(f"未检测到目标游戏进程 (等待超时: {timeout}秒)")
+        self.logger.warning('未检测到目标游戏进程 (等待超时: %s秒)', timeout)
         return None, ""
 
     @staticmethod
@@ -861,7 +868,7 @@ class AutomationController:
                 proc_name = proc.name()
             except psutil.NoSuchProcess:
                 continue
-            self.logger.info(f"{reason}: {proc_name} (PID: {proc.pid})")
+            self.logger.info('%s: %s (PID: %s)', reason, proc_name, proc.pid)
             ProcessSupervisor.safe_kill_process(proc.pid)
 
     def _script_install_roots(self, config: dict, script_choice: Optional[str] = None) -> List[str]:
@@ -929,7 +936,7 @@ class AutomationController:
                     continue
             except (psutil.Error, OSError):
                 continue
-            self.logger.info(f"{reason}: {info.get('name')} (PID: {pid}, {exe})")
+            self.logger.info('%s: %s (PID: %s, %s)', reason, info.get('name'), pid, exe)
             ProcessSupervisor.safe_kill_process(pid)
             killed.append(pid)
             skip_pids.add(pid)
@@ -955,7 +962,7 @@ class AutomationController:
             # 路径发现从 stub 型启动器回写的通用名（launcher.exe），按名清会扫到
             # 别的游戏正在跑的启动器。
             self.logger.info(
-                f"[{game_display}] cleanup_by_pid_only：跳过按名清理脚本进程 {script_process_name}"
+                '[%s] cleanup_by_pid_only：跳过按名清理脚本进程 %s', game_display, script_process_name
             )
         elif script_process_name and not self._is_wrapper_process_name(script_process_name):
             self._kill_processes_by_name(
@@ -966,7 +973,7 @@ class AutomationController:
             )
         elif script_process_name:
             self.logger.warning(
-                f"[{game_display}] 脚本进程 {script_process_name} 为包装器进程，跳过按名清理以免误杀"
+                '[%s] 脚本进程 %s 为包装器进程，跳过按名清理以免误杀', game_display, script_process_name
             )
 
         # 启动器与附加清理清单（cleanup_processes / cleanup_cmd_patterns）
@@ -977,7 +984,7 @@ class AutomationController:
             roots, f"[{game_display}] 终止脚本安装目录残留进程", skip_pids=skip_pids
         )
         self.logger.info(
-            f"[{game_display}] 启动前清理完成: 安装目录 {roots or '无'}，额外终止 {len(killed)} 个进程"
+            '[%s] 启动前清理完成: 安装目录 %s，额外终止 %s 个进程', game_display, roots or '无', len(killed)
         )
         if killed:
             time.sleep(0.5)
@@ -987,12 +994,19 @@ class AutomationController:
         if not flow_key:
             return True, ""
 
-        self.logger.info(f"[{game_display}] 执行前置启动流程: {flow_key}")
-        ok, msg = run_flow(self.logger, flow_key, stop_check=self._task_abort_requested)
+        self.logger.info('[%s] 执行前置启动流程: %s', game_display, flow_key)
+        try:
+            ok, msg = run_flow(self.logger, flow_key, stop_check=self._task_abort_requested)
+        except Exception as exc:  # noqa: BLE001 - 留证后原样抛，任务级照旧收口
+            # 2026-12-13 通用取证口径：异常退出必须先留证；此处窗口通常还活着。
+            from .evidence_guard import record_exception
+
+            record_exception(self.logger, flow_key, f"前置流程 {flow_key}", exc)
+            raise
         if ok:
-            self.logger.info(f"[{game_display}] 前置启动流程完成: {msg}")
+            self.logger.info('[%s] 前置启动流程完成: %s', game_display, msg)
         else:
-            self.logger.error(f"[{game_display}] 前置启动流程失败: {msg}")
+            self.logger.error('[%s] 前置启动流程失败: %s', game_display, msg)
         return ok, msg
 
     def _script_daily_completed_since(self, app_name: str, started_at: float) -> bool:
@@ -1017,7 +1031,7 @@ class AutomationController:
             report_dt = datetime.fromisoformat(report_time)
             return report_dt.timestamp() >= float(started_at) - 2.0
         except Exception as exc:
-            self.logger.warning(f"[{app_name}] 脚本日志复核失败，按原时长判定: {exc}")
+            self.logger.warning('[%s] 脚本日志复核失败，按原时长判定: %s', app_name, exc)
             return False
 
     def _resolve_script_choice(self, app_name: str, config: dict, script_choice: Optional[str]) -> Optional[str]:
@@ -1093,7 +1107,7 @@ class AutomationController:
         if not proc_name:
             return True
         timeout = max(5, int(timeout))
-        self.logger.info(f"[{game_display}] 等游戏窗口就绪再拉脚本（防重复启动客户端，超时{timeout}s）")
+        self.logger.info('[%s] 等游戏窗口就绪再拉脚本（防重复启动客户端，超时%ss）', game_display, timeout)
         deadline = time.time() + timeout
         last_key = None
         stable = 0
@@ -1115,7 +1129,7 @@ class AutomationController:
                 biggest = (hwnd, area)
                 if not window_seen:
                     self.logger.info(
-                        f"[{game_display}] 游戏窗口已出现（{area}px² @ hwnd={hwnd}），等尺寸稳定"
+                        '[%s] 游戏窗口已出现（%spx² @ hwnd=%s），等尺寸稳定', game_display, area, hwnd
                     )
                 # 任意可见窗口都算「游戏已经在显示」：超时后据此放行拉脚本，
                 # 不再把加载中的游戏判死。
@@ -1130,7 +1144,7 @@ class AutomationController:
                 if key == last_key:
                     stable += 1
                     if stable >= 2:
-                        self.logger.info(f"[{game_display}] 游戏窗口已稳定，可以拉脚本了")
+                        self.logger.info('[%s] 游戏窗口已稳定，可以拉脚本了', game_display)
                         return True
                 else:
                     stable = 0
@@ -1149,26 +1163,23 @@ class AutomationController:
                     state = "游戏进程尚未出现"
                 if state != last_state:
                     self.logger.info(
-                        f"[{game_display}] 等待窗口就绪: {state}（剩余 {int(deadline - now)}s）"
+                        '[%s] 等待窗口就绪: %s（剩余 %ss）', game_display, state, int(deadline - now)
                     )
                     last_state = state
             time.sleep(1.0)
         pids = self._game_related_pids(proc_name)
         if not pids:
             self.logger.error(
-                f"[{game_display}] 游戏进程 {proc_name} 已退出且窗口始终未就绪，"
-                f"提前止损（不再拉脚本空跑）"
+                '[%s] 游戏进程 %s 已退出且窗口始终未就绪，提前止损（不再拉脚本空跑）', game_display, proc_name
             )
             return None
         if window_seen:
             self.logger.warning(
-                f"[{game_display}] 游戏窗口已出现但 {timeout}s 内尺寸仍在变化（可能在加载），"
-                f"继续拉脚本（脚本会自己等加载完成）"
+                '[%s] 游戏窗口已出现但 %ss 内尺寸仍在变化（可能在加载），继续拉脚本（脚本会自己等加载完成）', game_display, timeout
             )
             return True
         self.logger.error(
-            f"[{game_display}] 游戏进程在但 {timeout}s 内从未出现可见窗口，"
-            f"提前止损（不拉脚本空跑；游戏进程保留，不主动结束）"
+            '[%s] 游戏进程在但 %ss 内从未出现可见窗口，提前止损（不拉脚本空跑；游戏进程保留，不主动结束）', game_display, timeout
         )
         return None
 
@@ -1209,7 +1220,7 @@ class AutomationController:
             *WRAPPER_PROCESS_NAMES,
         }
 
-        self.logger.info(f"[{game_display}] {click_reason}")
+        self.logger.info('[%s] %s', game_display, click_reason)
         while time.time() < end_time:
             if preferred_snapshot is not None and not self._is_wrapper_snapshot(preferred_snapshot):
                 hwnd = self._find_visible_window_by_pid(preferred_snapshot.pid)
@@ -1222,7 +1233,7 @@ class AutomationController:
             time.sleep(0.4)
 
         if not hwnd:
-            self.logger.warning(f"[{game_display}] 未找到可点击的游戏窗口，跳过防遮挡点击")
+            self.logger.warning('[%s] 未找到可点击的游戏窗口，跳过防遮挡点击', game_display)
             return
 
         try:
@@ -1244,10 +1255,10 @@ class AutomationController:
                 pyautogui.moveTo(original_pos.x, original_pos.y, duration=0)
 
             if not activated and preferred_snapshot is not None:
-                self.logger.warning(f"[{game_display}] 置前游戏窗口未确认成功，但已尝试直接点击窗口中心")
-            self.logger.info(f"[{game_display}] 已点击游戏窗口中心，防止脚本界面遮挡")
+                self.logger.warning('[%s] 置前游戏窗口未确认成功，但已尝试直接点击窗口中心', game_display)
+            self.logger.info('[%s] 已点击游戏窗口中心，防止脚本界面遮挡', game_display)
         except Exception as e:
-            self.logger.warning(f"[{game_display}] 防遮挡点击失败: {str(e)}")
+            self.logger.warning('[%s] 防遮挡点击失败: %s', game_display, str(e))
 
     def _find_script_wrapper_process(self, launcher_stem: str, start_time: float):
         """在 cmd.exe / python.exe / pythonw.exe 里找命令行含启动器名的新进程。
@@ -1337,16 +1348,16 @@ class AutomationController:
             self.logger.error("[启动] 卡住的启动器: %s", launcher)
             return False
         if error is not None:
-            self.logger.error(f"启动进程失败: {error}")
+            self.logger.error('启动进程失败: %s', error)
             return False
         if kind == "shell":
             if int(value or 0) <= 32:
-                self.logger.error(f"ShellExecuteW 失败 (错误码: {value})")
+                self.logger.error('ShellExecuteW 失败 (错误码: %s)', value)
                 return False
-            self.logger.info(f"程序通过 ShellExecuteW 启动成功 (工作目录: {exe_dir})")
+            self.logger.info('程序通过 ShellExecuteW 启动成功 (工作目录: %s)', exe_dir)
             return True
         self.logger.info(
-            f"程序通过 CreateProcess 启动成功 (PID={getattr(value, 'pid', '?')}, 工作目录: {exe_dir})"
+            '程序通过 CreateProcess 启动成功 (PID=%s, 工作目录: %s)', getattr(value, 'pid', '?'), exe_dir
         )
         created_pid = getattr(value, "pid", None)
         self._last_launch_pid = created_pid if isinstance(created_pid, int) and created_pid > 0 else None
@@ -1372,17 +1383,17 @@ class AutomationController:
                 launcher = config["launcher"]
                 params = config.get("launcher_params", [])
 
-            self.logger.debug(f"启动程序: {launcher} {params} (类型: {script_type})")
+            self.logger.debug('启动程序: %s %s (类型: %s)', launcher, params, script_type)
 
             # 启动前摘掉 MOTW：带 Zone.Identifier 的可执行文件经 ShellExecuteW
             # 拉起时会弹「打开文件 - 安全警告」，无人值守没人点「运行」就一直
             # 阻塞（11-16 鸣潮挂 39 分钟后返回 5 的根因）。管理员进程删 ADS
             # 无需提权；失败不阻断启动，原链路照走。
             if clear_motw_marker(launcher):
-                self.logger.info(f"[启动] 已清除 launcher 的 MOTW 标记: {launcher}")
+                self.logger.info('[启动] 已清除 launcher 的 MOTW 标记: %s', launcher)
 
             exe_dir = os.path.dirname(launcher)
-            self.logger.debug(f"启动工作目录: {exe_dir}")
+            self.logger.debug('启动工作目录: %s', exe_dir)
 
             # 启动器一律有界拉起（见 _start_launcher）：.exe 走 CreateProcess，
             # .bat/.cmd 走 cmd /c（不再经 ShellExecuteW 的 shell 关联），
@@ -1412,10 +1423,10 @@ class AutomationController:
                     snapshot = ProcessSupervisor.snapshot_pid(launched_pid)
                     if snapshot is not None:
                         self.logger.info(
-                            f"脚本进程启动成功（本轮拉起的 PID）: {ProcessSupervisor.describe_process(snapshot)}"
+                            '脚本进程启动成功（本轮拉起的 PID）: %s', ProcessSupervisor.describe_process(snapshot)
                         )
                     else:
-                        self.logger.info(f"脚本进程启动成功 PID: {script_pid}（拉起后已退出）")
+                        self.logger.info('脚本进程启动成功 PID: %s（拉起后已退出）', script_pid)
             while not by_pid_only and time.time() - start_time < 10:
                 if self._task_abort_requested():
                     # 用户停止：不再空等进程发现窗口（最多 10s+20s initial_wait），
@@ -1433,19 +1444,19 @@ class AutomationController:
                         snapshot = ProcessSupervisor.snapshot_pid(script_pid)
                         if snapshot is not None:
                             self.logger.info(
-                                f"脚本子进程启动成功 (类型: {script_type}): {ProcessSupervisor.describe_process(snapshot)}"
+                                '脚本子进程启动成功 (类型: %s): %s', script_type, ProcessSupervisor.describe_process(snapshot)
                             )
                         else:
-                            self.logger.info(f"脚本子进程启动成功 PID: {script_pid} (类型: {script_type})")
+                            self.logger.info('脚本子进程启动成功 PID: %s (类型: %s)', script_pid, script_type)
                         break
                 else:
                     if proc := ProcessSupervisor.find_process(launcher_name):
                         script_pid = proc.pid
                         snapshot = ProcessSupervisor.snapshot_process(proc)
                         if snapshot is not None:
-                            self.logger.info(f"脚本进程启动成功: {ProcessSupervisor.describe_process(snapshot)}")
+                            self.logger.info('脚本进程启动成功: %s', ProcessSupervisor.describe_process(snapshot))
                         else:
-                            self.logger.info(f"脚本进程启动成功 PID: {script_pid}")
+                            self.logger.info('脚本进程启动成功 PID: %s', script_pid)
                         break
                 time.sleep(0.5)
             if not script_pid and not by_pid_only:
@@ -1453,7 +1464,7 @@ class AutomationController:
 
             if config.get("post_launch_click_before_wait") and game_display:
                 early_delay = max(0.2, float(config.get("post_launch_click_initial_delay_sec", 1.5) or 1.5))
-                self.logger.info(f"[{game_display}] 脚本刚启动，{early_delay:.1f} 秒后提前切回游戏窗口")
+                self.logger.info('[%s] 脚本刚启动，%.1f 秒后提前切回游戏窗口', game_display, early_delay)
                 time.sleep(early_delay)
                 self._click_game_window_after_launch(
                     config,
@@ -1462,11 +1473,11 @@ class AutomationController:
                 )
 
             initial_wait = config.get("initial_wait", 20)
-            self.logger.debug(f"程序已启动，等待 {initial_wait} 秒初始化")
+            self.logger.debug('程序已启动，等待 %s 秒初始化', initial_wait)
             self._interruptible_initial_wait(float(initial_wait))
             return True, script_pid
         except Exception as e:
-            self.logger.error(f"启动失败: {str(e)}", exc_info=DEBUG_MODE)
+            self.logger.error('启动失败: %s', str(e), exc_info=DEBUG_MODE)
             return False, None
 
     @staticmethod
@@ -1480,10 +1491,10 @@ class AutomationController:
 
     @classmethod
     def _module_mode_active(cls, config: dict) -> bool:
-        """模块模式只对已接入的 ok-script 工程生效（ok-ww / ok-hna）。"""
+        """模块模式只对已接入的 ok-script 工程生效（ok-ww / ok-hna / ok-sp）。"""
         return bool(cls._module_mode_config(config).get("enabled")) and str(
             config.get("script_name") or ""
-        ) in ("ok-ww", "ok-hna")
+        ) in ("ok-ww", "ok-hna", "ok-sp")
 
     @staticmethod
     def _is_admin_process() -> bool:
@@ -1627,7 +1638,7 @@ class AutomationController:
             session.start(stop_check=self._task_abort_requested)
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
-                "[%s] 模块 runner 启动失败: %s", self._module_display, exc
+                "[%s] 模块 runner 启动失败: %s", self._module_display, exc, exc_info=True
             )
             if session is not None:
                 try:
@@ -1695,6 +1706,10 @@ class AutomationController:
         try:
             result = session.run_task(task_name, timeout=timeout, close_game=close_game)
         except Exception as exc:  # noqa: BLE001
+            # 2026-12-13 通用取证口径：模块任务异常也要先留证，不能只落一行日志。
+            from .evidence_guard import record_exception
+
+            record_exception(self.logger, game_display, f"模块任务 {task_name}", exc)
             from .okww_module_session import ModuleTaskResult
 
             result = ModuleTaskResult(
@@ -1703,7 +1718,7 @@ class AutomationController:
                 error=f"{type(exc).__name__}: {exc}",
                 duration=time.time() - started,
             )
-            self.logger.error("[%s] 模块任务异常: %s", game_display, exc)
+            self.logger.error("[%s] 模块任务异常: %s", game_display, exc, exc_info=True)
         self._module_task_result = result
         if result.success:
             metrics = result.persona if isinstance(result.persona, dict) else {}
@@ -1913,38 +1928,38 @@ class AutomationController:
         launcher = config["launcher"]
         params = config.get("launcher_params", []) or []
         try:
-            self.logger.debug(f"启动特殊程序: {launcher} {params}")
+            self.logger.debug('启动特殊程序: %s %s', launcher, params)
             if clear_motw_marker(launcher):
-                self.logger.info(f"[启动] 已清除特殊程序的 MOTW 标记: {launcher}")
+                self.logger.info('[启动] 已清除特殊程序的 MOTW 标记: %s', launcher)
             exe_dir = os.path.dirname(launcher)
             if not self._start_launcher(
                 launcher, list(params), exe_dir, "特殊程序", hidden=True
             ):
                 return False, None
         except Exception as e:
-            self.logger.error(f"特殊程序启动失败: {str(e)}", exc_info=DEBUG_MODE)
+            self.logger.error('特殊程序启动失败: %s', str(e), exc_info=DEBUG_MODE)
             return False, None
         start_time = time.time()
         timeout = config['timeouts']['launch']
 
         while time.time() - start_time < timeout:
             if pid := WindowDetector.find_window_process(config["launcher_profile"]["window_title"]):
-                self.logger.info(f"窗口检测成功 PID: {pid}")
+                self.logger.info('窗口检测成功 PID: %s', pid)
                 return True, pid
             for pattern in config["launcher_profile"]["process_patterns"]:
                 if proc := ProcessSupervisor.find_process(pattern["name"], pattern.get("cmdline")):
-                    self.logger.info(f"进程匹配成功 PID: {proc.pid}")
+                    self.logger.info('进程匹配成功 PID: %s', proc.pid)
                     return True, proc.pid
 
             elapsed = int(time.time() - start_time)
             remaining = timeout - elapsed
-            self.logger.debug(f"等待目标程序启动... (已等待: {elapsed}s, 剩余: {remaining}s)")
+            self.logger.debug('等待目标程序启动... (已等待: %ss, 剩余: %ss)', elapsed, remaining)
             time.sleep(CHECK_INTERVAL)
 
             if self._task_abort_requested():
                 self.logger.info("检测到终止请求，停止启动过程")
                 return False, None
-        self.logger.warning(f"未检测到目标窗口或进程 (等待超时: {timeout}秒)")
+        self.logger.warning('未检测到目标窗口或进程 (等待超时: %s秒)', timeout)
         return False, None
 
     def _monitor_game(
@@ -2004,14 +2019,13 @@ class AutomationController:
                 # 脚本引擎提前退出：真因已定位（引擎没起来），别再报「启动超时」
                 # 掩盖现场；直接按脚本早退收口。
                 self.logger.error(
-                    f"[{game_display}] 脚本引擎已提前退出（启动参数或依赖问题），"
-                    "未能拉起游戏进程"
+                    '[%s] 脚本引擎已提前退出（启动参数或依赖问题），未能拉起游戏进程', game_display
                 )
                 self._kill_related_processes(config, script_pid, runtime_processes=runtime_processes)
                 return False, 0, "script_exited"
             configured_name = str(config.get("game", {}).get("process_name", "") or "").strip()
             if configured_name:
-                self.logger.error(f"进程未启动: {configured_name}")
+                self.logger.error('进程未启动: %s', configured_name)
             else:
                 self.logger.error("自动识别游戏进程失败")
             self._kill_related_processes(config, script_pid, runtime_processes=runtime_processes)
@@ -2034,8 +2048,7 @@ class AutomationController:
         error_watchers = build_script_error_watchers(config, self.logger)
         for watcher in error_watchers:
             self.logger.info(
-                f"[脚本日志监控] 开始监控 {watcher.name} 报错日志: {watcher.log_dir} "
-                f"(关键字: {'、'.join(watcher.error_keywords)})"
+                '[脚本日志监控] 开始监控 %s 报错日志: %s (关键字: %s)', watcher.name, watcher.log_dir, '、'.join(watcher.error_keywords)
             )
 
         while time.time() - start_time < monitor_timeout:
@@ -2049,7 +2062,7 @@ class AutomationController:
                 error_line = watcher.poll_new_errors()
                 if error_line:
                     self.logger.error(
-                        f"[{game_display}] [{watcher.name}] 检测到脚本报错，提前结束任务: {error_line[:160]}"
+                        '[%s] [%s] 检测到脚本报错，提前结束任务: %s', game_display, watcher.name, error_line[:160]
                     )
                     self._capture_monitor_evidence(
                         app_name, game_display, "script_error", start_time,
@@ -2074,7 +2087,7 @@ class AutomationController:
                 stall_reason = bettergi_monitor.poll_stall()
                 if stall_reason:
                     self.logger.error(
-                        f"[{game_display}] BetterGI 等待主界面停滞，提前结束任务: {stall_reason}"
+                        '[%s] BetterGI 等待主界面停滞，提前结束任务: %s', game_display, stall_reason
                     )
                     self._capture_monitor_evidence(
                         app_name, game_display, "bettergi_stall", start_time,
@@ -2089,6 +2102,25 @@ class AutomationController:
                     )
                     duration = int(time.time() - start_time)
                     return False, duration, "bettergi_stall"
+
+            # 原神重跑缩短（2026-12-18 用户口径）：当天已经跑过一遍（首轮失败后的
+            # 重试 / 手动再跑），这次只为把委托奖励和探索派遣领掉——狗粮每天只能
+            # 捡一次，第二遍跟着捡纯属白等。两项都有结论就立刻收工，成败交给事后
+            # _apply_bettergi_verdict（两项都拿到 → 判成功；有跳过项 → 如实失败）。
+            # 只打日志、不落失败取证：这是"按计划提前结束"，不是事故现场。
+            if bettergi_monitor is not None:
+                retry_done_reason = bettergi_monitor.poll_retry_claims_done()
+                if retry_done_reason:
+                    self.logger.info('[%s] %s', game_display, retry_done_reason)
+                    self._kill_related_processes(
+                        config,
+                        script_pid=script_pid,
+                        include_game=True,
+                        include_script=True,
+                        runtime_processes=runtime_processes,
+                    )
+                    duration = int(time.time() - start_time)
+                    return True, duration, "genshin_retry_claims_done"
 
             current_game = runtime_processes.get("game")
             if current_game and not self._is_pid_running(current_game.pid):
@@ -2107,20 +2139,18 @@ class AutomationController:
                 has_window = self._game_family_has_visible_window(current_game.pid)
                 if has_window:
                     if game_closing_since != 0.0:
-                        self.logger.info(f"[{game_display}] 游戏窗口再次出现，取消关闭宽限")
+                        self.logger.info('[%s] 游戏窗口再次出现，取消关闭宽限', game_display)
                     game_closing_since = 0.0
                     game_window_seen = True
                 elif game_window_seen and force_kill_game_on_close:
                     if game_closing_since == 0.0:
                         game_closing_since = time.time()
                         self.logger.info(
-                            f"[{game_display}] 检测到游戏窗口已关闭，进入关闭宽限期 "
-                            f"({game_close_grace}s)，超时将强制结束进程"
+                            '[%s] 检测到游戏窗口已关闭，进入关闭宽限期 (%ss)，超时将强制结束进程', game_display, game_close_grace
                         )
                     elif time.time() - game_closing_since >= game_close_grace:
                         self.logger.warning(
-                            f"[{game_display}] 游戏收到关闭指令后超过 {game_close_grace}s 仍未退出，"
-                            f"强制结束游戏与脚本进程树"
+                            '[%s] 游戏收到关闭指令后超过 %ss 仍未退出，强制结束游戏与脚本进程树', game_display, game_close_grace
                         )
                         self._kill_related_processes(
                             config,
@@ -2144,7 +2174,7 @@ class AutomationController:
 
             if not current_game or not self._is_pid_running(current_game.pid):
                 duration = int(time.time() - start_time)
-                self.logger.info(f"游戏进程正常退出 (运行时间: {duration//60}分{duration%60}秒)")
+                self.logger.info('游戏进程正常退出 (运行时间: %s分%s秒)', duration//60, duration%60)
                 self._kill_related_processes(
                     config,
                     script_pid,
@@ -2155,7 +2185,7 @@ class AutomationController:
 
             if time.time() - last_log > 300:
                 elapsed = int((time.time() - start_time) / 60)
-                self.logger.info(f"游戏运行中 (已运行: {elapsed}分钟)")
+                self.logger.info('游戏运行中 (已运行: %s分钟)', elapsed)
                 last_log = time.time()
 
             # 任务线程心跳：本循环每轮上报，看门狗据此判断任务线程是否卡死
@@ -2163,7 +2193,7 @@ class AutomationController:
 
             time.sleep(CHECK_INTERVAL)
         duration = int(time.time() - start_time)
-        self.logger.warning(f"游戏监控超时 (运行: {duration//60}分{duration%60}秒)")
+        self.logger.warning('游戏监控超时 (运行: %s分%s秒)', duration//60, duration%60)
         self._capture_monitor_evidence(app_name, game_display, "timeout", start_time)
         self._kill_related_processes(config, script_pid, runtime_processes=runtime_processes)
         return False, duration, "timeout"
@@ -2209,7 +2239,7 @@ class AutomationController:
             )
         except Exception as exc:
             try:
-                self.logger.debug(f"[{game_display}] 监控取证截图异常（已忽略）: {exc}")
+                self.logger.debug('[%s] 监控取证截图异常（已忽略）: %s', game_display, exc)
             except Exception:
                 # 取证自身失败不能影响强杀主流程，静默兜底
                 pass
@@ -2223,8 +2253,14 @@ class AutomationController:
         摘要猜页面。取证必须放在 _kill_related_processes 之前——这是唯一还能看到
         失败界面的时机。
 
+        2026-12-14：游戏窗口中途关闭（#805/#806）时旧逻辑 hwnd=0 直接
+        save_image=False，一条记录仍无图。现在优先回退到还在的启动器/更新弹窗，
+        二者都没有时抓一张全屏（桌面/崩溃框/启动器就是「为什么关窗」的现场）；
+        只有非管理员/UAC 这类根本起不来的失败才跳过截图，避免存无关桌面。
+
         会额外落一条 kind=launch_hook 的失败记录；批次层的 script_task 行照旧
-        保留（两行同属一次失败，前者带图/全量 OCR，后者带脚本层原因）。
+        保留（两行同属一次失败，前者带图/全量 OCR，后者带脚本层原因，且会
+        经 latest_failure_evidence 复用这张图）。
         """
         if not app_name:
             return
@@ -2232,30 +2268,112 @@ class AutomationController:
             from . import nshm_launcher
             from .flow_diagnostics import record_failure
 
-            hwnd = int(nshm_launcher.find_game_window() or 0)
+            game_hwnd = int(nshm_launcher.find_game_window() or 0)
+            hwnd = game_hwnd
+            if not hwnd:
+                hwnd = int(nshm_launcher.find_shell_window() or 0) or int(
+                    nshm_launcher.find_update_window() or 0
+                )
             items = nshm_launcher.scan_window(self.logger, hwnd) if hwnd else []
             page = nshm_launcher.detect_stage(items) if items else "unknown"
+            non_admin = "管理员" in message or "UAC" in message
             record_failure(
                 self.logger,
                 flow_key=app_name,
                 step="登录接管",
                 error=message,
-                hwnd=hwnd,
+                hwnd=hwnd or None,
                 game_key=resolve_game_key(app_name),
                 ocr_sample=[
                     str(item.get("text") or "").strip()
                     for item in items
                     if str(item.get("text") or "").strip()
                 ],
-                # 没有窗口句柄时不抓图：record_failure 对 hwnd=None 走全屏，
-                # 非管理员失败那种场景会把用户桌面存进证据目录（口径见
-                # flow_diagnostics.record_failure 的注释）。
-                save_image=bool(hwnd),
-                extra={"kind": "launch_hook", "page": page},
+                save_image=bool(hwnd) or not non_admin,
+                extra={
+                    "kind": "launch_hook",
+                    "page": page,
+                    "game_window_alive": bool(game_hwnd),
+                },
             )
         except Exception as exc:
             try:
-                self.logger.debug(f"[启动接管取证] 异常（已忽略）: {exc}")
+                self.logger.debug('[启动接管取证] 异常（已忽略）: %s', exc)
+            except Exception:
+                # 取证旁路自身失败时再写日志可能递归，静默兜底
+                pass
+
+    def _ensure_ingame_failure_evidence(
+        self,
+        app_name: str,
+        hwnd: Optional[int],
+        step: str,
+        message: str,
+        since_ts: float,
+    ) -> None:
+        """游戏内一条龙失败且同轮没有任何带图取证时，趁窗口还在补一张兜底。
+
+        流程模块通常自己落过带图取证（NSHM_DAILY / NSHM_BATTLE_PASS 等），
+        这里先查同轮记录，已有就跳过，避免重复行；只有漏取的失败分支
+        （子流程异常、早期 return、hwnd=0 等）才用当前窗口/全屏补拍一张。
+        必须在 _kill_related_processes 之前调用。永不抛异常。
+        """
+        if not app_name:
+            return
+        try:
+            from .flow_diagnostics import latest_failure_evidence, record_failure
+
+            game_key = resolve_game_key(app_name)
+            existing = latest_failure_evidence(
+                self.logger,
+                game_key=game_key,
+                flow_key=app_name,
+                since_ts=max(0.0, float(since_ts or 0.0) - 1.0),
+            )
+            if existing:
+                return
+            record_failure(
+                self.logger,
+                flow_key=app_name,
+                step=str(step or "游戏内流程失败"),
+                error=str(message or ""),
+                hwnd=int(hwnd or 0) or None,
+                game_key=game_key,
+                save_image=True,
+                extra={"kind": "ingame_flow_fallback"},
+            )
+        except Exception as exc:
+            try:
+                self.logger.debug('[游戏内失败取证兜底] 异常（已忽略）: %s', exc)
+            except Exception:
+                # 取证旁路自身失败时再写日志可能递归，静默兜底
+                pass
+
+    def _record_flow_exception_evidence(self, app_name: str, step: str, exc: Exception) -> None:
+        """启动后流程异常时趁窗口还在取证（全屏截图 + OCR），永不抛异常。
+
+        2026-12-13 逆水寒日课看板在 run_daily_board 里抛
+        too many values to unpack，这里的老 except 只把异常转成文字，
+        取证一条没落（#802/#804 image_path 全空），等战令流程跑完窗口被清理，
+        失败现场再也无法回看。取证必须在窗口仍存活时进行。
+        """
+        if not app_name:
+            return
+        try:
+            from .flow_diagnostics import record_failure
+
+            record_failure(
+                self.logger,
+                flow_key=app_name,
+                step=str(step),
+                error=f"{type(exc).__name__}: {exc}",
+                game_key=resolve_game_key(app_name),
+                save_image=True,
+                extra={"kind": "flow_exception"},
+            )
+        except Exception as evidence_exc:
+            try:
+                self.logger.debug('[流程异常取证] 失败（已忽略）: %s', evidence_exc)
             except Exception:
                 # 取证旁路自身失败时再写日志可能递归，静默兜底
                 pass
@@ -2283,11 +2401,11 @@ class AutomationController:
                 if by_pid_only else self._is_pid_running(game_snapshot.pid)
             )
             if game_alive:
-                self.logger.info(f"强制终止自动识别游戏进程: {ProcessSupervisor.describe_process(game_snapshot)}")
+                self.logger.info('强制终止自动识别游戏进程: %s', ProcessSupervisor.describe_process(game_snapshot))
                 ProcessSupervisor.safe_kill_process(game_snapshot.pid)
                 killed_pids.add(game_snapshot.pid)
         elif include_game and game_snapshot is not None and self._is_wrapper_snapshot(game_snapshot):
-            self.logger.warning(f"检测到包装器被标记为游戏进程，跳过回收以避免误杀: {ProcessSupervisor.describe_process(game_snapshot)}")
+            self.logger.warning('检测到包装器被标记为游戏进程，跳过回收以避免误杀: %s', ProcessSupervisor.describe_process(game_snapshot))
 
         if include_game and game_process:
             self._kill_processes_by_name(
@@ -2300,19 +2418,19 @@ class AutomationController:
         if include_script and script_pid:
             current_pid = os.getpid()
             if script_pid == current_pid:
-                self.logger.warning(f"检测到脚本PID与当前主进程相同，跳过终止以防程序退出 (PID: {script_pid})")
+                self.logger.warning('检测到脚本PID与当前主进程相同，跳过终止以防程序退出 (PID: %s)', script_pid)
             elif by_pid_only:
                 # 只杀本轮亲手拉起、且身份核对得上的那个进程（runtime_processes
                 # ["launched"] 是 execute_task 在启动后立刻记下的身份快照）。
                 if self._is_owned_pid_alive(script_pid, runtime_processes.get("launched")):
-                    self.logger.info(f"强制终止本轮拉起的进程 PID: {script_pid} (PID-only)")
+                    self.logger.info('强制终止本轮拉起的进程 PID: %s (PID-only)', script_pid)
                     ProcessSupervisor.safe_kill_process(script_pid)
                 else:
                     self.logger.info(
-                        f"PID-only：本轮拉起的进程 PID {script_pid} 已退出或身份不符，不做按名补杀"
+                        'PID-only：本轮拉起的进程 PID %s 已退出或身份不符，不做按名补杀', script_pid
                     )
             else:
-                self.logger.info(f"强制终止脚本进程 PID: {script_pid}")
+                self.logger.info('强制终止脚本进程 PID: %s', script_pid)
                 ProcessSupervisor.safe_kill_process(script_pid)
 
         # 额外杀 launcher 主进程（彻底清理）
@@ -2424,11 +2542,16 @@ class AutomationController:
         script_name = (script_name or "").lower()
 
         candidate_names: set = set()
+        by_pid_only = self._cleanup_by_pid_only(config)
         # cleanup_by_pid_only：不从 launcher / launcher_options 的文件名推候选——通用名
         # （launcher.exe）会扫到别的游戏正在跑的启动器。显式 close_launcher_processes
-        # 与下面"游戏目录内"的两路是明确点名 / 本游戏安装目录的范围，照旧。
+        # 与下面"游戏目录内"两路（兄弟进程 / 可见窗口）是明确点名或本游戏安装目录的
+        # 范围，照旧；但目录里扫出来的 launcher 文件名（逆水寒 game\Launcher.exe 也是
+        # 通用名）同样不能拿去全机按名杀——2026-12-15 实跑实测：预清理的这次扫杀把
+        # .temp 里的同名 launcher.exe 当残留杀了。PID-only 下改成只清 exe 路径确实在
+        # 游戏目录内的同名进程。
         launcher_sources: List = []
-        if not self._cleanup_by_pid_only(config):
+        if not by_pid_only:
             launcher_sources = [config.get("launcher")] + [
                 o.get("launcher") for o in config.get("launcher_options", []) or []
             ]
@@ -2440,15 +2563,18 @@ class AutomationController:
         for p in config.get("close_launcher_processes", []) or []:
             if p:
                 candidate_names.add(str(p).strip().lower())
+        dir_launcher_names: set = set()
         if game_dir and os.path.isdir(game_dir):
             try:
                 for fn in os.listdir(game_dir):
                     fl = fn.lower()
                     if "launcher" in fl and fl.endswith(".exe"):
-                        candidate_names.add(fl)
+                        dir_launcher_names.add(fl)
             except OSError:
                 # 游戏目录不可读时保留已有候选，跳过目录扫描
                 pass
+        if not by_pid_only:
+            candidate_names.update(dir_launcher_names)
 
         # 既无候选名又无游戏目录可扫，直接返回避免空转
         if not candidate_names and not game_dir:
@@ -2464,9 +2590,31 @@ class AutomationController:
             except Exception:
                 snap = None
             if snap and snap.pid != myself and not self._is_wrapper_snapshot(snap):
-                self.logger.info(f"收尾阶段终止残留启动器进程: {ProcessSupervisor.describe_process(snap)}")
+                self.logger.info('收尾阶段终止残留启动器进程: %s', ProcessSupervisor.describe_process(snap))
                 ProcessSupervisor.safe_kill_process(snap.pid)
                 killed.add(snap.pid)
+
+        # 1b) PID-only：游戏目录里的 launcher 文件名只清 exe 在本目录内的同名进程
+        if by_pid_only and dir_launcher_names:
+            for proc in psutil.process_iter(["pid", "name", "exe"]):
+                try:
+                    info = proc.info or {}
+                    pid = info.get("pid")
+                    pname = str(info.get("name") or "").lower()
+                    ppath = str(info.get("exe") or "")
+                    if not pid or pid == myself or pid in killed:
+                        continue
+                    if pname not in dir_launcher_names or not ppath:
+                        continue
+                    if os.path.dirname(os.path.abspath(ppath)).lower() != game_dir:
+                        continue
+                except (psutil.Error, OSError):
+                    continue
+                if self._is_wrapper_process_name(pname):
+                    continue
+                self.logger.info('收尾阶段终止游戏目录残留启动器: %s (PID: %s, %s)', pname, pid, ppath)
+                ProcessSupervisor.safe_kill_process(pid)
+                killed.add(pid)
 
         # 2) 枚举游戏目录下的可见窗口（兜底：任意启动器/更新窗）
         if game_dir:
@@ -2486,7 +2634,7 @@ class AutomationController:
                 if script_name and pname.lower() == script_name:
                     continue
                 if os.path.dirname(ppath).lower() == game_dir:
-                    self.logger.info(f"收尾阶段关闭游戏目录残留窗口(启动器): {pname} (PID: {pid})")
+                    self.logger.info('收尾阶段关闭游戏目录残留窗口(启动器): %s (PID: %s)', pname, pid)
                     ProcessSupervisor.safe_kill_process(pid)
                     killed.add(pid)
 
@@ -2502,11 +2650,11 @@ class AutomationController:
             return
 
         app_cfg = get_app_config(app_key)
-        self.logger.info(f"[{app_key}] 任务间隔冷却 {int(delay_sec)} 秒，期间持续清理残留启动器窗口")
+        self.logger.info('[%s] 任务间隔冷却 %s 秒，期间持续清理残留启动器窗口', app_key, int(delay_sec))
         elapsed = 0.0
         while elapsed < delay_sec:
             if self._task_abort_requested():
-                self.logger.info(f"[{app_key}] 冷却期间用户请求停止，提前结束间隔")
+                self.logger.info('[%s] 冷却期间用户请求停止，提前结束间隔', app_key)
                 break
             self._sweep_post_close_launcher_once(app_cfg, {})
             time.sleep(1)
@@ -2524,7 +2672,9 @@ class AutomationController:
           script_process_name 时一并覆盖）合成一份临时配置，不改原 config。
           script_choice 为空时默认取第一项——生效值随返回值带回，后面的快照登记与
           _monitor_game 认的是它，调用方必须接住。
-        - 选项名对不上：返回 (None, "", script_choice)，由调用方记日志并收口。
+        - launcher_options 里找不到时再查 periodic_launch_options：调度层专用方案
+          （如终末地战争回响）不进 GUI「启动方式」下拉，只能由周期流程点名。
+        - 两处都对不上：返回 (None, "", script_choice)，由调用方记日志并收口。
         """
         script_type = config.get("type", "normal")
         if "launcher_options" not in config:
@@ -2532,6 +2682,12 @@ class AutomationController:
         if not script_choice:
             script_choice = config["launcher_options"][0]["name"]
         script_config = next((opt for opt in config["launcher_options"] if opt["name"] == script_choice), None)
+        if not script_config:
+            script_config = next(
+                (opt for opt in config.get("periodic_launch_options") or []
+                 if isinstance(opt, dict) and opt.get("name") == script_choice),
+                None,
+            )
         if not script_config:
             return None, "", script_choice
         launch_config = {**config, "launcher": script_config["launcher"], "launcher_params": script_config["launcher_params"]}
@@ -2564,20 +2720,23 @@ class AutomationController:
             # 每个任务 10 分钟超时后报"主界面检测失败"。这里提前点掉或诚实失败。
             from .nte_launcher import ensure_game_main
 
-            self.logger.info(f"[{game_display}] 启动后检查游戏是否停留在「进入游戏」界面...")
+            self.logger.info('[%s] 启动后检查游戏是否停留在「进入游戏」界面...', game_display)
             try:
                 entered, enter_msg = ensure_game_main(
                     self.logger, stop_check=self._task_abort_requested
                 )
             except Exception as exc:
+                # 2026-12-13 通用取证口径：钩子里的异常先留证（当帧截图 + OCR），
+                # 再按原逻辑继续/收口。这里原来只转成一行文字，事后没有画面。
+                self._record_flow_exception_evidence(app_name, "启动接管", exc)
                 entered, enter_msg = True, f"检查异常，按原流程继续: {exc}"
             if not entered:
-                self.logger.error(f"[{game_display}] {enter_msg}")
+                self.logger.error('[%s] %s', game_display, enter_msg)
                 self._kill_related_processes(
                     config, include_script=True, runtime_processes=runtime_processes
                 )
                 return False, enter_msg, 0
-            self.logger.info(f"[{game_display}] {enter_msg}")
+            self.logger.info('[%s] %s', game_display, enter_msg)
 
         if launch_config.get("post_launch_ensure_main") == "nshm":
             # 2026-12-07 实机：网易 NGP 壳（requireAdministrator）必须先点掉
@@ -2585,7 +2744,7 @@ class AutomationController:
             # 没有日常脚本可兜底，任何一步失败都应诚实收口，不假装已进入。
             from .nshm_launcher import ensure_game_main as ensure_nshm_main
 
-            self.logger.info(f"[{game_display}] 接管 NGP 启动器并完成登录...")
+            self.logger.info('[%s] 接管 NGP 启动器并完成登录...', game_display)
             try:
                 entered, enter_msg = ensure_nshm_main(
                     self.logger,
@@ -2598,7 +2757,7 @@ class AutomationController:
             except Exception as exc:
                 entered, enter_msg = False, f"NGP 启动/登录接管异常: {exc}"
             if not entered:
-                self.logger.error(f"[{game_display}] {enter_msg}")
+                self.logger.error('[%s] %s', game_display, enter_msg)
                 # 取证必须在杀进程之前：12-13 两轮各白等 480s，事后 flow_failures 里
                 # image_path / ocr_texts / hwnd 全空，只能靠日志摘要猜页面。
                 self._record_launch_failure_evidence(app_name, enter_msg)
@@ -2607,16 +2766,24 @@ class AutomationController:
                 )
                 # 时长要如实带回：以前这里固定 0，日报/进度表里的运行时间全是 0。
                 return False, enter_msg, int(time.time() - launch_started_at)
-            self.logger.info(f"[{game_display}] {enter_msg}")
+            self.logger.info('[%s] %s', game_display, enter_msg)
 
         if launch_config.get("post_launch_ocr_flow") == "nte_start":
-            self.logger.info(f"[{game_display}] 启动后 OCR 点击启动 ok-nte 任务...")
-            run_nte_post_launch_ocr_click(launch_config, self.logger)
+            self.logger.info('[%s] 启动后 OCR 点击启动 ok-nte 任务...', game_display)
+            try:
+                run_nte_post_launch_ocr_click(launch_config, self.logger)
+            except Exception as exc:  # noqa: BLE001 - 留证后原样抛，任务级照旧收口
+                self._record_flow_exception_evidence(app_name, "nte 启动点击", exc)
+                raise
 
         if launch_config.get("post_launch_ingame_flow") == "baijing":
             from .baijing_flow import run_baijing_full_flow
-            self.logger.info(f"[{game_display}] 启动后执行白荆回廊一条龙（进入游戏→日常→验证截图→周常→关闭）...")
-            ok_full = run_baijing_full_flow(launch_config, self.logger, controller=self)
+            self.logger.info('[%s] 启动后执行白荆回廊一条龙（进入游戏→日常→验证截图→周常→关闭）...', game_display)
+            try:
+                ok_full = run_baijing_full_flow(launch_config, self.logger, controller=self)
+            except Exception as exc:  # noqa: BLE001 - 留证后原样抛，任务级照旧收口
+                self._record_flow_exception_evidence(app_name, "白荆一条龙", exc)
+                raise
             # 白荆一条龙已含关闭，跳过 _monitor_game 的长轮询，直接按时长判定
             duration = int(time.time() - launch_started_at)
             # 兜底清理残留（full_flow 已尽力关闭，这里仅清 script/launcher）
@@ -2627,15 +2794,27 @@ class AutomationController:
             if self._task_abort_requested():
                 status = "看门狗止损" if self.watchdog_aborted_task else "用户终止"
                 self.logger.info(
-                    f"\n{'='*40}\n[{game_display}] 任务结束: {status} "
-                    f"(脚本: {script_display}, 运行时间: {duration//60}分{duration%60}秒)\n{'='*40}"
+                    '\n%s\n[%s] 任务结束: %s (脚本: %s, 运行时间: %s分%s秒)\n%s',
+                    '='*40,
+                    game_display,
+                    status,
+                    script_display,
+                    duration//60,
+                    duration%60,
+                    '='*40,
                 )
                 return False, status, duration
             if not ok_full:
                 status = "启动失败"
                 self.logger.info(
-                    f"\n{'='*40}\n[{game_display}] 任务结束: {status} "
-                    f"(脚本: {script_display}, 运行时间: {duration//60}分{duration%60}秒)\n{'='*40}"
+                    '\n%s\n[%s] 任务结束: %s (脚本: %s, 运行时间: %s分%s秒)\n%s',
+                    '='*40,
+                    game_display,
+                    status,
+                    script_display,
+                    duration//60,
+                    duration%60,
+                    '='*40,
                 )
                 return False, status, duration
             if duration < MIN_RUN_TIME:
@@ -2643,8 +2822,14 @@ class AutomationController:
             else:
                 status = "成功"
             self.logger.info(
-                f"\n{'='*40}\n[{game_display}] 任务结束: {status} "
-                f"(脚本: {script_display}, 运行时间: {duration//60}分{duration%60}秒)\n{'='*40}"
+                '\n%s\n[%s] 任务结束: %s (脚本: %s, 运行时间: %s分%s秒)\n%s',
+                '='*40,
+                game_display,
+                status,
+                script_display,
+                duration//60,
+                duration%60,
+                '='*40,
             )
             success = duration >= MIN_RUN_TIME and not self._task_abort_requested()
             return success, status, duration
@@ -2676,6 +2861,10 @@ class AutomationController:
             hwnd = find_game_window()
             daily_ok = True
             daily_msg = ""
+            # 状态行按**实际走的入口**归因：看板失败写「日课失败」，退回旧路径
+            # （只跑游历）时写「游历失败」——12-16 接看板时统一写成「日课失败」，
+            # 把既有「游历链路」的回归/日报口径改坏了（suite_nshm_youli_chain 抓出）。
+            daily_label = "日课"
             # 2026-12-16：日课的入口从「只跑游历」升成「青崖书看板」（nshm_daily），
             # 看板自己含游历 + 朋友圈 + 逐卡领取 + 100 进度。**老配置不塌**：
             # NSHM_DAILY 里没有 `nshm_daily` 步骤时退回原路径（只跑 nshm_youli），
@@ -2690,9 +2879,9 @@ class AutomationController:
                     board_timeout = nshm_daily.CHAIN_TIMEOUT_SEC
                 board_step["timeout_sec"] = board_timeout
                 self.logger.info(
-                    f"[{game_display}] 启动后执行日课看板"
-                    f"（青崖书 → 五卡领取 → 游历/朋友圈子任务 → 刷新换卡 → 100 进度 → "
-                    f"回大世界，预算 {board_timeout:.0f}s）..."
+                    '[%s] 启动后执行日课看板（青崖书 → 五卡领取 → 游历/朋友圈子任务 → 刷新换卡 → 100 进度 → 回大世界，预算 %.0fs）...',
+                    game_display,
+                    board_timeout,
                 )
                 try:
                     daily_ok, daily_msg = nshm_daily.run_daily_board(
@@ -2702,12 +2891,16 @@ class AutomationController:
                         stop_check=self._task_abort_requested,
                     )
                 except Exception as exc:  # noqa: BLE001 - 日课异常不该吞掉战令
+                    # 先取证再转文字：此刻窗口大概率还活着，等战令跑完窗口被清
+                    # 就再也看不到失败现场了（#802/#804 教训）。
+                    self._record_flow_exception_evidence(app_name, "日课看板异常", exc)
                     daily_ok, daily_msg = False, f"日课看板异常: {exc}"
                 if daily_ok:
-                    self.logger.info(f"[{game_display}] {daily_msg}")
+                    self.logger.info('[%s] %s', game_display, daily_msg)
                 else:
-                    self.logger.error(f"[{game_display}] {daily_msg}")
+                    self.logger.error('[%s] %s', game_display, daily_msg)
             else:
+                daily_label = "游历"
                 youli_step = nshm_youli.load_daily_step(self.logger)
                 if youli_step is None:
                     # 没配流程或用户在 flow_configs 里关掉了：跳过并留痕，**不算失败**。
@@ -2717,7 +2910,7 @@ class AutomationController:
                         "日课流程未配置或已禁用（flow_configs.json → "
                         f"{nshm_daily.FLOW_KEY} 的 nshm_daily / nshm_youli 步骤），本次跳过"
                     )
-                    self.logger.info(f"[{game_display}] {daily_msg}")
+                    self.logger.info('[%s] %s', game_display, daily_msg)
                 else:
                     try:
                         youli_timeout = float(
@@ -2727,9 +2920,9 @@ class AutomationController:
                         youli_timeout = nshm_youli.CHAIN_TIMEOUT_SEC
                     youli_step["timeout_sec"] = youli_timeout
                     self.logger.info(
-                        f"[{game_display}] 启动后执行日课「游历」"
-                        f"（F1 青崖书 → 游历 → 任务 → 领奖 → 小镇收菜 → 回大世界，"
-                        f"预算 {youli_timeout:.0f}s）..."
+                        '[%s] 启动后执行日课「游历」（F1 青崖书 → 游历 → 任务 → 领奖 → 小镇收菜 → 回大世界，预算 %.0fs）...',
+                        game_display,
+                        youli_timeout,
                     )
                     try:
                         daily_ok, daily_msg = nshm_youli.run_youli_daily(
@@ -2739,16 +2932,16 @@ class AutomationController:
                             stop_check=self._task_abort_requested,
                         )
                     except Exception as exc:  # noqa: BLE001 - 流程内异常不该吞掉战令
+                        self._record_flow_exception_evidence(app_name, "游历流程异常", exc)
                         daily_ok, daily_msg = False, f"游历流程异常: {exc}"
                     if daily_ok:
-                        self.logger.info(f"[{game_display}] {daily_msg}")
+                        self.logger.info('[%s] %s', game_display, daily_msg)
                     else:
-                        self.logger.error(f"[{game_display}] {daily_msg}")
+                        self.logger.error('[%s] %s', game_display, daily_msg)
 
-            # 游历失败也继续领战令：两笔收益互不影响，战令当天不领就过期了。
+            # 日课失败也继续领战令：两笔收益互不影响，战令当天不领就过期了。
             self.logger.info(
-                f"[{game_display}] 继续执行战令领取"
-                f"（F4 战令 → 任务 一键领取 → 琳琅奖励 一键领取 → ESC 回主世界）..."
+                '[%s] 继续执行战令领取（F4 战令 → 任务 一键领取 → 琳琅奖励 一键领取 → ESC 回主世界）...', game_display
             )
             try:
                 ok_flow, flow_msg = claim_battle_pass(
@@ -2760,9 +2953,81 @@ class AutomationController:
                     ),
                 )
             except Exception as exc:
+                self._record_flow_exception_evidence(app_name, "战令领取异常", exc)
                 ok_flow, flow_msg = False, f"战令领取异常: {exc}"
             if ok_flow:
-                self.logger.info(f"[{game_display}] {flow_msg}")
+                self.logger.info('[%s] %s', game_display, flow_msg)
+
+            # 2026-12-15：回赞（主世界 ESC → 主页 → 详情 → 记录 → 逐条当天记录回赞 →
+            # 回主世界）。排在日课/战令之后：前两条失败不拦它、它失败也不反噬前面；
+            # 流程未配置/被禁用只打跳过日志（老配置不塌），步骤参数仍从 flow_configs 的
+            # NSHM_LIKE_BACK 取，手动跑与一条龙同源。
+            from . import nshm_like_back
+
+            like_ok, like_msg = True, ""
+            like_step = nshm_like_back.load_like_back_step(self.logger)
+            if like_step is not None:
+                try:
+                    like_timeout = float(
+                        like_step.get("timeout_sec") or nshm_like_back.DEFAULT_TIMEOUT_SEC
+                    )
+                except (TypeError, ValueError):
+                    like_timeout = nshm_like_back.DEFAULT_TIMEOUT_SEC
+                like_step["timeout_sec"] = like_timeout
+                self.logger.info(
+                    '[%s] 启动后执行回赞（ESC → 主页 → 详情 → 记录 → 逐条回赞 → 回主世界，预算 %.0fs）...',
+                    game_display,
+                    like_timeout,
+                )
+                try:
+                    like_ok, like_msg = nshm_like_back.run_like_back(
+                        self.logger,
+                        hwnd,
+                        like_step,
+                        stop_check=self._task_abort_requested,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 回赞异常不炸前面的日课/战令收口
+                    self._record_flow_exception_evidence(app_name, "回赞异常", exc)
+                    like_ok, like_msg = False, f"回赞异常: {exc}"
+                if like_ok:
+                    self.logger.info('[%s] %s', game_display, like_msg)
+                else:
+                    self.logger.error('[%s] %s', game_display, like_msg)
+            else:
+                like_msg = (
+                    "回赞流程未配置或已禁用（flow_configs.json → "
+                    f"{nshm_like_back.FLOW_KEY} 的 {nshm_like_back.ACTION} 步骤），本次跳过"
+                )
+                self.logger.info('[%s] %s', game_display, like_msg)
+
+            if not (daily_ok and ok_flow and like_ok) and not self._task_abort_requested():
+                # 日课/战令/回赞失败：模块多半已趁窗口活着落过带图取证，这里查同轮记录；
+                # 漏取（子流程异常/早期 return）就在杀进程前用当前窗口补拍一张，
+                # 别让汇总行和顶端聚合只剩「无截图」。
+                _fail_parts = []
+                if not daily_ok:
+                    _fail_parts.append(
+                        f"{daily_label}失败({_brief_flow_failure(daily_msg)})"
+                    )
+                if not ok_flow:
+                    _fail_parts.append(
+                        f"战令领取失败({_brief_flow_failure(flow_msg)})"
+                    )
+                if not like_ok:
+                    _fail_parts.append(
+                        f"回赞失败({_brief_flow_failure(like_msg)})"
+                    )
+                try:
+                    _live_hwnd = int(find_game_window() or hwnd or 0)
+                except Exception:
+                    _live_hwnd = int(hwnd or 0)
+                self._ensure_ingame_failure_evidence(
+                    app_name,
+                    _live_hwnd,
+                    "日课/战令/回赞失败",
+                    "；".join(_fail_parts),
+                    launch_started_at,
+                )
             duration = int(time.time() - launch_started_at)
             try:
                 self._kill_related_processes(config, script_pid, runtime_processes=runtime_processes)
@@ -2771,21 +3036,31 @@ class AutomationController:
             if self._task_abort_requested():
                 status = "看门狗止损" if self.watchdog_aborted_task else "用户终止"
             else:
-                # 两条流程各自收口：谁失败写谁，都不失败才算成功。日课被跳过时
-                # daily_ok 保持 True，状态只反映战令。完整失败说明（含当帧 OCR）
+                # 三条流程各自收口：谁失败写谁，都不失败才算成功。日课/回赞被跳过时
+                # 对应 ok 保持 True，状态只反映真跑过的流程。完整失败说明（含当帧 OCR）
                 # 已在上面按 ERROR 打过、并由各模块落了 flow_failures，状态行只放
                 # 原因本身，别把日报撑开。
                 failures = []
                 if not daily_ok:
-                    failures.append("日课失败(" + _brief_flow_failure(daily_msg) + ")")
+                    failures.append(f"{daily_label}失败(" + _brief_flow_failure(daily_msg) + ")")
                 if not ok_flow:
                     failures.append("战令领取失败(" + _brief_flow_failure(flow_msg) + ")")
+                if not like_ok:
+                    failures.append("回赞失败(" + _brief_flow_failure(like_msg) + ")")
                 status = "；".join(failures) if failures else "成功"
             self.logger.info(
-                f"\n{'='*40}\n[{game_display}] 任务结束: {status} "
-                f"(脚本: {script_display}, 运行时间: {duration//60}分{duration%60}秒)\n{'='*40}"
+                '\n%s\n[%s] 任务结束: %s (脚本: %s, 运行时间: %s分%s秒)\n%s',
+                '='*40,
+                game_display,
+                status,
+                script_display,
+                duration//60,
+                duration%60,
+                '='*40,
             )
-            return bool(daily_ok and ok_flow and not self._task_abort_requested()), status, duration
+            return bool(
+                daily_ok and ok_flow and like_ok and not self._task_abort_requested()
+            ), status, duration
         return None
 
     def _settle_task_result(
@@ -2819,8 +3094,14 @@ class AutomationController:
             else:
                 status = "模块任务失败"
             self.logger.info(
-                f"\n{'='*40}\n[{game_display}] 任务结束: {status} "
-                f"(模块: {getattr(result, 'task', script_display)}, 运行时间: {duration//60}分{duration%60}秒)\n{'='*40}"
+                '\n%s\n[%s] 任务结束: %s (模块: %s, 运行时间: %s分%s秒)\n%s',
+                '='*40,
+                game_display,
+                status,
+                getattr(result, 'task', script_display),
+                duration//60,
+                duration%60,
+                '='*40,
             )
             return monitor_result and not self._task_abort_requested(), status, duration
 
@@ -2833,8 +3114,7 @@ class AutomationController:
             )
             if script_daily_done:
                 self.logger.info(
-                    f"[{game_display}] 脚本日志确认本次日常已完成，"
-                    f"运行时间 {duration}s 不计过短"
+                    '[%s] 脚本日志确认本次日常已完成，运行时间 %ss 不计过短', game_display, duration
                 )
 
         status = ""
@@ -2850,6 +3130,9 @@ class AutomationController:
             status = "脚本报错"
         elif end_reason == "bettergi_stall":
             status = "BetterGI 卡等待主界面（提前强杀）"
+        elif end_reason == "genshin_retry_claims_done":
+            # 2026-12-18：第二遍跑只领委托/派遣，领完即按计划收工（不是失败也不是事故）
+            status = "重跑只领委托/派遣，已收工（狗粮每天只能捡一次）"
         elif not monitor_result:
             status = "超时"
         elif duration < MIN_RUN_TIME and not script_daily_done:
@@ -2858,7 +3141,14 @@ class AutomationController:
             status = "成功"
 
         self.logger.info(
-            f"\n{'='*40}\n[{game_display}] 任务结束: {status} (脚本: {script_display}, 运行时间: {duration//60}分{duration%60}秒)\n{'='*40}"
+            '\n%s\n[%s] 任务结束: %s (脚本: %s, 运行时间: %s分%s秒)\n%s',
+            '='*40,
+            game_display,
+            status,
+            script_display,
+            duration//60,
+            duration%60,
+            '='*40,
         )
         success = (
             monitor_result
@@ -2872,15 +3162,15 @@ class AutomationController:
         app_name = resolve_app_key(app_name)
         config = get_app_config(app_name)
         if not config:
-            self.logger.error(f"无效的应用名称: {app_name}")
+            self.logger.error('无效的应用名称: %s', app_name)
             return False, "无效配置", 0
         if original_app_name != app_name:
-            self.logger.info(f"应用名称已重定向: {original_app_name} -> {app_name}")
+            self.logger.info('应用名称已重定向: %s -> %s', original_app_name, app_name)
         game_display = get_app_display_name(app_name)
         script_choice = self._resolve_script_choice(app_name, config, script_choice)
         script_display = get_script_display_name(app_name, script_choice)
         self.logger.info(
-            f"[任务] enter app={app_name} display={game_display} script={script_display} pid={os.getpid()}"
+            '[任务] enter app=%s display=%s script=%s pid=%s', app_name, game_display, script_display, os.getpid()
         )
 
         script_pid = None
@@ -2888,8 +3178,7 @@ class AutomationController:
         # 任务线程心跳看门狗：卡死时 dump 栈 + 置停止标志 + 杀进程树
         def _on_task_stall(task_key: str, task_label: str) -> None:
             self.logger.error(
-                f"[{game_display}] 任务线程心跳超时，强制结束任务"
-                "（现场栈已写入 watchdog_task_heartbeat.log）"
+                '[%s] 任务线程心跳超时，强制结束任务（现场栈已写入 watchdog_task_heartbeat.log）', game_display
             )
             # 只中止本任务：写 stop_current_task 会被批次层当成"用户停止整批"，
             # 导致后面的游戏全部静默不跑（2026-11-16 实跑事故）。
@@ -2899,7 +3188,7 @@ class AutomationController:
                     config, script_pid, runtime_processes=runtime_processes
                 )
             except Exception as exc:
-                self.logger.warning(f"[{game_display}] 看门狗止损杀进程失败: {exc}")
+                self.logger.warning('[%s] 看门狗止损杀进程失败: %s', game_display, exc)
 
         self._heartbeat.start(
             app_name, _on_task_stall, task_label=f"[{game_display}] {script_display}"
@@ -2911,14 +3200,14 @@ class AutomationController:
         from ..services.task_heartbeat_watchdog import set_thread_heartbeat
         set_thread_heartbeat(self._heartbeat.beat)
         try:
-            self.logger.info(f"\n{'='*40}\n开始执行 [{game_display}] 任务 (脚本: {script_display})\n{'='*40}")
+            self.logger.info('\n%s\n开始执行 [%s] 任务 (脚本: %s)\n%s', '='*40, game_display, script_display, '='*40)
             # 注意：不要在这里重置 stop_current_task（2026-11-04 19:44 事故）。
             # 批次重试会在用户点停止后再次调用 execute_task，重置标志会让
             # 关闭窗口时又启动一次 BetterGI，表现为"关不掉、还在开脚本"。
             # 新批次由 run_task_batch 入口统一清除停止标志。
             self._cleanup_key_listener()
             if self._task_abort_requested():
-                self.logger.info(f"[{game_display}] 启动前收到停止请求，直接退出")
+                self.logger.info('[%s] 启动前收到停止请求，直接退出', game_display)
                 return False, "用户终止", 0
             _clear_parked_failsafe_cursor(self.logger)
 
@@ -2931,9 +3220,9 @@ class AutomationController:
                 from ..settings.manager import get_popup_dismiss_config
                 n = dismiss_blocking_popups(get_popup_dismiss_config(), self.logger)
                 if n:
-                    self.logger.info(f"[{game_display}] 启动前清理挡路弹窗 {n} 个")
+                    self.logger.info('[%s] 启动前清理挡路弹窗 %s 个', game_display, n)
             except Exception as exc:
-                self.logger.debug(f"[{game_display}] 弹窗清理环节跳过: {exc}")
+                self.logger.debug('[%s] 弹窗清理环节跳过: %s', game_display, exc)
 
             # 终止已有游戏进程
             configured_game_process = self._configured_game_process_name(config)
@@ -2947,8 +3236,7 @@ class AutomationController:
                 raw_game_process = str(config.get("game", {}).get("process_name", "") or "").strip()
                 if raw_game_process:
                     self.logger.warning(
-                        f"[{game_display}] 当前 game.process_name 为包装器进程 {raw_game_process}，"
-                        "跳过启动前清理以避免误杀"
+                        '[%s] 当前 game.process_name 为包装器进程 %s，跳过启动前清理以避免误杀', game_display, raw_game_process
                     )
 
             # 终止已有脚本进程与安装目录残留：pyappify 的 pythonw 子进程按名杀不到，
@@ -2981,7 +3269,7 @@ class AutomationController:
 
             if self._task_abort_requested():
                 # 关闭窗口/点停止时，prelaunch 可能已经跑完；绝不在这里再启动脚本
-                self.logger.info(f"[{game_display}] 拉脚本前收到停止请求，不再启动脚本")
+                self.logger.info('[%s] 拉脚本前收到停止请求，不再启动脚本', game_display)
                 return False, "用户终止", 0
 
             # launch_started_at 与 script_pid 必须赋在本函数帧内：finally 的出口日志靠
@@ -2992,7 +3280,7 @@ class AutomationController:
             # _monitor_game 认的是它。
             launch_config, script_type, script_choice = self._select_launch_config(config, script_choice)
             if launch_config is None:
-                self.logger.error(f"[{game_display}] 无效脚本配置: {script_choice}")
+                self.logger.error('[%s] 无效脚本配置: %s', game_display, script_choice)
                 return False, "无效脚本配置", 0
             launch_success, script_pid = self._launch_normal(
                 launch_config,
@@ -3002,7 +3290,7 @@ class AutomationController:
             )
 
             if not launch_success:
-                self.logger.error(f"[{game_display}] 启动失败")
+                self.logger.error('[%s] 启动失败', game_display)
                 self._kill_related_processes(config, include_script=False, runtime_processes=runtime_processes)
                 return False, "启动失败", 0
 
@@ -3065,7 +3353,7 @@ class AutomationController:
             )
 
         except Exception as e:
-            self.logger.error(f"任务执行异常: {str(e)}", exc_info=DEBUG_MODE)
+            self.logger.error('任务执行异常: %s', str(e), exc_info=DEBUG_MODE)
             return False, f"执行异常: {str(e)}", 0
 
         finally:
@@ -3092,6 +3380,5 @@ class AutomationController:
             _started = locals().get("launch_started_at")
             _elapsed = int(time.time() - _started) if _started else 0
             self.logger.info(
-                f"[任务] exit app={app_name} display={game_display} "
-                f"script={script_display} duration={_elapsed}s"
+                '[任务] exit app=%s display=%s script=%s duration=%ss', app_name, game_display, script_display, _elapsed
             )

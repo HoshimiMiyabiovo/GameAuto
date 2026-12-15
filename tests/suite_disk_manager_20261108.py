@@ -10,9 +10,12 @@
 """
 
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -321,8 +324,23 @@ Window {
         except Exception:
             return {}
 
+    def find_by_object_name(name):
+        from PySide6.QtQuick import QQuickItem, QQuickWindow
+
+        def walk(item):
+            yield item
+            if isinstance(item, QQuickItem):
+                for child in item.childItems():
+                    yield from walk(child)
+
+        start = obj.contentItem() if isinstance(obj, QQuickWindow) else obj
+        for item in walk(start):
+            if item.objectName() == name:
+                return item
+        return None
+
     def subtitle(key):
-        node = obj.findChild(QObject, "diskSubtitle_" + key)
+        node = find_by_object_name("diskSubtitle_" + key)
         return (node.property("text"), node.property("visible")) if node else (None, None)
 
     baijing_text, baijing_visible = subtitle("baijing")

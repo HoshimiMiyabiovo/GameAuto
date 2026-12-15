@@ -336,6 +336,29 @@ def capture_wool_success(
         return "", []
 
 
+def latest_failure_evidence(
+    logger: logging.Logger,
+    *,
+    game_key: str = "",
+    flow_key: str = "",
+    since_ts: float = 0.0,
+) -> Optional[Dict[str, Any]]:
+    """取同轮已落库的带截图失败记录（供汇总行/兜底取证复用），永不抛异常。"""
+    try:
+        from ..storage.workflow_db import WorkflowDB
+
+        return WorkflowDB(str(WORKFLOW_DB_PATH)).latest_flow_failure_with_image(
+            since_ts=since_ts, game_key=game_key, flow_key=flow_key
+        )
+    except Exception as exc:  # noqa: BLE001 - 取证旁路查询失败不能影响主流程
+        try:
+            if logger is not None:
+                logger.debug("[诊断] 查询同轮失败取证异常: %s", exc)
+        except Exception:
+            pass
+        return None
+
+
 def _collect_ocr_results(
     logger: logging.Logger, hwnd=None, limit: int = DEFAULT_OCR_SAMPLE
 ) -> List[Dict[str, Any]]:
@@ -422,11 +445,15 @@ def record_failure(
     ocr_sample: Optional[List[str]] = None,
     save_image: bool = True,
     extra: Optional[Dict[str, Any]] = None,
+    reuse_evidence: Optional[Dict[str, Any]] = None,
 ) -> Optional[int]:
     """记录一次失败，返回 flow_failures.id（写库失败返回 None）。绝不抛异常。
 
     ocr_results: 调用方已有的当帧 OCR 结果（复用，别重复识别）。
     ocr_sample : 已整理好的文本样本（优先于 ocr_results）。
+    reuse_evidence: 同轮已落库的带截图失败记录（`latest_failure_evidence` 的
+        返回值）。传入且截图文件仍在时不再抓图/OCR，直接把那一张图与当帧文本
+        挂到本条记录上——批次汇总失败落库时窗口已清，只能这样复用同轮证据。
     """
     try:
         if is_test_process() and is_production_data_path(WORKFLOW_DB_PATH):
@@ -444,34 +471,59 @@ def record_failure(
                 # 再记录只会再次触发同一异常（递归），必须静默。
                 pass
             return None
-        # 一次取原始结果，同时用于文本样本和 OCR 标注图，避免重复识别
-        results = (
-            list(ocr_results)[:DEFAULT_OCR_SAMPLE]
-            if ocr_results
-            else _collect_ocr_results(logger, hwnd=hwnd)
-        )
-        sample = list(ocr_sample) if ocr_sample else _results_to_sample(results)
-
-        image_name = ""
-        ocr_image_name = ""
-        if save_image:
-            # 没有窗口句柄时也抓（capture_failure_image 内部 hwnd=None → 全屏）：
-            # 2026-11-02 白荆「启动器『开始游戏』按钮未找到」就是卡在启动器阶段、
-            # 还没有游戏窗口句柄，旧的 `and hwnd` 判定导致这条失败**完全没有截图**，
-            # 事后无从判断启动器长什么样。启动器级失败只有全屏才看得见。
-            # 注意：给了 hwnd 但窗口已关/最小化时，capture_failure_image 仍会返回空串
-            # （不退化成全屏），避免把用户桌面存进证据目录。
-            image_name, ocr_image_name = capture_failure_image(
-                logger, hwnd=hwnd, tag=f"{flow_key}_{step}", ocr_results=results
+        reuse = dict(reuse_evidence or {})
+        reuse_img = str(reuse.get("image_path") or "").strip()
+        if reuse_img and not (FLOW_FAILURE_DIR / reuse_img).is_file():
+            reuse_img = ""
+        if reuse_img:
+            # 复用同轮取证：窗口/进程此时可能已经不在，绝不能再抓图或跑 OCR
+            results: List[Dict[str, Any]] = []
+            sample = list(reuse.get("ocr_texts") or [])
+            if not hwnd:
+                hwnd = reuse.get("hwnd") or None
+            image_name, ocr_image_name = reuse_img, ""
+        else:
+            # 一次取原始结果，同时用于文本样本和 OCR 标注图，避免重复识别
+            results = (
+                list(ocr_results)[:DEFAULT_OCR_SAMPLE]
+                if ocr_results
+                else _collect_ocr_results(logger, hwnd=hwnd)
             )
+            sample = (
+                list(ocr_sample)
+                if ocr_sample
+                else (list(reuse.get("ocr_texts") or []) or _results_to_sample(results))
+            )
+
+            image_name = ""
+            ocr_image_name = ""
+            if save_image:
+                # 没有窗口句柄时也抓（capture_failure_image 内部 hwnd=None → 全屏）：
+                # 2026-11-02 白荆「启动器『开始游戏』按钮未找到」就是卡在启动器阶段、
+                # 还没有游戏窗口句柄，旧的 `and hwnd` 判定导致这条失败**完全没有截图**，
+                # 事后无从判断启动器长什么样。启动器级失败只有全屏才看得见。
+                # 注意：给了 hwnd 但窗口已关/最小化时，capture_failure_image 仍会返回空串
+                # （不退化成全屏），避免把用户桌面存进证据目录。
+                image_name, ocr_image_name = capture_failure_image(
+                    logger, hwnd=hwnd, tag=f"{flow_key}_{step}", ocr_results=results
+                )
         prune_old_failure_images(logger)
 
         now = time.time()
         extra_payload = dict(extra or {})
+        if reuse_img:
+            extra_payload.setdefault("evidence_ref", reuse.get("id"))
+            extra_payload.setdefault("evidence_step", reuse.get("step") or "")
+            extra_payload.setdefault("evidence_flow", reuse.get("flow_key") or "")
         # 标注图作为对外证据（打开就能看到识别框）；原图留在 extra 里可回退
         image_field = ocr_image_name or image_name
         if ocr_image_name:
             extra_payload["raw_image"] = image_name
+        window_title = (
+            str(reuse.get("window_title") or "")
+            if reuse_img
+            else _window_title(hwnd)
+        )
         record = {
             "ts": now,
             "date_key": time.strftime("%Y-%m-%d", time.localtime(now)),
@@ -481,7 +533,7 @@ def record_failure(
             "error": str(error or "")[:1000],
             "retry_count": int(retry_count or 0),
             "hwnd": int(hwnd or 0),
-            "window_title": _window_title(hwnd)[:200],
+            "window_title": window_title[:200],
             "image_path": image_field,
             "ocr_texts": sample,
             "extra": extra_payload,
@@ -494,8 +546,13 @@ def record_failure(
             if logger is not None:
                 raw_hint = f" 原图={image_name}" if ocr_image_name else ""
                 logger.warning(
-                    f"[失败记录] #{row_id} {flow_key}/{step}: {str(error)[:120]} "
-                    f"截图={image_field or '无'}{raw_hint}（artifacts/flow_failures/）"
+                    '[失败记录] #%s %s/%s: %s 截图=%s%s（artifacts/flow_failures/）',
+                    row_id,
+                    flow_key,
+                    step,
+                    str(error)[:120],
+                    image_field or '无',
+                    raw_hint,
                 )
         except Exception:
             # 失败取证自身的日志写入失败不能再写日志，避免递归
@@ -504,7 +561,7 @@ def record_failure(
     except Exception as exc:
         try:
             if logger is not None:
-                logger.debug(f"[失败记录] 记录失败（已忽略）: {exc}")
+                logger.debug('[失败记录] 记录失败（已忽略）: %s', exc)
         except Exception:
             # logger 本身抛异常时绝不能再记录，避免递归
             pass
@@ -518,7 +575,7 @@ def purge_old_records(logger: logging.Logger, keep_days: int = 30) -> int:
 
         removed = WorkflowDB(str(WORKFLOW_DB_PATH)).purge_old_flow_failures(keep_days)
         if removed and logger is not None:
-            logger.info(f"[诊断] 清理过期失败记录 {removed} 条")
+            logger.info('[诊断] 清理过期失败记录 %s 条', removed)
         return removed
     except Exception as exc:
         _logger.debug("[诊断] 清理失败记录异常: %s", exc)

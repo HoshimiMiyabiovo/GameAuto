@@ -22,12 +22,12 @@ settings_gui 跨进程陈旧快照 + 三条旁路绕行 manager）。本套件�
 
 import io
 import json
+import re
 import shutil
 import sys
 import tempfile
 import threading
 from pathlib import Path
-from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
@@ -227,9 +227,9 @@ def test_heartbeat_wiring():
     fff_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "foreground_flow_runner.py").read_text(encoding="utf-8")
     for anchor, label in [
         ("def _heartbeat_beat()", "fff 定义 _heartbeat_beat 透传助手"),
-        ("while remaining > 0:\n        if _stop_requested(stop_check):\n            return False\n        _heartbeat_beat()",
+        ("while remaining > 0:\n        if _stop_requested(stop_check):\n            return False\n        _heartbeat_beat()",  # noqa: E501
          "_sleep_interruptible 每轮心跳"),
-        ("if _stop_requested(stop_check):\n            return None\n        _heartbeat_beat()\n        hwnd = _find_window_by_pid(pid)\n        if hwnd:\n            return hwnd",
+        ("if _stop_requested(stop_check):\n            return None\n        _heartbeat_beat()\n        hwnd = _find_window_by_pid(pid)\n        if hwnd:\n            return hwnd",  # noqa: E501
          "_wait_window_by_pid 每轮心跳"),
         ("if _stop_requested(stop_check):\n            return \"\"\n        _heartbeat_beat()",
          "_wait_script_update_exe 每轮心跳"),
@@ -323,8 +323,8 @@ def test_wool_owner_and_flow_lock():
     auto_src = (PROJECT_ROOT / "src" / "game_auto" / "ui" / "bridge_views" / "automation.py").read_text(encoding="utf-8")
     wool_src = (PROJECT_ROOT / "src" / "game_auto" / "ui" / "webui" / "api" / "wool.py").read_text(encoding="utf-8")
     check("runWoolCollection 锁内进入即占位",
-          "with self._run_lock:\n            if self._is_running:\n                self.emit_event(\"toast\", message=\"有任务正在运行，请先等待完成\", color=\"#b66f1f\")\n                return\n            self._is_running = True" in auto_src)
-    check("wool 后台线程携带代际号", "args=(wool_generation,)" in auto_src)
+          "with self._run_lock:\n            if self._is_running:\n                self.emit_event(\"toast\", message=\"有任务正在运行，请先等待完成\", color=\"#b66f1f\")\n                return\n            self._is_running = True" in auto_src)  # noqa: E501
+    check("wool 后台线程携带代际号", "args=(wool_generation," in auto_src)
     check("wool finally 持有者校验复位",
           "is_owner = self._run_generation == wool_generation" in auto_src)
     check("wool 不再无条件 isRunning = False",
@@ -374,11 +374,17 @@ def test_monitor_hardening():
     check("ok_ww 排序 key 容错", "sorted(files, key=safe_mtime_key)" in okww_src)
 
     batch_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "task_batch_runner.py").read_text(encoding="utf-8")
-    check("bettergi 监控 start() 移进 try（异常降级 None）",
-          "bettergi_monitor = start_bettergi_log_monitor(app_config, controller.logger)" in batch_src
-          and "except Exception as exc:\n                controller.logger.error(f\"[GI监控] BetterGI 日志监控启动失败" in batch_src)
-    check("whimbox 监控 start() 移进 try（异常降级 None）",
-          "except Exception as exc:\n                controller.logger.error(f\"[CJ流程] 奇想盒日志监控启动失败" in batch_src)
+    # 只锁「启动调用在 try 内、紧邻 except 兜底」的接线结构，不锁日志文案/格式化写法
+    bettergi_guarded = re.search(
+        r"try:\s*\n\s*bettergi_monitor = start_bettergi_log_monitor\(app_config, controller\.logger\)\s*\n\s*except Exception as exc:",
+        batch_src,
+    ) is not None
+    whimbox_guarded = re.search(
+        r"try:\s*\n\s*nikki_completion_monitor = start_infinity_nikki_log_monitor\([^)]*\)\s*\n\s*except Exception as exc:",
+        batch_src,
+    ) is not None
+    check("bettergi 监控 start() 移进 try（异常降级 None）", bettergi_guarded)
+    check("whimbox 监控 start() 移进 try（异常降级 None）", whimbox_guarded)
 
     # 行为层：bettergi 监控单轮轮询不炸（目录缺失 / 存在但空 两种路径）
     from game_auto.runtime.bettergi_log_monitor import BetterGILogMonitor

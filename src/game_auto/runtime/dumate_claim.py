@@ -27,6 +27,8 @@ import logging
 import time
 from typing import Optional, Sequence, Tuple
 
+from .ocr_poll import claim_budget, wait_for_ocr
+from .ocr_text import normalize_ocr_text as _norm_text
 from .skip_signals import CLIENT_UPDATING_SKIP
 from .window_ops import (
     click_window_local as _click,
@@ -86,10 +88,6 @@ VERIFY_POLL_SEC = 25.0
 POLL_SEC = 1.0
 GIFT_X_LOCAL = 295
 GIFT_BOTTOM_INSET = 40
-
-
-def _norm_text(text) -> str:
-    return "".join(str(text or "").split()).replace("…", "").lower()
 
 
 def find_block(results: Sequence[dict], keyword: str, *, exact: bool = False) -> Optional[dict]:
@@ -305,19 +303,8 @@ def _dismiss_announce_popup(logger, hwnd, rect, results) -> bool:
 
 
 def _wait_for(logger, hwnd, judge, timeout_sec, stop_check=None):
-    from .foreground_flow_runner import _heartbeat_beat
-
-    end = time.time() + max(1.0, float(timeout_sec))
-    while time.time() < end:
-        _heartbeat_beat()
-        if stop_check and stop_check():
-            return None
-        results = _ocr(logger, hwnd)
-        verdict = judge(results)
-        if verdict is not None:
-            return verdict
-        time.sleep(POLL_SEC)
-    return None
+    """轮询 OCR 直到 judge(results) 返回非 None；间隔取模块常量 POLL_SEC。"""
+    return wait_for_ocr(logger, hwnd, judge, timeout_sec, POLL_SEC, stop_check, ocr=_ocr)
 
 
 _ANNOUNCE_BLOCKED = object()  # verify 哨兵：核验帧里见到公告弹窗（点击被遮罩吞了）
@@ -452,10 +439,7 @@ def claim_daily(
     rect = _window_rect(hwnd)
     if not rect:
         return False, "未找到百度搭子窗口"
-    deadline = time.time() + max(30, int(timeout_sec))
-
-    def remaining(sec: float) -> float:
-        return max(1.0, min(sec, deadline - time.time()))
+    deadline, remaining, _ = claim_budget(timeout_sec, stop_check)
 
     visible, reason = _ensure_visible(hwnd)
     if not visible:

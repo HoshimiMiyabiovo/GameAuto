@@ -33,7 +33,7 @@
 | `games/azur_promilia.py` | 76 | 蓝色星原：旅谣（ok-ap） |
 | `games/petit_planet.py` | 52 | 星布谷地（预注册） |
 | `games/nshm.py` | 120 | 逆水寒手游（启动+登录接管） |
-| `games/silver_palace.py` | 148 | 白银之城（预注册，`cleanup_by_pid_only`） |
+| `games/silver_palace.py` | 193 | 白银之城（ok-sp `module_mode` + 启动链路，`cleanup_by_pid_only`） |
 
 ## 3. `settings/` 配置与路径
 

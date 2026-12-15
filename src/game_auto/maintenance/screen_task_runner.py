@@ -64,7 +64,7 @@ class ScreenTaskRunner:
             self.logger.error("已有自动化任务在运行（生产 GUI 或其他维护脚本），拒绝并发执行任务")
             return False
         os.makedirs(screenshot_dir, exist_ok=True)
-        self.logger.info(f"[{profile.name}] 启动自动页面任务")
+        self.logger.info('[%s] 启动自动页面任务', profile.name)
 
         proc = self._launch_exe(profile)
         if not proc:
@@ -72,7 +72,7 @@ class ScreenTaskRunner:
 
         hwnd = self._wait_window(profile.window_title_keyword, profile.wait_window_timeout)
         if not hwnd:
-            self.logger.error(f"[{profile.name}] 未找到目标窗口: {profile.window_title_keyword}")
+            self.logger.error('[%s] 未找到目标窗口: %s', profile.name, profile.window_title_keyword)
             return False
 
         self._activate_window(hwnd)
@@ -82,7 +82,7 @@ class ScreenTaskRunner:
             self._capture(screenshot_dir, f"{profile.name}_before")
 
         for idx, step in enumerate(profile.clicks, start=1):
-            self.logger.info(f"[{profile.name}] 执行点击步骤 {idx}: ({step.x}, {step.y})")
+            self.logger.info('[%s] 执行点击步骤 %s: (%s, %s)', profile.name, idx, step.x, step.y)
             _guarded_click(
                 x=step.x,
                 y=step.y,
@@ -95,17 +95,17 @@ class ScreenTaskRunner:
         if profile.capture_after:
             self._capture(screenshot_dir, f"{profile.name}_after")
 
-        self.logger.info(f"[{profile.name}] 页面自动任务完成")
+        self.logger.info('[%s] 页面自动任务完成', profile.name)
         return True
 
     def _launch_exe(self, profile: TaskProfile) -> Optional[subprocess.Popen]:
         if not os.path.exists(profile.exe_path):
-            self.logger.error(f"[{profile.name}] EXE 不存在: {profile.exe_path}")
+            self.logger.error('[%s] EXE 不存在: %s', profile.name, profile.exe_path)
             return None
 
         work_dir = profile.work_dir or os.path.dirname(profile.exe_path)
         cmd = [profile.exe_path] + profile.args
-        self.logger.info(f"[{profile.name}] 启动程序: {' '.join(cmd)}")
+        self.logger.info('[%s] 启动程序: %s', profile.name, ' '.join(cmd))
         try:
             return subprocess.Popen(
                 cmd,
@@ -115,7 +115,7 @@ class ScreenTaskRunner:
                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
             )
         except Exception as e:
-            self.logger.error(f"[{profile.name}] 启动失败: {str(e)}")
+            self.logger.error('[%s] 启动失败: %s', profile.name, str(e), exc_info=True)
             return None
 
     def _wait_window(self, title_keyword: str, timeout: int) -> Optional[int]:
@@ -152,16 +152,16 @@ class ScreenTaskRunner:
             ctypes.windll.user32.SetForegroundWindow(hwnd)
             self.logger.info("目标窗口已激活")
         except Exception as e:
-            self.logger.warning(f"激活窗口失败，将继续尝试点击: {str(e)}")
+            self.logger.warning('激活窗口失败，将继续尝试点击: %s', str(e))
 
     def _capture(self, screenshot_dir: str, name: str):
         ts = time.strftime("%Y%m%d_%H%M%S")
         file_path = os.path.join(screenshot_dir, f"{name}_{ts}.png")
         try:
             pyautogui.screenshot(file_path)
-            self.logger.info(f"截图已保存: {file_path}")
+            self.logger.info('截图已保存: %s', file_path)
         except Exception as e:
-            self.logger.warning(f"截图失败: {str(e)}")
+            self.logger.warning('截图失败: %s', str(e))
 
 
 def build_basic_profile(

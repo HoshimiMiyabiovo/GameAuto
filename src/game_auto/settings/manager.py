@@ -348,11 +348,11 @@ def load(force: bool = False) -> Dict:
                         try:
                             save(_cache)  # 回写主文件；save 会同时刷新 .bak
                         except Exception as exc2:
-                            LOGGER.error("[Config] .bak 恢复后回写主文件失败: %s", exc2)
+                            LOGGER.error("[Config] .bak 恢复后回写主文件失败: %s", exc2, exc_info=True)
                     else:
                         LOGGER.error(
                             "[Config] 配置读取失败且无可用 .bak，回退默认值: %s (%s)",
-                            _CONFIG_FILE, exc,
+                            _CONFIG_FILE, exc, exc_info=True,
                         )
                         _cache = defaults
             else:

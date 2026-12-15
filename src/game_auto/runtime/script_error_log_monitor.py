@@ -96,10 +96,10 @@ class ScriptErrorLogWatcher:
             if chunk is None and exc is None:
                 # 读超时（疑似盘 IO 卡死）：本轮跳过，offset 不前进去下轮重试
                 self.logger.debug(
-                    f"[脚本日志监控] 读取超时({self.read_timeout:.0f}s)，本轮跳过: {path.name}")
+                    '[脚本日志监控] 读取超时(%.0fs)，本轮跳过: %s', self.read_timeout, path.name)
                 continue
             if exc is not None:
-                self.logger.debug(f"[脚本日志监控] 读取日志失败 {path.name}: {exc}")
+                self.logger.debug('[脚本日志监控] 读取日志失败 %s: %s', path.name, exc)
                 self._offsets[key] = size
                 continue
             self._offsets[key] = size

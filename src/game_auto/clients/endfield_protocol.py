@@ -49,13 +49,13 @@ def _request(
             raw = resp.read()
             result = json.loads(raw)
     except HTTPError as exc:
-        LOGGER.error("[EndfieldProtocol] HTTP %s %s → %s", method, url, exc.code)
+        LOGGER.error("[EndfieldProtocol] HTTP %s %s → %s", method, url, exc.code, exc_info=True)
         return None
     except URLError as exc:
-        LOGGER.error("[EndfieldProtocol] 网络错误 %s %s: %s", method, url, exc.reason)
+        LOGGER.error("[EndfieldProtocol] 网络错误 %s %s: %s", method, url, exc.reason, exc_info=True)
         return None
     except Exception as exc:
-        LOGGER.error("[EndfieldProtocol] 请求异常 %s %s: %s", method, url, exc)
+        LOGGER.error("[EndfieldProtocol] 请求异常 %s %s: %s", method, url, exc, exc_info=True)
         return None
 
     if isinstance(result, dict) and result.get("code") != 0:

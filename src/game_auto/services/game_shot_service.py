@@ -273,7 +273,7 @@ class GameShotService:
         try:
             combo = to_pynput_hotkey(self.hotkey)
         except ValueError as exc:
-            LOGGER.error("[游戏截图] 热键 %r 非法，服务未启动: %s", self.hotkey, exc)
+            LOGGER.error("[游戏截图] 热键 %r 非法，服务未启动: %s", self.hotkey, exc, exc_info=True)
             self._notify(f"截图热键配置无效：{exc}", "#b04b44")
             return False
         try:
@@ -282,7 +282,7 @@ class GameShotService:
             self._listener = keyboard.GlobalHotKeys({combo: self._on_hotkey})
             self._listener.start()
         except Exception as exc:
-            LOGGER.error("[游戏截图] 注册全局热键失败: %s", exc)
+            LOGGER.error("[游戏截图] 注册全局热键失败: %s", exc, exc_info=True)
             self._listener = None
             self._notify("截图热键注册失败（组合被占用或权限不足）", "#b04b44")
             return False

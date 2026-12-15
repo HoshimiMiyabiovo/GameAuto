@@ -180,7 +180,7 @@ def _mark_daily_gift_done(logger: logging.Logger) -> None:
 
         WorkflowDB(str(WORKFLOW_DB_PATH)).set_task_meta(_daily_gift_meta_key(), "ok")
     except Exception as e:
-        logger.debug(f"[白荆回廊·日常] 写入每日礼包 meta 失败（已忽略）: {e}")
+        logger.debug('[白荆回廊·日常] 写入每日礼包 meta 失败（已忽略）: %s', e)
 
 
 
@@ -193,7 +193,7 @@ def _open_retail_shop(logger: logging.Logger, hwnd, stop_check=None) -> bool:
     )
     if hit:
         _pyautogui_click_guarded(*hit["center"])
-        logger.info(f"[白荆回廊·日常] 点击「有猫零售」@ {hit['center']}")
+        logger.info('[白荆回廊·日常] 点击「有猫零售」@ %s', hit['center'])
     else:
         _click_ratio(logger, hwnd, SHOP_ENTRY_FALLBACK, "「有猫零售」（比例兜底）")
     return _wait_page_markers(logger, hwnd, SHOP_PAGE_MARKERS, timeout=8.0, stop_check=stop_check)
@@ -211,8 +211,7 @@ def _select_featured_gift_tab(logger: logging.Logger, hwnd, stop_check=None) -> 
     side = _resolve_column_entry(logger, hwnd, results, SHOP_SIDE_TEXTS)
     if not side["point"]:
         logger.warning(
-            f"[白荆回廊·日常] 左列未定位到「精选礼包」：{side['how']}"
-            f"｜{side['dump'] or '本列无文本'}"
+            '[白荆回廊·日常] 左列未定位到「精选礼包」：%s｜%s', side['how'], side['dump'] or '本列无文本'
         )
         _record_step_failure(
             logger, hwnd, "每日外勤赠礼", f"左列未定位到「精选礼包」：{side['how']}",
@@ -220,14 +219,14 @@ def _select_featured_gift_tab(logger: logging.Logger, hwnd, stop_check=None) -> 
         )
         return False
     _pyautogui_click_guarded(*side["point"])
-    logger.info(f"[白荆回廊·日常] 点击左侧「精选礼包」@ {side['point']}（{side['how']}）")
+    logger.info('[白荆回廊·日常] 点击左侧「精选礼包」@ %s（%s）', side['point'], side['how'])
     time.sleep(1.5)
     tab = _ocr_best_match(
         logger, SHOP_TAB_TEXTS, hwnd, frac_region=SHOP_TAB_REGION, min_conf=0.55
     )
     if tab:
         _pyautogui_click_guarded(*tab["center"])
-        logger.info(f"[白荆回廊·日常] 点击顶部「有猫精选」tab @ {tab['center']}")
+        logger.info('[白荆回廊·日常] 点击顶部「有猫精选」tab @ %s', tab['center'])
     else:
         _click_ratio(logger, hwnd, SHOP_TAB_FALLBACK, "「有猫精选」tab（比例兜底）")
     time.sleep(1.2)
@@ -247,7 +246,7 @@ def _buy_in_dialog(logger: logging.Logger, hwnd, stop_check=None) -> bool:
     )
     if hit:
         _pyautogui_click_guarded(*hit["center"])
-        logger.info(f"[白荆回廊·日常] 点击「购买」@ {hit['center']}")
+        logger.info('[白荆回廊·日常] 点击「购买」@ %s', hit['center'])
     else:
         _click_ratio(logger, hwnd, SHOP_BUY_FALLBACK, "「购买」（比例兜底）")
     return True
@@ -278,7 +277,7 @@ def _wait_purchase_settled(logger: logging.Logger, hwnd, timeout: float = 12.0, 
         _dismiss_overlay(logger, hwnd)
         sold = _ocr_best_match(logger, SHOP_SOLD_OUT_TEXTS, hwnd, min_conf=0.5)
         if sold:
-            logger.info(f"[白荆回廊·日常] 卡片显示 {sold['text']!r}，确认购买成功")
+            logger.info('[白荆回廊·日常] 卡片显示 %r，确认购买成功', sold['text'])
         else:
             logger.info("[白荆回廊·日常] 购买弹窗已关闭，确认购买完成")
         return "purchased"
@@ -305,11 +304,11 @@ def _leave_retail_shop(logger: logging.Logger, hwnd, stop_check=None) -> bool:
         back = _ocr_best_match(logger, ("返回",), hwnd, frac_region=SHOP_BACK_REGION, min_conf=0.55)
         if back:
             _pyautogui_click_guarded(*back["center"])
-            logger.info(f"[白荆回廊·日常] 点击零售页「返回」@ {back['center']}")
+            logger.info('[白荆回廊·日常] 点击零售页「返回」@ %s', back['center'])
         else:
             _focus_game_window(logger, hwnd)
             pyautogui.press("escape")
-            logger.info(f"[白荆回廊·日常] 按 ESC 退出零售页 (#{attempt}/{MAX_CLOSE_ATTEMPTS})")
+            logger.info('[白荆回廊·日常] 按 ESC 退出零售页 (#%s/%s)', attempt, MAX_CLOSE_ATTEMPTS)
         time.sleep(1.5)
     ok, _ = detect_baijing_main_ui(logger, hwnd, budget_sec=2.0)
     if not ok:
@@ -344,14 +343,14 @@ def buy_daily_free_gift_pack(logger: logging.Logger, hwnd, stop_check=None) -> D
     prev = _baijing_task_status_today("daily_gift")
     if prev in ("success", "already") or _daily_gift_marked_done():
         result.update(status="already", detail="今日已领取（进度记录/meta）")
-        logger.info(f"[白荆回廊·日常] {result['detail']}，跳过零售页")
+        logger.info('[白荆回廊·日常] %s，跳过零售页', result['detail'])
         return result
     # 2026-10-22 修复：不再依赖主流程 close_task_list 的 back_ok 门禁
     # （10-21 实锤：close_task_list 被引导气泡带偏判失败，零售/俱乐部被整体跳过，
     # 连记录都没落）。这里自己确保回到主界面，失败才 skipped 且 detail 留痕。
     if not _ensure_main_ui(logger, hwnd, stop_check=stop_check):
         result.update(status="skipped", detail="多次尝试仍未回到主界面，跳过零售")
-        logger.info(f"[白荆回廊·日常] {result['detail']}")
+        logger.info('[白荆回廊·日常] %s', result['detail'])
         return result
 
     for attempt in range(1, SHOP_MAX_ATTEMPTS + 1):
@@ -369,12 +368,12 @@ def buy_daily_free_gift_pack(logger: logging.Logger, hwnd, stop_check=None) -> D
             return result
         # 1) 进零售页
         if not _open_retail_shop(logger, hwnd, stop_check=stop_check):
-            logger.warning(f"[白荆回廊·日常] 第 {attempt}/{SHOP_MAX_ATTEMPTS} 次：未打开零售页")
+            logger.warning('[白荆回廊·日常] 第 %s/%s 次：未打开零售页', attempt, SHOP_MAX_ATTEMPTS)
             time.sleep(1.5)
             continue
         # 2) 精选礼包 → 有猫精选 tab
         if not _select_featured_gift_tab(logger, hwnd, stop_check=stop_check):
-            logger.warning(f"[白荆回廊·日常] 第 {attempt}/{SHOP_MAX_ATTEMPTS} 次：未切到有猫精选页")
+            logger.warning('[白荆回廊·日常] 第 %s/%s 次：未切到有猫精选页', attempt, SHOP_MAX_ATTEMPTS)
             _leave_retail_shop(logger, hwnd, stop_check=stop_check)
             time.sleep(1.5)
             continue
@@ -389,11 +388,11 @@ def buy_daily_free_gift_pack(logger: logging.Logger, hwnd, stop_check=None) -> D
                 _mark_daily_gift_done(logger)
             else:
                 result.update(status="failed", detail="未找到「免费」按钮且无已领标记")
-            logger.info(f"[白荆回廊·日常] 跳过购买：{result['detail']}")
+            logger.info('[白荆回廊·日常] 跳过购买：%s', result['detail'])
             _leave_retail_shop(logger, hwnd, stop_check=stop_check)
             return result
         _pyautogui_click_guarded(*btn["center"])
-        logger.info(f"[白荆回廊·日常] 点击「每日外勤赠礼」卡底「免费」@ {btn['center']}")
+        logger.info('[白荆回廊·日常] 点击「每日外勤赠礼」卡底「免费」@ %s', btn['center'])
         # 4) 购买弹窗 → 点「购买」
         if not _wait_page_markers(
             logger,
@@ -416,10 +415,10 @@ def buy_daily_free_gift_pack(logger: logging.Logger, hwnd, stop_check=None) -> D
                 status="success", purchased=True, detail="已领取「每日外勤赠礼」免费礼包"
             )
             _mark_daily_gift_done(logger)
-            logger.info(f"[白荆回廊·日常] {result['detail']}")
+            logger.info('[白荆回廊·日常] %s', result['detail'])
             _leave_retail_shop(logger, hwnd, stop_check=stop_check)
             return result
-        logger.warning(f"[白荆回廊·日常] 第 {attempt}/{SHOP_MAX_ATTEMPTS} 次购买未确认到账，重试")
+        logger.warning('[白荆回廊·日常] 第 %s/%s 次购买未确认到账，重试', attempt, SHOP_MAX_ATTEMPTS)
         _dismiss_overlay(logger, hwnd)
         _leave_retail_shop(logger, hwnd, stop_check=stop_check)
         time.sleep(1.5)
@@ -521,11 +520,11 @@ def process_task_list(
         if not st or st["done"]:
             continue
         if not _ensure_task_list_open(logger, hwnd, stop_check=stop_check):
-            logger.warning(f"[白荆回廊·日常] 任务列表丢失且重开失败，跳过{task_label}任务")
+            logger.warning('[白荆回廊·日常] 任务列表丢失且重开失败，跳过%s任务', task_label)
             break
         battle_count = 2 if double_battle_pending else 1
         if battle_count == 2:
-            logger.info(f"[白荆回廊·日常] {task_label}使用指定次数=2（凑满完成5次战斗）")
+            logger.info('[白荆回廊·日常] %s使用指定次数=2（凑满完成5次战斗）', task_label)
         if _handle_stage_battle_task(
             logger, hwnd, row_keyword, task_label,
             battle_count=battle_count, stop_check=stop_check,
@@ -534,7 +533,7 @@ def process_task_list(
             st["done"] = True
             st["progress"] = "1/1"
             st["claimable"] = True
-            logger.info(f"[白荆回廊·日常] {task_label}任务已完成，等待领取奖励")
+            logger.info('[白荆回廊·日常] %s任务已完成，等待领取奖励', task_label)
             summary["claim_all"] += _claim_rewards_midway(logger, hwnd, stop_check=stop_check)
     # 7) 领取（一键领取在固定底栏，一次点完所有已完成任务）
     for rnd in range(1, max_rounds + 1):
@@ -556,7 +555,7 @@ def process_task_list(
         if hit:
             _pyautogui_click_guarded(*hit["center"])
             summary["claim_all"] += 1
-            logger.info(f"[白荆回廊·日常] 点击「一键领取」@ {hit['center']}")
+            logger.info('[白荆回廊·日常] 点击「一键领取」@ %s', hit['center'])
             time.sleep(1.5)
             continue
         # 2) 单个「领取」（排除「一键/全部」字样，避免重复计数）
@@ -564,7 +563,7 @@ def process_task_list(
         if hit:
             _pyautogui_click_guarded(*hit["center"])
             summary["claim"] += 1
-            logger.info(f"[白荆回廊·日常] 点击「领取」@ {hit['center']}")
+            logger.info('[白荆回廊·日常] 点击「领取」@ %s', hit['center'])
             time.sleep(1.2)
             continue
         # 3) 「前往」类未完成任务：只记录不点击（研发室/记忆烙痕/午后茶憩/显影行动已单独处理，
@@ -573,8 +572,7 @@ def process_task_list(
         if goto_hit:
             summary["goto_seen"] += 1
             logger.info(
-                f"[白荆回廊·日常] 检测到「前往」类未完成任务 @ {goto_hit['center']}，"
-                f"暂不自动跳转（需按活动类型分别实现）"
+                '[白荆回廊·日常] 检测到「前往」类未完成任务 @ %s，暂不自动跳转（需按活动类型分别实现）', goto_hit['center']
             )
         break
     # 8) 处理完成后重新扫描一次，拿到战斗/茶憩等顺带推进的真实状态。
@@ -599,7 +597,7 @@ def process_task_list(
                     )
                 except Exception as e:
                     final_states = {}
-                    logger.warning(f"[白荆回廊·日常] 重新扫描任务状态失败（已忽略）: {e}")
+                    logger.warning('[白荆回廊·日常] 重新扫描任务状态失败（已忽略）: %s', e)
                 merged = 0
                 for key, st in final_states.items():
                     old = states.get(key)
@@ -613,8 +611,7 @@ def process_task_list(
                     if st.get("progress") and st["progress"] != "0/1":
                         old["progress"] = st["progress"]
                 logger.info(
-                    f"[白荆回廊·日常] 重新扫描完成: {len(final_states)}/{len(DAILY_TASK_CATALOG)} 项，"
-                    f"补入新状态 {merged} 项"
+                    '[白荆回廊·日常] 重新扫描完成: %s/%s 项，补入新状态 %s 项', len(final_states), len(DAILY_TASK_CATALOG), merged
                 )
     # 9) 活跃度核算：优先读游戏面板顶部的「累计活跃度」大数字（权威值），
     #    读不到才退回静态目录核算。2026-10-27 实锤：目录算出 90，游戏面板
@@ -631,14 +628,13 @@ def process_task_list(
         earned = game_activity
         summary["activity_source"] = "game_panel"
         logger.info(
-            f"[白荆回廊·日常] 活跃度口径: 面板 {game_activity}，"
-            f"目录核算 {catalog_earned} → 以面板为准"
+            '[白荆回廊·日常] 活跃度口径: 面板 %s，目录核算 %s → 以面板为准', game_activity, catalog_earned
         )
     else:
         earned = catalog_earned
         summary["activity_source"] = "catalog"
         logger.warning(
-            f"[白荆回廊·日常] 面板活跃度读取失败，退回目录核算 {catalog_earned}"
+            '[白荆回廊·日常] 面板活跃度读取失败，退回目录核算 %s', catalog_earned
         )
     summary["activity_catalog"] = catalog_earned
     summary["activity_earned"] = earned
@@ -650,12 +646,19 @@ def process_task_list(
     # 会 NameError，把日常记录整段炸掉）
     summary["states"] = states
     logger.info(
-        f"[白荆回廊·日常] 列表操作结束: 一键领取x{summary['claim_all']} "
-        f"逐个领取x{summary['claim']} 前往类x{summary['goto_seen']} "
-        f"任务完成 {summary['done']}/{summary['tasks_total']} "
-        f"活跃度 {earned}/{summary['activity_max']}"
-        f"（来源 {summary['activity_source']}，目录核算 {summary['activity_catalog']}，"
-        f"领满线 {DAILY_ACTIVITY_TARGET}） (共 {summary['rounds']} 轮)"
+        '[白荆回廊·日常] 列表操作结束: 一键领取x%s 逐个领取x%s 前往类x%s 任务完成 %s/%s 活跃度 %s/%s（来源 %s，目录核算 %s，领满线 '
+        '%s） (共 %s 轮)',
+        summary['claim_all'],
+        summary['claim'],
+        summary['goto_seen'],
+        summary['done'],
+        summary['tasks_total'],
+        earned,
+        summary['activity_max'],
+        summary['activity_source'],
+        summary['activity_catalog'],
+        DAILY_ACTIVITY_TARGET,
+        summary['rounds'],
     )
     return summary
 
@@ -694,7 +697,7 @@ def run_baijing_daily_vision_flow(
         time.sleep(1.5)
         is_main, evidence = detect_baijing_main_ui(logger, hwnd, budget_sec=4.0)
     if not is_main:
-        logger.error(f"[白荆回廊·日常] 未处于主界面，放弃本次日常（证据: {evidence}）")
+        logger.error('[白荆回廊·日常] 未处于主界面，放弃本次日常（证据: %s）', evidence)
         _record_baijing_task(logger, "daily", "日常任务", "failed", "未处于主界面")
         return False
     logger.info("[白荆回廊·日常] 已确认处于主界面")
@@ -827,11 +830,15 @@ def run_baijing_daily_vision_flow(
             },
         )
     logger.info(
-        f"[白荆回廊·日常] 视觉版日常流程完成: {message} "
-        f"活跃度 {summary['activity_earned']}/{summary['activity_max']}"
-        f"（领满线 {DAILY_ACTIVITY_TARGET}） "
-        f"叶脉联结领取={leaf_ok} 免费礼包={gift['status']}({gift['detail']}) "
-        f"回主界面={back_ok}"
+        '[白荆回廊·日常] 视觉版日常流程完成: %s 活跃度 %s/%s（领满线 %s） 叶脉联结领取=%s 免费礼包=%s(%s) 回主界面=%s',
+        message,
+        summary['activity_earned'],
+        summary['activity_max'],
+        DAILY_ACTIVITY_TARGET,
+        leaf_ok,
+        gift['status'],
+        gift['detail'],
+        back_ok,
     )
     return True
 

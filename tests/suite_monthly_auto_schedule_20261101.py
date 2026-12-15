@@ -24,11 +24,15 @@ from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
+sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 # 沙箱兼容：tempfile 目录创建改默认权限（0700 受保护 DACL 在沙箱里写不进）
-from sandbox_temp import install as _install_sandbox_temp
+from sandbox_temp import install as _install_sandbox_temp  # noqa: E402
+from isolate_periodic_switches import install as _install_periodic_switches  # noqa: E402
 
 _install_sandbox_temp()
+# 本机 app_config.periodic_flow_switches 不参与调度断言（2026-12-14）
+_install_periodic_switches()
 
 import game_auto.clients.daily_checker as dc  # noqa: E402
 import game_auto.runtime.background_template_runner as btr  # noqa: E402
@@ -40,7 +44,8 @@ import game_auto.services.launch_task_catalog as catalog  # noqa: E402
 # 2026-11-04：本机把崩铁每月事项交给三月七后 `HSR_MONTHLY.enabled=false`。
 # 本套件测的是「月度调度逻辑本身」，不该被本机业务配置牵着走；统一让流程
 # 配置查询返回启用。禁用分支由 `suite_hsr_monthly_handoff_20261104.py` 单独覆盖，
-# 两个套件在各自子进程里跑，互不污染。
+# 两个套件在各自子进程里跑，互不污染。本机 GUI 开关
+# （app_config.periodic_flow_switches）已由 isolate_periodic_switches 剔除。
 ffr._load_flow_config = lambda *a, **k: {"enabled": True}
 
 FAILURES = []

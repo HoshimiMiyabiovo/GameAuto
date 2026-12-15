@@ -333,7 +333,7 @@ def perform_sign(token: str, server: str = "cn") -> Dict[str, Any]:
     try:
         client.login()
     except SkEndfieldSignError as exc:
-        LOGGER.error("[森空岛] 登录失败: %s", exc)
+        LOGGER.error("[森空岛] 登录失败: %s", exc, exc_info=True)
         server_name = SERVER_CONFIG.get(server, {}).get("name", server)
         return {"server": server, "server_name": server_name, "status": "login_failed", "message": str(exc)}
 
@@ -345,7 +345,7 @@ def perform_sign(token: str, server: str = "cn") -> Dict[str, Any]:
             result["status"] = "failed"
         return result
     except SkEndfieldSignError as exc:
-        LOGGER.error("[森空岛] 签到失败: %s", exc)
+        LOGGER.error("[森空岛] 签到失败: %s", exc, exc_info=True)
         return {"server": server, "server_name": SERVER_CONFIG.get(server, {}).get("name", server),
                 "status": "failed", "message": str(exc)}
 

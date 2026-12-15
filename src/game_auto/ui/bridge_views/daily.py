@@ -87,7 +87,7 @@ class DailyView:
                 p.mkdir(parents=True, exist_ok=True)
                 os.startfile(str(p))
         except Exception as exc:
-            logger.error("[Bridge] 打开验证图失败: %s", exc)
+            logger.error("[Bridge] 打开验证图失败: %s", exc, exc_info=True)
             self._request_toast(f"打开失败: {exc}", "#b04b44")
 
     @Slot()
@@ -97,7 +97,7 @@ class DailyView:
             BAIJING_VERIFY_DIR.mkdir(parents=True, exist_ok=True)
             os.startfile(str(BAIJING_VERIFY_DIR))
         except Exception as exc:
-            logger.error("[Bridge] 打开验证目录失败: %s", exc)
+            logger.error("[Bridge] 打开验证目录失败: %s", exc, exc_info=True)
             self._request_toast(f"打开失败: {exc}", "#b04b44")
 
     # ── 失败诊断记录（flow_failures 表 + artifacts/flow_failures 截图） ──
@@ -181,7 +181,7 @@ class DailyView:
             candidate.parent.mkdir(parents=True, exist_ok=True)
             os.startfile(str(candidate))
         except Exception as exc:
-            logger.error("[Bridge] 打开失败截图失败: %s", exc)
+            logger.error("[Bridge] 打开失败截图失败: %s", exc, exc_info=True)
             self._request_toast(f"打开失败: {exc}", "#b04b44")
 
     @Slot()
@@ -191,7 +191,7 @@ class DailyView:
             FLOW_FAILURE_DIR.mkdir(parents=True, exist_ok=True)
             os.startfile(str(FLOW_FAILURE_DIR))
         except Exception as exc:
-            logger.error("[Bridge] 打开失败证据目录失败: %s", exc)
+            logger.error("[Bridge] 打开失败证据目录失败: %s", exc, exc_info=True)
             self._request_toast(f"打开失败: {exc}", "#b04b44")
 
     # ── 第三方脚本体力刷本配置（JSON/YAML 适配器，见 services/stamina_configs） ──
@@ -254,7 +254,7 @@ class DailyView:
             from ...settings.paths import APP_CONFIG_PATH
             os.startfile(str(APP_CONFIG_PATH))
         except Exception as exc:
-            logger.error("[Bridge] 打开配置文件失败: %s", exc)
+            logger.error("[Bridge] 打开配置文件失败: %s", exc, exc_info=True)
             self._request_toast(f"打开失败: {exc}", "#b04b44")
 
     @Slot()
@@ -263,7 +263,7 @@ class DailyView:
             from ...settings.paths import LOG_DIR
             os.startfile(str(LOG_DIR))
         except Exception as exc:
-            logger.error("[Bridge] 打开日志目录失败: %s", exc)
+            logger.error("[Bridge] 打开日志目录失败: %s", exc, exc_info=True)
             self._request_toast(f"打开失败: {exc}", "#b04b44")
 
     def _refresh_daily_snapshot_for_report(self, *args, **kwargs):

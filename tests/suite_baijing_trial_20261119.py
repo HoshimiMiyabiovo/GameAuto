@@ -311,8 +311,8 @@ def test_wiring():
           and all(0.2 < y < 0.45 for _, y in bt.SLOT_POINTS))
     ratios = [bt.P_TRIAL_TAB, bt.P_BACK, bt.P_START_TRIAL, *bt.SLOT_POINTS]
     check("全部比例坐标在窗口内", all(0 < x < 1 and 0 < y < 1 for x, y in ratios))
-    # 2026-12-05 P2：一次失败只落一条记录看不出卡在第几槽，必须有槽位级日志
-    check("槽位级日志（idx/总数）已加", "槽位 {idx}/{len(SLOT_POINTS)}" in trial_src)
+    # 2026-12-05 P2「槽位级日志」改由 [5g]/[5h] 的行为断言校验（实际日志含「槽位 1/1」），
+    # 不再锁源码里的 f-string 文案/格式化写法。
 
 
 def test_forbidden_click():

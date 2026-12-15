@@ -124,10 +124,11 @@ def _stopped(stop_check: Optional[Callable[[], bool]]) -> bool:
         return False
 
 
-def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]]) -> bool:
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。"""
     from .foreground_flow_runner import _sleep_interruptible
 
-    return _sleep_interruptible(max(0.0, float(seconds)), stop_check=stop_check)
+    return _sleep_interruptible(seconds, stop_check)
 
 
 # 进程探测（_hwnd_pid / _process_name / _window_alive）与前台化统一走 window_ops；

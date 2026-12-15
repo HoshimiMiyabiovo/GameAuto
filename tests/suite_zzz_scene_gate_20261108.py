@@ -182,7 +182,7 @@ def test_configs_and_wiring():
     runner_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "foreground_flow_runner.py").read_text(
         encoding="utf-8")
     check("action 已注册", '"zzz_enter_main"' in runner_src)
-    check("dispatch 分支存在", "from .zzz_scene import enter_main_interface" in runner_src)
+    check("dispatch 分支存在", '".zzz_scene", "enter_main_interface"' in runner_src)
     check("月卡词不在菜单判据", "今日到账" not in repr(zs.MENU_MARKERS))
 
 

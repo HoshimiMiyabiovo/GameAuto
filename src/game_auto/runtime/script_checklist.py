@@ -46,6 +46,7 @@ import win32gui
 
 from ..settings.paths import CACHE_DIR
 from .ocr_click_tester import _ocr_scan, grab_screen
+from .ocr_text import normalize_ocr_text as _norm_text
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -569,8 +570,3 @@ def _row_prefix_index(text: str, row_prefix: str) -> int:
     index = value.find(prefix)
     # 复选框偶尔被 OCR 成 1~2 个前导符号；前缀埋在正文中则不认。
     return index if 0 <= index <= 2 else -1
-
-
-def _norm_text(text: str) -> str:
-    """行文本归一化（去空白与截断省略号），作为去重键。"""
-    return "".join(str(text or "").split()).rstrip(".…")

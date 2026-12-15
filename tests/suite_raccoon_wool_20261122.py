@@ -47,7 +47,6 @@ import game_auto.runtime.background_template_runner as btr  # noqa: E402
 import game_auto.runtime.foreground_flow_runner as ffr  # noqa: E402
 import game_auto.runtime.wool_app_session as was  # noqa: E402
 import game_auto.services.launch_task_catalog as catalog  # noqa: E402
-from wool_config_contract import setup_wizard_flow_exe_checks  # noqa: E402
 
 FAILURES = []
 
@@ -114,11 +113,11 @@ def test_safety_gates():
     check("复用既有实例 → 成功且不关闭", ok is True and calls == {"graceful": 0, "force": 0}, (msg, calls))
     check("复用实例的说明写明无需打开", "无需打开" in msg, msg)
 
-    # 跨天未关的旧会话：只提示，不动进程
+    # 跨天未关的旧会话：拒绝假成功（2026-12-13 强制终验口径），仍不动进程
     with patch.object(was, "_created_before_today", lambda pid: True):
         ok, msg, calls = _run_once(reused_window=True)
-    check("跨天旧实例 → 仍不关闭（只提示手动重启）",
-          ok is True and calls == {"graceful": 0, "force": 0}, (msg, calls))
+    check("跨天旧实例 → 判失败且仍不关闭",
+          ok is False and "跨天未重启" in msg and calls == {"graceful": 0, "force": 0}, (msg, calls))
 
     # 闸2：目标是宿主祖先进程（本自动化跑在它里面）
     ok, msg, calls = _run_once(ancestor=True)

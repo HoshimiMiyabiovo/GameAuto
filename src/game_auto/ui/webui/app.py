@@ -76,7 +76,7 @@ def _startup():
     ensure_default_account()
     if not has_account():
         logger.warning("[WebUI] 尚未设置账号：所有 API 将返回 401，请在桌面 GUI 的 WebUI 设置页创建账号")
-    logger.info(f"[WebUI] 启动成功 http://localhost:{WEBUI_DEFAULT_PORT}")
+    logger.info('[WebUI] 启动成功 http://localhost:%s', WEBUI_DEFAULT_PORT)
 
 @app.get("/", response_class=HTMLResponse)
 def index():

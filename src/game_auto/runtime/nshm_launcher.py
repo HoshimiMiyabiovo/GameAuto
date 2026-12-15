@@ -10,7 +10,8 @@
         「逆水寒手游启动器（x.y.z）可更新」）
       → 壳主界面点「闯荡江湖」→ game/nshm.exe -ngp（继承管理员）
       → 本体登录页（UniSDK，账号已记住：156****8168）
-      → 点「进入游戏」→ 加载页（「进入游戏中 xx%」）→ 选角页
+      → 点「进入游戏」→（账号已在别处登录时先弹「该账号已经登录，是否顶号？」，
+        点右侧「确认」顶号）→ 加载页（「进入游戏中 xx%」）→ 选角页
       → 点右下角「进入游戏」→ 主世界（HUD：跳跃空格 / 冲刺左Shift / 上马 / 承影）
 
 实机口径（2026-12-08，1920x1080，启动器 3.0.4096）：
@@ -23,14 +24,31 @@
 - **壳主界面按钮 12-08 已改叫「闯荡江湖」**（12-07 之前是「进入游戏」）。
   壳里点不到「闯荡江湖」就永远起不来本体，`SHELL_ENTRY_TEXTS` 两个都留，
   新版本优先。
+- **点「闯荡江湖」后可能先弹「可用运行内存不足」确认框**（2026-12-15 21:11 实机）：
+  `提示 / 您的当前可用运行内存为2.7GB…是否继续启动游戏？/ 取消 / 继续启动`
+  （确认框中心 (1090,653)≈0.60 窗高）。旧逻辑只认入口文案 → 这一屏找不到入口，
+  空等到超时。`_click_shell_entry` 现在先找「继续启动」（`LOW_MEMORY_CONTINUE_TEXTS`，
+  4 字单字容错）点掉再找入口，**绝不点左侧「取消」**；漏识/点不动按超时诚实失败。
 - **登录页同时存在「进入游戏」和「闯荡江湖」**：前者是真正登录按钮
   （卡片中央，约 y=0.56），后者是竖排/底部装饰位，12-08 实测连点 14 次
   页面纹丝不动。登录阶段只点「进入游戏」，且用 exact 匹配——加载页的
   「进入游戏中」是包含关系，用子串会误点。
+- **点「进入游戏」后可能先弹「顶号」确认框**（2026-12-13 16:56 / 20:51 实机帧）：
+  `提示 / 该账号已经登录，是否顶号？/ 取消 / 确认`，1920x1080 下取消@(180,535)、
+  确认@(1737,535)。旧阶段判定没有这一屏 → UNKNOWN 只等不点，弹窗一直挂着，
+  最后窗口在登录/加载过程中被关闭（#805/#806）。现在 `detect_stage` 最先认
+  `account_conflict`（专属词「顶号」，或「已经登录 + 确认」双证据），
+  `_drive_to_main` 只点窗口右半边（x≥0.62w）的「确认」，**绝不点左侧「取消」**；
+  最多 3 次，漏识/点不动按 45s 或点击上限诚实失败。
 - 登录成功后是**加载页**（`进入游戏中 xx%` + 资源版本），约 1 分钟；再到
   **选角页**（`登录展示` + `资讯` + 右下角「进入游戏」），点它才进主世界。
   12-08 实测登录点击 → 主世界约 3 分 12 秒，12-07 的 300s 接管预算会卡线，
   配置改为 480s（模块内上限 540s，仍低于任务心跳看门狗 600s）。
+- **登录后会弹整屏「公告」阅读面板**（2026-12-13 19:39 实机帧）：左侧公告列表 +
+  正文 + 底部居中「进入游戏」，把开始页/选角页完全盖住，`闯荡江湖 / 更换 /
+  新世界 / 退出` 一个都读不到。旧判据返回 UNKNOWN 后只等不点，白等满 480s。
+  现在按「`公告` 字样」判公告面板（排在所有具体判据之后），点底部按钮关闭；
+  按钮漏识/点不动按 45s 或点击上限诚实收口，不空烧满预算。
 - 主世界用 HUD 锚点双帧确认（`跳跃`/`冲刺`/`上马`/`承影` 命中 ≥2 个，连续
   2 帧），不再把“登录按钮消失”当成功——加载页/选角页也会让按钮消失。
 - 进入主世界后还会弹「新活动速递」和「邮箱邮件积压」提示；它们不挡登录，
@@ -70,6 +88,8 @@ UPDATE_CANCEL_TEXTS = ("取消", "稍后再说", "稍后", "关闭")
 # 页面阶段（同一窗口内随进度切换，靠 OCR 证据判定，不靠进程/标题）。
 STAGE_SHELL = "shell"
 STAGE_LOGIN = "login"
+STAGE_ACCOUNT_CONFLICT = "account_conflict"
+STAGE_ANNOUNCEMENT = "announcement"
 STAGE_LOADING = "loading"
 STAGE_CHARACTER_SELECT = "character_select"
 STAGE_MAIN = "main"
@@ -78,6 +98,8 @@ STAGE_UNKNOWN = "unknown"
 STAGE_LABELS = {
     STAGE_SHELL: "启动器主界面",
     STAGE_LOGIN: "登录页",
+    STAGE_ACCOUNT_CONFLICT: "顶号确认框",
+    STAGE_ANNOUNCEMENT: "公告面板",
     STAGE_LOADING: "加载页",
     STAGE_CHARACTER_SELECT: "选角页",
     STAGE_MAIN: "主世界",
@@ -86,6 +108,12 @@ STAGE_LABELS = {
 
 # 壳主界面：12-08 起是「闯荡江湖」，旧版本仍是「进入游戏」，两个都认。
 SHELL_ENTRY_TEXTS = ("闯荡江湖", "进入游戏")
+# 壳「可用运行内存不足」确认框（2026-12-15 实机手控）：点「闯荡江湖」后本机可用内存低
+# （实测提示 2.7GB）时壳会弹「提示 / 您的当前可用运行内存为…是否继续启动游戏？/ 取消 /
+# 继续启动」。只有「继续启动」能推进；旧逻辑只找「闯荡江湖/进入游戏」→ 这一屏找不到
+# 入口，白等到超时。用 find_entry 的 4 字单字容错找它（实测中心 (1090,653)≈0.60 窗高，
+# y 下限与入口同一带），绝不点左侧「取消」。
+LOW_MEMORY_CONTINUE_TEXTS = ("继续启动",)
 # 登录页：只认「进入游戏」；页面上的「闯荡江湖」是装饰位，点了不动。
 # 选角页同理，只是位置在右下角（y≈0.88）。
 ENTRY_TEXTS = ("进入游戏",)
@@ -97,6 +125,30 @@ LOADING_ANCHORS = ("进入游戏中", "正在初始化", "初始化游戏")
 CHARACTER_SELECT_ANCHORS = ("登录展示", "资讯")
 # 主世界 HUD：默认按键提示 + 坐骑/技能图标，命中 2 个即算（UI 缩放/改键后仍稳）。
 MAIN_HUD_ANCHORS = ("跳跃", "冲刺", "上马", "承影")
+# 主世界底部中央的等级行（实机 99(28)级）。2026-12-15 提权实跑（flow_failures #821）：
+# 进主世界几分钟后 HUD 键位提示会变半透明，整帧 OCR 只读到 10 个文本、4 个 HUD 锚点
+# 全漏 → 主世界被判成过渡/未知页面，_back_to_main_world / 战令前置检查连环判红，还会
+# 盲按 ESC 把主界面菜单打开。同一帧里等级行稳定可读（conf 0.97）。其它页面的等级写法
+# 是「86级」「等级87可得」「小镇已满级」，没有「数字(数字)级」格式（全量互斥矩阵：
+# 青崖书/游历/小镇/侠缘/赠礼/拍照/战令/开箱结果浮层帧 0 命中）→ 作为主世界第二判据。
+MAIN_LEVEL_RE = re.compile(r"^\d+\(\d+\)级$")
+# 整屏公告阅读面板的「公告」字样（标题/左侧列表多次出现，正文长句里也有）。
+# 登录页/开始页右侧栏也有「公告」，所以本判据必须排在所有具体判据之后；
+# 走到那里还带「公告」的只剩公告面板（含按钮被漏识的帧——那种按 45s 止损）。
+ANNOUNCEMENT_ANCHOR = "公告"
+
+# 顶号确认框（2026-12-13 16:56 / 20:51 实机帧）：点「进入游戏」后 UniSDK 弹
+# 「提示 / 该账号已经登录，是否顶号？/ 取消 / 确认」，1920x1080 实测文字中心
+# 取消@(180,535)、确认@(1737,535)。旧判据没有这一屏 → UNKNOWN 只等不点，
+# 弹窗一直挂着，最后窗口在登录/加载过程中被关闭（#805/#806）。
+# 判据只用弹窗专属词「顶号」，或「已经登录 + 确认」双证据，不碰正常页面。
+ACCOUNT_CONFLICT_ANCHORS = ("顶号",)
+ACCOUNT_CONFLICT_MESSAGE = "已经登录"
+# 「确认」只认这几个写法；只允许点窗口右侧（取消在左侧），绝不点「取消」。
+CONFIRM_TEXTS = ("确认", "確認", "确定", "確定")
+CONFIRM_REGION_LEFT_FRAC = 0.62
+CONFIRM_REGION_TOP_FRAC = 0.30
+CONFIRM_REGION_BOTTOM_FRAC = 0.70
 
 OCR_MIN_CONFIDENCE = 0.6
 # 入口按钮都在窗口中下部：壳 y≈0.76，登录 y≈0.56，选角 y≈0.88。
@@ -127,9 +179,14 @@ def _stop(stop_check: Optional[Callable[[], bool]]) -> bool:
     return bool(stop_check and stop_check())
 
 
-def _sleep(seconds: float) -> None:
-    if seconds > 0:
-        time.sleep(seconds)
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 + 续任务心跳）。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
 
 
 def is_admin() -> bool:
@@ -317,7 +374,7 @@ def launch_launcher(logger: logging.Logger, launcher_path: str) -> bool:
             None, "runas", launcher_path, None, os.path.dirname(launcher_path), 1
         )
     except Exception as exc:
-        logger.error("[逆水寒] ShellExecuteW(runas) 异常: %s", exc)
+        logger.error("[逆水寒] ShellExecuteW(runas) 异常: %s", exc, exc_info=True)
         return False
     if ret <= 32:
         logger.error("[逆水寒] 提权启动失败（ShellExecuteW 返回 %s），通常是 UAC 被取消", ret)
@@ -331,14 +388,14 @@ def launch_launcher(logger: logging.Logger, launcher_path: str) -> bool:
 
 
 def _norm_text(text: Any) -> str:
-    """OCR 文本归一化：去空白/间隔点/尾部省略号。
+    """OCR 文本归一化：统一走 ocr_text.normalize_ocr_text（2026-12-15 并入单点）。
 
     2026-11-08 OCR 铁律的延伸：子串类匹配前必须先归一化，否则「闯·荡江湖」
     这种带间隔点的稳定输出永远匹配不到「闯荡江湖」。
     """
-    raw = str(text or "")
-    raw = re.sub(r"[\s\u3000·•・．]+", "", raw)
-    return raw.rstrip("….")
+    from .ocr_text import normalize_ocr_text
+
+    return normalize_ocr_text(text)
 
 
 def items_from_results(
@@ -397,19 +454,39 @@ def _stage_texts(items: Sequence[Dict[str, Any]]) -> List[str]:
     return [str(item.get("norm") or _norm_text(item.get("text"))) for item in items or []]
 
 
+def is_main_level_line(texts: Sequence[str]) -> bool:
+    """文本里是否有主世界底部等级行（如 `99(28)级`）；全角括号归一后按正则整串匹配。
+
+    只认整串「数字(数字)级」：战令页的「86级」、可选「等级87可得」、小镇「小镇已满级」
+    都不满足；被菜单半遮的 `99(28)`（丢了「级」）也不算，避免把主界面菜单判成主世界。
+    """
+    for text in texts or []:
+        s = str(text or "").replace("（", "(").replace("）", ")").strip()
+        if s and MAIN_LEVEL_RE.match(s):
+            return True
+    return False
+
+
 def detect_stage(items: Sequence[Dict[str, Any]]) -> str:
     """按 OCR 文本判当前页面阶段（纯函数，便于回归）。
 
-    判定顺序按“证据强度”从高到低：主世界 HUD > 加载页 > 选角页 > 登录页 >
-    启动器主界面。登录页的「闯荡江湖」与壳主界面同名，所以壳必须同时命中
-    「当前版本」/「新世界」，避免把登录页误判成壳。
+    判定顺序按“证据强度”从高到低：顶号确认框（模态）> 主世界 HUD > 加载页 >
+    选角页 > 登录页 > 启动器主界面。登录页的「闯荡江湖」与壳主界面同名，所以
+    壳必须同时命中「当前版本」/「新世界」，避免把登录页误判成壳。
     """
     texts = _stage_texts(items)
     joined = "\n".join(texts)
     if not joined:
         return STAGE_UNKNOWN
+    # 顶号确认框是模态，优先级最高：弹窗盖住登录页/开始页时背景锚点可能还在，
+    # 先认它才能把「确认」点掉；只认专属词「顶号」或「已经登录 + 确认」。
+    if any(anchor in joined for anchor in ACCOUNT_CONFLICT_ANCHORS) or (
+        ACCOUNT_CONFLICT_MESSAGE in joined
+        and any(text in joined for text in CONFIRM_TEXTS)
+    ):
+        return STAGE_ACCOUNT_CONFLICT
     hits = sum(1 for anchor in MAIN_HUD_ANCHORS if anchor in joined)
-    if hits >= 2:
+    if hits >= 2 or is_main_level_line(texts):
         return STAGE_MAIN
     if any(anchor in joined for anchor in LOADING_ANCHORS) and (
         "资源版本" in joined or "%" in joined
@@ -440,6 +517,13 @@ def detect_stage(items: Sequence[Dict[str, Any]]) -> str:
     # 把它判成登录页只会让流程对着能点的按钮空等。
     if "闯荡江湖" in joined and any(anchor in joined for anchor in SHELL_ANCHORS):
         return STAGE_SHELL
+    # 整屏公告阅读面板（2026-12-13 19:39 实机帧）：开始页/选角页被公告列表 + 正文 +
+    # 底部「进入游戏」完全盖住，既有锚点全不在场，旧判据返回 UNKNOWN 后只等不点，
+    # 白等满 480s。只认「公告」字样并不宽：登录页/开始页/选角页都有更具体的判据
+    # 排在上面，走到这里还带「公告」的只剩这一屏（含按钮漏识的帧——那种也要按
+    # 45s 止损而不是空烧满预算）；点不点得动由 find_entry 的精确条目判定。
+    if ANNOUNCEMENT_ANCHOR in joined:
+        return STAGE_ANNOUNCEMENT
     return STAGE_UNKNOWN
 
 
@@ -475,6 +559,36 @@ def find_entry(
             continue
         norm = str(item.get("norm") or _norm_text(item.get("text")))
         if not any(_text_matches(norm, target) for target in targets):
+            continue
+        if best is None or float(item.get("conf", 0.0)) > float(best.get("conf", 0.0)):
+            best = item
+    return (int(best["point"][0]), int(best["point"][1])) if best else None
+
+
+def find_confirm_button(
+    items: Sequence[Dict[str, Any]],
+    width: int,
+    height: int,
+) -> Optional[Tuple[int, int]]:
+    """在顶号确认框里找右侧「确认」；找不到返回 None（纯函数，便于回归）。
+
+    确认与取消在同一个横条上（y≈0.50h），只有 x 不同：取消≈0.09w、确认≈0.90w。
+    这里用 `CONFIRM_REGION_LEFT_FRAC` 把搜索限死在右半边，**任何情况下都不会
+    点到左侧「取消」**；y 只在弹窗横条范围内，避开顶部标题/底部无关文字。
+    """
+    left = int(width * CONFIRM_REGION_LEFT_FRAC)
+    top = int(height * CONFIRM_REGION_TOP_FRAC)
+    bottom = int(height * CONFIRM_REGION_BOTTOM_FRAC)
+    best: Optional[Dict[str, Any]] = None
+    for item in items or []:
+        point = item.get("point")
+        if not point or len(point) < 2:
+            continue
+        x, y = int(point[0]), int(point[1])
+        if x < left or not (top <= y <= bottom):
+            continue
+        norm = str(item.get("norm") or _norm_text(item.get("text")))
+        if not any(_text_matches(norm, text) for text in CONFIRM_TEXTS):
             continue
         if best is None or float(item.get("conf", 0.0)) > float(best.get("conf", 0.0)):
             best = item
@@ -536,7 +650,7 @@ def dismiss_update_dialog(
             logger.info("[逆水寒] 已点击启动器更新弹窗「取消」 @ %s（第 %d 次）", point, clicks)
             if clicks >= 3:
                 break
-        _sleep(poll_sec)
+        _sleep(poll_sec, stop_check)
     if not find_update_window():
         return True, "已取消启动器更新，按当前版本继续"
     return False, "启动器更新弹窗未关闭（OCR 未找到「取消」），无法继续"
@@ -555,6 +669,7 @@ def _click_shell_entry(
     last_click = 0.0
     last_stage = STAGE_UNKNOWN
     last_items: List[Dict[str, Any]] = []
+    continue_clicks = 0
     while time.time() < phase_deadline:
         if _stop(stop_check):
             return False, "用户已请求停止"
@@ -572,7 +687,7 @@ def _click_shell_entry(
 
         shell_hwnd = find_shell_window()
         if not shell_hwnd:
-            _sleep(poll_sec)
+            _sleep(poll_sec, stop_check)
             continue
 
         items = scan_window(logger, shell_hwnd)
@@ -581,8 +696,37 @@ def _click_shell_entry(
         last_stage = stage
 
         now = time.time()
+        _, height = window_size(shell_hwnd)
+        # 低内存确认框是模态：先于入口找「继续启动」并点掉（弹窗盖住主界面时
+        # OCR 读不到「闯荡江湖」，干等只会耗到超时）。
+        cont = find_entry(
+            items, LOW_MEMORY_CONTINUE_TEXTS, min_y=int(height * ENTRY_REGION_TOP_FRAC)
+        )
+        if cont:
+            if continue_clicks >= ENTRY_CLICK_LIMIT:
+                logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
+                return False, (
+                    f"启动器内存不足确认框「继续启动」已点击 {continue_clicks} 次仍未消失"
+                    f"（OCR: {_ocr_full(items, 12)}）"
+                )
+            if now - last_click >= CLICK_RETRY_SEC:
+                clicked = click_at(logger, shell_hwnd, cont)
+                last_click = now
+                if clicked:
+                    continue_clicks += 1
+                    logger.info(
+                        "[逆水寒] 检测到启动器内存不足确认框，已点击「继续启动」 @ %s（第 %d 次）",
+                        cont,
+                        continue_clicks,
+                    )
+                else:
+                    logger.warning(
+                        "[逆水寒] 启动器「继续启动」点击被前台闸拦下（检查是否管理员运行）"
+                    )
+            _sleep(poll_sec, stop_check)
+            continue
+
         if now - last_click >= CLICK_RETRY_SEC:
-            _, height = window_size(shell_hwnd)
             point = find_entry(
                 items,
                 SHELL_ENTRY_TEXTS,
@@ -607,7 +751,7 @@ def _click_shell_entry(
                     STAGE_LABELS.get(stage, stage),
                     _ocr_excerpt(items),
                 )
-        _sleep(poll_sec)
+        _sleep(poll_sec, stop_check)
     return False, (
         f"点击启动器入口后 {int(game_wait_sec)}s 内未出现游戏窗口"
         f"（最后页面：{STAGE_LABELS.get(last_stage, last_stage)}；"
@@ -623,9 +767,9 @@ def _drive_to_main(
     login_wait_sec: float,
     poll_sec: float,
 ) -> Tuple[bool, str]:
-    """按页面阶段推进：登录页 → 加载页 → 选角页 → 主世界。
+    """按页面阶段推进：登录页 → 公告面板 → 加载页 → 选角页 → 主世界。
 
-    登录页/选角页各最多点 ENTRY_CLICK_LIMIT 次「进入游戏」；主世界要连续
+    登录页/公告面板/选角页各最多点 ENTRY_CLICK_LIMIT 次「进入游戏」；主世界要连续
     MAIN_CONFIRM_FRAMES 帧命中 HUD 锚点才算成功。超时/点不动都按当前页面
     诚实收口，并带上最后一帧 OCR 摘要，方便对着日志复核。
     """
@@ -634,17 +778,21 @@ def _drive_to_main(
     while not game_hwnd and time.time() < window_deadline:
         if _stop(stop_check):
             return False, "用户已请求停止"
-        _sleep(poll_sec)
+        _sleep(poll_sec, stop_check)
         game_hwnd = find_game_window()
     if not game_hwnd:
         return False, "游戏进程已启动但未检测到游戏窗口"
 
     login_clicks = 0
+    announcement_clicks = 0
     character_clicks = 0
     shell_clicks = 0
+    conflict_clicks = 0
     main_frames = 0
     last_click = 0.0
     login_seen_at: Optional[float] = None
+    announcement_since: Optional[float] = None
+    conflict_since: Optional[float] = None
     last_stage = STAGE_UNKNOWN
     last_items: List[Dict[str, Any]] = []
     logged_stage = ""
@@ -654,7 +802,11 @@ def _drive_to_main(
         if _stop(stop_check):
             return False, "用户已请求停止"
         if not find_game_window():
-            return False, "游戏窗口在登录/加载过程中关闭"
+            return False, (
+                "游戏窗口在登录/加载过程中关闭"
+                f"（最后页面：{STAGE_LABELS.get(last_stage, last_stage)}；"
+                f"OCR: {_ocr_excerpt(last_items)}）"
+            )
 
         items = scan_window(logger, game_hwnd)
         last_items = items
@@ -668,19 +820,58 @@ def _drive_to_main(
                     _ocr_excerpt(items, 5),
                 )
             logged_stage = stage
-        _, height = window_size(game_hwnd)
+        width, height = window_size(game_hwnd)
+        now = time.time()
+
+        if stage == STAGE_ACCOUNT_CONFLICT:
+            # 「该账号已经登录，是否顶号？」：点右侧「确认」顶掉旧会话。这是登录
+            # 链路唯一的出口——不点就永远停在模态上（16:56 / 20:51 两帧都如此）。
+            if conflict_since is None:
+                conflict_since = now
+                logger.info(
+                    "[逆水寒] 检测到顶号确认框（该账号已经登录），点「确认」顶掉旧会话"
+                )
+            point = find_confirm_button(items, width, height)
+            if point:
+                if conflict_clicks >= ENTRY_CLICK_LIMIT:
+                    logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
+                    return False, (
+                        f"顶号确认框「确认」已点击 {conflict_clicks} 次仍未关闭"
+                        f"（OCR: {_ocr_full(items, 12)}）"
+                    )
+                if now - last_click >= CLICK_RETRY_SEC:
+                    if not click_at(logger, game_hwnd, point):
+                        return False, "顶号确认框「确认」点击被前台闸拦下（检查管理员/前台）"
+                    conflict_clicks += 1
+                    last_click = now
+                    logger.info(
+                        "[逆水寒] 已点击顶号确认框「确认」 @ %s（第 %d 次）",
+                        point,
+                        conflict_clicks,
+                    )
+            elif now - conflict_since >= SHELL_NO_ENTRY_WAIT_SEC:
+                logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
+                return False, (
+                    f"顶号确认框连续 {int(SHELL_NO_ENTRY_WAIT_SEC)}s 找不到「确认」按钮"
+                    f"（疑似界面改版/按钮被遮挡；OCR: {_ocr_full(items, 12)}）"
+                )
+            _sleep(poll_sec, stop_check)
+            continue
+
+        # 已离开顶号框：下次再弹重新计 45s 止损窗口（点击次数上限仍全局累计）。
+        conflict_since = None
 
         if stage == STAGE_MAIN:
             main_frames += 1
             if main_frames >= MAIN_CONFIRM_FRAMES:
                 return True, "已进入主世界（HUD 锚点连续命中）"
-            _sleep(poll_sec)
+            _sleep(poll_sec, stop_check)
             continue
         main_frames = 0
 
         if stage == STAGE_LOADING:
             # 加载页只等不点；此时「进入游戏中」含「进入游戏」子串，乱点等于空转。
-            _sleep(poll_sec)
+            _sleep(poll_sec, stop_check)
             continue
 
         now = time.time()
@@ -717,7 +908,7 @@ def _drive_to_main(
                         shell_clicks,
                         _ocr_excerpt(items, 6),
                     )
-                _sleep(poll_sec)
+                _sleep(poll_sec, stop_check)
                 continue
             # 没有可点入口：过渡帧/被遮挡/界面改版都可能，给止损窗口并留全量 OCR。
             if shell_since is None:
@@ -735,7 +926,7 @@ def _drive_to_main(
                     "「进入游戏/闯荡江湖」（疑似窗口被遮挡或界面改版；"
                     f"OCR: {_ocr_full(items, 12)}）"
                 )
-            _sleep(poll_sec)
+            _sleep(poll_sec, stop_check)
             continue
 
         if stage == STAGE_CHARACTER_SELECT:
@@ -765,7 +956,7 @@ def _drive_to_main(
                         "[逆水寒] 选角页暂未定位到右下角「进入游戏」：%s",
                         _ocr_excerpt(last_items),
                     )
-            _sleep(poll_sec)
+            _sleep(poll_sec, stop_check)
             continue
 
         if stage == STAGE_LOGIN:
@@ -801,11 +992,51 @@ def _drive_to_main(
                     "请人工登录一次并勾选记住账号，或补「账号/找回/更换/退出」面板的自动登录；"
                     f"OCR: {_ocr_full(items, 12)}）"
                 )
-            _sleep(poll_sec)
+            _sleep(poll_sec, stop_check)
+            continue
+
+        if stage == STAGE_ANNOUNCEMENT:
+            # 整屏公告阅读面板（开始页/选角页被它整个盖住）：唯一出口是底部居中
+            # 的「进入游戏」。登录页的中央「进入游戏」在 y≈0.56、公告按钮更靠下，
+            # 两个都在 ENTRY_REGION_TOP_FRAC 之下；find_entry 只认精确四字条目，
+            # 公告正文长句混不进来（2026-12-13 19:39 失败帧即此屏）。
+            if announcement_since is None:
+                announcement_since = now
+                logger.info("[逆水寒] 已到公告面板，准备点底部「进入游戏」")
+            if announcement_clicks >= ENTRY_CLICK_LIMIT:
+                logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
+                return False, (
+                    f"公告面板「进入游戏」已点击 {announcement_clicks} 次仍未关闭"
+                    f"（OCR: {_ocr_full(items, 12)}）"
+                )
+            point = find_entry(
+                items,
+                ENTRY_TEXTS,
+                min_y=int(height * ENTRY_REGION_TOP_FRAC),
+            )
+            if point:
+                if now - last_click >= CLICK_RETRY_SEC:
+                    if not click_at(logger, game_hwnd, point):
+                        return False, "公告面板「进入游戏」点击被前台闸拦下（检查管理员/前台）"
+                    announcement_clicks += 1
+                    last_click = now
+                    logger.info(
+                        "[逆水寒] 已点击公告面板「进入游戏」 @ %s（第 %d 次）",
+                        point,
+                        announcement_clicks,
+                    )
+            elif now - announcement_since >= SHELL_NO_ENTRY_WAIT_SEC:
+                logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
+                return False, (
+                    f"公告面板连续 {int(SHELL_NO_ENTRY_WAIT_SEC)}s 找不到可点的"
+                    "「进入游戏」（疑似界面改版/按钮被遮挡；"
+                    f"OCR: {_ocr_full(items, 12)}）"
+                )
+            _sleep(poll_sec, stop_check)
             continue
 
         # 过渡页/黑屏/登录页残影：继续等下一帧，不盲点。
-        _sleep(poll_sec)
+        _sleep(poll_sec, stop_check)
 
     logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(last_items))
     return False, (
@@ -884,7 +1115,7 @@ def ensure_game_main(
                 if not launch_launcher(logger, launcher_path):
                     return False, "提权启动 Launcher.exe 失败（UAC 被取消或路径不存在）"
                 launched = True
-            _sleep(poll_sec)
+            _sleep(poll_sec, stop_check)
 
         if not game_hwnd and not shell_hwnd:
             return False, (

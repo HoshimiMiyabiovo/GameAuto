@@ -19,6 +19,7 @@ import io
 import inspect
 import logging
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -107,16 +108,17 @@ def test_should_capture():
 def test_capture():
     print("[3] capture_wool_success：目录/文件名/文本/异常")
     blocks = [{"text": "积分已到账", "confidence": 0.99}, {"text": "我知道了", "confidence": 0.98}]
+    expected_stem = f"{time.strftime('%Y%m%d')}_RACCOON_领取每日积分"
     with patch.object(fd, "_collect_ocr_results", return_value=blocks), \
             patch.object(
                 fd, "capture_failure_image",
-                return_value=("20261213_RACCOON_领取每日积分.jpg", ""),
+                return_value=(expected_stem + ".jpg", ""),
             ) as mock_cap:
         path, texts = fd.capture_wool_success(LOGGER, 1234, "RACCOON", "领取每日积分")
 
-    check("落盘路径在 wool_success 目录", path == str(fd.WOOL_SUCCESS_DIR / "20261213_RACCOON_领取每日积分.jpg"), path)
+    check("落盘路径在 wool_success 目录", path == str(fd.WOOL_SUCCESS_DIR / (expected_stem + ".jpg")), path)
     check("目标目录与文件名主干都透传", mock_cap.call_args.kwargs.get("out_dir") == fd.WOOL_SUCCESS_DIR
-          and mock_cap.call_args.kwargs.get("name_stem") == "20261213_RACCOON_领取每日积分",
+          and mock_cap.call_args.kwargs.get("name_stem") == expected_stem,
           mock_cap.call_args.kwargs)
     check("当帧 OCR 原文带回", texts == ["积分已到账", "我知道了"], texts)
     check("复用已给的 OCR 结果（不重复识别）",

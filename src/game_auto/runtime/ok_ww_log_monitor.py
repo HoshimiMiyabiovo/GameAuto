@@ -183,7 +183,7 @@ def _run_nte_ocr_click(
     # 游戏进程已在运行则跳过OCR流程，避免误杀
     game_process_name = _resolve_exact_process_name(config, "game")
     if game_process_name and ProcessSupervisor.find_processes(game_process_name, exact_name=True):
-        logger.info(f"[NTE启动] 游戏进程 {game_process_name} 已在运行，跳过 OCR 点击流程")
+        logger.info('[NTE启动] 游戏进程 %s 已在运行，跳过 OCR 点击流程', game_process_name)
         return True
 
     daily_weekly_template = _resolve_template_path(fallback_cfg.get("daily_weekly_template"), "ok-nte 日常周常.png")
@@ -206,7 +206,7 @@ def _run_nte_ocr_click(
 
     if hwnd_override is not None:
         hwnd = hwnd_override
-        logger.info(f"[NTE启动] 使用预置窗口 (HWND: {hwnd})，{reason}")
+        logger.info('[NTE启动] 使用预置窗口 (HWND: %s)，%s', hwnd, reason)
     else:
         window_process_names = list(configured_window_names)
         if script_process_name and script_process_name not in window_process_names:
@@ -227,18 +227,18 @@ def _run_nte_ocr_click(
             fallback = _find_window_by_filters(title_keywords=title_keywords)
             if fallback:
                 hwnd, _ = fallback
-                logger.info(f"[NTE启动] 通过标题关键词匹配到 ok-nte 窗口 (HWND: {hwnd})")
+                logger.info('[NTE启动] 通过标题关键词匹配到 ok-nte 窗口 (HWND: %s)', hwnd)
                 break
             logger.info("[NTE启动] 等待 ok-nte 窗口出现...")
             time.sleep(2.0)
 
         if hwnd is None:
-            logger.warning(f"[NTE启动] {reason}，但未找到 ok-nte 可见窗口 (已等待 {window_find_timeout_sec:.0f}秒)")
+            logger.warning('[NTE启动] %s，但未找到 ok-nte 可见窗口 (已等待 %.0f秒)', reason, window_find_timeout_sec)
             return False
 
     prefix = "[NTE启动]" if reason else "[OK监控]"
     if reason:
-        logger.info(f"{prefix} {reason}，执行 OCR 点击启动流程 (HWND: {hwnd})")
+        logger.info('%s %s，执行 OCR 点击启动流程 (HWND: %s)', prefix, reason, hwnd)
 
     # 第一步：点击"日常周常"进入模块
     daily_weekly_center, daily_weekly_method = _locate_window_target(
@@ -249,12 +249,12 @@ def _run_nte_ocr_click(
         timeout_sec=search_timeout_sec,
     )
     if daily_weekly_center is None:
-        logger.warning(f'{prefix} 未找到"日常周常"入口')
+        logger.warning('%s 未找到"日常周常"入口', prefix)
         return False
     if not _window_background_click(hwnd, *daily_weekly_center):
-        logger.warning(f'{prefix} 后台点击"日常周常"入口失败')
+        logger.warning('%s 后台点击"日常周常"入口失败', prefix)
         return False
-    logger.info(f'{prefix} 已点击"日常周常" [方式: {daily_weekly_method}] @ {daily_weekly_center}')
+    logger.info('%s 已点击"日常周常" [方式: %s] @ %s', prefix, daily_weekly_method, daily_weekly_center)
     time.sleep(post_task_click_wait_sec)
 
     # 第二步：找"日常任务"，重试等待页面加载
@@ -271,12 +271,12 @@ def _run_nte_ocr_click(
         if daily_task_center is not None:
             break
         if attempt < 3:
-            logger.info(f'{prefix} 第{attempt}次未找到"日常任务"，等待页面加载后重试...')
+            logger.info('%s 第%s次未找到"日常任务"，等待页面加载后重试...', prefix, attempt)
             time.sleep(post_task_click_wait_sec)
     if daily_task_center is None:
-        logger.warning(f'{prefix} 重试3次后仍未找到"日常任务"')
+        logger.warning('%s 重试3次后仍未找到"日常任务"', prefix)
         return False
-    logger.info(f'{prefix} 已找到"日常任务" [方式: {daily_task_method}] @ {daily_task_center}')
+    logger.info('%s 已找到"日常任务" [方式: %s] @ %s', prefix, daily_task_method, daily_task_center)
 
     # 第三步：点击"日常任务"同一行的"开始"按钮
     start_center, start_method = _locate_row_start_button(
@@ -289,12 +289,12 @@ def _run_nte_ocr_click(
         timeout_sec=search_timeout_sec,
     )
     if start_center is None:
-        logger.warning(f'{prefix} 未找到"日常任务"同一行的"开始"按钮')
+        logger.warning('%s 未找到"日常任务"同一行的"开始"按钮', prefix)
         return False
     if not _window_background_click(hwnd, *start_center):
-        logger.warning(f'{prefix} 后台点击"开始"按钮失败')
+        logger.warning('%s 后台点击"开始"按钮失败', prefix)
         return False
-    logger.info(f'{prefix} 已点击"日常任务"同行"开始"按钮 [方式: {start_method}] @ {start_center}')
+    logger.info('%s 已点击"日常任务"同行"开始"按钮 [方式: %s] @ %s', prefix, start_method, start_center)
     return True
 
 
@@ -409,7 +409,7 @@ class OkScriptErrorMonitor:
         self._offsets = self._snapshot_offsets()
         self.saw_matching_file = bool(self._offsets)
         self.last_activity_at = self.started_at if self.saw_matching_file else 0.0
-        self.logger.info(f"[OK监控] 开始监控 {self.script_name} 日志: {self.log_dir}\\{self.file_pattern}")
+        self.logger.info('[OK监控] 开始监控 %s 日志: %s\\%s', self.script_name, self.log_dir, self.file_pattern)
         self._thread = threading.Thread(target=self._watch_loop, name=f"OkScriptLogMonitor-{self.script_name}", daemon=True)
         self._thread.start()
         return self
@@ -443,7 +443,7 @@ class OkScriptErrorMonitor:
         if not self.error_detected_event.is_set():
             self.first_error_file = str(path)
             self.first_error_line = line
-            self.logger.warning(f"[OK监控] 检测到 {self.script_name} 错误日志: {path.name}")
+            self.logger.warning('[OK监控] 检测到 %s 错误日志: %s', self.script_name, path.name)
         self.error_detected_event.set()
         self.last_error_line = line
         # 真正的停滞裁决者是"最后一条"异常，不是首次命中的那一条。2026-12-03
@@ -470,14 +470,14 @@ class OkScriptErrorMonitor:
             completion_marker = next((m for m in self.completion_markers if m in line), None)
             if completion_marker:
                 self.completed_event.set()
-                self.logger.info(f"[OK监控] {self.script_name} 检测到完成标记: {line[:200]}")
+                self.logger.info('[OK监控] %s 检测到完成标记: %s', self.script_name, line[:200])
                 return
 
         marker = next((item for item in self.error_markers if item in line), None)
         if marker:
             ignored = any(pat in line for pat in self.ignore_error_patterns)
             if ignored:
-                self.logger.debug(f"[OK监控] 忽略已知非致命错误: {line[:200]}")
+                self.logger.debug('[OK监控] 忽略已知非致命错误: %s', line[:200])
             else:
                 self._mark_error(path, line)
 
@@ -486,12 +486,12 @@ class OkScriptErrorMonitor:
             return
         self.failure_reason = reason
         self.restart_requested_event.set()
-        self.logger.warning(f"[OK监控] {reason}，准备终止脚本和游戏以便重试")
+        self.logger.warning('[OK监控] %s，准备终止脚本和游戏以便重试', reason)
         if self.on_restart_requested is not None:
             try:
                 self.on_restart_requested(self)
             except Exception as exc:
-                self.logger.error(f"[OK监控] 执行重试回调失败: {str(exc)}")
+                self.logger.error('[OK监控] 执行重试回调失败: %s', str(exc), exc_info=True)
 
     def _maybe_run_stall_fallback(self, reason: str) -> bool:
         if self.stall_fallback_attempted or self.on_stall_fallback is None:
@@ -501,7 +501,7 @@ class OkScriptErrorMonitor:
         try:
             handled = bool(self.on_stall_fallback(self, reason))
         except Exception as exc:
-            self.logger.error(f"[OK监控] 执行界面兜底失败: {str(exc)}")
+            self.logger.error('[OK监控] 执行界面兜底失败: %s', str(exc), exc_info=True)
             return False
 
         if handled:
@@ -553,7 +553,7 @@ class OkScriptErrorMonitor:
             if file_key not in self._offsets:
                 self._offsets[file_key] = current_size
                 self.logger.debug(
-                    f"[OK监控] 新出现日志 {path.name}（{current_size} 字节），从尾部起读")
+                    '[OK监控] 新出现日志 %s（%s 字节），从尾部起读', path.name, current_size)
                 continue
 
             if current_size < previous_offset:
@@ -569,10 +569,10 @@ class OkScriptErrorMonitor:
                 path, previous_offset, self.encoding, self.read_timeout)
             if chunk is None and read_exc is None:
                 self.logger.debug(
-                    f"[OK监控] 读取超时({self.read_timeout:.0f}s)，本轮跳过: {path.name}")
+                    '[OK监控] 读取超时(%.0fs)，本轮跳过: %s', self.read_timeout, path.name)
                 continue
             if read_exc is not None:
-                self.logger.debug(f"[OK监控] 读取 {self.script_name} 日志失败 {path}: {str(read_exc)}")
+                self.logger.debug('[OK监控] 读取 %s 日志失败 %s: %s', self.script_name, path, str(read_exc))
                 continue
 
             self._offsets[file_key] = current_size
@@ -591,7 +591,7 @@ class OkScriptErrorMonitor:
         while not self.stop_event.is_set():
             if not self.log_dir.exists():
                 if not missing_dir_warned:
-                    self.logger.warning(f"[OK监控] {self.script_name} 日志目录不存在，继续等待: {self.log_dir}")
+                    self.logger.warning('[OK监控] %s 日志目录不存在，继续等待: %s', self.script_name, self.log_dir)
                     missing_dir_warned = True
                 self.stop_event.wait(self.poll_interval)
                 continue
@@ -609,18 +609,23 @@ class OkScriptErrorMonitor:
                     "running"
                 )
                 self.logger.info(
-                    f"[OK监控] 心跳 {self.script_name} state={state} elapsed={elapsed}s "
-                    f"files={files_count} last_error={self.last_error_line[:120] if self.last_error_line else '-'}"
+                    '[OK监控] 心跳 %s state=%s elapsed=%ss files=%s last_error=%s',
+                    self.script_name,
+                    state,
+                    elapsed,
+                    files_count,
+                    self.last_error_line[:120] if self.last_error_line else '-',
                 )
                 last_heartbeat_at = now
 
             self.stop_event.wait(self.poll_interval)
 
         self.logger.info(
-            f"[OK监控] {self.script_name} 监控线程退出 "
-            f"completed={self.completed_event.is_set()} "
-            f"error={self.error_detected_event.is_set()} "
-            f"restart={self.restart_requested_event.is_set()}"
+            '[OK监控] %s 监控线程退出 completed=%s error=%s restart=%s',
+            self.script_name,
+            self.completed_event.is_set(),
+            self.error_detected_event.is_set(),
+            self.restart_requested_event.is_set(),
         )
 
 
@@ -655,7 +660,7 @@ def start_ok_script_log_monitor(
                 proc_name = proc.name()
             except Exception:
                 proc_name = name
-            logger.info(f"[OK监控] 终止进程: {proc_name} (PID: {proc.pid})")
+            logger.info('[OK监控] 终止进程: %s (PID: %s)', proc_name, proc.pid)
             ProcessSupervisor.safe_kill_process(proc.pid)
 
     def _handle_restart_requested(monitor: OkScriptErrorMonitor):
@@ -665,7 +670,7 @@ def start_ok_script_log_monitor(
         # 重试"后只 return，硬等到 11:40 才被另一条通路收掉，白等 3 分钟）。
         # 停滞本身就是要收口的状态：脚本和游戏都得重来，重试才有干净的起点。
         if monitor.completed_event.is_set():
-            logger.info(f"[OK监控] {script_name} 已置完成标记，跳过停滞收口")
+            logger.info('[OK监控] %s 已置完成标记，跳过停滞收口', script_name)
             return
 
         # 脚本引擎已自行退出 = 任务已经结束，游戏留着不杀（可能是别的任务在用，
@@ -676,16 +681,17 @@ def start_ok_script_log_monitor(
         )
         if not script_alive:
             logger.info(
-                f"[OK监控] {script_name} 脚本进程已退出，仅清理残留、不杀游戏 "
-                f"(游戏进程 {game_process_name or '-'} 保留)"
+                '[OK监控] %s 脚本进程已退出，仅清理残留、不杀游戏 (游戏进程 %s 保留)', script_name, game_process_name or '-'
             )
             if script_process_name:
                 _kill_named_processes(script_process_name)
             return
 
         logger.info(
-            f"[OK监控] {script_name} 报错后停滞，终止脚本与游戏以便重试 "
-            f"(游戏进程 {game_process_name or '-'}、脚本 {script_process_name or '-'})"
+            '[OK监控] %s 报错后停滞，终止脚本与游戏以便重试 (游戏进程 %s、脚本 %s)',
+            script_name,
+            game_process_name or '-',
+            script_process_name or '-',
         )
         for process_name in process_names:
             _kill_named_processes(process_name)

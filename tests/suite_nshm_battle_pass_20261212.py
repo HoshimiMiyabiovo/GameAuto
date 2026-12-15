@@ -495,6 +495,13 @@ def test_detect_page():
     check("空帧 → 未知", bp.detect_page([]) == (bp.PAGE_UNKNOWN, ""))
     only_one_hud = frame(("上马", 1838, 724), ("资讯", 1790, 687))
     check("单个 HUD 锚点不算主世界", bp.detect_page(only_one_hud)[0] == bp.PAGE_UNKNOWN)
+    # 2026-12-15 提权实跑 #823：HUD 键位提示淡出后被整帧漏读，靠底部等级行仍判主世界。
+    faded_main = frame(
+        ("菠萝农场·种植", 233, 45, 0.99), ("大理", 1705, 30),
+        ("制外观", 167, 121), ("同外观", 166, 189), ("99(28)级", 1081, 994, 0.97),
+    )
+    check("HUD 锚点漏读靠等级行判主世界（12-15 #821 帧）",
+          bp.detect_page(faded_main) == (bp.PAGE_MAIN, ""), bp.detect_page(faded_main))
 
     # 恭喜获得压在任务页上：页面照样判得出，遮罩优先报出
     over_tasks = TASKS + POPUP
@@ -1100,16 +1107,21 @@ def test_wiring():
 
     # 钩子行为：成功 / 失败 / 停止 三种收口
     import game_auto.runtime.nshm_launcher as launcher_mod
+    from game_auto.runtime import nshm_daily as daily_mod
+    from game_auto.runtime import nshm_like_back as like_mod
     from game_auto.runtime import nshm_youli as youli_mod
 
-    # 2026-12-16 起同一个钩子先跑日课「游历」再领战令。本套件只验战令口径，把
-    # 游历打成「流程未配置」的空操作——否则会真去读 flow_configs.json 并触发
-    # OCR/点击（配置内容不参与回归断言，套件也不能碰真实窗口）。游历与战令的
-    # 顺序/归因由 suite_nshm_youli_chain_20261216 覆盖。
+    # 2026-12-16 起同一个钩子先跑日课（看板优先、旧游历兜底）再领战令，2026-12-15
+    # 起末尾还串回赞。本套件只验战令口径，把看板、游历、回赞都打成「流程未配置」
+    # 的空操作——否则会真去读 flow_configs.json 并触发 OCR/点击（配置内容不参与
+    # 回归断言，套件也不能碰真实窗口；2026-12-13 本机把 NSHM_DAILY 改成 enabled 后，
+    # 这里不桩看板就会走进真实看板）。顺序/归因由 suite_nshm_youli_chain_20261216 覆盖。
     orig = (
         bp.claim_battle_pass,
         launcher_mod.find_game_window,
         youli_mod.load_daily_step,
+        daily_mod.load_daily_step,
+        like_mod.load_like_back_step,
     )
     calls = {}
 
@@ -1120,6 +1132,8 @@ def test_wiring():
     bp.claim_battle_pass = fake_claim
     launcher_mod.find_game_window = lambda: 777
     youli_mod.load_daily_step = lambda *a, **k: None
+    daily_mod.load_daily_step = lambda *a, **k: None
+    like_mod.load_like_back_step = lambda *a, **k: None
     try:
         launch_cfg = {"post_launch_ingame_flow": "nshm", "post_launch_ingame_flow_timeout": 120}
 
@@ -1149,7 +1163,8 @@ def test_wiring():
         settled = _run_hook({"post_launch_ingame_flow": "something-else"}, {}, abort=True)
         check("其它游戏不触发本钩子（返回 None 进监控）", settled is None and not calls, (settled, calls))
     finally:
-        bp.claim_battle_pass, launcher_mod.find_game_window, youli_mod.load_daily_step = orig
+        (bp.claim_battle_pass, launcher_mod.find_game_window, youli_mod.load_daily_step,
+         daily_mod.load_daily_step, like_mod.load_like_back_step) = orig
 
 
 # ── 25. 真机帧回放（显式开关）──────────────────────────────────────────────

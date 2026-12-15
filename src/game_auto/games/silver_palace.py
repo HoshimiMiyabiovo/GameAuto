@@ -3,9 +3,31 @@
 2026-12-12 **预注册**：只登记身份与启动配置，让 GUI 列表 / 路径配置 / 磁盘
 统计 / 游戏截图前台判定先认得出这款游戏。仓库内没有日常流程、模板点击序列
 或第三方脚本适配，故不设 daily_parser / daily_tool / monthly_flow /
-script_tools（宁缺毋滥，有可靠数据源再补）。本文件的事实全部来自
+script_tools（宁缺毋滥，有可靠数据源再补）。
+
+2026-12-14 **接入 ok-sp**：独立 ok-script 3.0.13 工程（`<ProjectsRoot>\\autoGame\\ok-sp`，
+见其 README/AGENTS），目前只有 `LauncherTask`/`AutoStartGameTask` 启动链路，
+没有任何日常流程。module 模式默认关闭；本机 `app_config.apps.SilverPalace`
+填工程根 + `.venv` 解释器后可在 GUI 里启用。因为没有 `daily_parser`，批次结论
+以 runner 结果为准（与 ok-hna 同口径）；`task` 暂时是 `LauncherTask`，接日常任务后改。本文件的事实全部来自
 **静态取证 + 只读探针，没有实机启动过游戏**——标注「惯例 / 未取证」的地方
 接流程前必须先实机核对。
+
+2026-12-15 **启动器接管**（用户实机截图 `data/artifacts/ref_silver_palace_launcher_20261215.png`，
+1285x714）：官方启动器就绪界面右下角是金色按钮「开始游戏」（按钮矩形
+(988,551)-(1229,610)，onnxocr v6 文字框 (1083,566)-(1173,593) conf 1.00），
+模板 `assets/templates/白银之城-开始游戏.png` 从该图裁 (986,549)-(1232,613)
+（246x64）。新增 `flow_configs` 流程 `SilverPalaceLauncher`
+（`exe_from_app: SilverPalace` 拉安装根 `Launcher.exe` → 按标题「白银之城」/
+进程 `SilverPalaceLauncherCN.exe` 接管窗口 → 点「开始游戏」→ 等客户端
+`SilverPalaceClient-Win64-Shipping.exe`，最长 900s），本档案 default_app 接
+`prelaunch_flow: "SilverPalaceLauncher"`：GameAuto 在拉起脚本/模块 runner 前
+先把游戏点起来（模块模式的 `_ensure_game_running_for_module` 要先见到游戏
+窗口，否则 runner 首帧空等）。整条链提权，GameAuto 非管理员时流程的
+`_uipi_block_reason` 会直接诚实失败。更新中/登录弹窗等其它启动器界面还没有
+实机截图：找不到「开始游戏」180s 超时后带截图+OCR 落失败取证，不猜按钮；
+流程 `close_process_on_finish` / `close_process_on_fail` 都关，复用用户已开的
+启动器窗口时不会误杀启动器。**启动器界面与点击链路未实机跑过**（按截图定标）。
 
 身份取证：
 - 注册表卸载项 `HKLM\\...\\Uninstall\\SilverPalaceLauncherCN`：DisplayName
@@ -113,7 +135,7 @@ ACE-BASE.sys、ACE-CORE.sys*、ACE-Service64.exe、ACE-Setup64.exe）；
 游戏补跑。
 """
 
-from .base import GameProfile
+from .base import GameProfile, ModuleScriptSpec
 from .registry import register
 
 PROFILE = GameProfile(
@@ -129,9 +151,21 @@ PROFILE = GameProfile(
     aliases=("Silver Palace", "silverpalace", "白银之城"),
     # 暂无任何外部日志源与第三方脚本：不设 daily_parser / daily_tool，
     # 每日进度里不会出现这张卡片（有日志源后再补，别先塞占位假数据）。
-    hint="白银之城已预注册：启动器链需提权（管理员自动提权或管理员运行 GameAuto），暂无日常脚本，仅支持启动与监控。",
+    hint=(
+        "白银之城已接入 ok-sp 工程（独立 ok-script 3.0.13 工程，module 模式默认关）："
+        "启动链整条提权，需管理员运行 GameAuto；当前只有启动链路，日常流程待实机取证。"
+    ),
+    # ok-sp 没有打包 exe（独立 ok-script 工程 + 自带 .venv），路径配置是「工程根目录 +
+    # python.exe」两个值，进不了 script_tools（那边是单 exe 口径）；在这里声明给路径
+    # 向导生成两条可编辑项（与因缘精灵 ok-hna 同形，2026-12-14）
+    module_script=ModuleScriptSpec(label="ok-sp"),
     default_app={
         "display_name": "白银之城",
+        "script_name": "ok-sp",
+        # 2026-12-15：先经官方启动器前置流程点「开始游戏」把游戏进程拉起来。
+        # 启动器界面 1285x714 实机截图见 data/artifacts/ref_silver_palace_launcher_20261215.png；
+        # 流程用模板 白银之城-开始游戏.png + OCR「开始游戏」兜底，等客户端进程出现。
+        "prelaunch_flow": "SilverPalaceLauncher",
         "type": "normal",
         # 模板不带机器路径：本机真实启动器写在 app_config.apps.SilverPalace
         # （GUI 路径配置页可改）。换机/换盘只改配置不动代码。
@@ -149,10 +183,30 @@ PROFILE = GameProfile(
         # 进程名取客户端 Shipping exe（UE 引导程序 SilverPalaceClient.exe
         # 内嵌的目标路径实锤）；引导程序拉起它后退出，不能拿引导程序当本体
         "game": {"process_name": "SilverPalaceClient-Win64-Shipping.exe"},
-        # launch 600s：启动器可能先做版本检查/资源更新，或停在启动器界面等
-        # 人工点「开始」（未接接管流程）；监控上限 1800s 与其他 normal 型一致
+        # launch 600s：启动器可能先做版本检查/资源更新；点「开始游戏」已由
+        # prelaunch_flow（SilverPalaceLauncher）接管。监控上限 1800s 与其他 normal 型一致
         "timeouts": {"launch": 600, "monitor": 1800},
         "initial_wait": 5,
+        # 阶段 2：headless ok-script runner + ok-sp 工程（2026-12-14 接入）。
+        # 默认关闭：ok-sp 目前只有 LauncherTask（启动→等客户端进程），没有日常任务。
+        # task 先指向 LauncherTask 让 module 链路可跑通；接日常流程后改日常任务类名。
+        # close_game=False：本任务的目的就是「把游戏打开」，跑完不能自己关掉。
+        # timeout=1800s 是 controller 硬上限（启动器界面 180s + 客户端 900s + 余量），
+        # stall_log_sec=720s 高于启动器阶段最长静默等待，真卡死先熔断。
+        # 本机 app_config.apps.SilverPalace 填 runtime_root / python_exe / script_exe
+        # （机器路径不入库）；require_admin：整条启动链提权，非管理员直接失败。
+        "module_mode": {
+            "enabled": False,
+            "runtime_name": "ok-sp",
+            "task": "LauncherTask",
+            "timeout": 1800,
+            "close_game": False,
+            "stall_log_sec": 720,
+            "require_admin": True,
+            "runtime_root": "",
+            "python_exe": "",
+            "script_exe": "",
+        },
     },
 )
 

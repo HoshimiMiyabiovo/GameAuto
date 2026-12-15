@@ -1170,7 +1170,7 @@ class FletAutomationMixin:
 
             self._emit("finished", report=report, warnings=background_warnings, title=title, body=body, tone=tone, toast=toast)
         except Exception as e:
-            self.controller.logger.error(f"Flet GUI 运行任务异常: {str(e)}", exc_info=True)
+            self.controller.logger.error('Flet GUI 运行任务异常: %s', str(e), exc_info=True)
             self._emit(
                 "finished",
                 report=[f"系统错误: {str(e)}"],
@@ -1206,7 +1206,7 @@ class FletAutomationMixin:
                 self._emit("status", title="测试失败", body="识别点击流程执行失败。", tone="danger")
                 self._toast("识别点击流程执行失败。", self.PALETTE["danger"])
         except Exception as e:
-            self.controller.logger.error(f"测试识别点击流程异常: {str(e)}", exc_info=True)
+            self.controller.logger.error('测试识别点击流程异常: %s', str(e), exc_info=True)
             self._emit("status", title="测试异常", body=str(e), tone="danger")
 
     def _start_test_xm(self, e):
@@ -1223,7 +1223,7 @@ class FletAutomationMixin:
                 self._emit("status", title="测试完成", body=report or "XM 流程执行成功。", tone="success")
                 self._toast("XM 流程执行成功。", self.PALETTE["accent"])
         except Exception as e:
-            self.controller.logger.error(f"测试 XM 流程异常: {str(e)}", exc_info=True)
+            self.controller.logger.error('测试 XM 流程异常: %s', str(e), exc_info=True)
             self._emit("status", title="测试异常", body=str(e), tone="danger")
 
     def _start_test_cj(self, e):
@@ -1240,7 +1240,7 @@ class FletAutomationMixin:
                 self._emit("status", title="测试完成", body=report or "重聚流程执行成功。", tone="success")
                 self._toast("重聚流程执行成功。", self.PALETTE["accent"])
         except Exception as e:
-            self.controller.logger.error(f"测试重聚流程异常: {str(e)}", exc_info=True)
+            self.controller.logger.error('测试重聚流程异常: %s', str(e), exc_info=True)
             self._emit("status", title="测试异常", body=str(e), tone="danger")
 
     def _find_xm_seer_exe(self) -> Optional[str]:

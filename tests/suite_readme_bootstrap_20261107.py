@@ -141,10 +141,33 @@ def test_missing_tesseract_is_soft():
     check("文字定位不再按 pytesseract 包是否存在做门控",
           "if not HAS_OCR:" not in rr and "    import pytesseract" not in rr)
     # 2026-11-30 文字定位实现搬到 runtime/flow_vision.py（runner 只转发），
-    # 兜底 try/except 在那边；仍要求「OCR 异常只 debug 不抛」。
-    fv = text("src/game_auto/runtime/flow_vision.py")
-    check("门控移除后函数体仍有 try/except 兜底",
-          'logger.debug(f"OCR定位失败' in fv)
+    # 兜底 try/except 在那边；行为验证「OCR 异常只吞掉返回 None，不向上抛」，
+    # 不再锁日志文案/格式化写法。
+    sys.path.insert(0, str(PROJECT_ROOT / "src"))
+    from unittest import mock
+    from game_auto.runtime import flow_vision
+
+    class _QuietLogger:
+        def debug(self, *args, **kwargs):
+            pass
+
+    with mock.patch(
+        "game_auto.runtime.ocr_click_tester.ocr_find_any_text",
+        side_effect=RuntimeError("boom"),
+    ):
+        try:
+            got = flow_vision._ocr_locate_labeled_in_window(
+                _QuietLogger(),
+                1,
+                "目标",
+                window_rect_fn=lambda hwnd: (0, 0, 100, 100),
+                normalize_texts_fn=lambda t: ["目标"],
+            )
+            fallback_ok = got is None
+        except Exception as exc:  # noqa: BLE001
+            fallback_ok = False
+            got = repr(exc)
+    check("门控移除后函数体仍有 try/except 兜底", fallback_ok, got)
 
 
 def test_engine_source_of_truth():

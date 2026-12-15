@@ -114,7 +114,7 @@ def _read_shop_state(
     try:
         results = ocr_window_content(logger, hwnd=hwnd) or []
     except Exception as exc:  # noqa: BLE001 - 取证失败不能打断购买主流程
-        logger.debug(f"[白荆回廊·俱乐部商店] 成交取证 OCR 失败: {exc}")
+        logger.debug('[白荆回廊·俱乐部商店] 成交取证 OCR 失败: %s', exc)
         return state
     cur_abs = _abs_region(hwnd, CLUB_CURRENCY_REGION)
     if cur_abs:
@@ -196,19 +196,24 @@ def _verify_purchase(
         for b, a in zip(bc, ac):
             if b - a >= need:
                 logger.info(
-                    f"[白荆回廊·俱乐部商店] 成交校验通过（货币 {b} → {a}，单价 {price}）"
+                    '[白荆回廊·俱乐部商店] 成交校验通过（货币 %s → %s，单价 %s）', b, a, price
                 )
                 return "currency"
     rb, ra = before.get("remaining"), after.get("remaining")
     if rb is not None and ra is not None and ra < rb:
-        logger.info(f"[白荆回廊·俱乐部商店] 成交校验通过（剩余 {rb} 件 → {ra} 件）")
+        logger.info('[白荆回廊·俱乐部商店] 成交校验通过（剩余 %s 件 → %s 件）', rb, ra)
         return "remaining"
     if after.get("sold") and not before.get("sold"):
         logger.info("[白荆回廊·俱乐部商店] 成交校验通过（卡片已变已购买/售罄）")
         return "sold_out"
     logger.warning(
-        f"[白荆回廊·俱乐部商店] 成交校验未通过：货币 {before.get('currency')}→{after.get('currency')}，"
-        f"剩余 {rb}→{ra}，已购标记 {before.get('sold')}→{after.get('sold')}"
+        '[白荆回廊·俱乐部商店] 成交校验未通过：货币 %s→%s，剩余 %s→%s，已购标记 %s→%s',
+        before.get('currency'),
+        after.get('currency'),
+        rb,
+        ra,
+        before.get('sold'),
+        after.get('sold'),
     )
     return ""
 
@@ -278,7 +283,7 @@ def _collect_buy_targets(logger: logging.Logger, hwnd) -> List[Dict]:
         sig = t["name"] or f"{t['text']}@{t['center'][0] // 60},{t['center'][1] // 60}"
         t["sig"] = sig
         logger.info(
-            f"[白荆回廊·俱乐部商店] 候选商品 {t['name'] or '(无名)'} 价格 {t['text']!r} @ {t['center']}"
+            '[白荆回廊·俱乐部商店] 候选商品 %s 价格 %r @ %s', t['name'] or '(无名)', t['text'], t['center']
         )
     return targets
 
@@ -293,7 +298,7 @@ def _buy_one_target(logger: logging.Logger, hwnd, target: Dict, stop_check=None)
     before = _read_shop_state(logger, hwnd, target)
     _pyautogui_click_guarded(*target["center"])
     logger.info(
-        f"[白荆回廊·俱乐部商店] 点击 {target['name'] or '(无名)'} 价格按钮 @ {target['center']}"
+        '[白荆回廊·俱乐部商店] 点击 %s 价格按钮 @ %s', target['name'] or '(无名)', target['center']
     )
     if not _wait_page_markers(
         logger,
@@ -318,18 +323,18 @@ def _buy_one_target(logger: logging.Logger, hwnd, target: Dict, stop_check=None)
     total_after = read_dialog_total(logger, hwnd)
     if total_before is not None and total_after is not None:
         if total_after > total_before:
-            logger.info(f"[白荆回廊·俱乐部商店] 「最大」已生效：合计 {total_before} → {total_after}")
+            logger.info('[白荆回廊·俱乐部商店] 「最大」已生效：合计 %s → %s', total_before, total_after)
         elif total_after == total_before:
             logger.warning(
-                f"[白荆回廊·俱乐部商店] 点「最大」后合计仍是 {total_after}，未生效（本件按 1 件买）"
-                f"——该按钮位置可能已随版本变化，需要重新定标"
+                '[白荆回廊·俱乐部商店] 点「最大」后合计仍是 %s，未生效（本件按 1 件买）——该按钮位置可能已随版本变化，需要重新定标',
+                total_after,
             )
     hit = _ocr_best_match(
         logger, SHOP_DIALOG_BUY_TEXTS, hwnd, frac_region=SHOP_DIALOG_BUY_REGION, min_conf=0.55
     )
     if hit:
         _pyautogui_click_guarded(*hit["center"])
-        logger.info(f"[白荆回廊·俱乐部商店] 点击「购买」@ {hit['center']}")
+        logger.info('[白荆回廊·俱乐部商店] 点击「购买」@ %s', hit['center'])
     else:
         _click_ratio(logger, hwnd, SHOP_BUY_FALLBACK, "「购买」（比例兜底）")
     state = _wait_purchase_settled(logger, hwnd, timeout=12.0, stop_check=stop_check)
@@ -355,7 +360,7 @@ def _open_club_store(logger: logging.Logger, hwnd, stop_check=None) -> bool:
     )
     if entry:
         _pyautogui_click_guarded(*entry["center"])
-        logger.info(f"[白荆回廊·俱乐部商店] 点击「俱乐部商店」@ {entry['center']}")
+        logger.info('[白荆回廊·俱乐部商店] 点击「俱乐部商店」@ %s', entry['center'])
     else:
         logger.warning("[白荆回廊·俱乐部商店] 左列未找到「俱乐部商店」")
         return False
@@ -396,7 +401,7 @@ def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
         is_main, evidence = detect_baijing_main_ui(logger, hwnd, budget_sec=3.0)
     if not is_main:
         result.update(status="skipped", detail=f"未处于主界面（证据: {evidence}）")
-        logger.warning(f"[白荆回廊·俱乐部商店] {result['detail']}，本次跳过")
+        logger.warning('[白荆回廊·俱乐部商店] %s，本次跳过', result['detail'])
         return result
 
     tried = set()
@@ -440,21 +445,24 @@ def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
                     f"{name}:{target.get('verified_by') or '?'}"
                 )
                 logger.info(
-                    f"[白荆回廊·俱乐部商店] 已购买 {name}（{result['purchased']} 件）"
+                    '[白荆回廊·俱乐部商店] 已购买 %s（%s 件）', name, result['purchased']
                 )
             elif state == "no_dialog":
-                logger.info(f"[白荆回廊·俱乐部商店] {name} 非可交互卡片，跳过")
+                logger.info('[白荆回廊·俱乐部商店] %s 非可交互卡片，跳过', name)
             elif state == "unverified":
                 logger.warning(
-                    f"[白荆回廊·俱乐部商店] {name} 点了购买但未验证到成交（货币/剩余/已购均无变化），不计入"
+                    '[白荆回廊·俱乐部商店] %s 点了购买但未验证到成交（货币/剩余/已购均无变化），不计入', name
                 )
             else:
-                logger.warning(f"[白荆回廊·俱乐部商店] {name} 未能确认购买，跳过")
+                logger.warning('[白荆回廊·俱乐部商店] %s 未能确认购买，跳过', name)
             saw_dialog = saw_dialog or state != "no_dialog"
         back_ok = _leave_retail_shop(logger, hwnd, stop_check=stop_check)
         logger.info(
-            f"[白荆回廊·俱乐部商店] 第 {attempt}/{CLUB_MAX_ATTEMPTS} 轮结束："
-            f"本轮后累计购买 {result['purchased']} 件，回主界面={back_ok}"
+            '[白荆回廊·俱乐部商店] 第 %s/%s 轮结束：本轮后累计购买 %s 件，回主界面=%s',
+            attempt,
+            CLUB_MAX_ATTEMPTS,
+            result['purchased'],
+            back_ok,
         )
         if result["purchased"] or back_ok:
             break
@@ -472,7 +480,7 @@ def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
         result.update(status="already", detail="未扫到可购买商品（本周应已买完或页面未加载）")
     else:
         result.update(status="failed", detail="扫到商品但均未验证到成交（货币/剩余/已购无变化）")
-    logger.info(f"[白荆回廊·俱乐部商店] 结果 {result['status']}：{result['detail']}")
+    logger.info('[白荆回廊·俱乐部商店] 结果 %s：%s', result['status'], result['detail'])
     return result
 
 
@@ -481,6 +489,6 @@ def run_club_store_weekly(logger: logging.Logger, hwnd=None, stop_check=None) ->
     try:
         return buy_club_store_all(logger, hwnd, stop_check=stop_check)
     except Exception as e:  # noqa: BLE001 - 周常兜底不能把一条龙炸掉
-        logger.warning(f"[白荆回廊·俱乐部商店] 视觉购买异常: {e}", exc_info=True)
+        logger.warning('[白荆回廊·俱乐部商店] 视觉购买异常: %s', e, exc_info=True)
         return {"status": "failed", "purchased": 0, "items": [], "visible_targets": 0,
                 "detail": f"异常: {e}", "attempts": 0}

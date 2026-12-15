@@ -146,7 +146,7 @@ def _find_game_window(logger: logging.Logger, process_name: str = GAME_PROCESS) 
     try:
         win32gui.EnumWindows(_enum, None)
     except Exception as e:
-        logger.debug(f"[白荆回廊] EnumWindows 异常: {e}")
+        logger.debug('[白荆回廊] EnumWindows 异常: %s', e)
 
     if not found:
         return None
@@ -177,7 +177,7 @@ def _focus_game_window(logger: logging.Logger, hwnd: Optional[int]):
             win32gui.SetForegroundWindow(hwnd)
             foreground_ok = win32gui.GetForegroundWindow() == hwnd
         except Exception as e:
-            logger.debug(f"[白荆回廊] SetForegroundWindow 失败: {e}，尝试 AttachThreadInput")
+            logger.debug('[白荆回廊] SetForegroundWindow 失败: %s，尝试 AttachThreadInput', e)
         if not foreground_ok:
             try:
                 fg = win32gui.GetForegroundWindow()
@@ -194,20 +194,20 @@ def _focus_game_window(logger: logging.Logger, hwnd: Optional[int]):
                     if attached:
                         ctypes.windll.user32.AttachThreadInput(fg_thread, target_thread, False)
             except Exception as e:
-                logger.debug(f"[白荆回廊] AttachThreadInput 聚焦失败: {e}")
+                logger.debug('[白荆回廊] AttachThreadInput 聚焦失败: %s', e)
         # 无论前台焦点是否成功，都置顶一次，保证截图/OCR 拿到的是游戏画面
         flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
         try:
             win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0, flags)
             win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
         except Exception as e:
-            logger.debug(f"[白荆回廊] SetWindowPos 置顶失败: {e}")
+            logger.debug('[白荆回廊] SetWindowPos 置顶失败: %s', e)
         if foreground_ok:
-            logger.debug(f"[白荆回廊] 已聚焦游戏窗口 HWND={hwnd}")
+            logger.debug('[白荆回廊] 已聚焦游戏窗口 HWND=%s', hwnd)
         else:
-            logger.debug(f"[白荆回廊] 已置顶游戏窗口 HWND={hwnd}（前台焦点可能未取得）")
+            logger.debug('[白荆回廊] 已置顶游戏窗口 HWND=%s（前台焦点可能未取得）', hwnd)
     except Exception as e:
-        logger.debug(f"[白荆回廊] 聚焦游戏窗口失败: {e}")
+        logger.debug('[白荆回廊] 聚焦游戏窗口失败: %s', e)
 
 
 def _window_region(hwnd: Optional[int]) -> Optional[Tuple[int, int, int, int]]:
@@ -303,12 +303,12 @@ def _resolve_launcher_window(logger: logging.Logger) -> Optional[int]:
     """
     hwnd = _find_game_window(logger, LAUNCHER_PROCESS)
     if hwnd:
-        logger.info(f"[白荆回廊] 启动器窗口已定位（进程 {LAUNCHER_PROCESS}）HWND={hwnd}")
+        logger.info('[白荆回廊] 启动器窗口已定位（进程 %s）HWND=%s', LAUNCHER_PROCESS, hwnd)
         return hwnd
     # 启动器窗口没有标题时，按进程找（不挑标题）
     hwnd = _find_window_by_process(logger, LAUNCHER_PROCESS)
     if hwnd:
-        logger.info(f"[白荆回廊] 启动器窗口已定位（进程 {LAUNCHER_PROCESS}，无标题）HWND={hwnd}")
+        logger.info('[白荆回廊] 启动器窗口已定位（进程 %s，无标题）HWND=%s', LAUNCHER_PROCESS, hwnd)
         return hwnd
     # 回退：标题含「白荆回廊」（启动器主窗口标题实测带该前缀）。
     # 游戏本体窗口标题同样含该前缀，这里要排除掉。
@@ -333,10 +333,10 @@ def _resolve_launcher_window(logger: logging.Logger) -> Optional[int]:
         win32gui.EnumWindows(_cb, None)
         if found:
             best = max(found, key=lambda h: win32gui.GetWindowRect(h)[2] - win32gui.GetWindowRect(h)[0])
-            logger.info(f"[白荆回廊] 通过标题回退定位启动器窗口 HWND={best}")
+            logger.info('[白荆回廊] 通过标题回退定位启动器窗口 HWND=%s', best)
             return best
     except Exception as exc:
-        logger.debug(f"[白荆回廊] 标题回退定位启动器窗口失败: {exc}")
+        logger.debug('[白荆回廊] 标题回退定位启动器窗口失败: %s', exc)
     return None
 
 
@@ -401,10 +401,10 @@ def detect_baijing_main_ui(
         try:
             template_img = Image.open(template_path)
         except Exception as e:
-            logger.debug(f"[白荆回廊] 主界面模板加载失败: {e}")
+            logger.debug('[白荆回廊] 主界面模板加载失败: %s', e)
 
     if template_img is None:
-        logger.warning(f"[白荆回廊] 主界面模板缺失，无法做模板匹配: {template_path}")
+        logger.warning('[白荆回廊] 主界面模板缺失，无法做模板匹配: %s', template_path)
         return False, {"reason": "template_missing", "frames": 0, "elapsed_sec": 0.0}
 
     start = time.perf_counter()
@@ -426,7 +426,7 @@ def detect_baijing_main_ui(
         try:
             screenshot = grab_screen(region=region)
         except Exception as e:
-            logger.debug(f"[白荆回廊] 主界面截图失败: {e}")
+            logger.debug('[白荆回廊] 主界面截图失败: %s', e)
             continue
 
         # ── 模板匹配（在已抓取的截图上直接匹配，避免重复 GDI 截图）──
@@ -440,8 +440,7 @@ def detect_baijing_main_ui(
             last_center = center
             last_conf = tpl_conf
             logger.info(
-                f"[白荆回廊] 主界面模板命中（第 {consecutive} 帧连续命中）@ {center} "
-                f"(置信度 {tpl_conf:.2f})"
+                '[白荆回廊] 主界面模板命中（第 %s 帧连续命中）@ %s (置信度 %.2f)', consecutive, center, tpl_conf
             )
             if consecutive >= MAIN_UI_CONSECUTIVE_FRAMES:
                 elapsed = time.perf_counter() - start
@@ -454,14 +453,13 @@ def detect_baijing_main_ui(
                     "elapsed_sec": elapsed,
                 }
                 logger.info(
-                    f"[白荆回廊] 连续 {consecutive} 帧命中主界面模板，判定已处于主界面"
-                    f"（共 {frame_count} 帧，耗时 {elapsed:.2f}s）"
+                    '[白荆回廊] 连续 %s 帧命中主界面模板，判定已处于主界面（共 %s 帧，耗时 %.2fs）', consecutive, frame_count, elapsed
                 )
                 return True, evidence
         else:
             if consecutive > 0:
                 logger.debug(
-                    f"[白荆回廊] 主界面模板本帧未命中，连续命中计数重置（之前 {consecutive}）"
+                    '[白荆回廊] 主界面模板本帧未命中，连续命中计数重置（之前 %s）', consecutive
                 )
             consecutive = 0
 
@@ -469,8 +467,7 @@ def detect_baijing_main_ui(
         now = time.perf_counter()
         if now - last_log >= 1.0:
             logger.debug(
-                f"[白荆回廊] 主界面识别中… 已识别 {frame_count} 帧，"
-                f"当前连续命中 {consecutive}"
+                '[白荆回廊] 主界面识别中… 已识别 %s 帧，当前连续命中 %s', frame_count, consecutive
             )
             last_log = now
 
@@ -484,8 +481,11 @@ def detect_baijing_main_ui(
         "elapsed_sec": elapsed,
     }
     logger.info(
-        f"[白荆回廊] {budget_sec:.1f}s 内未连续 {MAIN_UI_CONSECUTIVE_FRAMES} 帧命中主界面模板"
-        f"（最多连续 {consecutive} 帧，共 {frame_count} 帧），继续常态匹配"
+        '[白荆回廊] %.1fs 内未连续 %s 帧命中主界面模板（最多连续 %s 帧，共 %s 帧），继续常态匹配',
+        budget_sec,
+        MAIN_UI_CONSECUTIVE_FRAMES,
+        consecutive,
+        frame_count,
     )
     return False, evidence
 
@@ -503,7 +503,7 @@ def _match_template(
     阶梯下降（0.9/0.85/0.8），tries 次重试应对动画帧导致的瞬时失配。
     """
     if not template_path or not os.path.exists(template_path):
-        logger.warning(f"[白荆回廊] 模板文件不存在: {template_path}")
+        logger.warning('[白荆回廊] 模板文件不存在: %s', template_path)
         return None
     region = _window_region(hwnd)
     for _ in range(max(1, tries)):
@@ -539,12 +539,12 @@ def _wait_process(
     next_poll = time.time() + poll_after
     while time.time() < deadline:
         if stop_check and stop_check():
-            logger.info(f"[白荆回廊] 等待 {process_name} 期间收到停止信号，中止等待")
+            logger.info('[白荆回廊] 等待 %s 期间收到停止信号，中止等待', process_name)
             return None
         for proc in psutil.process_iter(["pid", "name"]):
             try:
                 if proc.info["name"] and proc.info["name"].lower() == process_name.lower():
-                    logger.info(f"[白荆回廊] 游戏本体进程已启动: {process_name} PID={proc.info['pid']}")
+                    logger.info('[白荆回廊] 游戏本体进程已启动: %s PID=%s', process_name, proc.info['pid'])
                     return proc.info["pid"]
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 # 进程已退出或无权限读取，继续轮询
@@ -554,19 +554,19 @@ def _wait_process(
             try:
                 on_wait()
             except Exception as exc:
-                logger.debug(f"[白荆回廊] 等待进程期间诊断失败（已忽略）: {exc}")
+                logger.debug('[白荆回廊] 等待进程期间诊断失败（已忽略）: %s', exc)
         if on_poll is not None and time.time() >= next_poll:
             next_poll = time.time() + poll_interval
             try:
                 extra = on_poll()
             except Exception as exc:
-                logger.debug(f"[白荆回廊] 等待进程期间轮询失败（已忽略）: {exc}")
+                logger.debug('[白荆回廊] 等待进程期间轮询失败（已忽略）: %s', exc)
                 extra = None
             if isinstance(extra, (int, float)) and extra > 0:
                 deadline = max(deadline, time.time() + float(extra))
-                logger.info(f"[白荆回廊] 等待游戏进程的时限已延长到 {extra:.0f}s（更新/下载中）")
+                logger.info('[白荆回廊] 等待游戏进程的时限已延长到 %.0fs（更新/下载中）', extra)
         time.sleep(2)
-    logger.warning(f"[白荆回廊] 等待游戏本体进程超时: {process_name} ({timeout}s)")
+    logger.warning('[白荆回廊] 等待游戏本体进程超时: %s (%ss)', process_name, timeout)
     return None
 
 
@@ -636,7 +636,7 @@ def _confirm_launcher_update(
         logger.error("[白荆回廊] 更新提示的「确定」按钮没有中心坐标，无法点击")
         return False
     _pyautogui_click_guarded(int(center[0]), int(center[1]))
-    logger.info(f"[白荆回廊] 已点击启动器更新提示的「确定」@ {center}")
+    logger.info('[白荆回廊] 已点击启动器更新提示的「确定」@ %s', center)
 
     # 等弹窗消失；更新下载期间启动器可能自己刷新，最多等 20s。
     deadline = time.time() + 20
@@ -685,14 +685,14 @@ def _diagnose_launcher_state(logger: logging.Logger, hwnd: Optional[int]) -> str
     try:
         ratio = _window_obscured_ratio(hwnd)
     except Exception as exc:
-        logger.debug(f"[白荆回廊] 诊断遮挡比例失败: {exc}")
+        logger.debug('[白荆回廊] 诊断遮挡比例失败: %s', exc)
         ratio = None
     if ratio is not None:
         parts.append(f"被遮挡 {ratio * 100:.0f}%")
     try:
         still = _find_by_template(logger, _TPL.get("launcher_start", ""), region=region)
     except Exception as exc:
-        logger.debug(f"[白荆回廊] 诊断时模板匹配异常: {exc}")
+        logger.debug('[白荆回廊] 诊断时模板匹配异常: %s', exc)
         still = None
     if still:
         parts.append(f"「开始游戏」按钮仍在原位 {still}（点击未生效，疑似点到控制台/日志窗口）")
@@ -703,7 +703,7 @@ def _diagnose_launcher_state(logger: logging.Logger, hwnd: Optional[int]) -> str
             ocr_window_content(logger, hwnd=hwnd) or []
         )
     except Exception as exc:  # noqa: BLE001
-        logger.debug(f"[白荆回廊] 诊断更新提示失败: {exc}")
+        logger.debug('[白荆回廊] 诊断更新提示失败: %s', exc)
         prompt = None
     if prompt:
         parts.append(f"启动器仍显示更新提示「{prompt.get('text')}」（需点「确定」并等更新完成）")
@@ -748,7 +748,7 @@ def _find_and_click(
             # 否则会在旧句柄上一直空转到 timeout（2026-11-05 更新弹窗场景）。
             fresh = _resolve_launcher_window(logger)
             if fresh and fresh != hwnd:
-                logger.info(f"[白荆回廊] 启动器窗口句柄已刷新 {hwnd} -> {fresh}")
+                logger.info('[白荆回廊] 启动器窗口句柄已刷新 %s -> %s', hwnd, fresh)
                 hwnd = fresh
                 continue
             logger.warning("[白荆回廊] 目标窗口不可用（已关闭/最小化），本轮跳过识别")
@@ -757,12 +757,11 @@ def _find_and_click(
         try:
             ratio = _window_obscured_ratio(hwnd)
         except Exception as exc:
-            logger.debug(f"[白荆回廊] 遮挡检测失败: {exc}")
+            logger.debug('[白荆回廊] 遮挡检测失败: %s', exc)
             ratio = None
         if ratio is not None and ratio >= 0.3:
             logger.warning(
-                f"[白荆回廊] 目标窗口被遮挡 {ratio * 100:.0f}%，置顶后重试"
-                "（不识别被遮挡区域，避免点到日志/控制台窗口）"
+                '[白荆回廊] 目标窗口被遮挡 %.0f%%，置顶后重试（不识别被遮挡区域，避免点到日志/控制台窗口）', ratio * 100
             )
             _focus_game_window(logger, hwnd)
             time.sleep(0.5)
@@ -772,7 +771,7 @@ def _find_and_click(
                 ratio2 = None
             if ratio2 is not None and ratio2 >= 0.9:
                 logger.warning(
-                    f"[白荆回廊] 置顶后目标窗口仍被遮挡 {ratio2 * 100:.0f}%，本轮不识别"
+                    '[白荆回廊] 置顶后目标窗口仍被遮挡 %.0f%%，本轮不识别', ratio2 * 100
                 )
                 time.sleep(poll_interval)
                 continue
@@ -780,8 +779,7 @@ def _find_and_click(
         if center:
             if not _point_in_window(center, hwnd):
                 logger.warning(
-                    f"[白荆回廊] 命中点 {center} 不在目标窗口内，已丢弃"
-                    "（疑似命中日志/控制台窗口的文字）"
+                    '[白荆回廊] 命中点 %s 不在目标窗口内，已丢弃（疑似命中日志/控制台窗口的文字）', center
                 )
                 time.sleep(poll_interval)
                 continue
@@ -792,18 +790,17 @@ def _find_and_click(
                 time.sleep(0.3)
                 if _point_covered_by_other_window(center, hwnd):
                     logger.warning(
-                        f"[白荆回廊] 命中点 {center} 仍被别的窗口盖住，已丢弃"
-                        "（点下去会点到日志/控制台窗口）"
+                        '[白荆回廊] 命中点 %s 仍被别的窗口盖住，已丢弃（点下去会点到日志/控制台窗口）', center
                     )
                     time.sleep(poll_interval)
                     continue
             _pyautogui_click_guarded(center[0], center[1])
             logger.info(
-                f"[白荆回廊] 已点击启动器\"{target_text}\" [方式: {method}] @ ({center[0]}, {center[1]})"
+                '[白荆回廊] 已点击启动器"%s" [方式: %s] @ (%s, %s)', target_text, method, center[0], center[1]
             )
             return True
         time.sleep(poll_interval)
-    logger.debug(f"[白荆回廊] 未找到启动器\"{target_text}\" (超时 {timeout}s)")
+    logger.debug('[白荆回廊] 未找到启动器"%s" (超时 %ss)', target_text, timeout)
     return False
 
 
@@ -819,20 +816,20 @@ def _click_template_until(
     """在 timeout 内持续匹配并点击指定模板（用于进入阶段的确定性步骤）。"""
     tpl = _TPL.get(template_key, "")
     if not tpl:
-        logger.error(f"[白荆回廊] 模板键不存在: {template_key}")
+        logger.error('[白荆回廊] 模板键不存在: %s', template_key)
         return False
     deadline = time.time() + timeout
     while time.time() < deadline:
         if stop_check and stop_check():
-            logger.info(f"[白荆回廊] 等待「{label}」期间收到停止信号，中止")
+            logger.info('[白荆回廊] 等待「%s」期间收到停止信号，中止', label)
             return False
         center = _match_template(logger, tpl, hwnd, tries=2, interval=0.3)
         if center:
             _pyautogui_click_guarded(center[0], center[1])
-            logger.info(f"[白荆回廊] 已点击\"{label}\" @ {center}")
+            logger.info('[白荆回廊] 已点击"%s" @ %s', label, center)
             return True
         time.sleep(poll_interval)
-    logger.debug(f"[白荆回廊] 未找到\"{label}\" (超时 {timeout}s)")
+    logger.debug('[白荆回廊] 未找到"%s" (超时 %ss)', label, timeout)
     return False
 
 
@@ -862,7 +859,7 @@ def _record_baijing_flow_failure(
             extra={"stage": "baijing_ingame"},
         )
     except Exception as e:  # noqa: BLE001 - 取证失败不能影响主流程
-        logger.debug(f"[白荆回廊] 失败取证记录异常（已忽略）: {e}")
+        logger.debug('[白荆回廊] 失败取证记录异常（已忽略）: %s', e)
 
 
 def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=None) -> bool:
@@ -948,7 +945,7 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
             return False
         time.sleep(0.5)
 
-    logger.info(f"[白荆回廊] 启动: 等待游戏本体进程 {GAME_PROCESS}")
+    logger.info('[白荆回廊] 启动: 等待游戏本体进程 %s', GAME_PROCESS)
     diagnosis = {"text": ""}
     # 更新下载完成后需要再点一次「开始游戏」；这里记录已经重新点击过几次，
     # 避免每轮轮询都无脑重点（点完还没拉起进程时，重点无效且会干扰启动器）。
@@ -957,7 +954,7 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
     def _diagnose():
         text = _diagnose_launcher_state(logger, launcher_hwnd)
         diagnosis["text"] = text
-        logger.warning(f"[白荆回廊] 等待游戏进程已超过 60s 仍未启动：{text}")
+        logger.warning('[白荆回廊] 等待游戏进程已超过 60s 仍未启动：%s', text)
 
     def _relaunch_after_update() -> bool:
         """更新下载完成后重新点击「开始游戏」，返回本轮是否成功点下。
@@ -987,7 +984,7 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         try:
             results = ocr_window_content(logger, hwnd=launcher_hwnd) or []
         except Exception as exc:  # noqa: BLE001 - 识别失败按「不确定」处理，继续等
-            logger.debug(f"[白荆回廊] 检查启动器下载状态失败（已忽略）: {exc}")
+            logger.debug('[白荆回廊] 检查启动器下载状态失败（已忽略）: %s', exc)
             return False
         if _launcher_still_updating(results):
             logger.debug("[白荆回廊] 启动器仍在下载/校验，继续等待")
@@ -998,8 +995,7 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
             return False
         relaunch_state["rounds"] += 1
         logger.warning(
-            "[白荆回廊] 更新下载已完成，重新点击「开始游戏」"
-            f"（第 {relaunch_state['rounds']}/{UPDATE_RELAUNCH_MAX_ROUNDS} 轮）"
+            '[白荆回廊] 更新下载已完成，重新点击「开始游戏」（第 %s/%s 轮）', relaunch_state['rounds'], UPDATE_RELAUNCH_MAX_ROUNDS
         )
         _focus_game_window(logger, launcher_hwnd)
         time.sleep(min(UPDATE_RELAUNCH_SETTLE_SEC, 3.0))
@@ -1051,7 +1047,7 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         else:
             detail = diagnosis.get("text") or _diagnose_launcher_state(logger, launcher_hwnd)
             timeout_label = UPDATE_WAIT_TIMEOUT_SEC if update_confirmed else 300
-            logger.error(f"[白荆回廊] 游戏本体进程 {GAME_PROCESS} 未启动：{detail}")
+            logger.error('[白荆回廊] 游戏本体进程 %s 未启动：%s', GAME_PROCESS, detail)
             _record_baijing_flow_failure(
                 logger,
                 "等待游戏进程",
@@ -1070,7 +1066,7 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
             return False
         hwnd = _find_game_window(logger, GAME_PROCESS)
         if hwnd:
-            logger.info(f"[白荆回廊] 游戏窗口已就绪 HWND={hwnd}")
+            logger.info('[白荆回廊] 游戏窗口已就绪 HWND=%s', hwnd)
             break
         time.sleep(2)
     if not hwnd:
@@ -1094,7 +1090,7 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
             return False
         logger.warning("[白荆回廊] 未找到「进入游戏」按钮，可能已在游戏中，继续后续流程")
 
-    logger.info(f"[白荆回廊] 进入游戏，延长等待 {ENTER_GAME_WAIT_SEC}s（加载/过场）...")
+    logger.info('[白荆回廊] 进入游戏，延长等待 %ss（加载/过场）...', ENTER_GAME_WAIT_SEC)
     waited = 0.0
     while waited < ENTER_GAME_WAIT_SEC:
         if _stopped():
@@ -1110,12 +1106,11 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         grab_screen(region=_window_region(hwnd))
         logger.info("[白荆回廊] WGC 截图已预热")
     except Exception as e:
-        logger.debug(f"[白荆回廊] WGC 截图预热失败，将回退 GDI: {e}")
+        logger.debug('[白荆回廊] WGC 截图预热失败，将回退 GDI: %s', e)
 
     # ════════════ 常态匹配阶段（动态背景，多次匹配直到主界面） ════════════
     logger.info(
-        "[白荆回廊] 进入常态匹配：点击屏幕继续 / 关闭异常界面 / 连续ESC恢复，"
-        f"直至识别「主界面」（ESC 最多连续 {MAX_CONSECUTIVE_ESC} 次）"
+        '[白荆回廊] 进入常态匹配：点击屏幕继续 / 关闭异常界面 / 连续ESC恢复，直至识别「主界面」（ESC 最多连续 %s 次）', MAX_CONSECUTIVE_ESC
     )
     reached_main = False
     esc_count = 0
@@ -1133,7 +1128,7 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         is_main, evidence = detect_baijing_main_ui(logger, hwnd)
         if is_main:
             logger.info(
-                f"[白荆回廊] 综合判定已进入主界面（证据: {evidence}）"
+                '[白荆回廊] 综合判定已进入主界面（证据: %s）', evidence
             )
             reached_main = True
             break
@@ -1142,7 +1137,7 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         cont_c = _match_template(logger, _TPL["tap_continue"], hwnd, tries=2, interval=0.3)
         if cont_c:
             _pyautogui_click_guarded(cont_c[0], cont_c[1])
-            logger.info(f"[白荆回廊] 点击「点击屏幕继续」 @ {cont_c}（推进过场）")
+            logger.info('[白荆回廊] 点击「点击屏幕继续」 @ %s（推进过场）', cont_c)
             esc_count = 0  # 出现了有效操作，重置连续 ESC 计数
             time.sleep(1.0)
             continue
@@ -1151,7 +1146,7 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         close_c = _match_template(logger, _TPL["close"], hwnd, tries=2, interval=0.3)
         if close_c:
             _pyautogui_click_guarded(close_c[0], close_c[1])
-            logger.info(f"[白荆回廊] 点击「关闭」关闭异常界面 @ {close_c}")
+            logger.info('[白荆回廊] 点击「关闭」关闭异常界面 @ %s', close_c)
             esc_count = 0
             time.sleep(1.0)
             continue
@@ -1160,12 +1155,12 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         if esc_count < MAX_CONSECUTIVE_ESC:
             pyautogui.press("escape")
             esc_count += 1
-            logger.info(f"[白荆回廊] 未知态，按 ESC 恢复 (#{esc_count}/{MAX_CONSECUTIVE_ESC})")
+            logger.info('[白荆回廊] 未知态，按 ESC 恢复 (#%s/%s)', esc_count, MAX_CONSECUTIVE_ESC)
             time.sleep(1.0)
             continue
 
         # 5) ESC 已达上限仍未知：保持对主界面/点击屏幕继续/关闭 的常态匹配，空转等待
-        logger.debug(f"[白荆回廊] 未匹配任何态且 ESC 达上限，空转等待 (cycle #{cycle + 1})")
+        logger.debug('[白荆回廊] 未匹配任何态且 ESC 达上限，空转等待 (cycle #%s)', cycle + 1)
         time.sleep(2.0)
 
     if reached_main:
@@ -1214,7 +1209,7 @@ def _resolve_baijing_window(logger: logging.Logger) -> Optional[int]:
         _wg.EnumWindows(_cb, None)
         if found:
             best = max(found, key=lambda h: _wg.GetWindowRect(h)[2] - _wg.GetWindowRect(h)[0])
-            logger.info(f"[白荆回廊] 通过标题回退定位窗口 HWND={best}")
+            logger.info('[白荆回廊] 通过标题回退定位窗口 HWND=%s', best)
             return best
     except Exception as exc:
         logger.debug("[白荆回廊] 标题回退定位窗口失败: %s", exc)
@@ -1234,18 +1229,18 @@ def _prune_old_verify_images(logger: logging.Logger):
             try:
                 if fp.stat().st_mtime < cutoff:
                     fp.unlink()
-                    logger.debug(f"[白荆回廊] 清理过期验证图: {fp.name}")
+                    logger.debug('[白荆回廊] 清理过期验证图: %s', fp.name)
             except Exception as exc:
-                logger.debug(f"[白荆回廊] 清理验证图失败 {fp.name}: {exc}")
+                logger.debug('[白荆回廊] 清理验证图失败 %s: %s', fp.name, exc)
         for fp in dir_p.glob("*.png"):
             try:
                 if fp.stat().st_mtime < cutoff:
                     fp.unlink()
-                    logger.debug(f"[白荆回廊] 清理过期验证图: {fp.name}")
+                    logger.debug('[白荆回廊] 清理过期验证图: %s', fp.name)
             except Exception as exc:
-                logger.debug(f"[白荆回廊] 清理验证图失败 {fp.name}: {exc}")
+                logger.debug('[白荆回廊] 清理验证图失败 %s: %s', fp.name, exc)
     except Exception as e:
-        logger.debug(f"[白荆回廊] 清理验证图失败: {e}")
+        logger.debug('[白荆回廊] 清理验证图失败: %s', e)
 
 
 def _capture_and_compress_verify(
@@ -1257,7 +1252,7 @@ def _capture_and_compress_verify(
         try:
             img = grab_screen(region=region)
         except Exception as e:
-            logger.warning(f"[白荆回廊] 截图失败，回退 GDI: {e}")
+            logger.warning('[白荆回廊] 截图失败，回退 GDI: %s', e)
             img = grab_screen(region=region)
         # 压缩：按宽度等比缩放至 MAX_WIDTH，转 JPEG
         w, h = img.size
@@ -1287,7 +1282,7 @@ def _capture_and_compress_verify(
         except Exception:
             return str(out_path)
     except Exception as e:
-        logger.warning(f"[白荆回廊] 验证截图保存失败: {e}", exc_info=True)
+        logger.warning('[白荆回廊] 验证截图保存失败: %s', e, exc_info=True)
         return None
 
 
@@ -1314,7 +1309,7 @@ def _record_baijing_task(
             extra=extra or {},
         )
     except Exception as e:
-        logger.warning(f"[白荆回廊] 写入进度失败 {task_key}: {e}")
+        logger.warning('[白荆回廊] 写入进度失败 %s: %s', task_key, e)
 
 
 def _ensure_baijing_window_valid(logger: logging.Logger, hwnd: Optional[int]) -> Optional[int]:
@@ -1328,7 +1323,7 @@ def _ensure_baijing_window_valid(logger: logging.Logger, hwnd: Optional[int]) ->
     # 重找
     nh = _resolve_baijing_window(logger)
     if nh:
-        logger.info(f"[白荆回廊] 窗口句柄已刷新 {hwnd} -> {nh}")
+        logger.info('[白荆回廊] 窗口句柄已刷新 %s -> %s', hwnd, nh)
     return nh
 
 
@@ -1358,7 +1353,7 @@ def _play_sequence_with_verify_capture(
                 if hwnd:
                     break
         if hwnd is None:
-            logger.error(f"[白荆回廊] 序列 {seq_name} 窗口匹配失败（未找到白荆回廊窗口），已中止回放避免盲点")
+            logger.error('[白荆回廊] 序列 %s 窗口匹配失败（未找到白荆回廊窗口），已中止回放避免盲点', seq_name)
             _record_baijing_task(logger, "window_match", "窗口匹配", "failed", f"{seq_name} 未找到窗口")
             return False, None
         # 聚焦
@@ -1379,12 +1374,12 @@ def _play_sequence_with_verify_capture(
         # 手动逐事件回放以便在 mark 处截图；窗口 rect 仅取自 hwnd，不依赖旧版标题关键字
         total = len(seq.events)
         if total == 0:
-            logger.warning(f"[白荆回廊] 序列为空: {seq_name}")
+            logger.warning('[白荆回廊] 序列为空: %s', seq_name)
             return False, None
-        logger.info(f"[白荆回廊] 开始回放: {seq_name} 共 {total} 步 HWND={hwnd}")
+        logger.info('[白荆回廊] 开始回放: %s 共 %s 步 HWND=%s', seq_name, total, hwnd)
         rect = _window_region(hwnd)
         if not rect:
-            logger.error(f"[白荆回廊] 序列 {seq_name} 无法获取窗口区域，HWND={hwnd} 已失效")
+            logger.error('[白荆回廊] 序列 %s 无法获取窗口区域，HWND=%s 已失效', seq_name, hwnd)
             return False, None
 
         for idx, ev in enumerate(seq.events, start=1):
@@ -1394,10 +1389,10 @@ def _play_sequence_with_verify_capture(
             gap = ev.gap_after if ev.gap_after is not None else 0.5
             kind = getattr(ev, "kind", "click")
             if kind == "mark":
-                logger.info(f"[白荆回廊] 序列 {seq_name} 步骤{idx}/{total}: ✚ 标记，触发截图")
+                logger.info('[白荆回廊] 序列 %s 步骤%s/%s: ✚ 标记，触发截图', seq_name, idx, total)
                 hwnd = _ensure_baijing_window_valid(logger, hwnd)
                 if hwnd is None:
-                    logger.error(f"[白荆回廊] 序列 {seq_name} 步骤{idx}/{total}: 窗口丢失，截图跳过")
+                    logger.error('[白荆回廊] 序列 %s 步骤%s/%s: 窗口丢失，截图跳过', seq_name, idx, total)
                     continue
                 # 稍等 UI 稳定 0.5s 再抓
                 time.sleep(0.5)
@@ -1405,7 +1400,7 @@ def _play_sequence_with_verify_capture(
                 p = _capture_and_compress_verify(logger, hwnd)
                 if p:
                     verify_path = p
-                    logger.info(f"[白荆回廊] 验证截图已保存: {p}")
+                    logger.info('[白荆回廊] 验证截图已保存: %s', p)
                 else:
                     logger.warning("[白荆回廊] 标记处截图失败")
             elif kind == "key":
@@ -1416,24 +1411,24 @@ def _play_sequence_with_verify_capture(
                 try:
                     from .click_sequence import _press_recorded_key
                     if not _press_recorded_key(getattr(ev, "key", "")):
-                        logger.warning(f"[白荆回廊] 按键无法识别: {ev.key}")
+                        logger.warning('[白荆回廊] 按键无法识别: %s', ev.key)
                     else:
-                        logger.info(f"[白荆回廊] 序列 {seq_name} 步骤{idx}/{total}: 按键 {ev.key}")
+                        logger.info('[白荆回廊] 序列 %s 步骤%s/%s: 按键 %s', seq_name, idx, total, ev.key)
                 except Exception as e:
-                    logger.warning(f"[白荆回廊] 按键回放异常 {ev.key}: {e}")
+                    logger.warning('[白荆回廊] 按键回放异常 %s: %s', ev.key, e)
             else:
                 # click - 必须基于窗口相对坐标，窗口失效/无相对坐标则直接失败，绝不盲点绝对坐标
                 hwnd = _ensure_baijing_window_valid(logger, hwnd)
                 if hwnd is None:
-                    logger.error(f"[白荆回廊] 序列 {seq_name} 步骤{idx}/{total}: 窗口丢失，停止回放避免误触桌面")
+                    logger.error('[白荆回廊] 序列 %s 步骤%s/%s: 窗口丢失，停止回放避免误触桌面', seq_name, idx, total)
                     return False, verify_path
                 rect = _window_region(hwnd)
                 if not rect:
-                    logger.error(f"[白荆回廊] 序列 {seq_name} 步骤{idx}/{total}: 无法获取窗口区域 HWND={hwnd}")
+                    logger.error('[白荆回廊] 序列 %s 步骤%s/%s: 无法获取窗口区域 HWND=%s', seq_name, idx, total, hwnd)
                     return False, verify_path
                 if ev.rel_x is None or ev.rel_y is None:
                     logger.error(
-                        f"[白荆回廊] 序列 {seq_name} 步骤{idx}/{total}: 缺少相对坐标，拒绝盲点绝对坐标 ({ev.x},{ev.y})"
+                        '[白荆回廊] 序列 %s 步骤%s/%s: 缺少相对坐标，拒绝盲点绝对坐标 (%s,%s)', seq_name, idx, total, ev.x, ev.y
                     )
                     return False, verify_path
                 sx = int(rect[0] + ev.rel_x)
@@ -1441,7 +1436,7 @@ def _play_sequence_with_verify_capture(
                 # 越界校验：点击点必须在当前窗口内
                 if not (rect[0] <= sx <= rect[0] + rect[2] and rect[1] <= sy <= rect[1] + rect[3]):
                     logger.warning(
-                        f"[白荆回廊] 序列 {seq_name} 步骤{idx}/{total}: 坐标越界 ({sx},{sy}) 不在窗口 {rect} 内，已跳过避免误触"
+                        '[白荆回廊] 序列 %s 步骤%s/%s: 坐标越界 (%s,%s) 不在窗口 %s 内，已跳过避免误触', seq_name, idx, total, sx, sy, rect
                     )
                     return False, verify_path
                 try:
@@ -1451,11 +1446,19 @@ def _play_sequence_with_verify_capture(
                 try:
                     _pyautogui_click_guarded(sx, sy, button=getattr(ev, "button", "left") or "left")
                     logger.info(
-                        f"[白荆回廊] 序列 {seq_name} 步骤{idx}/{total}: 点击 ({sx},{sy}) "
-                        f"rel=({ev.rel_x},{ev.rel_y}) btn={ev.button} HWND={hwnd}"
+                        '[白荆回廊] 序列 %s 步骤%s/%s: 点击 (%s,%s) rel=(%s,%s) btn=%s HWND=%s',
+                        seq_name,
+                        idx,
+                        total,
+                        sx,
+                        sy,
+                        ev.rel_x,
+                        ev.rel_y,
+                        ev.button,
+                        hwnd,
                     )
                 except Exception as e:
-                    logger.warning(f"[白荆回廊] 点击失败 ({sx},{sy}): {e}")
+                    logger.warning('[白荆回廊] 点击失败 (%s,%s): %s', sx, sy, e)
                     return False, verify_path
             if gap and gap > 0 and idx < total:
                 # 中断可响应
@@ -1466,13 +1469,13 @@ def _play_sequence_with_verify_capture(
                     step = min(0.2, gap - slept)
                     time.sleep(step)
                     slept += step
-        logger.info(f"[白荆回廊] 序列完成: {seq_name}")
+        logger.info('[白荆回廊] 序列完成: %s', seq_name)
         return True, verify_path
     except FileNotFoundError as e:
-        logger.error(f"[白荆回廊] 序列不存在: {seq_name} ({e})")
+        logger.error('[白荆回廊] 序列不存在: %s (%s)', seq_name, e, exc_info=True)
         return False, None
     except Exception as e:
-        logger.error(f"[白荆回廊] 序列回放异常 {seq_name}: {e}", exc_info=True)
+        logger.error('[白荆回廊] 序列回放异常 %s: %s', seq_name, e, exc_info=True)
         return False, verify_path
 
 
@@ -1491,7 +1494,7 @@ def _maybe_run_weekly(logger: logging.Logger, hwnd: Optional[int], stop_check=No
         week_key = _t.strftime("%G-W%V")
         meta_key = f"weekly_sequence:{BAIJING_WEEKLY_SEQ}"
         if db.get_task_meta(meta_key) == week_key:
-            logger.info(f"[白荆回廊] 周常 {BAIJING_WEEKLY_SEQ} 本周已执行，跳过")
+            logger.info('[白荆回廊] 周常 %s 本周已执行，跳过', BAIJING_WEEKLY_SEQ)
             _record_baijing_task(logger, "weekly", "每周商店购买", "already", "本周已完成", extra={"week": week_key})
             return None
         # 1) 视觉版：俱乐部商店逐个扫商品购买
@@ -1501,14 +1504,14 @@ def _maybe_run_weekly(logger: logging.Logger, hwnd: Optional[int], stop_check=No
             shop_hwnd = _ensure_baijing_window_valid(logger, hwnd) or _resolve_baijing_window(logger)
             vision = run_club_store_weekly(logger, shop_hwnd, stop_check=stop_check)
         except Exception as e:
-            logger.warning(f"[白荆回廊] 俱乐部商店视觉购买异常: {e}", exc_info=True)
+            logger.warning('[白荆回廊] 俱乐部商店视觉购买异常: %s', e, exc_info=True)
             vision = None
         purchased = int((vision or {}).get("purchased") or 0)
         if purchased > 0:
             try:
                 db.set_task_meta(meta_key, week_key)
             except Exception as e:
-                logger.warning(f"[白荆回廊] 写入周常 meta 失败: {e}")
+                logger.warning('[白荆回廊] 写入周常 meta 失败: %s', e)
             detail = vision.get("detail") or ""
             _record_baijing_task(
                 logger,
@@ -1532,7 +1535,7 @@ def _maybe_run_weekly(logger: logging.Logger, hwnd: Optional[int], stop_check=No
                 detail,
                 extra={"week": week_key, "engine": "vision", **vision},
             )
-            logger.info(f"[白荆回廊] 周常视觉版未扫到可买商品（{detail}），不写本周门控，下次再验")
+            logger.info('[白荆回廊] 周常视觉版未扫到可买商品（%s），不写本周门控，下次再验', detail)
             return f"  🛒 白荆回廊每周商店购买: ☑️ {detail}"
         _record_baijing_task(
             logger,
@@ -1542,10 +1545,10 @@ def _maybe_run_weekly(logger: logging.Logger, hwnd: Optional[int], stop_check=No
             f"视觉版未完成：{detail}",
             extra={"week": week_key, "engine": "vision", **vision},
         )
-        logger.warning(f"[白荆回廊] 视觉版俱乐部商店购买未完成（{detail}），记失败，下次运行重试")
+        logger.warning('[白荆回廊] 视觉版俱乐部商店购买未完成（%s），记失败，下次运行重试', detail)
         return "  🛒 白荆回廊每周商店购买: ❌ 失败（下次运行重试）"
     except Exception as e:
-        logger.warning(f"[白荆回廊] 周常执行异常: {e}", exc_info=True)
+        logger.warning('[白荆回廊] 周常执行异常: %s', e, exc_info=True)
         _record_baijing_task(logger, "weekly", "每周商店购买", "failed", f"异常: {e}")
         return f"  🛒 白荆回廊每周商店购买: ❌ 异常: {e}"
 
@@ -1596,16 +1599,16 @@ def _maybe_run_fitting_weekly(
             try:
                 db.set_task_meta(meta_key, week_key)
             except Exception as e:
-                logger.warning(f"[白荆回廊] 写入拟合回归周标记失败: {e}")
+                logger.warning('[白荆回廊] 写入拟合回归周标记失败: %s', e)
         _record_baijing_task(
             logger, "fitting_weekly", "拟合回归（每周）",
             "success" if ok else "failed", detail,
             extra={"week": week_key, "runs": result.get("runs"), "claimed": result.get("claimed")},
         )
-        logger.info(f"[白荆回廊] 拟合回归{'执行成功，本周不再重复' if ok else '执行失败，下次重试'}: {detail}")
+        logger.info('[白荆回廊] 拟合回归%s: %s', '执行成功，本周不再重复' if ok else '执行失败，下次重试', detail)
         return f"  🎯 白荆回廊拟合回归: {'✅' if ok else '❌'} {detail}"
     except Exception as e:
-        logger.warning(f"[白荆回廊] 拟合回归阶段异常: {e}", exc_info=True)
+        logger.warning('[白荆回廊] 拟合回归阶段异常: %s', e, exc_info=True)
         _record_baijing_task(
             logger, "fitting_weekly", "拟合回归（每周）", "failed", f"异常: {e}",
         )
@@ -1651,7 +1654,7 @@ def _maybe_run_trial_periodic(
             try:
                 db.set_task_meta(TRIAL_META_KEY, _dt.date.today().isoformat())
             except Exception as e:
-                logger.warning(f"[白荆回廊] 写入角色试玩周期标记失败: {e}")
+                logger.warning('[白荆回廊] 写入角色试玩周期标记失败: %s', e)
         _record_baijing_task(
             logger, "trial_periodic", "角色试玩（14天）",
             "success" if ok else "failed", detail,
@@ -1662,11 +1665,11 @@ def _maybe_run_trial_periodic(
             },
         )
         logger.info(
-            f"[白荆回廊] 角色试玩{'执行成功，本周期不再重复' if ok else '执行失败，下次重试'}: {detail}"
+            '[白荆回廊] 角色试玩%s: %s', '执行成功，本周期不再重复' if ok else '执行失败，下次重试', detail
         )
         return f"  🎭 白荆回廊角色试玩: {'✅' if ok else '❌'} {detail}"
     except Exception as e:
-        logger.warning(f"[白荆回廊] 角色试玩阶段异常: {e}", exc_info=True)
+        logger.warning('[白荆回廊] 角色试玩阶段异常: %s', e, exc_info=True)
         _record_baijing_task(
             logger, "trial_periodic", "角色试玩（14天）", "failed", f"异常: {e}",
         )
@@ -1698,7 +1701,7 @@ def _maybe_run_monthly(logger: logging.Logger, hwnd: Optional[int], stop_check=N
             from .baijing_cat_exchange import load_cat_exchange_plan
             plan = load_cat_exchange_plan(logger)
         except Exception as e:
-            logger.warning(f"[白荆回廊] 读取有猫兑换清单失败: {e}", exc_info=True)
+            logger.warning('[白荆回廊] 读取有猫兑换清单失败: %s', e, exc_info=True)
             plan = {"enabled": True, "tab": "", "items": []}
         if not plan.get("enabled"):
             _record_baijing_task(
@@ -1719,7 +1722,7 @@ def _maybe_run_monthly(logger: logging.Logger, hwnd: Optional[int], stop_check=N
             shop_hwnd = _ensure_baijing_window_valid(logger, hwnd) or _resolve_baijing_window(logger)
             result = run_cat_exchange_monthly(logger, shop_hwnd, stop_check=stop_check)
         except Exception as e:
-            logger.warning(f"[白荆回廊] 有猫兑换购买异常: {e}", exc_info=True)
+            logger.warning('[白荆回廊] 有猫兑换购买异常: %s', e, exc_info=True)
             _record_baijing_task(
                 logger, "monthly", "每月有猫兑换", "failed", f"异常: {e}",
                 extra={"month": month_key},
@@ -1731,7 +1734,7 @@ def _maybe_run_monthly(logger: logging.Logger, hwnd: Optional[int], stop_check=N
             try:
                 db.set_task_meta(meta_key, month_key)
             except Exception as e:
-                logger.warning(f"[白荆回廊] 写入月度 meta 失败: {e}")
+                logger.warning('[白荆回廊] 写入月度 meta 失败: %s', e)
             _record_baijing_task(
                 logger, "monthly", "每月有猫兑换",
                 "success" if status == "success" else "already",
@@ -1743,10 +1746,10 @@ def _maybe_run_monthly(logger: logging.Logger, hwnd: Optional[int], stop_check=N
             logger, "monthly", "每月有猫兑换", "failed", detail or "执行失败",
             extra={"month": month_key, **result},
         )
-        logger.warning(f"[白荆回廊] 每月有猫兑换失败：{detail}")
+        logger.warning('[白荆回廊] 每月有猫兑换失败：%s', detail)
         return f"  🛒 白荆回廊每月有猫兑换: ❌ {detail or '失败（下次运行重试）'}"
     except Exception as e:
-        logger.warning(f"[白荆回廊] 月度任务执行异常: {e}", exc_info=True)
+        logger.warning('[白荆回廊] 月度任务执行异常: %s', e, exc_info=True)
         _record_baijing_task(logger, "monthly", "每月有猫兑换", "failed", f"异常: {e}")
         return f"  🛒 白荆回廊每月有猫兑换: ❌ 异常: {e}"
 
@@ -1766,7 +1769,7 @@ def _close_baijing_game(logger: logging.Logger):
         close_flow_processes(logger, "BaiJing", pid=pid, process_names=[GAME_PROCESS, LAUNCHER_PROCESS])
         logger.info("[白荆回廊] 已请求关闭游戏进程")
     except Exception as e:
-        logger.warning(f"[白荆回廊] 关闭游戏失败: {e}", exc_info=True)
+        logger.warning('[白荆回廊] 关闭游戏失败: %s', e, exc_info=True)
 
 
 def _make_stop_check_with_heartbeat(controller):
@@ -1856,7 +1859,7 @@ def run_baijing_full_flow(config: dict, logger: logging.Logger, controller=None)
                 logger.warning("[白荆回廊] 日常未完成，仍继续验证")
         except Exception as e:
             _record_baijing_task(logger, "daily", "日常任务", "failed", f"异常: {e}")
-            logger.error(f"[白荆回廊] 日常异常: {e}", exc_info=True)
+            logger.error('[白荆回廊] 日常异常: %s', e, exc_info=True)
 
         if stop_check and stop_check():
             _close_baijing_game(logger)
@@ -1869,7 +1872,7 @@ def run_baijing_full_flow(config: dict, logger: logging.Logger, controller=None)
             if ok_verify:
                 extra = {"verify_image": verify_path} if verify_path else {}
                 _record_baijing_task(logger, "verify", "验证", "success", "已完成", extra=extra)
-                logger.info(f"[白荆回廊] 验证完成，截图: {verify_path}")
+                logger.info('[白荆回廊] 验证完成，截图: %s', verify_path)
             else:
                 if stop_check and stop_check():
                     _record_baijing_task(logger, "verify", "验证", "skipped", "用户停止")
@@ -1883,7 +1886,7 @@ def run_baijing_full_flow(config: dict, logger: logging.Logger, controller=None)
                 logger.warning("[白荆回廊] 验证失败")
         except Exception as e:
             _record_baijing_task(logger, "verify", "验证", "failed", f"异常: {e}")
-            logger.error(f"[白荆回廊] 验证异常: {e}", exc_info=True)
+            logger.error('[白荆回廊] 验证异常: %s', e, exc_info=True)
 
         if stop_check and stop_check():
             _close_baijing_game(logger)
@@ -1896,7 +1899,7 @@ def run_baijing_full_flow(config: dict, logger: logging.Logger, controller=None)
                 # 额外写一条便于 task_batch_runner 汇总？这里只打日志
                 logger.info(weekly_line)
         except Exception as e:
-            logger.warning(f"[白荆回廊] 周常阶段异常: {e}")
+            logger.warning('[白荆回廊] 周常阶段异常: %s', e)
 
         # 4.5) 拟合回归（每周，2026-11-07 实机落地）：独立周标记，
         #      与上面俱乐部商店互不影响；内部按「本周累积波次」自行决定打 0~2 场。
@@ -1905,7 +1908,7 @@ def run_baijing_full_flow(config: dict, logger: logging.Logger, controller=None)
             if fitting_line:
                 logger.info(fitting_line)
         except Exception as e:
-            logger.warning(f"[白荆回廊] 拟合回归阶段异常: {e}")
+            logger.warning('[白荆回廊] 拟合回归阶段异常: %s', e)
 
         # 4.6) 角色试玩（约 14 天周期，2026-11-19 截图接入）：活动中心 →
         #      试玩关卡 → 逐槽开战（战斗段复用拟合链）；独立日期门控。
@@ -1916,7 +1919,7 @@ def run_baijing_full_flow(config: dict, logger: logging.Logger, controller=None)
             if trial_line:
                 logger.info(trial_line)
         except Exception as e:
-            logger.warning(f"[白荆回廊] 角色试玩阶段异常: {e}")
+            logger.warning('[白荆回廊] 角色试玩阶段异常: %s', e)
 
         # 4.7) 联合训练场（2026-11-15 入口层）：只读侦察——外勤 → 联合训练场 →
         #      防区状态识别取证；摆队（队长不可重复）/每周结算领取等实机取证
@@ -1937,9 +1940,9 @@ def run_baijing_full_flow(config: dict, logger: logging.Logger, controller=None)
                     if joint.get(k) is not None
                 },
             )
-            logger.info(f"[白荆回廊] 联合训练场：{joint.get('status')} {joint.get('detail')}")
+            logger.info('[白荆回廊] 联合训练场：%s %s', joint.get('status'), joint.get('detail'))
         except Exception as e:
-            logger.warning(f"[白荆回廊] 联合训练场阶段异常: {e}")
+            logger.warning('[白荆回廊] 联合训练场阶段异常: %s', e)
 
         if stop_check and stop_check():
             _close_baijing_game(logger)
@@ -1951,7 +1954,7 @@ def run_baijing_full_flow(config: dict, logger: logging.Logger, controller=None)
             if monthly_line:
                 logger.info(monthly_line)
         except Exception as e:
-            logger.warning(f"[白荆回廊] 月度阶段异常: {e}")
+            logger.warning('[白荆回廊] 月度阶段异常: %s', e)
 
         # 6) 关闭游戏
         logger.info("[白荆回廊] 一条龙任务结束，准备关闭游戏")
@@ -1959,7 +1962,7 @@ def run_baijing_full_flow(config: dict, logger: logging.Logger, controller=None)
         logger.info("=" * 50 + "\n[白荆回廊] 一条龙结束\n" + "=" * 50)
         return True
     except Exception as e:
-        logger.error(f"[白荆回廊] 一条龙异常: {e}", exc_info=True)
+        logger.error('[白荆回廊] 一条龙异常: %s', e, exc_info=True)
         try:
             _close_baijing_game(logger)
         except Exception as exc:

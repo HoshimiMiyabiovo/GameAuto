@@ -255,7 +255,7 @@ class TajiduoClient:
                     try:
                         self._token_rotated_cb(self.token, self.refresh_token, self.uid)
                     except Exception as exc:  # noqa: BLE001 - 落盘失败不影响本次业务
-                        LOGGER.error("[塔吉多] 轮换后的凭据落盘失败：%s", exc)
+                        LOGGER.error("[塔吉多] 轮换后的凭据落盘失败：%s", exc, exc_info=True)
                 return True
             except Exception as exc:  # noqa: BLE001
                 LOGGER.warning("[塔吉多] refreshToken 轮换失败（%s），回退账密重登", exc)
@@ -278,10 +278,10 @@ class TajiduoClient:
                     try:
                         self._token_rotated_cb(self.token, self.refresh_token, self.uid)
                     except Exception as exc:  # noqa: BLE001
-                        LOGGER.error("[塔吉多] 重登后的凭据落盘失败：%s", exc)
+                        LOGGER.error("[塔吉多] 重登后的凭据落盘失败：%s", exc, exc_info=True)
                 return True
         except Exception as exc:  # noqa: BLE001
-            LOGGER.error("[塔吉多] 账密重登失败：%s", exc)
+            LOGGER.error("[塔吉多] 账密重登失败：%s", exc, exc_info=True)
         return False
 
     # ------------------------------------------------------------------
@@ -633,14 +633,14 @@ def perform_sign(
             results["bbs"] = client.do_signin()
         except Exception as exc:
             results["bbs"] = {"status": "failed", "message": str(exc)}
-            LOGGER.error("[塔吉多] BBS 签到失败：%s", exc)
+            LOGGER.error("[塔吉多] BBS 签到失败：%s", exc, exc_info=True)
 
     if do_game_signin:
         try:
             results["game"] = client.do_game_signin()
         except Exception as exc:
             results["game"] = [{"game": "全部", "status": "failed", "message": str(exc)}]
-            LOGGER.error("[塔吉多] 游戏签到失败：%s", exc)
+            LOGGER.error("[塔吉多] 游戏签到失败：%s", exc, exc_info=True)
 
     if do_browse:
         try:

@@ -140,10 +140,10 @@ def _request_graceful_close(hwnd: Optional[int], logger: logging.Logger, flow_ke
         return False
     try:
         win32gui.PostMessage(int(hwnd), win32con.WM_CLOSE, 0, 0)
-        logger.info(f"[{flow_key}] 已发送 WM_CLOSE 请求关闭窗口 HWND={hwnd}")
+        logger.info('[%s] 已发送 WM_CLOSE 请求关闭窗口 HWND=%s', flow_key, hwnd)
         return True
     except Exception as exc:  # noqa: BLE001 - 关不掉会走强制结束兜底
-        logger.warning(f"[{flow_key}] WM_CLOSE 发送失败: {exc}")
+        logger.warning('[%s] WM_CLOSE 发送失败: %s', flow_key, exc)
         return False
 
 
@@ -153,10 +153,10 @@ def _force_close_tree(pid: int, logger: logging.Logger, flow_key: str) -> bool:
 
     try:
         ProcessSupervisor.safe_kill_process(int(pid), timeout=3)
-        logger.info(f"[{flow_key}] 已强制结束进程树 PID={pid}")
+        logger.info('[%s] 已强制结束进程树 PID=%s', flow_key, pid)
         return True
     except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[{flow_key}] 强制结束进程 PID={pid} 失败: {exc}")
+        logger.warning('[%s] 强制结束进程 PID=%s 失败: %s', flow_key, pid, exc)
         return False
 
 
@@ -214,13 +214,13 @@ def open_close_app_once(
     if reused_window:
         if pid and _created_before_today(int(pid)):
             logger.warning(
-                f"[{flow_key}] 该 {app_label} 实例是今天 0 点前启动的（跨天未关），"
-                "「打开一次」型奖励无法确认今日已入账，拒绝假成功并保留进程"
+                '[%s] 该 %s 实例是今天 0 点前启动的（跨天未关），「打开一次」型奖励无法确认今日已入账，拒绝假成功并保留进程',
+                flow_key,
+                app_label,
             )
             return False, f"复用的 {app_label} 实例跨天未重启（今天未重新打开，无法确认入账）"
         logger.info(
-            f"[{flow_key}] 执行前已有 {app_label} 实例（今日已打开过），"
-            "按需保留、不做打开/关闭动作"
+            '[%s] 执行前已有 %s 实例（今日已打开过），按需保留、不做打开/关闭动作', flow_key, app_label
         )
         return True, f"复用已开启的 {app_label}，无需打开"
 
@@ -230,32 +230,29 @@ def open_close_app_once(
     pid = int(pid)
     if _pid_is_self_ancestor(pid):
         logger.warning(
-            f"[{flow_key}] 目标进程 PID={pid} 是本程序的宿主（祖先进程），"
-            "为避免打断当前会话改为不关闭"
+            '[%s] 目标进程 PID=%s 是本程序的宿主（祖先进程），为避免打断当前会话改为不关闭', flow_key, pid
         )
         return True, f"{app_label} 由本程序宿主承载，跳过关闭"
 
     if _process_started_before(pid, float(launched_after)):
         logger.info(
-            f"[{flow_key}] 目标进程 PID={pid} 在本轮启动前就已存在（单实例交接/陈旧窗口），"
-            "按「今天已打开」记成功、不关闭"
+            '[%s] 目标进程 PID=%s 在本轮启动前就已存在（单实例交接/陈旧窗口），按「今天已打开」记成功、不关闭', flow_key, pid
         )
         return True, f"{app_label} 为既有实例，跳过关闭"
 
     age = _process_age_sec(pid)
     if age is not None and age > max_age:
         logger.warning(
-            f"[{flow_key}] 目标进程 PID={pid} 已运行 {age:.0f}s（> {max_age:.0f}s），"
-            "判定为执行前就已存在，跳过关闭"
+            '[%s] 目标进程 PID=%s 已运行 %.0fs（> %.0fs），判定为执行前就已存在，跳过关闭', flow_key, pid, age, max_age
         )
         return True, f"{app_label} 为既有实例，跳过关闭"
 
-    logger.info(f"[{flow_key}] {app_label} 已打开，停留 {hold_sec:.0f}s 等待奖励入账后关闭")
+    logger.info('[%s] %s 已打开，停留 %.0fs 等待奖励入账后关闭', flow_key, app_label, hold_sec)
     still_running = _sleep_watch(hold_sec, pid, stop_check=stop_check)
     if stop_check is not None and stop_check():
         return False, "用户请求停止"
     if not still_running:
-        logger.info(f"[{flow_key}] 停留期间 {app_label} 已自行退出（单实例交接/启动即退），不再关闭")
+        logger.info('[%s] 停留期间 %s 已自行退出（单实例交接/启动即退），不再关闭', flow_key, app_label)
         return True, f"{app_label} 已打开（停留期间自行退出）"
 
     if graceful:
@@ -265,7 +262,7 @@ def open_close_app_once(
         end = time.time() + close_timeout
         while True:
             if not _process_alive(pid):
-                logger.info(f"[{flow_key}] {app_label} 已正常退出（PID={pid}）")
+                logger.info('[%s] %s 已正常退出（PID=%s）', flow_key, app_label, pid)
                 return True, f"{app_label} 已打开并关闭"
             if time.time() >= end:
                 break
@@ -275,6 +272,6 @@ def open_close_app_once(
     _force_close_tree(pid, logger, flow_key)
     exited = not _process_alive(pid)
     if not exited:
-        logger.warning(f"[{flow_key}] {app_label} 进程仍在 PID={pid}，本次按已打开记成功（不影响奖励口径）")
+        logger.warning('[%s] %s 进程仍在 PID=%s，本次按已打开记成功（不影响奖励口径）', flow_key, app_label, pid)
         return True, f"{app_label} 已打开（关闭未完成，进程保留）"
     return True, f"{app_label} 已打开并关闭"

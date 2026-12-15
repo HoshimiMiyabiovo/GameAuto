@@ -157,7 +157,7 @@ def _record_step_failure(
             extra={"kind": "baijing_daily_step"},
         )
     except Exception as e:
-        logger.debug(f"[白荆回廊·日常] 失败记录写入失败（已忽略）: {e}")
+        logger.debug('[白荆回廊·日常] 失败记录写入失败（已忽略）: %s', e)
 
 
 
@@ -224,7 +224,7 @@ def _ensure_window(logger: logging.Logger, hwnd):
         return hwnd
     fresh = _resolve_baijing_window(logger)
     if fresh:
-        logger.info(f"[白荆回廊·日常] 窗口句柄已刷新 {hwnd} -> {fresh}")
+        logger.info('[白荆回廊·日常] 窗口句柄已刷新 %s -> %s', hwnd, fresh)
     return fresh
 
 
@@ -288,8 +288,7 @@ def _ocr_best_match(
     best = best_exact if best_exact is not None else best_sub
     if best is not None:
         logger.info(
-            f"[白荆回廊·日常] OCR 命中 {best['text']!r} "
-            f"({float(best.get('confidence') or 0):.2f}) @ {best['center']}"
+            '[白荆回廊·日常] OCR 命中 %r (%.2f) @ %s', best['text'], float(best.get('confidence') or 0), best['center']
         )
     return best
 
@@ -305,7 +304,7 @@ def _template_center(
 ) -> Optional[Tuple[int, int]]:
     """在窗口（可限定相对区域）内做多尺度模板匹配，返回屏幕绝对中心坐标。"""
     if not template_path or not os.path.exists(template_path):
-        logger.warning(f"[白荆回廊·日常] 模板文件不存在: {template_path}")
+        logger.warning('[白荆回廊·日常] 模板文件不存在: %s', template_path)
         return None
     region = _window_region(hwnd)
     if not region:
@@ -313,7 +312,7 @@ def _template_center(
     try:
         shot = grab_screen(region=region)
     except Exception as e:
-        logger.debug(f"[白荆回廊·日常] 模板匹配截图失败: {e}")
+        logger.debug('[白荆回廊·日常] 模板匹配截图失败: %s', e)
         return None
     scr = cv2.cvtColor(np.asarray(shot), cv2.COLOR_RGB2GRAY)
     if frac_region:
@@ -331,7 +330,7 @@ def _template_center(
             np.asarray(Image.open(template_path).convert("RGB")), cv2.COLOR_RGB2GRAY
         )
     except Exception as e:
-        logger.warning(f"[白荆回廊·日常] 模板加载失败: {template_path} ({e})")
+        logger.warning('[白荆回廊·日常] 模板加载失败: %s (%s)', template_path, e)
         return None
     # 模板按 1920 宽参考分辨率裁剪；按当前窗口宽度换算缩放，±8% 容错
     base_scale = region[2] / float(TEMPLATE_REFERENCE_WIDTH)
@@ -349,8 +348,7 @@ def _template_center(
             cx = region[0] + x0 + int(max_loc[0]) + tw // 2
             cy = region[1] + y0 + int(max_loc[1]) + th // 2
             logger.info(
-                f"[白荆回廊·日常] 模板命中 {os.path.basename(template_path)} "
-                f"scale={scale:.3f} conf={max_val:.3f} @ ({cx},{cy})"
+                '[白荆回廊·日常] 模板命中 %s scale=%.3f conf=%.3f @ (%s,%s)', os.path.basename(template_path), scale, max_val, cx, cy
             )
             return (cx, cy)
     return None
@@ -376,10 +374,10 @@ def _capture_daily_list_snapshot(
         BAIJING_VERIFY_DIR.mkdir(parents=True, exist_ok=True)
         out_path = BAIJING_VERIFY_DIR / f"{prefix}_{_baijing_today_key()}.jpg"
         img.save(str(out_path), "JPEG", quality=DAILY_LIST_SNAPSHOT_QUALITY, optimize=True)
-        logger.info(f"[白荆回廊·日常] 快照已保存: {out_path.name}")
+        logger.info('[白荆回廊·日常] 快照已保存: %s', out_path.name)
         return str(out_path)
     except Exception as e:
-        logger.debug(f"[白荆回廊·日常] 任务列表快照保存失败: {e}")
+        logger.debug('[白荆回廊·日常] 任务列表快照保存失败: %s', e)
         return None
 
 
@@ -425,7 +423,7 @@ def _wheel_real(logger: logging.Logger, hwnd, x: int, y: int, notches: int) -> b
             _set_cursor_pos(*original)
         return True
     except Exception as exc:
-        logger.debug(f"[白荆回廊·日常] 真实滚轮发送失败 @ ({x},{y}) {notches} 格: {exc}")
+        logger.debug('[白荆回廊·日常] 真实滚轮发送失败 @ (%s,%s) %s 格: %s', x, y, notches, exc)
         return False
 
 
@@ -446,12 +444,11 @@ def _wheel_post(logger: logging.Logger, hwnd, x: int, y: int, notches: int) -> b
         lparam = win32api.MAKELONG(client_x, client_y)
         win32gui.PostMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
         logger.debug(
-            f"[白荆回廊·日常] PostMessage 滚轮 hwnd={hwnd} "
-            f"客户区坐标=({client_x},{client_y}) 格数={notches}"
+            '[白荆回廊·日常] PostMessage 滚轮 hwnd=%s 客户区坐标=(%s,%s) 格数=%s', hwnd, client_x, client_y, notches
         )
         return True
     except Exception as exc:
-        logger.debug(f"[白荆回廊·日常] PostMessage 滚轮失败: {exc}")
+        logger.debug('[白荆回廊·日常] PostMessage 滚轮失败: %s', exc)
         return False
 
 
@@ -556,7 +553,7 @@ def _scene_results(logger: logging.Logger, hwnd) -> List[Dict]:
     try:
         return ocr_window_content(logger, hwnd=hwnd) or []
     except Exception as exc:
-        logger.debug(f"[白荆回廊·日常] 场景识别 OCR 失败: {exc}")
+        logger.debug('[白荆回廊·日常] 场景识别 OCR 失败: %s', exc)
         return []
 
 
@@ -761,7 +758,7 @@ def read_dialog_total(logger: logging.Logger, hwnd, results: Optional[List[Dict]
         try:
             results = ocr_window_content(logger, hwnd=hwnd)
         except Exception as e:  # noqa: BLE001
-            logger.debug(f"[白荆回廊] 读合计失败: {e}")
+            logger.debug('[白荆回廊] 读合计失败: %s', e)
             return None
     if not results:
         return None
@@ -796,7 +793,7 @@ def read_dialog_total(logger: logging.Logger, hwnd, results: Optional[List[Dict]
         return None
     amount = _parse_dialog_total(str(best.get("text") or ""))
     if amount is not None:
-        logger.info(f"[白荆回廊] 弹窗合计 {amount}（原文 {best.get('text')!r}）")
+        logger.info('[白荆回廊] 弹窗合计 %s（原文 %r）', amount, best.get('text'))
     return amount
 
 
@@ -834,7 +831,7 @@ def _pixel_is_blue(logger: logging.Logger, hwnd, rx: float, ry: float) -> bool:
     try:
         img = grab_screen(region=(px - 6, py - 6, 13, 13)).convert("RGB")
     except Exception as exc:  # noqa: BLE001 - 抓屏失败按不可点处理
-        logger.debug(f"[白荆回廊·日常] 突破按钮取色失败: {exc}")
+        logger.debug('[白荆回廊·日常] 突破按钮取色失败: %s', exc)
         return False
     blue = sum(1 for r, g, b in img.getdata() if b > 140 and b - r > 40)
     return blue >= 3
@@ -850,7 +847,7 @@ def _click_ratio(logger: logging.Logger, hwnd, ratio: Tuple[float, float], label
     cx = int(region[0] + ratio[0] * region[2])
     cy = int(region[1] + ratio[1] * region[3])
     _pyautogui_click_guarded(cx, cy)
-    logger.info(f"[白荆回廊·日常] 点击{label or '位置'} @ ({cx},{cy}) [{ratio[0]:.2f},{ratio[1]:.2f}]")
+    logger.info('[白荆回廊·日常] 点击%s @ (%s,%s) [%.2f,%.2f]', label or '位置', cx, cy, ratio[0], ratio[1])
     return (cx, cy)
 
 
@@ -875,12 +872,11 @@ def _dismiss_overlay(logger: logging.Logger, hwnd) -> bool:
         if center:
             if name == "关闭" and _in_host_panel_close_zone(hwnd, center):
                 logger.info(
-                    f"[白荆回廊·日常] 「关闭」命中宿主面板右上角 X @ {center}，跳过"
-                    f"（那是列表面板自己的关闭钮，点了会把面板关掉）"
+                    '[白荆回廊·日常] 「关闭」命中宿主面板右上角 X @ %s，跳过（那是列表面板自己的关闭钮，点了会把面板关掉）', center
                 )
                 continue
             _pyautogui_click_guarded(center[0], center[1])
-            logger.info(f"[白荆回廊·日常] 关闭遮挡弹窗（{name}）@ {center}")
+            logger.info('[白荆回廊·日常] 关闭遮挡弹窗（%s）@ %s', name, center)
             time.sleep(0.8)
             return True
     return False

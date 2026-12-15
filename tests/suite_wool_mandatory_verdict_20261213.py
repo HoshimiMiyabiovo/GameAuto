@@ -20,6 +20,7 @@
 
 import io
 import logging
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -198,9 +199,16 @@ def _run_codearts(ocr_seq, wait_seq):
 
 def test_codearts_mandatory_verdict():
     print("[3] codearts_claim 强制核验：浮层未弹/收起假成功全部封堵")
+    # 2026-12-14 起面板判定需 ≥2 个面板独有文案在场（防侧栏会话标题「活动福利…」
+    # 被当成面板行），模拟帧补上「码道控制台 / 我的已用积分」上下文块。
+    panel = [_blk("码道控制台", 0.85, 0.35), _blk("我的已用积分：0/4,500", 0.85, 0.10)]
+
+    def with_panel(*blocks):
+        return list(blocks) + panel
+
     # 1) 悬停后浮层未弹出，且面板没有「待领取」→ 旧口径假成功，现在必须失败
     (ok, msg), clicks, _ = _run_codearts(
-        [[_blk("活动福利", 0.85, 0.25)], [_blk("活动福利", 0.85, 0.25)]],
+        [with_panel(_blk("活动福利", 0.85, 0.25)), with_panel(_blk("活动福利", 0.85, 0.25))],
         [None],
     )
     check("浮层未弹出且无待领取 → 强制判失败（不再假定今日已领）", ok is False, (ok, msg))
@@ -216,7 +224,7 @@ def test_codearts_mandatory_verdict():
     with patch.object(cclaim, "_window_rect", lambda _h: RECT), \
             patch.object(cclaim, "_ensure_visible", lambda _h: (True, "")), \
             patch.object(cclaim, "_locate_avatar", lambda *a, **k: (1100, 70)), \
-            patch.object(cclaim, "_ocr", return_value=[_blk("活动福利", 0.85, 0.25), btn]), \
+            patch.object(cclaim, "_ocr", return_value=with_panel(_blk("活动福利", 0.85, 0.25), btn)), \
             patch.object(cclaim, "_wait_for", side_effect=[((900, 410), btn), _wait_via_judge(None, 1, lambda r: (
                 "claimed" if cclaim.popup_state(r) == "claimed"
                 else ("closed" if cclaim.popup_state(r) == "absent" and cclaim.find_block(r, cclaim.POPUP_LABEL_TEXT) is None else None)
@@ -227,7 +235,7 @@ def test_codearts_mandatory_verdict():
         pass
     # 直接测试：点击后 verify 返回 "closed" → 重悬停复核仍是可领态 → 失败！
     (ok2, msg2), _c2, hovers2 = _run_codearts(
-        [[_blk("活动福利", 0.85, 0.25)], [btn]],
+        [with_panel(_blk("活动福利", 0.85, 0.25)), [btn]],
         [((900, 410), btn), "closed", ((900, 410), btn)],
     )
     check("点击后浮层收起 + 重悬停仍见「每日领取」→ 判失败（防假收起）", ok2 is False and "未生效" in msg2, (ok2, msg2))
@@ -235,21 +243,21 @@ def test_codearts_mandatory_verdict():
 
     # 3) 点击后浮层收起 + 重悬停无浮层 → 判失败
     (ok3, msg3), _c3, _h3 = _run_codearts(
-        [[_blk("活动福利", 0.85, 0.25)], [btn]],
+        [with_panel(_blk("活动福利", 0.85, 0.25)), [btn]],
         [((900, 410), btn), "closed", None],
     )
     check("点击后浮层收起 + 重悬停未出浮层 → 判失败", ok3 is False, (ok3, msg3))
 
     # 4) 点击后浮层收起 + 重悬停见「claimed」→ 判成功
     (ok4, msg4), _c4, _h4 = _run_codearts(
-        [[_blk("活动福利", 0.85, 0.25)], [btn]],
+        [with_panel(_blk("活动福利", 0.85, 0.25)), [btn]],
         [((900, 410), btn), "closed", ("claimed", None)],
     )
     check("点击后浮层收起 + 重悬停见已领态 → 判成功", ok4 is True, (ok4, msg4))
 
     # 5) 点击后直接见「claimed」→ 判成功（不需重悬停）
     (ok5, msg5), _c5, hovers5 = _run_codearts(
-        [[_blk("活动福利", 0.85, 0.25)], [btn]],
+        [with_panel(_blk("活动福利", 0.85, 0.25)), [btn]],
         [((900, 410), btn), "claimed"],
     )
     check("点击后直接见已领态 → 判成功", ok5 is True, (ok5, msg5))
@@ -362,6 +370,7 @@ def test_session_progress_and_collection_guards():
                 patch.object(btr, "run_flow", return_value=(True, "[MINIMAX] 用户已请求停止")), \
                 patch("game_auto.runtime.foreground_flow_runner._load_flow_config", return_value={"enabled": True}), \
                 patch.object(btr, "_close_wool_flow", return_value=False), \
+                patch.dict(os.environ, {"GAMEAUTO_WOOL_STATE_PATH": ""}), \
                 patch.object(wp, "STATE_PATH", p):
             ok_bg, msg_bg = btr.run_wool_flow_background(LOGGER, ["MINIMAX"])
         check("集合层拦截带停止语缀的 ok=True → 不记 ok、整批失败",

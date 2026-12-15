@@ -617,7 +617,7 @@ def check_genshin_daily(cookie: str, device_headers: Optional[Dict[str, str]] = 
             ))
         except Exception as exc:
             msg = str(exc)
-            LOGGER.error("[原神] %s", msg)
+            LOGGER.error("[原神] %s", msg, exc_info=True)
             results.append(GameDailyStatus(
                 game_key="genshin", game_name="原神", uid=uid, nickname=nickname,
                 is_daily_completed=False, errors=[msg],
@@ -656,7 +656,7 @@ def check_hsr_daily(cookie: str, device_headers: Optional[Dict[str, str]] = None
             ))
         except Exception as exc:
             msg = str(exc)
-            LOGGER.error("[星铁] %s", msg)
+            LOGGER.error("[星铁] %s", msg, exc_info=True)
             results.append(GameDailyStatus(
                 game_key="honkai_sr", game_name="崩坏：星穹铁道", uid=uid, nickname=nickname,
                 is_daily_completed=False, errors=[msg],
@@ -698,7 +698,7 @@ def check_zzz_daily(cookie: str, device_headers: Optional[Dict[str, str]] = None
             ))
         except Exception as exc:
             msg = str(exc)
-            LOGGER.error("[绝区零] %s", msg)
+            LOGGER.error("[绝区零] %s", msg, exc_info=True)
             results.append(GameDailyStatus(
                 game_key="zzz", game_name="绝区零", uid=uid, nickname=nickname,
                 is_daily_completed=False, errors=[msg],

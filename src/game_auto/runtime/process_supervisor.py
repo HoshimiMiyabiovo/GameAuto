@@ -97,14 +97,14 @@ class ProcessSupervisor:
                 matching_procs.append(proc)
                 snapshot = ProcessSupervisor.snapshot_process(proc)
                 if snapshot is not None:
-                    logger.debug(f"找到匹配进程: {ProcessSupervisor.describe_process(snapshot)}")
+                    logger.debug('找到匹配进程: %s', ProcessSupervisor.describe_process(snapshot))
                 else:
-                    logger.debug(f"找到匹配进程: {proc_name} (PID: {proc.pid})")
+                    logger.debug('找到匹配进程: %s (PID: %s)', proc_name, proc.pid)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
         if not matching_procs:
             # 进程轮询阶段频繁 miss 属于常态，使用 debug 避免制造误导性告警
-            logger.debug(f"未找到进程: {name_pattern}")
+            logger.debug('未找到进程: %s', name_pattern)
         return sorted(matching_procs, key=ProcessSupervisor._sort_key, reverse=True)
 
     @staticmethod
@@ -131,13 +131,13 @@ class ProcessSupervisor:
         logger = logging.getLogger("GameAutomation")
         while time.time() - start < timeout:
             if ProcessSupervisor.find_process(pattern, cmd_pattern):
-                logger.info(f"进程 {pattern} 启动成功 (等待时间: {int(time.time() - start)} 秒)")
+                logger.info('进程 %s 启动成功 (等待时间: %s 秒)', pattern, int(time.time() - start))
                 return True
             elapsed = int(time.time() - start)
             remaining = timeout - elapsed
-            logger.debug(f"等待进程 {pattern}... (已等待: {elapsed}s, 剩余: {remaining}s)")
+            logger.debug('等待进程 %s... (已等待: %ss, 剩余: %ss)', pattern, elapsed, remaining)
             time.sleep(2)
-        logger.warning(f"进程 {pattern} 启动超时 ({timeout} 秒)")
+        logger.warning('进程 %s 启动超时 (%s 秒)', pattern, timeout)
         return False
 
     @staticmethod
@@ -149,35 +149,35 @@ class ProcessSupervisor:
             return
 
         try:
-            logger.info(f"尝试温和终止{role}: {name} (PID: {pid})")
+            logger.info('尝试温和终止%s: %s (PID: %s)', role, name, pid)
             proc.terminate()
             proc.wait(timeout=timeout)
         except psutil.NoSuchProcess:
             return
         except psutil.TimeoutExpired:
             try:
-                logger.warning(f"温和终止失败，强杀{role}: {name} (PID: {pid})")
+                logger.warning('温和终止失败，强杀%s: %s (PID: %s)', role, name, pid)
                 proc.kill()
                 proc.wait(timeout=timeout)
             except psutil.NoSuchProcess:
                 return
         except Exception as e:
-            logger.error(f"终止{role} {pid} 异常: {str(e)}")
+            logger.error('终止%s %s 异常: %s', role, pid, str(e), exc_info=True)
             return
 
         try:
             if proc.is_running():
-                logger.warning(f"强杀失败，使用 Windows API 强制终止{role}: {name} (PID: {pid})")
+                logger.warning('强杀失败，使用 Windows API 强制终止%s: %s (PID: %s)', role, name, pid)
                 handle = ctypes.windll.kernel32.OpenProcess(1, False, pid)
                 ctypes.windll.kernel32.TerminateProcess(handle, -1)
                 ctypes.windll.kernel32.CloseHandle(handle)
         except psutil.NoSuchProcess:
             return
         except Exception as e:
-            logger.error(f"Windows API 终止{role} {pid} 异常: {str(e)}")
+            logger.error('Windows API 终止%s %s 异常: %s', role, pid, str(e), exc_info=True)
             return
 
-        logger.info(f"{role}已终止: {name} (PID: {pid})")
+        logger.info('%s已终止: %s (PID: %s)', role, name, pid)
 
     @staticmethod
     def safe_kill_process(pid: int, timeout: int = 3):
@@ -192,7 +192,7 @@ class ProcessSupervisor:
         except psutil.NoSuchProcess:
             return
         except Exception as e:
-            logger.error(f"终止进程 {pid} 异常: {str(e)}")
+            logger.error('终止进程 %s 异常: %s', pid, str(e), exc_info=True)
             return
 
         try:

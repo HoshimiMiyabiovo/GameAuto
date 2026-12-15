@@ -22,6 +22,7 @@
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -172,6 +173,18 @@ def test_page_judgement_matrix():
     # 只有「小镇」一个词 → 小镇页不认（词表刻意不含「小镇」）
     only_town = _items(["小镇", "游历"])
     check("小镇页不接受裸「小镇」词", not ny._is_town_page(only_town))
+    # 2026-12-15 提权实跑 #821 帧：HUD 键位提示淡出被 OCR 整帧漏读（4 个锚点 0 命中），
+    # 只剩底部等级行「99(28)级」等文本——等级行兜底判主世界；丢「级」的 99(28) 与
+    # 其它页面的等级写法（86级/等级87可得/小镇已满级）都不算。
+    faded_main = _items(["菠萝农场·种植", "大理", "制外观", "同外观", "99(28)级"])
+    check("HUD 锚点漏读时靠等级行认主世界（12-15 #821 帧）", ny._is_main_world(faded_main))
+    check("等级行丢了「级」不判主世界（主界面菜单帧）",
+          not ny._is_main_world(_items(["角色", "庄园", "背包", "任务", "99(28)"])))
+    check("其它页面的等级写法不算（86级/等级87可得/小镇已满级）",
+          not ny._is_main_world(_items(["86级", "等级87可得", "小镇已满级"])))
+    check("全角括号等级行也认", ny._is_main_world(_items(["99（28）级"])))
+    check("青崖书/游历/小镇/浮层不误判主世界",
+          not any(ny._is_main_world(x) for x in (qys, youli, town, blank)))
     # 低置信度一律不算证据
     low = _items(QINGYASHU_TEXTS, conf=0.3)
     check("置信度 <0.5 不作为证据", not ny._is_qingyashu_page(low))
@@ -346,6 +359,188 @@ def test_ensure_main_world():
     check("未知画面 ESC 熔断后失败", not ok, detail)
 
 
+def test_open_qingyashu():
+    print("[4e] 打开青崖书：F1 是开关，不能盲按（2026-12-14 实机 #808）")
+    logger = _Logger()
+    main = _items(MAIN_TEXTS)
+    qys = _items(QINGYASHU_TEXTS)
+    # 实机时间线：风云狂欢礼升级失败 → _ensure_main_world 按 ESC（一次只退一层，
+    # 落点是看板）→ 旧 _open_qingyashu 盲按 F1 把看板关了 → 20s 空等 → 整块日课判红。
+
+    def already(h):
+        res = ny._open_qingyashu(logger, 1, {}, None, RECT)
+        return res, list(h.keys)
+
+    (ok, detail, _res), keys = _run([qys], already)
+    check("已在看板直接放行", ok is True and "已打开" in detail, detail)
+    check("已在看板一下 F1 都不按（按下去会把看板关掉）", keys == [], keys)
+
+    def swallowed(h):
+        # step_timeout_sec 压到 1s：桩帧里 F1 被吞一次，第二下才开
+        res = ny._open_qingyashu(logger, 1, {"step_timeout_sec": 1.0}, None, RECT)
+        return res, list(h.keys)
+
+    (ok, detail, _res), keys = _run([main, main, main, qys], swallowed)
+    check("F1 被吞一次后重按成功", ok is True and "已打开" in detail, detail)
+    check("确实按了两次 F1（一次被吞 + 一次自愈）", keys.count("f1") == 2, keys)
+
+    def never(h):
+        res = ny._open_qingyashu(logger, 1, {"step_timeout_sec": 1.0}, None, RECT)
+        return res, list(h.keys)
+
+    (ok, detail, _res), keys = _run([main], never)
+    check("两次都打不开 → 如实失败", ok is False and "青崖书" in detail, detail)
+    check("失败前最多按两次 F1（不在过渡页里连按）", keys.count("f1") == 2, keys)
+
+
+def test_youli_visit_and_town_once():
+    print("[4c] 游历路径与小镇路径各自独立（2026-12-16 口径：没有顺序、哪个认出来做哪个）")
+    logger = _Logger()
+    calls = []
+    saved = {}
+
+    def put(name, fn):
+        # 只记第一次的原函数：多次 install 时不能把「已打的桩」当成原函数存下来，
+        # 否则还原时把桩又装回去，后面的用例全拿到上一个用例的帧。
+        if name not in saved:
+            saved[name] = getattr(ny, name)
+        setattr(ny, name, fn)
+
+    def install_youli(task_status=ny.TASK_NONE, module_page=None):
+        del calls[:]
+        page = module_page or YOULI_TEXTS
+        put("_ocr", lambda lg, hw: _items(page))
+        put("_rect", lambda hw: RECT)
+        put("_switch_to_town", lambda *a, **k: (
+            calls.append("town"), (True, "已进入小镇", []))[1])
+        put("_claim_town_harvest", lambda *a, **k: (
+            calls.append("town_claim"), (True, "小镇收菜完成", []))[1])
+        put("_switch_to_youli", lambda *a, **k: (
+            calls.append("youli"), (True, "已进入游历", []))[1])
+        put("run_youli_task", lambda *a, **k: (
+            calls.append("task"),
+            (task_status, "游历页暂无可做任务" if task_status == ny.TASK_NONE
+             else "结算提示已关闭（连点 0 次）"))[1])
+        put("_claim_youli_rewards", lambda *a, **k: (
+            calls.append("youli_claim"),
+            (True, "游历页未见「奖励领取」（可能今日已领）", []))[1])
+        return ny.run_youli_visit(logger, 1, {}, deadline=time.time() + 60)
+
+    try:
+        ok, detail, status = install_youli()
+        check("游历一趟成功", ok, detail)
+        check("游历一趟只跑：游历事件 → 游历奖励，不碰小镇",
+              calls == ["task", "youli_claim"], calls)
+        check("游历没得做是空态不是失败",
+              status == ny.TASK_NONE and ok is True, status)
+        check("说明里写了空态", "暂无可做" in detail, detail)
+
+        ok2, _d2, status2 = install_youli(task_status=ny.TASK_DONE)
+        check("游历做成也是成功", ok2 and status2 == ny.TASK_DONE, status2)
+        check("做成时也只跑一次游历事件", calls.count("task") == 1, calls)
+        check("做成时也不碰小镇", "town" not in calls and "town_claim" not in calls, calls)
+
+        ok3, detail3, status3 = install_youli(task_status=ny.TASK_FAILED)
+        check("游历事件真失败 → 整趟失败", ok3 is False and status3 == ny.TASK_FAILED, detail3)
+        check("失败时不再点游历奖励", "youli_claim" not in calls, calls)
+
+        ok4, detail4, _st4 = install_youli(module_page=MAIN_TEXTS)
+        check("不在游历/小镇模块 → 如实失败（不盲点）",
+              ok4 is False and "模块" in detail4, detail4)
+
+        # 模块恰好开在小镇页：游历路径自己切页签（不要求板上先有小镇卡）
+        put("_ocr", lambda lg, hw: _items(TOWN_TEXTS + ["游历"]))
+        del calls[:]
+        ok5, _d5, _st5 = ny.run_youli_visit(logger, 1, {}, deadline=time.time() + 60)
+        check("开在小镇页时先切到游历页再做事",
+              ok5 and calls[:1] == ["youli"] and "task" in calls, calls)
+
+        # 小镇路径：只领小镇，不找任务标记、不点游历奖励
+        put("_ocr", lambda lg, hw: _items(YOULI_TEXTS))
+        del calls[:]
+        ok6, detail6 = ny.claim_town_once(logger, 1, {}, None)
+        check("小镇一趟成功", ok6, detail6)
+        check("小镇一趟只跑：切小镇 → 领取",
+              calls == ["town", "town_claim"], calls)
+        check("小镇一趟不碰游历", "task" not in calls and "youli_claim" not in calls, calls)
+
+        # 不在模块页 → 小镇路径如实失败
+        put("_ocr", lambda lg, hw: _items(MAIN_TEXTS))
+        ok7, detail7 = ny.claim_town_once(logger, 1, {}, None)
+        check("不在模块页时小镇路径如实失败",
+              ok7 is False and "模块" in detail7, detail7)
+    finally:
+        for name, fn in saved.items():
+            setattr(ny, name, fn)
+
+
+def test_youli_task_states():
+    print("[4d] 游历事件三态：做完 / 没得做（空态）/ 通道坏了（失败）")
+    logger = _Logger()
+    card = _items(["任务卡", "前往"])
+    settle = _items(SETTLE_TEXTS)
+    youli = _items(YOULI_TEXTS)
+
+    def run(frames, marker, step=None):
+        def scenario(_h):
+            return ny.run_youli_task(logger, 1, step or {}, None, None, None,
+                                     time.time() + 60)
+        return _run(frames, scenario, marker=marker)
+
+    status, detail = run([card, settle], marker=((800, 500), "x.png"))
+    check("模板命中 + 任务卡 + 结算提示 → 做完", status == ny.TASK_DONE, (status, detail))
+
+    status, detail = run([youli], marker=(None, ""),
+                         step={"marker_point_fracs": [[0.2, 0.2]], "step_timeout_sec": 0.5})
+    check("候选点都点不出任务卡 → 空态（不是失败）", status == ny.TASK_NONE, (status, detail))
+
+    status, detail = run([youli], marker=(None, "模板文件不存在（x.png）"))
+    check("定位通道坏了 → 如实失败", status == ny.TASK_FAILED, (status, detail))
+
+    narr = _items(["一直不变的旁白"])
+    status, detail = run([card, narr], marker=((800, 500), "x.png"),
+                         step={"max_clicks": 1})
+    check("事件推进失败（连点超限）仍算失败", status == ny.TASK_FAILED, (status, detail))
+
+
+def test_town_when_already_there():
+    print("[4d2] 小镇路径已在页内时不再切页签")
+    logger = _Logger()
+    town = _items(TOWN_TEXTS + ["游历"])
+
+    def scenario(h):
+        res = ny.claim_town_once(logger, 1, {}, None)
+        return res, list(h.clicks)
+
+    (ok, detail), clicks = _run([town, town, town], scenario)
+    check("已在小镇页 → 直接领取", ok, detail)
+    check("只点了一次「点击领取」（没有多点页签）", len(clicks) == 1, clicks)
+    if clicks:
+        # 合成帧里「点击领取」固定排在上部（y 比页签高），用它区分「点到页签」还是「点到领取」
+        check("点击落在上方领取按钮那一带（不是底部页签）",
+              clicks[0][1] < H * 0.50, clicks)
+
+
+def test_switch_back_to_youli():
+    print("[4e] 小镇页切回游历页")
+    logger = _Logger()
+    # 小镇页左下是「小镇 / 游历」双页签：实帧里两个页签都常驻，判据靠专属标记区分页面。
+    town = _items(TOWN_TEXTS + ["游历"])
+    youli = _items(YOULI_TEXTS)
+
+    def scenario(_h):
+        return ny._switch_to_youli(logger, 1, {}, None, RECT)
+
+    ok, detail, _res = _run([youli], scenario)
+    check("已在游历页时零动作通过", ok and detail == "已在游历页", detail)
+
+    ok, detail, _res = _run([town, youli, youli], scenario)
+    check("小镇页点「游历」页签 → 进游历页", ok and "游历" in detail, detail)
+
+    ok, detail, _res = _run([_items(["某段无关文字"]), _items(["某段无关文字"])], scenario)
+    check("找不到游历页签 → 如实失败", not ok, detail)
+
+
 # ── [5] 接线 ────────────────────────────────────────────────────────────────
 
 def test_wiring():
@@ -373,10 +568,14 @@ def test_wiring():
     check("示例配置有 NSHM_DAILY", "NSHM_DAILY" in cfg)
     flow = cfg.get("NSHM_DAILY") or {}
     steps = flow.get("steps") or []
-    check("NSHM_DAILY 第一步是 nshm_youli", bool(steps) and steps[0].get("action") == "nshm_youli",
-          steps[:1])
-    check("NSHM_DAILY 带连点熔断参数", bool(steps) and "max_clicks" in steps[0], steps[:1])
-    tpls = (steps[0].get("marker_templates") if steps else None) or []
+    # 2026-12-16 起示例首步升级为看板 `nshm_daily`（游历收进 `youli` 子字典）；
+    # 只配旧 `nshm_youli` 的配置仍合法，两种形状都认。
+    first = steps[0] if steps else {}
+    youli_cfg = first.get("youli") if isinstance(first.get("youli"), dict) else first
+    check("NSHM_DAILY 首步是看板或游历",
+          first.get("action") in ("nshm_daily", "nshm_youli"), steps[:1])
+    check("NSHM_DAILY 带连点熔断参数", "max_clicks" in youli_cfg, youli_cfg)
+    tpls = youli_cfg.get("marker_templates") or []
     check("示例配置带蓝档标记模板", len(tpls) >= 1, tpls)
     check("示例配置里的模板文件都存在", all((PROJECT_ROOT / t).exists() for t in tpls), tpls)
     check("模块默认模板文件都存在",
@@ -395,7 +594,12 @@ def main():
     test_marker_channels()
     test_task_card_go_guard()
     test_claim_and_town()
+    test_youli_visit_and_town_once()
+    test_youli_task_states()
+    test_town_when_already_there()
+    test_switch_back_to_youli()
     test_ensure_main_world()
+    test_open_qingyashu()
     test_wiring()
     print()
     if FAILURES:

@@ -21,6 +21,10 @@
     实测值回归：标签+按钮并块时点击点落在按钮中心而非两块之间）；
 [5] 轨迹常量：JUNCTION_ENTRY_DX（水平左移进层=从连接处过）、头像搜索区锁
     窗口顶部条带（设置面板「账号」行同款人形图标 0.997 误命中）。
+[6] 同名词防护（2026-12-14 #812/#818 回放）：侧栏会话标题「活动福利OCR误判
+    今日已领」不再被当面板行/已领态——面板需 ≥2 个独有文案，候选按上下文
+    就近消歧，已领/按钮只认独立短块或带浮层标签的并块；整个 claim_daily 回放
+    必须点头像 → 悬停面板行 → 点领取。
 
 跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_codearts_wool_20261116.py -q
 （经 tests/test_suites.py 子进程跑；直接文件调用有 stdout 包装 capture 老毛病）
@@ -188,10 +192,98 @@ def test_pure_functions():
           cclaim.AVATAR_REGION_H_FRAC <= 0.08, cclaim.AVATAR_REGION_H_FRAC)
 
 
+def test_sidebar_title_same_name_replay():
+    print("[6] #812/#818 回放：会话标题含「活动福利/今日已领」不再骗过面板/已领判定")
+    import logging
+    from unittest.mock import patch
+
+    log = logging.getLogger("suite_codearts_replay")
+    log.addHandler(logging.NullHandler())
+
+    sidebar = [
+        {"text": "活动福利OCR误判今日已领", "center": (111, 386), "confidence": 0.96},
+        {"text": "活动福利OCR误判今日已领", "center": (177, 419), "confidence": 1.0},
+    ]
+    panel_ctx = [
+        {"text": "我的已用积分：56.15/4,600", "center": (1601, 105), "confidence": 0.97},
+        {"text": "码道控制台", "center": (1556, 252), "confidence": 1.0},
+        {"text": "退出登录", "center": (1649, 436), "confidence": 1.0},
+    ]
+    row = {"text": "活动福利", "center": (1550, 208), "confidence": 1.0}
+    btn = {"text": "每日领取", "center": (1480, 315), "box": (1444, 304, 1516, 327), "confidence": 0.98}
+    label = {"text": "每日签到领100积分", "center": (1300, 315), "confidence": 1.0}
+    label50 = {"text": "每日签到领50积分", "center": (1278, 578), "confidence": 1.0}
+    claimed = {"text": "今日已领", "center": (1453, 577), "confidence": 1.0}
+
+    check("侧栏标题 + 无面板上下文 → 不认成面板行（#812/#818 根因）",
+          cclaim.find_benefit_row(sidebar) is None, cclaim.find_benefit_row(sidebar))
+    check("面板开着 + 侧栏同名标题同帧 → 选面板行（按上下文就近消歧）",
+          cclaim.find_benefit_row(sidebar + panel_ctx + [row]) is row)
+    check("只有 1 个面板独有文案 → 仍不认面板（≥2 双证据）",
+          cclaim.find_benefit_row(sidebar + panel_ctx[:1] + [row]) is None)
+    merged = {"text": "活动福利您有权益待领取>", "center": (1638, 208), "confidence": 0.95}
+    check("并块行贴近面板上下文 → 仍可认出",
+          cclaim.find_benefit_row(sidebar + panel_ctx + [merged]) is merged)
+    check("并块行缺席、只剩侧栏长句 → 距离闸挡住不认",
+          cclaim.find_benefit_row(sidebar + panel_ctx) is None)
+    check("侧栏标题含「今日已领」子串 → 不判 claimed",
+          cclaim.popup_state(sidebar) == "absent", cclaim.popup_state(sidebar))
+    check("verify_verdict: 侧栏标题帧不再假成功 claimed",
+          cclaim.verify_verdict(sidebar) == "closed", cclaim.verify_verdict(sidebar))
+    check("verify_verdict: 浮层标签 + 已领短块 → claimed",
+          cclaim.verify_verdict(panel_ctx + sidebar + [label50, claimed]) == "claimed")
+    check("verify_verdict: 有已领短块但无浮层标签 → 不判 claimed",
+          cclaim.verify_verdict(sidebar + [claimed]) is None)
+    long_btn_title = {"text": "每日领取失败原因排查", "center": (120, 400), "confidence": 0.99}
+    check("侧栏标题含「每日领取」子串 → 不认成按钮",
+          cclaim.find_claim_button(sidebar + [long_btn_title]) is None)
+    check("按钮精确块 / 带浮层标签的并块仍可认",
+          cclaim.find_claim_button([btn]) is btn
+          and cclaim.find_claim_button(
+              [{"text": "每日签到领100积分每日领取", "center": (1384, 315)}]) is not None)
+
+    # 端到端回放：入口预检帧只有侧栏标题 → 必须点头像；后续悬停面板行、点领取
+    rect = (0, 0, 1920, 1032)
+    precheck_frames = [
+        sidebar,
+        panel_ctx + sidebar + [row],
+    ]
+    wait_frames = [
+        panel_ctx + sidebar + [row],           # 点完头像等面板
+        panel_ctx + sidebar + [label, btn],    # 悬停后等签到浮层
+        panel_ctx + sidebar + [label50, claimed],  # 点击后核验
+    ]
+    clicks, hovers = [], []
+
+    def fake_wait(_logger, _hwnd, judge, _t, _iv, stop_check=None):
+        return judge(wait_frames.pop(0))
+
+    def fake_ocr(_logger, _hwnd):
+        return precheck_frames.pop(0) if precheck_frames else panel_ctx + sidebar + [label, btn]
+
+    with patch.object(cclaim, "_window_rect", lambda _h: rect), \
+            patch.object(cclaim, "_ensure_visible", lambda _h: (True, "")), \
+            patch.object(cclaim, "_ocr", side_effect=fake_ocr), \
+            patch.object(cclaim, "_wait_for", side_effect=fake_wait), \
+            patch.object(cclaim, "_locate_avatar", lambda *a, **k: (1794, 19)), \
+            patch.object(cclaim, "_click", lambda h, lx, ly: clicks.append((lx, ly))), \
+            patch.object(cclaim, "_hover", lambda h, lx, ly, duration=0.2: hovers.append((lx, ly))), \
+            patch.object(cclaim.time, "sleep", lambda _s: None):
+        ok, msg = cclaim.claim_daily(log, 1234)
+    check("回放 #812/#818：入口预检修复后走「点头像→悬停面板行→点领取」",
+          ok is True, (ok, msg))
+    check("第 1 次点击是个人图标（不再跳过点头像）",
+          bool(clicks) and clicks[0] == (1794, 19), clicks)
+    check("悬停面板行 (1550,208) 而不是侧栏会话标题",
+          (1550, 208) in hovers and (111, 386) not in hovers and (177, 419) not in hovers,
+          hovers)
+
+
 def main():
     test_wiring()
     test_template()
     test_pure_functions()
+    test_sidebar_title_same_name_replay()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

@@ -119,7 +119,7 @@ def load_wuwa_gacha(file_path: str) -> Dict[str, List[WuwaGachaRecord]]:
         ws = wb[sheet_name]
         headers = [ws.cell(1, i).value for i in range(1, ws.max_column + 1)]
         if headers[:7] != SHEET_HEADERS:
-            _logger.warning(f"Sheet {sheet_name} headers mismatch: {headers}")
+            _logger.warning('Sheet %s headers mismatch: %s', sheet_name, headers)
             continue
 
         records: List[WuwaGachaRecord] = []
@@ -157,7 +157,7 @@ def load_wuwa_gacha(file_path: str) -> Dict[str, List[WuwaGachaRecord]]:
 
         if records:
             results[sheet_name] = records
-            _logger.info(f"Sheet {sheet_name} ({pool_display}): {len(records)} records")
+            _logger.info('Sheet %s (%s): %s records', sheet_name, pool_display, len(records))
 
     wb.close()
     return results
@@ -217,18 +217,18 @@ def load_wuwa_pool_json(file_paths) -> List[WuwaGachaRecord]:
             with open(file_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except (json.JSONDecodeError, OSError) as exc:
-            _logger.warning(f"读取 pool.json 失败 {file_path}: {exc}")
+            _logger.warning('读取 pool.json 失败 %s: %s', file_path, exc)
             continue
 
         if not isinstance(data, dict):
-            _logger.warning(f"pool.json 顶层不是 dict: {file_path}")
+            _logger.warning('pool.json 顶层不是 dict: %s', file_path)
             continue
 
         per_file_count = 0
         for sheet_name, items in data.items():
             pool_display = SHEET_POOL_MAP.get(sheet_name)
             if pool_display is None:
-                _logger.info(f"跳过未知卡池 sheet: {sheet_name} (file={file_path})")
+                _logger.info('跳过未知卡池 sheet: %s (file=%s)', sheet_name, file_path)
                 continue
             if not isinstance(items, list):
                 continue
@@ -272,12 +272,11 @@ def load_wuwa_pool_json(file_paths) -> List[WuwaGachaRecord]:
                     )
                     per_file_count += 1
                 except Exception as exc:
-                    _logger.warning(f"解析记录失败 item={item} err={exc}")
+                    _logger.warning('解析记录失败 item=%s err=%s', item, exc)
                     continue
 
         _logger.info(
-            f"加载 pool.json: {file_path}, 本文件新增 {per_file_count} 条, "
-            f"累计去重后 {len(seen)} 条"
+            '加载 pool.json: %s, 本文件新增 %s 条, 累计去重后 %s 条', file_path, per_file_count, len(seen)
         )
 
     records = list(seen.values())

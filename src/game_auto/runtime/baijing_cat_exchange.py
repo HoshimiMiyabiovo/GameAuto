@@ -129,7 +129,7 @@ def load_cat_exchange_plan(logger: logging.Logger) -> Dict:
         cfg = _cfg_manager.load(force=True) or {}
         section = (cfg.get("baijing") or {}).get("cat_exchange") or {}
     except Exception as e:  # noqa: BLE001 - 配置读失败只降级，不炸一条龙
-        logger.warning(f"[白荆回廊·有猫兑换] 读取配置失败（按空清单处理）: {e}")
+        logger.warning('[白荆回廊·有猫兑换] 读取配置失败（按空清单处理）: %s', e)
         return plan
 
     plan["enabled"] = bool(section.get("enabled", True))
@@ -292,29 +292,29 @@ def open_cat_exchange(logger: logging.Logger, hwnd, stop_check=None) -> bool:
         last_results = results
         got = _resolve_column_entry(logger, hwnd, results, CAT_EXCHANGE_ENTRY_TEXTS)
         logger.info(
-            f"[白荆回廊·有猫兑换] 第 {attempt} 轮左列识别：{got['dump'] or '（本列无文本）'}"
+            '[白荆回廊·有猫兑换] 第 %s 轮左列识别：%s', attempt, got['dump'] or '（本列无文本）'
         )
         if not got["point"]:
             last_detail = (
                 f"左列定位失败：{got['how']}｜{got['dump'] or '本列无文本'}（不点写死坐标）"
             )
-            logger.warning(f"[白荆回廊·有猫兑换] {last_detail}")
+            logger.warning('[白荆回廊·有猫兑换] %s', last_detail)
             break
         if clicked and _same_click_target(clicked, got["point"]):
             last_detail = (
                 f"两轮定位到同一坐标 {got['point']} 页面仍未切换｜{got['dump'] or '本列无文本'}"
             )
-            logger.warning(f"[白荆回廊·有猫兑换] {last_detail}")
+            logger.warning('[白荆回廊·有猫兑换] %s', last_detail)
             break
         _pyautogui_click_guarded(*got["point"])
         clicked = got["point"]
         last_detail = f"已点 {got['point']}（{got['how']}）仍未出现页签行"
-        logger.info(f"[白荆回廊·有猫兑换] 点击左列「有猫兑换」@ {got['point']}（{got['how']}）")
+        logger.info('[白荆回廊·有猫兑换] 点击左列「有猫兑换」@ %s（%s）', got['point'], got['how'])
         time.sleep(1.8)
         if _wait_page_markers(logger, hwnd, CAT_PAGE_MARKERS, timeout=8.0, stop_check=stop_check):
             logger.info("[白荆回廊·有猫兑换] 已进入有猫兑换页")
             return True
-        logger.warning(f"[白荆回廊·有猫兑换] 点完未出现「有猫兑换」页签行（{got['how']}）")
+        logger.warning('[白荆回廊·有猫兑换] 点完未出现「有猫兑换」页签行（%s）', got['how'])
     _record_step_failure(
         logger, hwnd, "有猫兑换入口", last_detail,
         flow_key="BaiJingCatExchange", ocr_results=last_results,
@@ -328,10 +328,10 @@ def switch_cat_tab(logger: logging.Logger, hwnd, tab_name: str, stop_check=None)
         return True
     tab = _ocr_best_match(logger, (tab_name,), hwnd, frac_region=CAT_TAB_REGION, min_conf=0.55)
     if not tab:
-        logger.warning(f"[白荆回廊·有猫兑换] 未找到页签 {tab_name!r}，留在当前页签")
+        logger.warning('[白荆回廊·有猫兑换] 未找到页签 %r，留在当前页签', tab_name)
         return False
     _pyautogui_click_guarded(*tab["center"])
-    logger.info(f"[白荆回廊·有猫兑换] 切到页签 {tab_name!r} @ {tab['center']}")
+    logger.info('[白荆回廊·有猫兑换] 切到页签 %r @ %s', tab_name, tab['center'])
     time.sleep(1.5)
     return True
 
@@ -353,18 +353,17 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
     match = _find_name_match(results, name, abs_grid)
     if not match:
         out.update(state="missing", detail="当前页签商品网格里没找到该商品")
-        logger.warning(f"[白荆回廊·有猫兑换] {name} 未在网格中找到（可能不在当前页签/需翻页）")
+        logger.warning('[白荆回廊·有猫兑换] %s 未在网格中找到（可能不在当前页签/需翻页）', name)
         return out
     name_center = (int(match["center"][0]), int(match["center"][1]))
     logger.info(
-        f"[白荆回廊·有猫兑换] 命中商品 {name!r}（OCR {match.get('text')!r} "
-        f"conf {float(match.get('confidence') or 0):.2f}）@ {name_center}"
+        '[白荆回廊·有猫兑换] 命中商品 %r（OCR %r conf %.2f）@ %s', name, match.get('text'), float(match.get('confidence') or 0), name_center
     )
 
     sold = _find_sold_out_near(results, name_center, win_region)
     if sold:
         out.update(state="sold_out", detail=f"卡片标记 {sold!r}，不可购买")
-        logger.info(f"[白荆回廊·有猫兑换] {name} {out['detail']}")
+        logger.info('[白荆回廊·有猫兑换] %s %s', name, out['detail'])
         return out
 
     # 价格数字优先用 OCR 命中；读不到（个位价常漏检）走比例兜底
@@ -372,7 +371,7 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
     if price_hit:
         price = _parse_price(str(price_hit.get("text") or ""))
         click_point = (int(price_hit["center"][0]), int(price_hit["center"][1]))
-        logger.info(f"[白荆回廊·有猫兑换] {name} 价格 {price}（OCR 命中）")
+        logger.info('[白荆回廊·有猫兑换] %s 价格 %s（OCR 命中）', name, price)
     else:
         price = None
         if win_region:
@@ -382,8 +381,7 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
                 int(name_center[1] + CAT_PRICE_DY * height),
             )
             logger.info(
-                f"[白荆回廊·有猫兑换] {name} 价格数字未识别（常见于个位价），"
-                f"按比例兜底点击 {click_point}"
+                '[白荆回廊·有猫兑换] %s 价格数字未识别（常见于个位价），按比例兜底点击 %s', name, click_point
             )
         else:
             out.update(state="failed", detail="窗口区域不可用，无法定位价格按钮")
@@ -391,7 +389,7 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
     out["price"] = price
 
     _pyautogui_click_guarded(*click_point)
-    logger.info(f"[白荆回廊·有猫兑换] 点击 {name} 价格按钮 @ {click_point}")
+    logger.info('[白荆回廊·有猫兑换] 点击 %s 价格按钮 @ %s', name, click_point)
     if not _wait_page_markers(
         logger,
         hwnd,
@@ -408,13 +406,13 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
             fresh = ocr_window_content(logger, hwnd=hwnd)
             sold_after = _find_sold_out_near(fresh or [], name_center, win_region)
         except Exception as e:  # noqa: BLE001
-            logger.debug(f"[白荆回廊·有猫兑换] 复查售罄标记失败: {e}")
+            logger.debug('[白荆回廊·有猫兑换] 复查售罄标记失败: %s', e)
         if sold_after:
             out.update(state="sold_out", detail=f"点击后卡片标记 {sold_after!r}，已买完")
-            logger.info(f"[白荆回廊·有猫兑换] {name} {out['detail']}")
+            logger.info('[白荆回廊·有猫兑换] %s %s', name, out['detail'])
             return out
         out.update(state="no_dialog", detail="点击后未出现购买弹窗（可能点到非交互元素）")
-        logger.warning(f"[白荆回廊·有猫兑换] {name} {out['detail']}")
+        logger.warning('[白荆回廊·有猫兑换] %s %s', name, out['detail'])
         return out
 
     # 需要买满剩余库存时点「最大」：该按钮**无文字**、本页签从未做过锚点定标，
@@ -422,7 +420,7 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
     # 直接失败取证，让调用方改用 qty 逐件买（已实测路径）。
     if item.get("max_qty"):
         out.update(state="max_unsupported", detail="配置要求点「最大」，但该按钮无文字未定标，拒绝盲点（请改用 qty）")
-        logger.warning(f"[白荆回廊·有猫兑换] {name} {out['detail']}")
+        logger.warning('[白荆回廊·有猫兑换] %s %s', name, out['detail'])
         _record_step_failure(
             logger, hwnd, "有猫兑换买满", f"{name}: {out['detail']}", flow_key="BaiJingCatExchange",
         )
@@ -435,12 +433,12 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
         if total is None:
             _dismiss_overlay(logger, hwnd)
             out.update(state="price_unknown", detail=f"读不到合计金额，无法校验上限 {max_price}，放弃购买")
-            logger.warning(f"[白荆回廊·有猫兑换] {name} {out['detail']}")
+            logger.warning('[白荆回廊·有猫兑换] %s %s', name, out['detail'])
             return out
         if total > max_price:
             _dismiss_overlay(logger, hwnd)
             out.update(state="over_price", price=total, detail=f"合计 {total} > 上限 {max_price}，放弃购买")
-            logger.warning(f"[白荆回廊·有猫兑换] {name} {out['detail']}")
+            logger.warning('[白荆回廊·有猫兑换] %s %s', name, out['detail'])
             return out
 
     hit = _ocr_best_match(
@@ -448,17 +446,17 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
     )
     if hit:
         _pyautogui_click_guarded(*hit["center"])
-        logger.info(f"[白荆回廊·有猫兑换] 点击「购买」@ {hit['center']}")
+        logger.info('[白荆回廊·有猫兑换] 点击「购买」@ %s', hit['center'])
     else:
         _click_ratio(logger, hwnd, SHOP_BUY_FALLBACK, "「购买」（比例兜底）")
     state = _wait_purchase_settled(logger, hwnd, timeout=12.0, stop_check=stop_check)
     _dismiss_overlay(logger, hwnd)
     if state == "purchased":
         out.update(state="purchased", detail="购买成功")
-        logger.info(f"[白荆回廊·有猫兑换] {name} 购买成功")
+        logger.info('[白荆回廊·有猫兑换] %s 购买成功', name)
     else:
         out.update(state="unconfirmed", detail="点了购买但没确认到账")
-        logger.warning(f"[白荆回廊·有猫兑换] {name} {out['detail']}")
+        logger.warning('[白荆回廊·有猫兑换] %s %s', name, out['detail'])
     return out
 
 
@@ -543,7 +541,7 @@ def buy_cat_exchange_items(
 
     if stopped:
         result["detail"] = "用户停止"
-        logger.info(f"[白荆回廊·有猫兑换] {result['detail']}（已买 {result['purchased']} 件）")
+        logger.info('[白荆回廊·有猫兑换] %s（已买 %s 件）', result['detail'], result['purchased'])
         return result
 
     if result["purchased"]:
@@ -565,7 +563,7 @@ def buy_cat_exchange_items(
             + (f"；未找到/已买完：{'、'.join(result['missing'])}" if result["missing"] else "")
             + (f"；失败：{'、'.join(result['failed'])}" if result["failed"] else "")
         )
-    logger.info(f"[白荆回廊·有猫兑换] 结果 {result['status']}：{result['detail']}")
+    logger.info('[白荆回廊·有猫兑换] 结果 %s：%s', result['status'], result['detail'])
     return result
 
 
@@ -581,11 +579,11 @@ def run_cat_exchange_monthly(logger: logging.Logger, hwnd=None, stop_check=None)
     plan = load_cat_exchange_plan(logger)
     if not plan.get("enabled"):
         result["detail"] = "配置已关闭（baijing.cat_exchange.enabled=false）"
-        logger.info(f"[白荆回廊·有猫兑换] {result['detail']}")
+        logger.info('[白荆回廊·有猫兑换] %s', result['detail'])
         return result
     if not plan["items"]:
         result["detail"] = "购买清单为空（待定，暂不购买）"
-        logger.info(f"[白荆回廊·有猫兑换] {result['detail']}")
+        logger.info('[白荆回廊·有猫兑换] %s', result['detail'])
         return result
 
     hwnd = _ensure_window(logger, hwnd)
@@ -602,7 +600,7 @@ def run_cat_exchange_monthly(logger: logging.Logger, hwnd=None, stop_check=None)
         is_main, evidence = detect_baijing_main_ui(logger, hwnd, budget_sec=3.0)
     if not is_main:
         result.update(status="skipped", detail=f"未处于主界面（证据: {evidence}）")
-        logger.warning(f"[白荆回廊·有猫兑换] {result['detail']}，本次跳过")
+        logger.warning('[白荆回廊·有猫兑换] %s，本次跳过', result['detail'])
         return result
 
     if not open_cat_exchange(logger, hwnd, stop_check=stop_check):

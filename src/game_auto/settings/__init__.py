@@ -166,10 +166,14 @@ def get_script_display_name(app_key: str, script_choice: Optional[str] = None) -
     with _RUNTIME_LOCK:
         app_key = resolve_app_key(app_key)
         cfg = APPS.get(app_key, {})
-        if script_choice and "launcher_options" in cfg:
-            opt = next((o for o in cfg["launcher_options"] if o["name"] == script_choice), None)
-            if opt:
-                return opt.get("display_name", opt["name"])
+        if script_choice:
+            for key in ("launcher_options", "periodic_launch_options"):
+                opt = next(
+                    (o for o in cfg.get(key) or [] if o.get("name") == script_choice),
+                    None,
+                )
+                if opt:
+                    return opt.get("display_name", opt["name"])
         return cfg.get("script_name", "默认脚本")
 
 

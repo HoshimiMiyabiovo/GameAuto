@@ -154,8 +154,12 @@ flowchart TB
 | `_cooldown_before_next_task` | 任务间隔冷却，防上一个启动器抢焦点 |
 | `_cleanup_by_pid_only(config)` | 只认本轮亲手拉起的 PID，按 PID+创建时间+进程名校验身份；用于同名启动器游戏（白银之城/逆水寒） |
 
-`cleanup_by_pid_only` 是 2026-12-12 新增的按游戏开关（默认关）：开启后不再按启动器文件名全机通杀，
-避免误杀其他游戏同名的 `Launcher.exe`；显式配置的 `cleanup_processes` / `cleanup_cmd_patterns` 仍然生效。
+`cleanup_by_pid_only` 是 2026-12-12 新增的按游戏开关（默认关；白银之城、逆水寒档案已开）：
+开启后不再按启动器文件名全机通杀，避免误杀其他游戏同名的 `Launcher.exe`；显式配置的
+`cleanup_processes` / `cleanup_cmd_patterns` 仍然生效。
+2026-12-15 补漏：`_sweep_post_close_launcher_once` 扫 `game.exe` 目录得出的 launcher
+文件名（逆水寒 `game\Launcher.exe`）在 PID-only 下也不再进全机候选名，只清 exe 路径
+确实在该游戏 `game` 目录内的同名进程。
 
 ### 2.4 module_mode（常驻 runner）
 
@@ -266,6 +270,8 @@ press_key               wait_for_log
 |---|---|---|
 | `flow_vision.py` | 模板缓存、单次 OpenCV 匹配、窗口/屏幕定位、OCR 标注、区域换算 | **只放原子能力，不放编排**；runner 保留同名转发函数，套件靠 `patch.object(ffr, ...)` 打桩 |
 | `window_ops.py` | 窗口矩形/点击/OCR/前台化+30% 遮挡复核/进程探测的**唯一实现** | 各领取脚本/启动器以别名导入；重量级依赖函数内惰性导入 |
+| `ocr_text.py` | OCR 文本归一化（去空白/间隔点/省略号/首尾装饰符/小写） | 唯一实现、零重依赖；各模块 `_norm_text` 只做别名/转发 |
+| `ocr_poll.py` | OCR 轮询等待与分相预算 | `wait_for_ocr` 每轮心跳+stop_check；`claim_budget` 返回 `(deadline, budgeted, stopped)` |
 | `ui_coords.py` | UI 坐标比例换算 | 纯函数 |
 | `ocr_click_tester.py` | 截图与 OCR 底座（见下） | 不感知业务流程 |
 

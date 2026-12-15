@@ -139,7 +139,7 @@ def test_real_log():
 def test_wiring():
     print("[5] 调用点接线")
     import inspect
-    src = inspect.getsource(tbr._run_single_task)
+    src = inspect.getsource(tbr._apply_post_verdicts)
     check("ZenlessZoneZero 分支调用兜底", "app_key == \"ZenlessZoneZero\":" in src
           and "_apply_zzz_activity_verdict" in src)
 

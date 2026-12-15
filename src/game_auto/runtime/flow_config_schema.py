@@ -71,6 +71,9 @@ BUILTIN_ACTIONS: Tuple[str, ...] = (
     # 子任务（无固定先后）→ 不认识的卡点右上角刷新 → 点 100 进度节点
     # （见 runtime/nshm_daily.py；它是游历的上层，单跑游历仍用 nshm_youli）
     "nshm_daily",
+    # 逆水寒手游：回赞（主世界 ESC → 主页 → 详情 → 记录 → 逐条当天记录回赞 → 回主世界，
+    # 见 runtime/nshm_like_back.py）
+    "nshm_like_back",
     "press_key",
     "wait_for_log",
 )
@@ -86,8 +89,10 @@ SIMPLE_ACTIONS: Tuple[str, ...] = (
 
 SUPPORTED_ACTIONS: Tuple[str, ...] = SIMPLE_ACTIONS + BUILTIN_ACTIONS
 
-# 会被当模板图去读的字段（含 step.items[] / step.shop_groups[] 里的同名键）。
-# 与 _normalize_flow_paths 锚定的字段保持一致，新增模板字段两处一起改。
+# 会被当模板图去读的字段（含 step.items[] / step.shop_groups[] / step.youli
+# 里的同名键）。与 _normalize_flow_paths 锚定的字段保持一致，新增模板字段两处一起改。
+# marker_template(s)：游历任务标记（nshm_youli 的 color_match 通道）。2026-12-15
+# 补登记——漏了它等于校验器不看这两张图，配置写错图名只能等实机跑到那一步才炸。
 TEMPLATE_KEYS: Tuple[str, ...] = (
     "template",
     "confirm_template",
@@ -98,6 +103,8 @@ TEMPLATE_KEYS: Tuple[str, ...] = (
     "exit_marker_template",
     "limit_template",
     "quantity_max_template",
+    "marker_template",
+    "marker_templates",
 )
 
 # execute_confirm_strategy 认识的确认类型；其他值会静默降级成"无确认"
@@ -298,9 +305,10 @@ def _is_positive_int(value: Any) -> bool:
 def _iter_template_values(step: Dict[str, Any]):
     """遍历步骤里所有模板字段，产出 (字段路径, 模板路径)。
 
-    递归进 items[] / shop_groups[].items[]：`zzz_shop_buy` 的模板深两层
+    递归进 items[] / shop_groups[].items[] / youli：`zzz_shop_buy` 的模板深两层
     （shop_groups[i].items[j].template），只查一层会把"永远匹配不上"的采购项
-    漏过去。深度上限 3 只是防配置自引用造成无限递归。
+    漏过去；`youli` 是 `nshm_daily` 的游历子步骤，`marker_templates` 就写在它
+    下面，不递归等于没登记这两个字段。深度上限 3 只是防配置自引用造成无限递归。
     """
 
     def walk(node: Dict[str, Any], prefix: str, depth: int):
@@ -321,6 +329,11 @@ def _iter_template_values(step: Dict[str, Any]):
             for index, item in enumerate(seq):
                 if isinstance(item, dict):
                     yield from walk(item, f"{prefix}{nested}[{index}].", depth + 1)
+        # 嵌套子步骤（单个 dict，不是列表）
+        for nested in ("youli",):
+            sub = node.get(nested)
+            if isinstance(sub, dict):
+                yield from walk(sub, f"{prefix}{nested}.", depth + 1)
 
     yield from walk(step, "", 0)
 
