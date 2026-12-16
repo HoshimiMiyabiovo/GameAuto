@@ -31,7 +31,7 @@
 7f. 拍照子任务页面判据（2026-12-13）：拍照模式 / 拍照结果海报互相排除，
    青崖书（同屏带「拍照」卡名）两页都不判，左侧竖排页签词不作判据；
 7g. 拍照子任务编排：点卡 → **只按一次回车** → 回车没反应才点快门兜底 →
-   点空白关海报 → ESC 回大世界；没拍到 / 海报关不掉 / 看板没这张卡都如实失败
+   点空白关海报 → 右上 ✕ → ESC 三条退路关结果浮层（2026-12-18 补，关不掉不判红）→ ESC 回大世界；没拍到 / 海报关不掉 / 看板没这张卡都如实失败
    并先取证，不把「按了回车」写成「拍成了」，也不带着浮层往下走；
 8. 编排：一次完整轮转的调用顺序与摘要文案；卡名全空时只领取、不跑子任务；
    刷不掉的卡进摘要；一次收益都没有时**如实失败**；
@@ -854,8 +854,12 @@ def test_photo_pages():
 
 
 def _install_photo_harness(*, enter_works=True, shutter_works=True, close_works=True,
-                           card_present=True):
-    """把拍照子任务的外部依赖全换成记录桩（状态机：看板 → 拍照模式 → 结果海报）。"""
+                           card_present=True, close_btn_works=False, esc_closes=False):
+    """把拍照子任务的外部依赖全换成记录桩（状态机：看板 → 拍照模式 → 结果海报）。
+
+    `close_works` 是「点空白能关掉海报」，`close_btn_works` 是「点右上 ✕ 能关掉作品
+    预览页」，`esc_closes` 是「ESC 能关掉」——后两个用来覆盖 2026-12-18 补的两条退路。
+    """
     fake, calls = _fake_youli()
     saved = {}
     state = {"cur": "board"}
@@ -884,20 +888,32 @@ def _install_photo_harness(*, enter_works=True, shutter_works=True, close_works=
     fake._press_key = fake_press_key
     card_cx = (nd.card_boxes()[0][0] + nd.card_boxes()[0][2]) / 2
     blank = (round(nd.PHOTO_BLANK_CLOSE_FRAC[0], 6), round(nd.PHOTO_BLANK_CLOSE_FRAC[1], 6))
+    xbtn = (round(nd.PHOTO_CLOSE_BTN_FRAC[0], 6), round(nd.PHOTO_CLOSE_BTN_FRAC[1], 6))
 
     def fake_click_frac(logger, rect, frac):
         calls["click_frac"].append(tuple(frac))
         fx, fy = float(frac[0]), float(frac[1])
+        key = (round(fx, 6), round(fy, 6))
         if abs(fx - card_cx) < 1e-3:
             state["cur"] = "photo"        # 点「拍照」卡 → 拍照模式
-        elif (round(fx, 6), round(fy, 6)) == blank:
+        elif key == blank:
             if state["cur"] == "result" and close_works:
                 state["cur"] = "photo"    # 点空白 → 关掉海报、回到拍照模式
+        elif key == xbtn:
+            if state["cur"] == "result" and close_btn_works:
+                state["cur"] = "photo"    # 点右上 ✕ → 关掉作品预览页
         elif shutter_works:
             state["cur"] = "result"        # 点快门兜底 → 拍到了
         return True
 
     fake._click_frac = fake_click_frac
+
+    def fake_press_escape(logger):
+        calls["escape"] += 1
+        if esc_closes and state["cur"] == "result":
+            state["cur"] = "photo"        # ESC 关掉结果浮层
+
+    fake._press_escape = fake_press_escape
 
     def restore():
         for name, fn in saved.items():
@@ -957,20 +973,52 @@ def test_photo_flow():
     check("没拍成就不点空白/不回大世界（不假装收尾）",
           calls3["back"] == 0, calls3["back"])
 
-    # 4) 海报关不掉 → 如实失败（不带着「恭喜获得」浮层往下走）
+    # 4) 点空白关不掉（作品预览页）→ 依次退到 ✕ / ESC；三样都不行也不判红
     fake4, calls4, state4, restore4 = _install_photo_harness(close_works=False)
     try:
         ok4, msg4 = nd._do_photo(LOG, 777, {}, (0, 0, 1919, 1079), None)
     finally:
         restore4()
-    check("海报关不掉就如实失败", ok4 is False, msg4)
     check("点空白次数有上限",
           len([f for f in calls4["click_frac"]
                if (round(f[0], 6), round(f[1], 6))
                == (round(nd.PHOTO_BLANK_CLOSE_FRAC[0], 6),
                    round(nd.PHOTO_BLANK_CLOSE_FRAC[1], 6))]) == nd.PHOTO_CLOSE_TRIES,
           calls4["click_frac"])
-    check("关不掉时不回大世界", calls4["back"] == 0, calls4["back"])
+    check("点空白没关掉就改点右上 ✕",
+          any((round(f[0], 6), round(f[1], 6))
+              == (round(nd.PHOTO_CLOSE_BTN_FRAC[0], 6),
+                  round(nd.PHOTO_CLOSE_BTN_FRAC[1], 6))
+              for f in calls4["click_frac"]), calls4["click_frac"])
+    check("✕ 也关不掉就按有上限的 ESC 兜底",
+          calls4["escape"] == nd.PHOTO_CLOSE_ESC_PRESSES, calls4["escape"])
+    check("三条退路都不行也不判红（交给 ESC 收尾）", ok4 is True, msg4)
+    check("关不掉时摘要写明没关掉", "没关掉" in msg4 and "ESC 收尾" in msg4, msg4)
+    check("关不掉也不再落「关闭拍照结果」失败取证",
+          "关闭拍照结果" not in calls4["record_failure"], calls4["record_failure"])
+    check("关不掉仍然回大世界收尾", calls4["back"] == 1, calls4["back"])
+
+    # 4b) 作品预览页：点空白无效、右上 ✕ 有效 → 用 ✕ 关掉，不再白按 ESC
+    fake4b, calls4b, state4b, restore4b = _install_photo_harness(
+        close_works=False, close_btn_works=True)
+    try:
+        ok4b, msg4b = nd._do_photo(LOG, 777, {}, (0, 0, 1919, 1079), None)
+    finally:
+        restore4b()
+    check("✕ 能关掉就算关闭成功", ok4b is True and "✕" in msg4b, msg4b)
+    check("✕ 关掉后不再按 ESC", calls4b["escape"] == 0, calls4b["escape"])
+    check("✕ 关掉后照常回大世界", calls4b["back"] == 1, calls4b["back"])
+
+    # 4c) 点空白与 ✕ 都不行、ESC 有效 → ESC 关掉并写明
+    fake4c, calls4c, state4c, restore4c = _install_photo_harness(
+        close_works=False, esc_closes=True)
+    try:
+        ok4c, msg4c = nd._do_photo(LOG, 777, {}, (0, 0, 1919, 1079), None)
+    finally:
+        restore4c()
+    check("ESC 能关掉也算关闭成功", ok4c is True and "ESC" in msg4c, msg4c)
+    check("ESC 兜底只按一次就判页", calls4c["escape"] == nd.PHOTO_CLOSE_ESC_PRESSES,
+          calls4c["escape"])
 
     # 5) 看板上没「拍照」卡 → 直接如实失败，不盲点
     fake5, calls5, state5, restore5 = _install_photo_harness(card_present=False)

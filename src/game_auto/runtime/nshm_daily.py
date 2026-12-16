@@ -25,7 +25,7 @@
 5. 卡名含「好感度」→ 本模块的赠礼子任务（侠缘页 → 阿初 → 相会 → 赠礼 →
    随便选一件礼物 → 赠送 → ESC×2 回大世界）；
 6. 卡名含「拍照」→ 本模块的拍照子任务（点卡进拍照模式 → 直接**回车**拍一张 →
-   点空白关闭拍照结果 → ESC 回大世界）；
+   关掉拍照结果（点空白 → 右上 ✕ → ESC 三条退路，2026-12-18 补）→ ESC 回大世界）；
 7. 剩下不认识的卡（竞技 / 副本 / 探索 / 身份 / 创意工坊…）→ 点卡片
    **右上角**刷新换任务（用户口径「每个任务右上角点击一下会刷新任务」）；
 8. 都没有可做的 → 收尾领一轮，再点左下「日课点进度」的 100 节点，最后领看板底部
@@ -427,6 +427,18 @@ PHOTO_SHUTTER_POINT_FRAC = (0.9240, 0.8900)
 # 二维码/「一键美化」；与 nshm_youli 的领奖浮层空白点同口径。
 PHOTO_BLANK_CLOSE_FRAC = (0.0800, 0.5000)
 PHOTO_CLOSE_TRIES = 3
+# 关闭键兜底（2026-12-18 加）：点空白只对「恭喜获得 + 点击空白处关闭」那张领奖海报
+# 有效；拍照模块自己的**作品预览页**（底部 角色信息/游戏图标、右下 下载/竖屏/分享/
+# 更多/编辑、右上金色菱形 ✕）整屏都被浮层铺满，左侧根本没有空白带——2026-12-16
+# 12:07:30 那一跑就是在这里空点 3 次：点落在浮层自己的深蓝边框上（该帧实测
+# RGB(31,31,21)），照片亮面从 x≈0.087 才开始。
+# ✕ 中心实测自同一张失败帧 20261216_120730（1920×1080，金色菱形像素中心 1727,120）
+# → 比例 (0.900, 0.111)。**这是从取证图上量的，没在实机上手动点过**：首次实跑要
+# 确认这一下真能把浮层关掉（关不掉的退路是 ESC，见 PHOTO_CLOSE_ESC_PRESSES）。
+PHOTO_CLOSE_BTN_FRAC = (0.9000, 0.1110)
+# 兜底 ESC 次数：结果浮层的海报/作品页都吃这一下，只按 1 次——再退一步由
+# `_back_to_main_world` 按 HUD 判据继续收口，这里不连按（连按会把看板也一起退掉）。
+PHOTO_CLOSE_ESC_PRESSES = 1
 PHOTO_ENTER_TRIES = 2
 PHOTO_RESULT_WAIT_SEC = 8.0
 DEFAULT_PHOTO_TIMEOUT_SEC = 90.0
@@ -2234,13 +2246,32 @@ def _press_enter_until_result(
 def _close_photo_result(
     logger, hwnd, rect, stop_check,
 ) -> Tuple[bool, str, List[Dict]]:
-    """点海报外的空白带关掉拍照结果（用户口径「点击关闭」）。返回 (关掉没, 说明, OCR)。"""
+    """关掉拍照结果：点空白 → 点右上 ✕ → ESC，三条退路依次上。返回 (关掉没, 说明, OCR)。
+
+    为什么要有三条（2026-12-18 修正）：拍照结果其实是两个不同页面，关闭方式不同——
+    ①**领奖海报**（恭喜获得 / 点击空白处关闭）：用户 2026-12-13 口径「点击关闭」，
+      2026-12-13 实机验证过点海报外空白带能关，这是主路；
+    ②**作品预览页**（角色信息/游戏图标 + 下载/竖屏/分享/更多/编辑 + 右上 ✕）：整屏被
+      浮层铺满，左边没有空白带可点。2026-12-16 12:07:30 那一跑就是把它当海报，
+      在 `PHOTO_BLANK_CLOSE_FRAC` 上连点 3 次全落在浮层边框上，然后判失败；
+    ③ESC：两个变体都吃这一下，是最后的礼貌退场。
+
+    三条都不成才返回 False。**调用方据此不判红**（`_run_photo_flow`）：拍照子任务的
+    成功判据是「结果浮层出现」，关不掉的收尾交给 `_back_to_main_world` 的 ESC。
+    "用户停止" 与「点击被前台归属闸拒绝」仍原样返回，不吞掉真问题。
+    """
     results: List[Dict] = []
+
+    def still_open() -> bool:
+        """读一帧判「还开着吗」；结果写回 results 供上层取证/返回。"""
+        nonlocal results
+        results, _image, _region = _scan(logger, hwnd)
+        return _is_photo_result_page(results)
+
     for attempt in range(1, PHOTO_CLOSE_TRIES + 1):
         if _stopped(stop_check):
             return False, "用户停止", results
-        results, _image, _region = _scan(logger, hwnd)
-        if not _is_photo_result_page(results):
+        if not still_open():
             return True, f"拍照结果已关闭（点空白 {attempt - 1} 次）", results
         logger.info("%s 点空白处关闭拍照结果（第 %d 次）@ 比例 %s", LOG_TAG, attempt,
                     PHOTO_BLANK_CLOSE_FRAC)
@@ -2248,14 +2279,38 @@ def _close_photo_result(
             return False, "关闭拍照结果的点击失败（前台归属闸拒绝/坐标异常）", results
         if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", results
-    results, _image, _region = _scan(logger, hwnd)
-    if not _is_photo_result_page(results):
+    if not still_open():
         return True, f"拍照结果已关闭（点空白 {PHOTO_CLOSE_TRIES} 次）", results
-    return False, f"点空白 {PHOTO_CLOSE_TRIES} 次仍关不掉拍照结果浮层", results
+
+    # ② 右上角 ✕：作品预览页只有这一个关闭键（点空白对它无效）
+    logger.info("%s 点空白没关掉，改点右上角 ✕ @ 比例 %s", LOG_TAG, PHOTO_CLOSE_BTN_FRAC)
+    if _click_frac(logger, rect, PHOTO_CLOSE_BTN_FRAC):
+        if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
+            return False, "用户停止", results
+        if not still_open():
+            return True, "拍照结果已关闭（点空白没关掉，点右上角 ✕ 关掉）", results
+    else:
+        logger.warning("%s 点右上角 ✕ 失败（前台归属闸拒绝/坐标异常）", LOG_TAG)
+
+    # ③ ESC：海报/作品页都退一层
+    for attempt in range(1, PHOTO_CLOSE_ESC_PRESSES + 1):
+        if _stopped(stop_check):
+            return False, "用户停止", results
+        logger.info("%s 点空白与 ✕ 都没关掉，改按 ESC（第 %d 次）", LOG_TAG, attempt)
+        _press_escape(logger)
+        if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
+            return False, "用户停止", results
+        if not still_open():
+            return True, f"拍照结果已关闭（ESC {attempt} 次）", results
+
+    return False, (
+        f"点空白 {PHOTO_CLOSE_TRIES} 次、点右上角 ✕、ESC {PHOTO_CLOSE_ESC_PRESSES} 次"
+        "都没关掉拍照结果浮层"
+    ), results
 
 
 def _do_photo(logger, hwnd, step, rect, stop_check) -> Tuple[bool, str]:
-    """拍照子任务：拍照卡 → 回车拍一张 → 点空白关闭结果 → ESC 回大世界。
+    """拍照子任务：拍照卡 → 回车拍一张 → 关掉结果（点空白 → ✕ → ESC）→ 回大世界。
 
     用户口径（2026-12-13）：「日课页面，拍照子任务，点进去直接回车，点击关闭。再 esc
     返回主世界，即可完成该子任务。」成功**只认拍照结果浮层出现**（浮层里带「获得了
@@ -2362,13 +2417,21 @@ def _run_photo_flow(logger, hwnd, step, rect, stop_check) -> Tuple[bool, str]:
     if not close_ok:
         if _stopped(stop_check):
             return False, "用户停止"
-        return fail("关闭拍照结果", close_detail, results)
+        # 关不掉**不判红**（2026-12-18 用户拍板 A+C）：拍照子任务的判据是「结果浮层
+        # 出现」，浮层还挂着由下面 `_back_to_main_world` 的 ESC 收口。这里只写 warning、
+        # 不落失败取证——否则「其实已经拍到了、只是收尾多按一下」也会被算成当日失败
+        # （2026-12-16 12:07 那次整块日课就是被这一步判红的）。
+        # 真回不了大世界时 `_back_to_main_world` 仍会如实失败并取证，失败不会丢。
+        logger.warning("%s %s（交给回大世界的 ESC 收尾，不判失败）", LOG_TAG, close_detail)
+        close_note = f"{close_detail}，已由 ESC 收尾"
+    else:
+        close_note = close_detail
 
     ok, back_detail, back_results = y._back_to_main_world(logger, hwnd, stop_check)
     if not ok:
         y._record_failure(logger, hwnd, "拍照后回大世界", back_detail, back_results)
         return False, f"拍照后回不到大世界：{back_detail}"
-    return True, f"拍照完成（{detail}；{close_detail}；ESC 回大世界）"
+    return True, f"拍照完成（{detail}；{close_note}；ESC 回大世界）"
 
 
 def _has_reward_popup(results: Sequence[Dict]) -> bool:
