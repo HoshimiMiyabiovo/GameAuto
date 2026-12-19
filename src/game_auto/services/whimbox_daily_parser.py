@@ -53,6 +53,9 @@ SUMMARY_LINE_PATTERN = re.compile(r"^([✅⏭❌✔])\s*(.+?)(已完成|已跳�
 # 任务进度数字 X/Y 提取（覆盖 X/Y、进度为X/Y、完成情况: X/Y、完成度：X/Y）
 PROGRESS_PATTERN = re.compile(r"(\d+)\s*/\s*(\d+)")
 
+# 行首完整日期时间（report_time 取值）：2026-12-17 22:09:11.267 | INFO | ...
+REPORT_TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})")
+
 # 失败行：❌ 任务"X"失败，继续其他任务
 FAILED_PATTERN = re.compile(r"[❌✖]\s*任务[\"“]?(.+?)[\"”]?\s*失败")
 # 暂不支持行：❌ 暂不支持任务"X"，继续其他任务（不算失败，归为 skipped）
@@ -231,6 +234,7 @@ def parse_whimbox_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
     unsupported_names: List[str] = []
     any_log_line = False
     any_summary_line = False
+    report_time = ""  # 最后一条带时间戳的日志行（ISO，见 REPORT_TIME_RE）
     summary_seen = False  # 是否进入了"一条龙任务完成"汇总块
     claimed_signals: Dict[str, set] = {}  # 任务名 → 已看到的完成信号词
 
@@ -271,6 +275,11 @@ def parse_whimbox_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
             continue
 
         # ── 2) 标准 log_to_gui 行 ──
+        # 行首自带完整日期时间，先记下来当 report_time（取最后一条，即本次报告
+        # 写完的时刻）：原先固定返回空串，下游"本次报告是否新鲜"门控只能判无报告。
+        m_ts = REPORT_TIME_RE.match(stripped)
+        if m_ts is not None:
+            report_time = f"{m_ts.group(1)}T{m_ts.group(2)}"
         m = LOG_LINE_PATTERN.match(stripped)
         if m is None:
             continue
@@ -465,7 +474,7 @@ def parse_whimbox_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
         ),
         "tasks": tasks_data,
         "errors": errors,
-        "report_time": "",
+        "report_time": report_time,
     }
 
 

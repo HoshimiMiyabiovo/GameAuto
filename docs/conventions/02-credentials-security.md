@@ -180,10 +180,22 @@ QML 迁移后凭据获取按钮一度是死的（有按钮无 onClicked），只
   `common/hkrpg_gacha_record/api/getAuthKey` 均 404（stoken+DS 签名正确也 404），
   stoken 现铸 authkey 的社区老做法已死。内存读取路线被 mhyprot 拦（OpenProcess
   winerror 5），代理抓包是剩余选项但成本高。
-- **缓存文件会被游戏独占**：记录页开着时 webview 独占 Cache_Data 文件，
-  外部读报 PermissionError；关掉记录页即释放。data_2 的 URL 按 offset
-  追加写（rfind 取最新），但环形覆盖后 offset 不再等价新鲜度，多候选 +
-  探测才是稳态。
+- **缓存文件会被游戏独占，但能带 DELETE 共享读**（2026-12-18 更正）：记录页开着时
+  webview 以 `FILE_SHARE_DELETE` 握 Cache_Data 文件，Python 的 `open()` 只申请共享
+  读写、不申请删除共享 → CreateFileW 直接拒绝，报 PermissionError（ACL 是 Users
+  FullControl，不是权限问题；同一文件用 `FileShare.ReadWrite` 也失败，补上
+  `FileShare.Delete` 立刻可读）。实测原神开着时 4 个 `data_*` 按 60 次/6s 全失败，
+  换成 `FILE_SHARE_READ|WRITE|DELETE` 后能读到当次页面刚写进去的 authkey。
+  旧结论「关掉记录页才释放」只在 `open()` 口径下成立，已在 `_read_cache_bytes`
+  统一按删除共享读，游戏开着也能同步。data_2 的 URL 按 offset 追加写（rfind 取
+  最新），但环形覆盖后 offset 不再等价新鲜度，多候选 + 探测才是稳态。
+- **2001 是「请求太密」不是「key 坏了」**（2026-12-18 实测）：原来只有同池翻页
+  之间 sleep 3s，池与池之间、探 key 之间是连着发的 → 点一次同步会在 1 秒内打
+  3 个请求，第三个直接 `2001 visit too frequently`，整次同步中断。改成池内
+  `HOYO_PAGE_GAP`、池间 `HOYO_POOL_GAP`（均 3s）后，一次 25 个请求、71.8s 跑完
+  零限流；「2s 一拉」仍在危险区，不要为了快调回去。撞上 2001 用
+  `HOYO_RATE_LIMIT_BACKOFFS`(20/60/180s) 重试**同一请求**，不换 key、不连点
+  （换 key 会扩大限流面，连点只延长冷却）。
 - **凭据红线**：authkey 等价于一段有效期的抽卡记录凭证，永不进日志/落库
   （`sync_hoyo_gacha` 只落记录行，与「账号表不存 gachaUrl」同一口径）。
 

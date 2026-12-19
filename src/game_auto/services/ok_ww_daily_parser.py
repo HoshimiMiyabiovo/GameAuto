@@ -14,12 +14,20 @@ ok-ww 执行时会在日志目录下生成形如 `ok-script.log`（当前）或
   * 只有出现整体成功标记，才把本轮仍 pending 的子任务补齐为 success。
 
 只要日志中出现 `Successfully Executed Task, Exiting Game and App!` 就算整体成功。
+
+**归属哪一天必须按 4:00 分界，不能按文件日期**（2026-12-19 事故）：`ok-script.log`
+是滚动文件，12-19 凌晨 00:12 那次一条龙其实是 12-18 游戏日的日常，但文件首行日期是
+12-19，`find_today_ok_ww_log` 会把它整个当「今天的日志」。所以解析前先按窗口切：
+文件日期 == 今天时，只保留今天 4:00 之后的行；切完窗口里连一行 `DailyTask:` 都没有
+（只把 ok-ww 界面打开过、或者日志全是凌晨残留）→ 今日未跑，返回 None，桥上走
+「未开始」占位；窗口内有 `open_daily` 却没收尾标志 → 真中断，仍判失败。
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from .utils import load_app_config_json_cached, read_text_tail, today_key
@@ -38,6 +46,12 @@ TASK_COMPLETED_MARKERS = (
     "DailyTask:Daily Task Completed",
 )
 RUN_START_MARKER = "DailyTask:open_daily"
+# 「今天到底跑没跑过日常」的最小证据：窗口内出现过任意 DailyTask 行
+# （open_daily / info_set current task / click …都算）。只有启动与 OCR 初始化行的
+# 日志 = 只把 ok-ww 界面打开了，不算跑过（2026-12-19 事故，见 parse_ok_ww_log）。
+# 注意 init 行里的任务清单是 `['src.task.DailyTask', 'DailyTask']`，不带冒号，
+# 用带冒号的 "DailyTask:" 做痕迹不会误命中配置行。
+RUN_TRACE_MARKER = "DailyTask:"
 
 # 子任务名 → 中文显示名（键名同时也是日志中的关键词）
 SUBTASK_NAMES: Dict[str, str] = {
@@ -95,7 +109,11 @@ def _detect_log_date(path: Path) -> Optional[str]:
 
 
 def find_today_ok_ww_log() -> Optional[Path]:
-    """找到今天的 ok-ww 日常日志文件，按 4:00 分界。"""
+    """找到今天的 ok-ww 日志文件（按 4:00 分界）。
+
+    只保证「文件的日期是今天」，不保证「今天跑过日常」——后者由
+    `parse_ok_ww_log` 的 RUN_TRACE_MARKER 判定（ok-ww 只要被打开就会写日志）。
+    """
     log_dir = _ok_ww_log_dir()
     if log_dir is None or not log_dir.exists():
         return None
@@ -114,8 +132,45 @@ def find_today_ok_ww_log() -> Optional[Path]:
     return None
 
 
+def _today_window_start(lines: List[str]) -> Optional[int]:
+    """返回「今天 4:00 之后第一行」的下标；整份日志都在 4:00 之前则返回 None。
+
+    游戏日以 4:00 分界（RESET_HOUR），而 `find_today_ok_ww_log` 认的是**文件日期**：
+    `ok-script.log` 是滚动文件，12-19 凌晨 00:12 那次一条龙属于 12-18 游戏日，
+    文件首行日期却是 12-19。不切窗口的话，早上一开每日进度就会把「凌晨那次没收尾
+    的 run」当成今天的失败（2026-12-19 事故：00:07 启动、00:12 跑日常、00:16 手动
+    关掉，08:53 卡片红底「有失败 · 未检测到任务完成标志」）。
+
+    文件日期不是今天（历史归档、套件回放）时一律返回 0：口径不变，整文件解析。
+    """
+    today = _today_key()
+    try:
+        reset_at = datetime.strptime(today, "%Y-%m-%d").replace(hour=RESET_HOUR)
+    except ValueError as exc:
+        LOGGER.debug("[ok-ww] 今日日期键异常，跳过 4:00 窗口: %s", exc)
+        return 0
+    for idx, line in enumerate(lines):
+        m = LOG_LINE_RE.match(line)
+        if not m:
+            continue
+        if m.group(1) != today:
+            return 0  # 历史日志：整文件照旧解析
+        try:
+            ts = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        if ts >= reset_at:
+            return idx
+    # 今天没有一行落在 4:00 之后：整份文件都是凌晨残留（上一个游戏日的尾巴）
+    return None
+
+
 def parse_ok_ww_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
-    """解析单个 ok-ww 日志文件，返回每日进度数据结构。"""
+    """解析单个 ok-ww 日志文件，返回每日进度数据结构。
+
+    返回 None 表示「今天没跑日常」（不是失败）：窗口内没有任何 `DailyTask:` 行，
+    或者整份日志都在今天 4:00 之前（属于上一个游戏日）。
+    """
     try:
         content = read_text_tail(file_path)  # 尾部限读（审计 P2-4）
     except Exception as exc:
@@ -124,6 +179,23 @@ def parse_ok_ww_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
 
     lines = content.splitlines()
 
+    # 先按 4:00 分界切窗口：凌晨那次 run 属于前一个游戏日，不能算进今天的记录
+    window_start = _today_window_start(lines)
+    if window_start is None:
+        LOGGER.info("[ok-ww] 日志内容全部在今天 4:00 之前（属上一个游戏日），按今日未跑处理: %s",
+                    file_path)
+        return None
+    lines = lines[window_start:]
+
+    # 窗口内有没有真跑过：ok-ww 只被打开过界面（鸣潮专项页点启动、或者它自己起来
+    # 又被关掉）时，日志里只有 init / OCR 初始化 / 窗口创建行。旧逻辑「找不到
+    # open_daily 就整文件当一次 run」会把这种空转日志解析成
+    # errors=["未检测到任务完成标志"]、is_all_success=False，一开每日进度先报红叉。
+    # 口径：窗口内没有任何 DailyTask 行 = 今天没跑 → None 走「未开始」占位；
+    # 有 open_daily 却没收尾的仍按失败（真中断）。
+    if not any(RUN_TRACE_MARKER in line for line in lines):
+        LOGGER.info("[ok-ww] 日志里没有日常任务运行痕迹，按今日未跑处理: %s", file_path)
+        return None
     # 找到最后一次 run 的起始位置（open_daily）
     last_run_start = -1
     for i, line in enumerate(lines):

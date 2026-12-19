@@ -26,7 +26,7 @@
 | `games/zzz.py` | 89 | 绝区零（OneDragon / ScriptChainer） |
 | `games/wuwa.py` | 116 | 鸣潮（ok-ww），日志+便笺合并、活跃度复核 |
 | `games/endfield.py` | 73 | 终末地（ok-ef） |
-| `games/nte.py` | 176 | 异环（ok-nte），占位卡、社区任务合并、更新跳过 |
+| `games/nte.py` | 176 | 异环（ok-nte），社区任务合并、更新跳过 |
 | `games/nikki.py` | 87 | 无限暖暖（whimbox） |
 | `games/baijing.py` | 53 | 白荆回廊（纯内置流程） |
 | `games/nexus_anima.py` | 62 | 因缘精灵（ok-hna，module_mode） |
@@ -157,9 +157,10 @@
 | `runtime/astudio_claim.py` | 251 | AStudio 每日福利 |
 | `runtime/codearts_claim.py` | 286 | 码道 Agent Space 每日领取 |
 | `runtime/dumate_claim.py` | 462 | 百度搭子每日签到 |
+| `runtime/doubaowork_claim.py` | 509 | 豆包工作每日签到 |
 | `runtime/lingxi_claim.py` | 340 | 灵犀 AI 每日算力豆 |
 | `runtime/qoder_claim.py` | 222 | Qoder 每日 Credits 核验 |
-| `runtime/raccoon_claim.py` | 551 | 商汤小浣熊每日积分 |
+| `runtime/raccoon_claim.py` | 856 | 商汤小浣熊每日积分 |
 | `runtime/wool_claim_logs.py` | 745 | MiniMax/TRAE 领取日志核验 |
 | `runtime/wool_app_session.py` | 234 | 打开即关闭型羊毛收尾 |
 | `runtime/wool_progress.py` | 123 | 羊毛当日账本 |
@@ -188,6 +189,7 @@
 | `services/hang_watchdog.py` | 109 | 主线程卡死看门狗 |
 | `services/task_heartbeat_watchdog.py` | 179 | 任务线程心跳看门狗 |
 | `services/logging_setup.py` | 72 | 文件日志兜底 |
+| `services/file_ownership.py` | 601 | 保存文件后把所有者归给登录用户（Win32 ctypes）+ 启动存量修复 |
 | `services/email_reporter.py` | 346 | SMTP 日报 |
 | `services/credential_store.py` | 168 | DB 凭据门面 |
 | `services/secure_store.py` | 93 | DPAPI 封装 |

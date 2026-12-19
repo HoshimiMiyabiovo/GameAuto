@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 from PySide6.QtCore import QTimer, Slot
 
 from ...settings.paths import CACHE_DIR, ENDFIELD_SKLAND_CACHE, NTE_PROFILE_CACHE, WUWA_DAILY_CACHE
+from ...services.file_ownership import ensure_owner_full_control
 from .common import logger
 
 # 终末地森空岛 / 鸣潮库街区缓存新鲜度窗口（秒）
@@ -454,6 +455,7 @@ class GachaView:
             obj = {"fetched_at": time.time(), "payload": payload}
             WUWA_DAILY_CACHE.write_text(
                 json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+            ensure_owner_full_control(WUWA_DAILY_CACHE)
             self._wuwa_daily_cache = obj
         except Exception as exc:  # noqa: BLE001
             logger.warning("[Bridge] 鸣潮库街区缓存写入失败: %s", exc)
@@ -682,6 +684,7 @@ class GachaView:
             obj = {"fetched_at": time.time(), "result": result}
             ENDFIELD_SKLAND_CACHE.write_text(
                 json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+            ensure_owner_full_control(ENDFIELD_SKLAND_CACHE)
             self._endfield_skland_cache = obj
         except Exception as exc:  # noqa: BLE001
             logger.warning("[Bridge] 终末地缓存写入失败: %s", exc)
@@ -741,6 +744,7 @@ class GachaView:
             obj = {"fetched_at": time.time(), "result": result}
             NTE_PROFILE_CACHE.write_text(
                 json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+            ensure_owner_full_control(NTE_PROFILE_CACHE)
             self._nte_profile_cache = obj
         except Exception as exc:  # noqa: BLE001
             logger.warning("[Bridge] 异环名片缓存写入失败: %s", exc)

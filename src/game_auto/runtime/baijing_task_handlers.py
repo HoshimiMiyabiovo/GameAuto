@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 import pyautogui
 
 from ..settings.paths import BAIJING_VERIFY_DIR
+from ..services.file_ownership import ensure_owner_full_control
 from .baijing_common import (
     TASK_LIST_CORE_MARKERS,
     TASK_ROW_REGION,
@@ -408,6 +409,7 @@ def _capture_stage_battle_dialog(logger: logging.Logger, hwnd) -> Optional[str]:
             img = img.convert("RGB")
         BAIJING_VERIFY_DIR.mkdir(parents=True, exist_ok=True)
         img.save(str(out_path), "JPEG", quality=85, optimize=True)
+        ensure_owner_full_control(out_path)
         logger.info('[白荆回廊·日常] 快速战斗设置弹窗快照: %s', out_path.name)
         results = ocr_window_content(logger, hwnd=hwnd)
         for r in results[:30]:
@@ -1812,5 +1814,4 @@ def _handle_friend_medal_task(logger: logging.Logger, hwnd, stop_check=None) -> 
         _return_to_task_panel(logger, hwnd, stop_check=stop_check)
         return False
     return _do_friend_medal_on_page(logger, hwnd, stop_check=stop_check)
-
 

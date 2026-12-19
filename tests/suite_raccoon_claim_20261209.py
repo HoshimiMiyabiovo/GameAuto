@@ -20,8 +20,11 @@
     硬失败文案→失败、窗口缺失/用户停止→失败；
 [3] 接线：内建动作登记 + dispatch 透传参数（配置内容断言已按 2026-12-10 口径移除）。
 
-边界（写在这里防止以后有人"顺手"加功能）：**不解验证码**。命中阿里云滑块后只在
-`manual_verify_wait_sec` 内等用户自己拖，超时就 fail-closed 报到账失败并保留窗口。
+边界（写在这里防止以后有人"顺手"加功能）：**不解验证码**（不拖滑块、不伪造
+验证参数）。2026-12-17 起命中阿里云滑块弹窗会先点弹窗右上角 × 关掉、再点
+「领取积分」重领（次数上限 `CAPTCHA_RETRY_MAX`，行为与回归见
+`tests/suite_raccoon_captcha_reclaim_20261217.py`）；关不掉/重试用完仍弹验证码
+才在 `manual_verify_wait_sec` 内等用户自己拖，超时 fail-closed 报到账失败并保留窗口。
 
 跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_raccoon_claim_20261209.py -q
 """
@@ -44,6 +47,10 @@ FAILURES = []
 # 测试统一用的小预算（真实值在运行时由流程配置给）：轮询 10ms、验证窗口 50ms。
 rc.POLL_INTERVAL_SEC = 0.01
 rc.VERIFY_WAIT_SEC = 0.05
+# 2026-12-17 关弹窗重领链路的小预算：关窗复核 / 遮罩淡出 / 等卡片回可领态。
+rc.CAPTCHA_CLOSE_WAIT_SEC = 0.05
+rc.CAPTCHA_CLOSE_SETTLE_SEC = 0.01
+rc.CAPTCHA_RECLAIM_WAIT_SEC = 0.05
 
 RECT = (100, 50, 1000, 800)  # left, top, width, height
 
@@ -199,10 +206,11 @@ def test_claim_behaviour():
     check("再点「我知道了」收尾（共 2 次点击）", len(clicks) == 2, clicks)
 
     ok, msg, clicks, _ = run_claim([CLAIM_CARD, CAPTCHA_POPUP])
-    check("命中安全验证且人工未完成 → 失败（不假装领到）", ok is False, (ok, msg))
+    check("命中安全验证且弹窗关不掉/人工未完成 → 失败（不假装领到）", ok is False, (ok, msg))
     check("失败文案写明「安全验证/手动拖动滑块」",
           "安全验证" in msg and "滑块" in msg, msg)
-    check("验证码阶段不额外点击（不代替人工）", len(clicks) == 1, clicks)
+    check("命中验证码先点弹窗 × 尝试关掉（2026-12-17 起不再只干等人工）",
+          len(clicks) == 2 and expect_click(clicks[1:], 0.7, 0.4), clicks)
 
     ok, msg, clicks, _ = run_claim([CLAIM_CARD, CAPTCHA_POPUP, CAPTCHA_POPUP, SUCCESS_CARD])
     check("人工拖完滑块后看到到账 → 成功", ok is True and "领取成功" in msg, (ok, msg))

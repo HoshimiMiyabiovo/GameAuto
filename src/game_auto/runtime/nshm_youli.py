@@ -91,6 +91,7 @@ OCR 结果里 `box` 是截图局部坐标、`center` 是**屏幕绝对坐标**�
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -148,6 +149,13 @@ DEFAULT_MARKER_TEMPLATES = (
     str(TEMPLATES_DIR / "逆水寒-游历-任务标记-蓝.png"),
     str(TEMPLATES_DIR / "逆水寒-游历-任务标记-蓝2.png"),
 )
+# 彩色模板匹配的尺度/阈值兜底：显式入参 > flow_configs NSHM_DAILY 的
+# match_scales / match_confidences > 这里的模块默认（与 runner 默认同源）。
+# 2026-12-17 修：以前入口默认 scales=None 原样透传给 _locate_template_in_window，
+# 在 `for scale in scales` 抛 TypeError 被外层包装成「彩色模板匹配异常」，
+# 于是彩色模板通道一次都没真正执行过。
+DEFAULT_MATCH_SCALES = (1.0, 1.25, 0.8)
+DEFAULT_MATCH_CONFIDENCES = (0.9, 0.85, 0.8)
 TOWN_TAB_TEXTS = ("小镇",)
 TOWN_CLAIM_TEXTS = ("点击领取",)
 # 小镇页左下「小镇 / 游历」双页签里的另一半（小镇在左、游历在右）。
@@ -463,8 +471,14 @@ def _find_option(
 
 
 def _record_failure(logger: logging.Logger, hwnd, stage: str, detail: str,
-                    results: Sequence[Dict]) -> None:
+                    results: Sequence[Dict],
+                    extra: Optional[Dict] = None) -> None:
     """落统一取证链（`flow_diagnostics.record_failure`）：截图 + 标注图 + 当帧 OCR。
+
+    `extra` 原样写进 `flow_failures.extra_json`：判定类失败（如「日课整体」）要把它
+    依据的原始数据（逐卡 标题/亮度/可领/已领）一起存下来，否则事后只能看到一张图和
+    一句摘要，复盘「为什么判未完成」还得回去猜。
+    调用方必须保证调用时**判据那一帧还在屏上**——证据拍的是当前窗口，不是历史帧。
 
     `game_key` 必须一起传：`flow_failures` 表按 `game_key` 归档，`query_flow_failures`
     也支持按游戏过滤；漏传就会写出 game_key 为空的行，跟控制器
@@ -481,6 +495,7 @@ def _record_failure(logger: logging.Logger, hwnd, stage: str, detail: str,
             logger, "NSHM_DAILY", stage, detail,
             hwnd=hwnd, game_key=GAME_KEY,
             ocr_results=list(results or []), ocr_sample=sample,
+            extra=dict(extra or {}),
         )
     except Exception as exc:  # noqa: BLE001 - 取证失败不改变结论
         logger.debug("%s 落取证失败: %s", LOG_TAG, exc)
@@ -653,6 +668,68 @@ def _open_youli_page(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, L
     return False, f"点「游历」后 {timeout:.0f}s 内未进入游历页", results2
 
 
+def _coerce_match_values(raw, kind: str) -> List[float]:
+    """清洗匹配参数列表；返回 [] 表示没给有效值，由调用方决定回落。"""
+    out: List[float] = []
+    if raw is None or isinstance(raw, (str, bytes)):
+        return out
+    try:
+        items = list(raw)
+    except TypeError:
+        return out
+    for item in items:
+        try:
+            value = float(item)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(value):
+            continue
+        if kind == "scale":
+            if value <= 0:
+                continue
+        elif not (0.0 < value <= 1.0):
+            continue
+        out.append(value)
+    return out
+
+
+def _effective_match_params(scales, confidences):
+    """纯归一化 + 模块默认兜底（不读配置），作 `_locate_marker` 的最后一道护栏。"""
+    return (
+        _coerce_match_values(scales, "scale") or list(DEFAULT_MATCH_SCALES),
+        _coerce_match_values(confidences, "confidence") or list(DEFAULT_MATCH_CONFIDENCES),
+    )
+
+
+def resolve_match_params(scales=None, confidences=None, logger=None):
+    """解析彩色模板匹配参数：显式入参 > flow_configs NSHM_DAILY > 模块默认。
+
+    入口统一调这里：直接走模块（看板子任务 / 一条龙钩子）时不经过 `run_flow`，
+    没人替它从流程配置读 match_scales / match_confidences；以前默认 None 一路
+    传到 `_locate_template_in_window` 把匹配通道打死，且失败被包装成「未命中」。
+    """
+    eff_scales = _coerce_match_values(scales, "scale")
+    eff_confs = _coerce_match_values(confidences, "confidence")
+    if not eff_scales or not eff_confs:
+        cfg = {}
+        try:
+            from .foreground_flow_runner import _load_flow_config
+
+            cfg = _load_flow_config(FLOW_KEY) or {}
+        except Exception as exc:  # noqa: BLE001 - 备选配置读取失败按模块默认继续
+            if logger is not None:
+                logger.debug("%s 读取流程匹配参数失败，回落模块默认: %s", LOG_TAG, exc)
+        if isinstance(cfg, dict):
+            if not eff_scales:
+                eff_scales = _coerce_match_values(cfg.get("match_scales"), "scale")
+            if not eff_confs:
+                eff_confs = _coerce_match_values(cfg.get("match_confidences"), "confidence")
+    return (
+        eff_scales or list(DEFAULT_MATCH_SCALES),
+        eff_confs or list(DEFAULT_MATCH_CONFIDENCES),
+    )
+
+
 def _locate_marker(logger, hwnd, step, scales, confidences) -> Tuple[Optional[Tuple[int, int]], str]:
     """彩色模板通道：用现成的 color_match 找蓝/红任务标记（窗口局部→屏幕坐标）。"""
     templates: List[str] = []
@@ -671,6 +748,11 @@ def _locate_marker(logger, hwnd, step, scales, confidences) -> Tuple[Optional[Tu
     if len(missing) == len(templates):
         return None, f"模板文件不存在（{', '.join(missing)}）"
     templates = [t for t in templates if t not in missing]
+    scales, confidences = _effective_match_params(scales, confidences)
+    logger.info(
+        "%s 彩色模板匹配 %d 张模板（scales=%s confidences=%s）",
+        LOG_TAG, len(templates), scales, confidences,
+    )
     try:
         from .foreground_flow_runner import _locate_template_in_window
 
@@ -961,6 +1043,7 @@ def run_youli_task(
       **不是失败**，不要让整块日课因此判红；
     - `TASK_FAILED`：定位通道坏了（模板缺失 / 模板匹配异常）或事件卡住 —— 如实失败并取证。
     """
+    scales, confidences = resolve_match_params(scales, confidences, logger)
     rect = _rect(hwnd)
     if not rect:
         return TASK_FAILED, "窗口区域取不到（最小化/句柄失效）"
@@ -1030,6 +1113,7 @@ def run_youli_visit(
     返回 (是否成功, 说明, 状态)：状态是 `TASK_DONE` / `TASK_NONE` / `TASK_FAILED`。
     """
     step = dict(step or {})
+    scales, confidences = resolve_match_params(scales, confidences, logger)
     if deadline is None:
         try:
             timeout = max(30.0, float(step.get("timeout_sec") or DEFAULT_TIMEOUT_SEC))
@@ -1139,6 +1223,7 @@ def run_youli_daily(
     `tools/flow_failure_report.py` 聚合。
     """
     step = dict(step or {})
+    scales, confidences = resolve_match_params(scales, confidences, logger)
     try:
         timeout = max(30.0, float(step.get("timeout_sec") or DEFAULT_TIMEOUT_SEC))
     except (TypeError, ValueError):

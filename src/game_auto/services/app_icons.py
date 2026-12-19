@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from ..settings.paths import ASSETS_DIR, CACHE_DIR
+from .file_ownership import ensure_owner_full_control
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -388,6 +389,7 @@ def _cached_icon(app_key: str, source: Path, loader) -> str:
             tmp = target.with_suffix(".png.tmp")
             round_corners(image).save(tmp, format="PNG")
             tmp.replace(target)
+            ensure_owner_full_control(target)
             _drop_stale(app_key, target)
         return target.resolve().as_uri()
 

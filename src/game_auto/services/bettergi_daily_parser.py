@@ -19,7 +19,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from .utils import load_app_config_json_cached, read_text_tail, today_key
+from .utils import compose_report_time, load_app_config_json_cached, read_text_tail, today_key
 
 LOGGER = logging.getLogger("GameAutomation")
 RESET_HOUR = 4
@@ -71,6 +71,19 @@ def find_today_bettergi_log() -> Optional[Path]:
     return target if target.is_file() else None
 
 
+def _report_date_key(file_path: str | Path) -> str:
+    """日志文件归属的日期键（YYYYMMDD）。
+
+    BetterGI 文件名形如 `better-genshin-impactYYYYMMDD.log`，日期段本身就是按
+    4:00 分界算的（`_today_file_token` 同口径），直接拿来拼 report_time。
+    文件名不合规时回退到今天的 token，至少不会整条报告失去时间。
+    """
+    m = re.search(r"(\d{8})(?=\.log$)", Path(file_path).name)
+    if m:
+        return m.group(1)
+    return _today_file_token()
+
+
 def _parse_bettergi_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
     """解析单个 BetterGI 日志文件，返回符合每日进度数据结构的 game 项。"""
     try:
@@ -96,10 +109,11 @@ def _parse_bettergi_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
         if not line:
             continue
 
-        if not log_time:
-            m = re.match(r"\[(\d{2}:\d{2}:\d{2}\.\d+)\]", line)
-            if m:
-                log_time = m.group(1)
+        # 取**最后一条**时间戳：report_time 要代表本次报告写完的时刻，取首行
+        # 会让"本次运行是否已交作业"的新鲜度判定偏早（2026-12-17 定案）。
+        m = re.match(r"\[(\d{2}:\d{2}:\d{2}\.\d+)\]", line)
+        if m:
+            log_time = m.group(1)
 
         if "每日委托" in line and "▶" in line:
             if "！" in line or "!" in line:
@@ -154,6 +168,12 @@ def _parse_bettergi_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
     completed_count = int(commission_completed) + int(expedition_completed)
     progress_percent = int(completed_count / len(KEY_TASKS) * 100)
 
+    # report_time 必须是完整 ISO 时间：日志行只有时分秒，日期取文件名。
+    # 只留 `09:11:03` 会让下游 `datetime.fromisoformat` 抛异常 → 本次报告被
+    # 当成不存在（2026-12-17 原神/绝区零"游戏退出但脚本未确认"误判根因之一）。
+    log_date = _report_date_key(file_path)
+    report_time = compose_report_time(log_date, log_time, RESET_HOUR)
+
     return {
         "game_key": "genshin",
         "game_name": "原神",
@@ -164,7 +184,8 @@ def _parse_bettergi_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
         "progress_percent": progress_percent,
         "tasks": tasks_data,
         "errors": errors,
-        "report_time": log_time,
+        "report_time": report_time,
+        "log_date": log_date,
     }
 
 

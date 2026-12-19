@@ -19,7 +19,7 @@ import logging
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from .utils import load_app_config_json_cached, read_text_tail, today_key
+from .utils import compose_report_time, load_app_config_json_cached, read_text_tail, today_key
 
 LOGGER = logging.getLogger("GameAutomation")
 RESET_HOUR = 4
@@ -71,6 +71,19 @@ def _zzz_log_dir() -> Optional[Path]:
     except Exception as exc:
         LOGGER.warning("[zzz] 读取日志目录配置失败: %s", exc)
         return None
+
+
+def _log_date_key(file_path: str | Path) -> str:
+    """日志文件归属的日期键（YYYY-MM-DD），供 report_time 补日期用。
+
+    `log.txt.YYYY-MM-DD` 归档直接用后缀；当天在写的 `log.txt` 按 `_today_key()`
+    （4:00 分界）算——`find_today_zzz_log` 就是用这个口径判"是不是今天的日志"。
+    """
+    name = Path(file_path).name
+    m = re.search(r"log\.txt\.(\d{4}-\d{2}-\d{2})$", name)
+    if m:
+        return m.group(1)
+    return _today_key()
 
 
 def find_today_zzz_log() -> Optional[Path]:
@@ -260,6 +273,10 @@ def parse_zzz_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
     if not overall_success and subtasks:
         errors.append("一条龙未正常结束")
 
+    # report_time 补成完整 ISO：日志行只有 HH:MM:SS，日期从文件名/当天口径拼。
+    # 只留时分秒会让下游 fromisoformat 失败 → 本次报告被当成不存在。
+    log_date = _log_date_key(file_path)
+
     return {
         "game_key": "zzz",
         "game_name": "绝区零",
@@ -270,7 +287,8 @@ def parse_zzz_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
         "progress_percent": progress_percent,
         "tasks": subtasks,
         "errors": errors,
-        "report_time": report_time,
+        "report_time": compose_report_time(log_date, report_time, RESET_HOUR),
+        "log_date": log_date,
     }
 
 

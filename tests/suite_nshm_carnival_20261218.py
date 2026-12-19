@@ -17,7 +17,9 @@
    点击数由按钮文案驱动（不是写死 5 次：本次只有 3 次可升就点 3 次）；
 6. 领两次：按钮还是「领取」就继续领，上限 `CARNIVAL_CLAIM_TIMES`；
 7. 诚实失败：按钮一直不变 → 升满熔断如实失败；点了「领取」既没浮层也没变「已领取」
-   → 如实失败；按钮文案一次都读不出 → 只盲点一次再如实失败；每条失败都先取证；
+   → 如实失败；按钮文案一次都读不出 → 短轮询重扫后仍读不出才只盲点一次再如实失败；
+   升级后淡入帧按钮区漏识但下一帧完整（2026-12-17 #872）→ 重扫拿到 locked 按未开放
+   跳过、不判红；每条失败都先取证；
 8. 异常兜底：子流程抛异常不冲出 `_do_carnival_gift`（否则看板五卡与 100 进度全丢）；
 9. 接线：`run_daily_board` 在五卡轮转**之前**调它、`carnival.enabled=false` 可关、
    页面判据已登记到 `tests/suite_page_judgement_policy.py`。
@@ -132,7 +134,7 @@ def _fake_youli(**overrides):
         _back_to_main_world=lambda logger, hwnd, stop_check: (
             calls.__setitem__("back", calls["back"] + 1), (True, "已回大世界", []))[1],
         _find_point=lambda results, words, rect=None, region_frac=None: None,
-        _record_failure=lambda logger, hwnd, stage, detail, results: calls[
+        _record_failure=lambda logger, hwnd, stage, detail, results, **kw: calls[
             "record_failure"].append(stage),
     )
     for key, value in overrides.items():
@@ -241,17 +243,35 @@ def test_button_state():
 def _install_carnival_harness(*, upgrades=5, claims=1, claims_cap_two=False,
                               button_stuck=False, button_invisible=False,
                               claim_unverified=False, upgrade_cap=None,
-                              upgrade_anim_frames=0, locked=False):
+                              upgrade_anim_frames=0, locked=False,
+                              partial_after_upgrade=False,
+                              locked_after_upgrade=False):
     """把 `_run_carnival_flow` 的外部依赖换成状态机桩。"""
     fake, calls = _fake_youli()
     saved = {}
     st = {"on_panel": False, "popup": False, "upgrades_left": upgrades,
           "claims_left": claims, "button": "升级礼包", "upgrade_clicks": 0,
-          "claim_clicks": 0, "anim_left": 0, "anim_forever": False}
+          "claim_clicks": 0, "anim_left": 0, "anim_forever": False,
+          "partial_pending": False, "upgrade_locked": False}
 
     def put(name, fn):
         saved[name] = getattr(nd, name)
         setattr(nd, name, fn)
+
+    def partial_frame():
+        # 2026-12-17 11:46:59 #872 实机帧（升级动画结束后的淡入帧）：正文 9 框齐全，
+        # 含次数行 3/5 / 当前礼包 / 6 个礼包名，右下按钮区整块漏识。
+        return [
+            _frac(0.50, 0.155, "本周已获得升级次数3/5", 300, 40),
+            _frac(0.499, 0.200, "达到100周课点(1/1)达到300周课点(1/1)获得2500风云令(0/1)", 600, 30),
+            _frac(0.16, 0.546, "当前礼包", 110, 30),
+            _frac(0.46, 0.593, "宗师狂欢礼", 120, 26),
+            _frac(0.31, 0.593, "琉璃狂欢礼", 120, 26),
+            _frac(0.037, 0.593, "欢礼", 60, 26),
+            _frac(0.158, 0.593, "琼玉狂欢礼", 120, 26),
+            _frac(0.766, 0.593, "盖世狂欢礼", 120, 26),
+            _frac(0.916, 0.593, "无双狂欢礼", 120, 26),
+        ]
 
     def frame():
         if not st["on_panel"]:
@@ -262,6 +282,15 @@ def _install_carnival_harness(*, upgrades=5, claims=1, claims_cap_two=False,
             return [
                 _frac(0.50, 0.16, "本周已获得升级次数2 / 5", 300, 40),
                 _frac(0.09, 0.57, "当前礼包", 110, 30),
+                _frac(0.16, 0.68, "概率获得以下奖励", 220, 30),
+                _frac(0.84, 0.66, "按钮暂不可用", 160, 34),
+                _frac(0.80, 0.72, "周六05：00开放领取", 220, 34),
+            ]
+        if st["upgrade_locked"]:
+            # 2026-12-17 11:46 第 2 轮：升级一次后按钮变「暂不可用」、本周 3/5
+            return [
+                _frac(0.50, 0.155, "本周已获得升级次数3/5", 300, 40),
+                _frac(0.16, 0.546, "当前礼包", 110, 30),
                 _frac(0.16, 0.68, "概率获得以下奖励", 220, 30),
                 _frac(0.84, 0.66, "按钮暂不可用", 160, 34),
                 _frac(0.80, 0.72, "周六05：00开放领取", 220, 34),
@@ -299,6 +328,12 @@ def _install_carnival_harness(*, upgrades=5, claims=1, claims_cap_two=False,
             return False, _anim_frame()
         if st["anim_left"] > 0:
             st["anim_left"] = 0
+        if st["partial_pending"]:
+            # 2026-12-17 #872：淡入帧已带「本周已获得升级次数3/5」+「当前礼包」，
+            # 真 _wait_page 的判页标记 ≥2 会提前放行，但按钮区一个字都没认出来。
+            st["partial_pending"] = False
+            items = partial_frame()
+            return bool(predicate(items)), items
         items = frame()
         return bool(predicate(items)), items
 
@@ -323,6 +358,10 @@ def _install_carnival_harness(*, upgrades=5, claims=1, claims_cap_two=False,
             st["upgrade_clicks"] += 1
             if not button_stuck:
                 st["upgrades_left"] -= 1
+                if locked_after_upgrade:
+                    st["upgrade_locked"] = True
+            if partial_after_upgrade:
+                st["partial_pending"] = True
             if upgrade_anim_frames < 0:
                 st["anim_forever"] = True
             elif upgrade_anim_frames > 0:
@@ -451,6 +490,25 @@ def test_flow_upgrade_animation_never_ends():
           calls["record_failure"])
 
 
+def test_flow_post_upgrade_partial_frame_settles():
+    print("[6d] 升级后淡入帧按钮区整块漏识 → 短轮询重扫拿到 locked，不判红（2026-12-17 #872）")
+    st, calls, _pt, restore = _install_carnival_harness(
+        partial_after_upgrade=True, locked_after_upgrade=True)
+    try:
+        ok, msg, gained = nd._do_carnival_gift(LOG, 777, {}, REGION, None, None)
+    finally:
+        restore()
+    check("不算失败", ok is True, msg)
+    check("不算收益（只是升级后暂不可用，没领到）", gained is False, msg)
+    check("漏识帧不触发盲点/二次升级（入口 1 + 升级 1 = 2 次点击）",
+          st["upgrade_clicks"] == 1 and len(calls["click_frac"]) == 2,
+          calls["click_frac"])
+    check("不落失败取证", calls["record_failure"] == [], calls["record_failure"])
+    check("仍 ESC 两次收尾回主界面", calls["escape"] == 2 and calls["back"] == 1, calls)
+    check("摘要写明升级次数与升级后暂不可用/跳过领取",
+          "升级 1 次" in msg and "暂不可用" in msg and "跳过领取" in msg, msg)
+
+
 def test_flow_honest_failures():
     print("[7] 诚实失败")
     # 7a 按钮一直不变成「领取」→ 升满熔断后如实失败
@@ -566,6 +624,7 @@ def main():
     test_flow_claim_twice()
     test_flow_upgrade_animation_settle()
     test_flow_upgrade_animation_never_ends()
+    test_flow_post_upgrade_partial_frame_settles()
     test_flow_honest_failures()
     test_flow_disabled_and_exception()
     test_wiring()

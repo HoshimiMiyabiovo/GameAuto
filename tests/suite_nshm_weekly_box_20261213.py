@@ -204,7 +204,7 @@ def _fake_youli(**overrides):
         _back_to_main_world=lambda logger, hwnd, stop_check: (
             calls.__setitem__("back", calls["back"] + 1), (True, "已回大世界", []))[1],
         _find_point=lambda results, words, rect=None, region_frac=None: None,
-        _record_failure=lambda logger, hwnd, stage, detail, results: calls[
+        _record_failure=lambda logger, hwnd, stage, detail, results, **kw: calls[
             "record_failure"].append(stage),
     )
     for key, value in overrides.items():

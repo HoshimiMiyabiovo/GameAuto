@@ -37,6 +37,7 @@ from .defaults import (
     prune_retired_launcher_options,
 )
 from .paths import APP_CONFIG_PATH
+from ..services.file_ownership import ensure_owner_full_control
 
 try:
     from ..services.secure_store import is_encrypted, resolve as _sec_resolve, try_protect
@@ -391,6 +392,10 @@ def atomic_write_json(path: Path, data: Dict) -> None:
             # 内容，不会把半截文件原子替换过去（恰好绕过 .bak 恢复的前提）
             f.flush()
             os.fsync(f.fileno())
+        # 管理员（UAC 提权）进程落盘的临时文件默认属 Administrators 组，
+        # 替换前先把所有者归给当前登录用户并授予完全控制；失败不阻断保存
+        # （永不抛异常，约定见 services/file_ownership.py）。
+        ensure_owner_full_control(tmp_path)
         last_exc: Optional[Exception] = None
         for attempt in range(3):
             try:

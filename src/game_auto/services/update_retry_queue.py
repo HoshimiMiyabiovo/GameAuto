@@ -30,6 +30,9 @@
   靠它判「哪天该跑」，历史事故（邮件/关机被无限推迟 + 次日永不触发）见
   ``docs/conventions/07-operations.md``。
 - 写盘顺手清掉应执行日已过的残留，别让它挂着挡 ``_has_unfired_scheduled_today``。
+- 条目**只在创建它的那个 GUI 会话内有效**（2026-12-17 用户口径，见
+  ``split_stale_session_entries``）：执行侧按 ``created_at`` 与会话起点比对，
+  跨 GUI 重启 / 跨开机的一律丢弃，不许「关了程序/重启电脑还自己补跑」。
 
 ## 边界：排队 ≠ 触发
 
@@ -51,6 +54,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import game_update_calendar as _calendar
 from .game_update_calendar import CN_TZ, OPEN_BUFFER_MIN
+from .file_ownership import ensure_owner_full_control
 
 logger = logging.getLogger("GameAutomation.Services.UpdateRetryQueue")
 
@@ -101,6 +105,46 @@ def retry_scheduled_date(entry: Optional[Dict[str, Any]]) -> str:
     if due is not None:
         return due.astimezone(CN_TZ).strftime("%Y-%m-%d")
     return str(entry.get("date") or "")
+
+
+def split_stale_session_entries(
+    items: List[Dict[str, Any]],
+    session_start: datetime,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """按「GUI 会话」切一刀：只保留本会话内创建的条目，返回 ``(保留, 丢弃)``。
+
+    ## 为什么要这一刀（2026-12-17 用户口径）
+
+    补跑条目的含义是「这一轮维护/客户端更新，过一会儿再跑」，它的生命周期
+    **不该超过创建它的那个 GUI 会话**。而队列是磁盘文件
+    （``data/cache/update_retries.json``），于是出现两种离谱情况：
+
+    ① 用户点停止（暂停自动补跑）→ 关掉 GUI 图清净 → 重开 GUI：暂停标志复位、
+       队列还在，30 秒后又把整批（异环 + 整组羊毛）重跑一遍；
+    ② 干脆重启电脑：队列文件照样在，开机两分钟后把几个小时前的补跑兑现。
+
+    用户定性：「这个标记应该只存活到 GUI 关闭，哪有电脑都重启了还补跑」。
+    所以执行侧（GUI 30 秒定时器 / 收尾判定）只承认
+    ``created_at >= 本进程会话起点`` 的条目，更早的一律丢弃并记账。
+
+    代价（有意为之）：WebUI / CLI 在 GUI 没开时排下的队，等 GUI 起来后也不再
+    自动执行——它们本来就是"等 GUI 在同一应执行日内运行"的辅助路径，跨会话
+    自觉开跑才是那个 bug。``created_at`` 缺失/解析失败按遗留处理（fail-safe：
+    宁可丢一条自动补跑，也不替用户自作主张）。
+
+    两个返回列表都是新列表，不修改入参。
+    """
+    kept: List[Dict[str, Any]] = []
+    dropped: List[Dict[str, Any]] = []
+    for entry in items or []:
+        if not isinstance(entry, dict):
+            continue
+        created = parse_entry_dt(entry.get("created_at"))
+        if created is not None and created >= session_start:
+            kept.append(entry)
+        else:
+            dropped.append(entry)
+    return kept, dropped
 
 
 def compute_maintenance_due(
@@ -247,6 +291,7 @@ def save_entries(items: List[Dict[str, Any]], path: Optional[Any] = None) -> boo
             json.dumps(list(items), ensure_ascii=False, indent=2), encoding="utf-8"
         )
         tmp.replace(queue_path)
+        ensure_owner_full_control(queue_path)
         return True
     except OSError as exc:
         logger.warning("[更新补跑] 保存队列失败: %s", exc)

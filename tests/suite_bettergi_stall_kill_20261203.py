@@ -251,11 +251,13 @@ def test_monitor_evidence_helper():
 
 
 def test_evidence_wiring():
-    print("[9] 取证接线锚点（三个强杀出口均在杀进程前调用）")
+    print("[9] 取证接线锚点（各强杀出口均在杀进程前调用）")
     import inspect
 
     src = inspect.getsource(ac.AutomationController._monitor_game)
-    check("三个出口都调用取证", src.count("self._capture_monitor_evidence(") == 3)
+    # 2026-12-17 新增 game_exited_unconfirmed 出口（报告门控失败）也走取证；
+    # 用下限而非精确计数，避免以后再加强杀出口就误报。
+    check("三个以上出口都调用取证", src.count("self._capture_monitor_evidence(") >= 3)
 
     helper_src = inspect.getsource(ac.AutomationController._capture_monitor_evidence)
     check("helper 落 record_failure", "record_failure" in helper_src)
@@ -269,6 +271,9 @@ def test_evidence_wiring():
     stall_frag = src[src.find("BetterGI 等待主界面停滞"):]
     check("bettergi_stall 出口先截图后杀进程",
           stall_frag.find("_capture_monitor_evidence") < stall_frag.find("_kill_related_processes"))
+    unconfirmed_frag = src[src.find("游戏进程已退出，但脚本未确认"):]
+    check("game_exited_unconfirmed 出口先截图后杀进程",
+          unconfirmed_frag.find("_capture_monitor_evidence") < unconfirmed_frag.find("_kill_related_processes"))
 
 
 def main():

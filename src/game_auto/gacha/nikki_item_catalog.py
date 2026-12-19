@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Set
 
 from ..settings.paths import ARTIFACTS_DIR
+from ..services.file_ownership import ensure_owner_full_control
 
 LOGGER = logging.getLogger("GameAutomation.Gacha")
 
@@ -123,6 +124,7 @@ def _read_json_file(file_path: Path) -> Dict[str, Any]:
 def _write_json_file(file_path: Path, payload: Dict[str, Any]):
     file_path.parent.mkdir(parents=True, exist_ok=True)
     file_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    ensure_owner_full_control(file_path)
 
 
 def _is_cache_fresh(file_path: Path) -> bool:
@@ -261,6 +263,7 @@ def load_outfit_rarity_map() -> Dict[str, str]:
             try:
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
                 cache_file.write_text(text, encoding="utf-8")
+                ensure_owner_full_control(cache_file)
             except Exception as exc:
                 LOGGER.debug("[图鉴] 写入 banners 缓存失败: %s", exc)
     if not text:

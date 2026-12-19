@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .azur_promilia_kcp import GachaRecord
+from .record_order import record_sort_key
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -256,7 +257,9 @@ def build_rows(
             continue
         seen.add(row["record_id"])
         rows.append(row)
-    rows.sort(key=lambda item: (item["time"], item["record_id"]))
+    # 解析时间 + record_id 自然序：同一发十连的 record_id 尾号 1..10 按原串
+    # 排会变成 1,10,2,...,9，批内抽序与垫数错位。
+    rows.sort(key=record_sort_key)
     return rows
 
 

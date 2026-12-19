@@ -121,7 +121,7 @@ def _fake_youli(**overrides):
             True, [ocr("全服", 900, 60)]),
         _ensure_main_world=lambda logger, hwnd, stop_check: (True, "已在主世界", []),
         _open_qingyashu=lambda logger, hwnd, step, stop_check, rect: (True, "青崖书已打开", []),
-        _record_failure=lambda logger, hwnd, stage, detail, results: calls[
+        _record_failure=lambda logger, hwnd, stage, detail, results, **kw: calls[
             "record_failure"].append(stage),
         run_youli_daily=lambda logger, hwnd, step, **kw: (
             calls.__setitem__("run_youli", calls["run_youli"] + 1), (True, "游历完成"))[1],

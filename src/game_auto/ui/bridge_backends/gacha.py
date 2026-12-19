@@ -846,13 +846,23 @@ def _sync_hoyo_gacha_backend(bridge, game_code: str):
             notes="webCaches authkey 同步",
         )
         if result.get("partial"):
+            stopped = str(result.get("stopped_pool") or "")
+            remaining = [str(name) for name in (result.get("remaining_pools") or [])]
+            where = f"停在「{stopped}」池" if stopped else "中途被限流"
+            rest = f"，还有 {len(remaining)} 个池没同步（{'、'.join(remaining)}）" if remaining else ""
             bridge.emit_event(
                 "toast",
                 message=(
-                    f"{label}抽卡已同步一部分（新增 {stats['inserted_count']} 条）。"
-                    f"{result.get('warning') or '接口限流，稍后再试。'}"
+                    f"{label}抽卡同步中断：{where}{rest}，已新增 {stats['inserted_count']} 条。"
+                    f"{result.get('warning') or '接口限流，过十来分钟再试。'}"
                 ),
                 color="#b66f1f",
+            )
+        elif stats["inserted_count"] == 0:
+            bridge.emit_event(
+                "toast",
+                message=f"{label}抽卡无新增（库里共 {stats['total_count']} 条，接口返回的记录都已在库）",
+                color="#2f7d4a",
             )
         else:
             bridge.emit_event(
@@ -864,8 +874,9 @@ def _sync_hoyo_gacha_backend(bridge, game_code: str):
                 color="#2f7d4a",
             )
         logger.info(
-            "[Bridge] %s 抽卡 webCache 同步完成: uid=%s total=%d inserted=%d partial=%s",
+            "[Bridge] %s 抽卡 webCache 同步结束: uid=%s total=%d inserted=%d partial=%s stopped_pool=%s remaining=%s",
             label, uid, stats["total_count"], stats["inserted_count"], result.get("partial"),
+            result.get("stopped_pool") or "-", len(result.get("remaining_pools") or []),
         )
         bridge._load_gacha_hub_backend(game_code, uid)
     except Exception as exc:  # noqa: BLE001

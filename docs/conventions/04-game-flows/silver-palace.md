@@ -63,6 +63,44 @@
   启动器界面尚无实机截图，不猜按钮文案。启动器界面与点击链路**未实机跑过**
   （按截图定标；回归 `tests/suite_silver_palace_launcher_20261215.py`）。
 
+- 2026-12-18 **一条龙接入**：ok-sp 新增整合任务 `OneDragonTask`（`tasks/one_dragon.py`）：
+  主世界 → 待办领取 → 邮箱「领取全部」→ 清体力进「实战锻炼」副本 → 副本内驱动
+  `BaseCombatTask.run_combat_round()` 自动战斗 → 等回主世界 → 收尾确认主世界；`Max Dungeon Runs`
+  可配多轮。复用 `TodoDailyFlowMixin` / `StaminaFlowMixin` / `MailClaimMixin`，领取/进本仍走
+  `ActionJournal`。ok-script 的 onetime 任务运行期间不调度 trigger，所以战斗回合由一条龙内驱动，
+  与 `AutoCombatTask` 共用同一套逻辑。实机「战斗失败」页（「战斗失败」+ 底部「复苏」，ESC 无效）
+  只识别 + 截图 + OCR 后如实失败，**不点未取证的「复苏」**；副本结束以「回到主世界」为准
+  （没有独立结算领奖页证据，不猜按钮）。同步修 12-18 实机问题：入战滞回 `Combat Exit Frames`（默认 3）、
+  槽位头像记忆兜底（劳伦战斗内 0.48~0.59 不命中时按主世界预读恢复角色类）、切人超时 3s + 2s 冷却
+  保持当前角色输出（不再抛错结束整轮）、`BaseCombatTask` 继承 `GameTaskBase` 接入输入守卫。
+  game_auto 侧 `games/silver_palace.py` 的 `module_mode.task` 默认值由 `LauncherTask` 改为
+  `OneDragonTask`（`close_game` 仍 False）；ok-sp 仓库全量离线单测通过（12-18 为 406 项），**整条链与
+  修复后自动战斗于 2026-12-19 提权实机复测通过**（见下条）。
+
+- 2026-12-19 **一条龙提权实机整链复测通过**（客户端 1.0.0.31，管理员 ok-sp `.venv` python，
+  `OK(headless).run_task("OneDragonTask")`）：① 冷启动轮（15:20:39 起，`AutoStartGameTask` →
+  `LauncherTask` → 一条龙）：官方启动器 → 标题页 → 主世界约 87s；待办领取 1 项；邮箱「领取全部」
+  （无确认/浮层，默认口径）；历练「实战锻炼」进本自动战斗约 2m17s 回主世界；侦探行令「纪事」
+  金环确认 →「一键收取」→ 行录等级提升 8→9、任务行变「已领取」；随后因旧页面判据要求「一键收取」
+  仍在而误判离开页面失败。② 修复后从主世界起第二轮 351s 全链完成：日志
+  「一条龙完成：待办领取 0 项；邮箱领取完成；历练副本 1 轮；侦探行令 纪事无可收/行录已收」
+  （纪事页无按钮按常驻锚点认页面并跳过；行录页「一键收取」→「已获得」浮层 → 点「点击空白区域
+  关闭」→ ESC×2 回主世界确认）。`configs/daily-pending.json` 全程无残留。
+  本轮修掉的实机问题（均在 ok-sp 仓库，未改 game_auto 流程代码）：
+  - `AutoStartGameTask` 同步调 `LauncherTask.run()`：LauncherTask 不在 onetime 队列（`_enabled=False`），
+    `GameTaskBase._is_task_stopped` 误判 stopped，输入守卫拒绝点击启动器「开始游戏」→ 新增
+    `delegated_task_run` 委派标记（守卫改看 `executor.current_task._enabled` + 委派上下文，无当前任务 fail-closed）；
+  - 1.0.0.31 更新完成弹窗：文字先被 OCR 识别、按钮还在淡入，首次点击被吞后干等 180s → 先等 1.5s，
+    点后每 20s 未重启就重新定位「确认」再点（最多 3 次，总预算 180s）；
+  - 侦探行令页面判据补常驻锚点「真理的信标」（包含匹配、只读不点）；收取回执新增「一键收取按钮
+    消失且标题仍在」；「已领取」是任务状态标签（点前可能已存在），移出 `PASS_NOTICE_TEXTS`；
+  - ok-sp 页面骨架统一 `PageSkeletonTask` 管线（读屏→规则→配置坐标→ActionJournal→FrameGate→回执）
+    + `SkeletonModuleAdapter` 接 `DailyOrchestrator`；7 个骨架默认仍禁用/PLANNED/visible=False；
+    ok-sp 全量离线 552 项通过、隐私体检通过。
+  仍未做/未验证：E/Q/F 读屏校准（仍盲发 + 0.5s 冷却）、红黄闪光「提示音模板」缺失（视觉实机
+  偶有命中日志，第二轮 0 命中）、`战斗失败` 页只识别取证不点「复苏」及人工退出方式、
+  `Max Dungeon Runs > 1` 的多轮副本、GameAuto `module_mode.enabled` 仍 False（按需手开）。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

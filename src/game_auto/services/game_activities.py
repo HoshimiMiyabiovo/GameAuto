@@ -44,6 +44,7 @@ import httpx
 
 from ..settings.paths import GAME_ACTIVITIES_CACHE
 from .announcement_ocr import ocr_image_text
+from .file_ownership import ensure_owner_full_control
 
 logger = logging.getLogger("GameAutomation.GameActivities")
 
@@ -638,6 +639,7 @@ def _fetch_all_unlocked(force: bool, today: datetime) -> Dict[str, Any]:
         GAME_ACTIVITIES_CACHE.parent.mkdir(parents=True, exist_ok=True)
         GAME_ACTIVITIES_CACHE.write_text(
             json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        ensure_owner_full_control(GAME_ACTIVITIES_CACHE)
     except OSError as exc:
         logger.warning("[Activities] 活动缓存写入失败: %s", exc)
     return doc

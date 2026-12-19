@@ -9,6 +9,7 @@ from typing import Dict, List
 from PySide6.QtCore import Slot
 
 from ...settings.paths import PROTECTED_CLICK_SEQUENCES
+from ...services.file_ownership import ensure_owner_full_control
 from .common import (
     _make_ui_click_recorder_class,
     logger,
@@ -186,6 +187,7 @@ class ClickSequenceView:
                 if src.exists() and not dst.exists():
                     try:
                         shutil.copy2(str(src), str(dst))
+                        ensure_owner_full_control(dst)
                     except Exception:
                         logger.debug("[Bridge] 备份受保护序列失败: %s", name, exc_info=True)
             # 2) 检测缺失（仅日志，不自动恢复，避免与用户有意清理冲突；恢复由 restoreProtectedSequences 手动触发）
@@ -265,6 +267,7 @@ class ClickSequenceView:
                 if src.exists():
                     try:
                         shutil.copy2(str(src), str(dst))
+                        ensure_owner_full_control(dst)
                         restored.append(name)
                     except Exception as exc:
                         logger.warning("[Bridge] 恢复 %s 失败: %s", name, exc)

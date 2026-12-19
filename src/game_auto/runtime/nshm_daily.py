@@ -152,13 +152,28 @@
    概率获得以下奖励 / 升级礼包）。**刻意不认「风云狂欢礼」**——看板右下角就写着这五个
    字，单词裸判会把看板认成面板。
 3. **按钮状态机**：右下角那颗按钮的文案就是状态——「升级礼包」= 还能升级，
-   「领取」= 五次升满了该领，「已领取/已结束」= 本周做完了。所以**不数点击数**，
+   「领取」= 到了能领的阶段，「已领取/已结束」= 本周做完了。所以**不数点击数**，
    循环「读按钮文案 → 点一下 → 再读」，一直点到文案变成「领取」为止
    （`CARNIVAL_UPGRADE_MAX` 是熔断上限，防 OCR 漏读时无限空点）；按钮文案一次都
    读不出时只盲点一次兜底（`CARNIVAL_ACTION_POINT_FRAC`），仍读不出就如实失败。
+   **注意「领取」≠ 升级次数已满**（2026-12-19 实帧 3/5 就是「领取」）：该不该真领
+   得看顶部次数行，见第 4 条。**unknown 先短轮询重扫**（2026-12-17 #872）：升级动画
+   结束后面板淡入，`_wait_page` 可能凭两个正文标记提前放行，那一帧按钮区整块漏识；
+   `_carnival_button_settled` 每 0.6s 重扫（最多 4 次）等面板落定。升级一次后按钮可能
+   直接变「暂不可用」（`locked`），中途读到 locked 只收口为跳过领取、不再继续点。
 4. **领取**：用户口径「领完两次」——按钮还是「领取」就继续点，最多
    `CARNIVAL_CLAIM_TIMES` 次。**成功判据是领奖浮层出现或按钮变成「已领取」**，
    只是「点了按钮」不写成功。
+   **升级次数没满时的取舍（2026-12-19 #912 + 用户口径）**：按钮已经是「领取」但顶部
+   「本周已获得升级次数 N/M」没满时，点了会先弹「本周可获取的礼包升级次数未达上限，
+   是否确认领取当前礼包？」（左「Esc 取消」右「空格 确定」；实帧 3/5，剩下两次要靠
+   条件行里还没达成的「获得2500风云令 / 获得7000风云令」）。按用户拍板：**没满就按
+   「取消」**，把剩下的升级次数留给本周后面——只有**升满 M/M** 或**周日整天 /
+   周一 04:00 重置前**（`is_claim_tail_window`）这个「本周最后一次能领」的尾声才点
+   「确定」，免得整周礼包作废。次数行读不出时按「没满」保守处理，只有尾声窗口才领；
+   确认框按正文认（`CARNIVAL_CONFIRM_TEXTS`），认不到正文就当没这个框，绝不凭
+   「取消/确定」两个词乱点。跳过领取按「成功但无收益」收口（与「已领完」同一口径），
+   并照常 ESC 两次回主界面——不要像 #912 那样提前 return 把确认框留在屏上。
 5. **ESC 两次回主界面**：一次关面板、一次退青崖书；再用
    `nshm_youli._back_to_main_world` 以 HUD 锚点复核（它本身可重复调用，落在主世界
    就立刻返回），回到主世界后由看板 `_ensure_board` 按 F1 重开青崖书继续五卡。
@@ -229,7 +244,9 @@ esc 回主界面。」本模块在风云宝箱链路里用 `_escape_recover` 兑
 - 点赞在两页签都点不亮 → 如实返回失败原因（不写成功）；
 - 回车/点快门都没出拍照结果浮层 → 如实失败（不认「按了回车就算拍过」）；
 - 风云狂欢礼点满 `CARNIVAL_UPGRADE_MAX` 次按钮还没变「领取」、或点了「领取」既没浮层
-  也没变「已领取」→ 如实失败（不把「点了按钮」写成领到了）；
+  也没变「已领取」→ 如实失败（不把「点了按钮」写成领到了）；但确认框按了「取消」
+  （次数没满、又不是周日/周一 04:00 前的尾声）**不算失败**——那是按口径主动不领，
+  记「跳过」并照常 ESC 回主界面；
 - 风云宝箱点了开箱按钮但「本周开宝次数」不涨、也没读到剩余 0 箱 → 如实失败；
   点「再开 X 箱」后落到不认识的界面、ESC 兜底仍认不出 → 失败并取证；
 - 周活跃奖励点了「可领取」节点既没浮层、气泡也没消失 → 如实失败（同一节点不连点）；
@@ -255,6 +272,7 @@ esc 回主界面。」本模块在风云宝箱链路里用 `_escape_recover` 兑
 
 from __future__ import annotations
 
+import datetime
 import logging
 import re
 import time
@@ -462,9 +480,16 @@ CARNIVAL_BADGE_RE = re.compile(r"^(\d+)\s*/\s*(\d+)$")
 # 看板右下角就写着这五个字，单词裸判会把看板认成面板。
 CARNIVAL_PAGE_MARKERS = ("本周已获得升级次数", "当前礼包", "概率获得以下奖励", "升级礼包")
 CARNIVAL_PAGE_MIN_MARKERS = 2
-# 按钮区域：面板右下角（实测「升级礼包」按钮中心约 (0.870, 0.772)）
+# 按钮区域：面板右下角（实测「升级礼包」按钮中心约 (0.870, 0.772)；
+# 2026-12-15 locked 帧「按钮暂不可用」(0.861,0.692)、「周六05：00开放领取」
+# (0.867,0.756) 也都在带内，区域比例本身没问题）
 CARNIVAL_ACTION_REGION_FRAC = (0.55, 0.64, 1.0, 0.94)
 CARNIVAL_ACTION_POINT_FRAC = (0.8700, 0.7720)
+# unknown 时短轮询重扫：升级动画/「升级成功」结束后面板淡入，`_wait_page` 凭
+# 「本周已获得升级次数」+「当前礼包」两个标记就放行，那一帧正文读得很干净、右下
+# 按钮区却可能整块漏识（2026-12-17 11:46 #872：9 框里按钮为 0，隔 0.6s 即完整）。
+CARNIVAL_BUTTON_SETTLE_TRIES = 4
+CARNIVAL_BUTTON_SETTLE_POLL_SEC = 0.6
 CARNIVAL_UPGRADE_TEXTS = ("升级礼包", "升级")
 CARNIVAL_CLAIM_TEXTS = ("领取",)
 # 「已领取 / 已结束」这类终态：先于「领取」判，否则「已领取」会被当成还能领
@@ -488,6 +513,36 @@ CARNIVAL_CLAIM_MAX = 3
 # 收尾 ESC 次数：用户口径「两次 esc 回主界面」（一次关面板、一次退青崖书）
 CARNIVAL_EXIT_ESC_PRESSES = 2
 DEFAULT_CARNIVAL_TIMEOUT_SEC = 150.0
+
+# ── 领取二次确认框 + 「升级次数还没满」的取舍（2026-12-19 实跑 #912）──────────
+# 面板按钮**已经是「领取」**、但本周升级次数没满时（#912 实帧 3/5，条件行里
+# 「获得2500风云令」「获得7000风云令」还是 0/1），点「领取」游戏不直接发奖，先弹一个
+# 「提示」框：「本周可获取的礼包升级次数未达上限，是否确认领取当前礼包？」
+# 左边「Esc 取消」、右边「空格 确定」。旧实现不认这个框（`_has_reward_popup` 只认
+# 「恭喜获得/获得物品」），按钮区又照样读到「领取」，于是判「没领到」再点一次、
+# 还提前 return 跳过了 ESC 收尾，把确认框留在屏上——落 #912。
+# 也顺带纠正一个旧假设：按钮变「领取」≠ 本周升级次数已升满（#912 帧 3/5 就是「领取」），
+# 判「该不该领」必须读顶部「本周已获得升级次数 N/M」这一行。
+CARNIVAL_CONFIRM_TEXTS = ("是否确认领取当前礼包", "升级次数未达上限", "可获取的礼包升级次数")
+CARNIVAL_CONFIRM_REGION_FRAC = (0.20, 0.30, 0.85, 0.70)
+CARNIVAL_CONFIRM_CANCEL_TEXTS = ("取消",)
+# 只认「确定」：正文「是否**确认**领取当前礼包」里也有「确认」，收进词表会把正文当成
+# 确定按钮点（第一次跑套件就是这么点歪的）。按钮框还要求整串 ≤ 6 字（「空格确定」4 字）。
+CARNIVAL_CONFIRM_OK_TEXTS = ("确定",)
+CARNIVAL_CONFIRM_BUTTON_MAX_LEN = 6
+# 弹框按钮实测（#912 取证帧 1919×1079）：取消 / Esc 取消 中心约 (0.355, 0.523)、
+# 确定 / 空格 确定 中心约 (0.612, 0.523)。OCR 认不到按钮文字才用。
+CARNIVAL_CONFIRM_CANCEL_POINT_FRAC = (0.3550, 0.5230)
+CARNIVAL_CONFIRM_OK_POINT_FRAC = (0.6120, 0.5230)
+# 顶部次数行「本周已获得升级次数3/5」（实帧 OCR 不带空格，也兼容「3 / 5」）
+CARNIVAL_UPGRADE_COUNT_RE = re.compile(r"本周已获得升级次数\D{0,4}?(\d+)\s*/\s*(\d+)")
+CARNIVAL_UPGRADE_COUNT_REGION_FRAC = (0.20, 0.06, 0.85, 0.20)
+# 周重置 = **周一 04:00**（用户 2026-12-19 口径「应该是周一四点重置」）。可领窗口从
+# 周六 05:00 开到下周一 04:00，所以「本周最后一次能领」= 周日整天 + 周一 04:00 前。
+# 除了这个尾声窗口，次数没满就按「取消」处理：把剩下的升级次数留给本周后面的进度，
+# 别用 3/5 这一档提前把礼包领走。
+CARNIVAL_WEEK_RESET_WEEKDAY = 0  # datetime.weekday() 的周一
+CARNIVAL_WEEK_RESET_HOUR = 4
 
 # ── 每周日「风云宝箱」（2026-12-13 接入，看板左侧箱子 → 开箱 → 福袋 → 开宝奖励）──
 # 用户口径：「每周日点那个宝箱，开启五次，再开五箱直到不足五箱，那就开一箱，没有箱子
@@ -1396,6 +1451,136 @@ def carnival_button(
     return "unknown", None
 
 
+def _carnival_button_settled(
+    logger, hwnd, results: Sequence[Dict], region, stop_check,
+) -> Tuple[str, Optional[Tuple[float, float]], Sequence[Dict], object]:
+    """读按钮文案；unknown 时短轮询重扫，等面板淡入落定再定论。
+
+    2026-12-17 11:46 实机 #872：点完「升级礼包」→「升级成功」过后面板淡入，
+    `_wait_page` 见到「本周已获得升级次数3/5」+「当前礼包」就返回；这一帧正文读得
+    很干净，右下按钮区却整块漏识（按钮还没渲染/被淡入压住），`carnival_button`
+    返回 unknown。旧实现据此在升级过一次后直接收口，把一次已经成功的升级写成
+    「既没升级也没领取」。unknown 不再立刻当终局：每 0.6s 重扫一帧（有上限），
+    仍读不出才交回调用方按 unknown 处理（盲点一次/如实失败）。
+    """
+    state, btn = carnival_button(results, region)
+    for _ in range(CARNIVAL_BUTTON_SETTLE_TRIES):
+        if state != "unknown" or _stopped(stop_check):
+            break
+        if not _sleep(CARNIVAL_BUTTON_SETTLE_POLL_SEC, stop_check):
+            break
+        fresh, _image, fresh_region = _scan(logger, hwnd)
+        if fresh_region is None:
+            break
+        results, region = fresh, fresh_region
+        state, btn = carnival_button(results, region)
+    return state, btn, results, region
+
+
+def carnival_upgrade_count(
+    results: Sequence[Dict], region,
+) -> Optional[Tuple[int, int]]:
+    """面板顶部「本周已获得升级次数 3/5」→ (3, 5)；读不到返回 None。
+
+    这条行是**唯一**能区分「已升满、该领」和「没满、但按钮已经写着领取」的证据：
+    2026-12-19 #912 实帧里次数只有 3/5，右下角按钮却已经是「领取」（剩下两次要靠
+    条件行里还没达成的「获得2500风云令 / 获得7000风云令」拿到）。旧实现只看按钮文案，
+    把「3/5 + 领取」当成「该领了」直接点下去，撞上游戏的确认框。
+    """
+    x0, y0, x1, y1 = CARNIVAL_UPGRADE_COUNT_REGION_FRAC
+    for item in results or []:
+        try:
+            conf = float(item.get("confidence") or 0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < 0.5:
+            continue
+        match = CARNIVAL_UPGRADE_COUNT_RE.search(_norm(str(item.get("text") or "")))
+        if not match:
+            continue
+        fb = _local_frac_box(item, region)
+        if fb is None:
+            continue
+        cx = (fb[0] + fb[2]) / 2.0
+        cy = (fb[1] + fb[3]) / 2.0
+        if not (x0 <= cx <= x1 and y0 <= cy <= y1):
+            continue
+        try:
+            return int(match.group(1)), int(match.group(2))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def carnival_claim_confirm(
+    results: Sequence[Dict], region,
+) -> Optional[Dict[str, Tuple[float, float]]]:
+    """「本周可获取的礼包升级次数未达上限，是否确认领取当前礼包？」这个确认框。
+
+    命中返回 `{"cancel": (窗口x, 窗口y), "ok": (窗口x, 窗口y)}`（都是窗口比例，
+    直接喂 `_click_frac`）；不是这个框返回 None。
+
+    认框**必须靠正文**（`CARNIVAL_CONFIRM_TEXTS`）：光有「取消 / 确定」两个词不算，
+    别的面板（赠礼二次确认之类）也有。正文认不到就当没这个框，宁可走原来的
+    「点了没到账」也不乱点确定——按 2026-12-19 用户口径，点「确定」= 用当前档位
+    提前领走，剩下的升级次数作废，不能猜。
+    """
+    items: List[Tuple[str, Dict]] = []
+    for item in results or []:
+        try:
+            conf = float(item.get("confidence") or 0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < 0.5:
+            continue
+        text = _norm(str(item.get("text") or ""))
+        if text:
+            items.append((text, item))
+    if not any(any(_norm(w) in text for w in CARNIVAL_CONFIRM_TEXTS)
+               for text, _item in items):
+        return None
+
+    def point(words, fallback: Tuple[float, float]) -> Tuple[float, float]:
+        x0, y0, x1, y1 = CARNIVAL_CONFIRM_REGION_FRAC
+        for text, item in items:
+            # 正文行（含「是否确认领取当前礼包」）先排除，再看是不是按钮：
+            # 正文字数也远超 CARNIVAL_CONFIRM_BUTTON_MAX_LEN。
+            if any(_norm(w) in text for w in CARNIVAL_CONFIRM_TEXTS):
+                continue
+            if len(text) > CARNIVAL_CONFIRM_BUTTON_MAX_LEN:
+                continue
+            if not any(_norm(w) in text for w in words):
+                continue
+            fb = _local_frac_box(item, region)
+            if fb is None:
+                continue
+            cx = (fb[0] + fb[2]) / 2.0
+            cy = (fb[1] + fb[3]) / 2.0
+            if x0 <= cx <= x1 and y0 <= cy <= y1:
+                return cx, cy
+        return fallback
+
+    return {
+        "cancel": point(CARNIVAL_CONFIRM_CANCEL_TEXTS, CARNIVAL_CONFIRM_CANCEL_POINT_FRAC),
+        "ok": point(CARNIVAL_CONFIRM_OK_TEXTS, CARNIVAL_CONFIRM_OK_POINT_FRAC),
+    }
+
+
+def is_claim_tail_window(now: Optional[datetime.datetime] = None) -> bool:
+    """现在是不是「本周最后一次能领」的尾声（周重置周一 04:00）。
+
+    用户 2026-12-19 口径：「应该是周一四点重置」。可领窗口从周六 05:00 开到下周一
+    04:00，所以**周日整天 + 周一 04:00 前**都是「再不确认领取就要作废」的尾声——
+    这期间即使升级次数没满也点「确定」把礼包领走；其余日子没满就按「取消」，
+    把剩下的升级次数留给本周后面的周课点/风云令进度。
+    """
+    now = now or datetime.datetime.now()
+    weekday = now.weekday()
+    if weekday == 6:  # 周日
+        return True
+    return weekday == CARNIVAL_WEEK_RESET_WEEKDAY and now.hour < CARNIVAL_WEEK_RESET_HOUR
+
+
 # ── 每周风云宝箱：入口 / 箱数 / 按钮 / 礼袋与小图标点位（纯函数）───────────
 
 def box_entry_point(results: Sequence[Dict], region) -> Tuple[float, float]:
@@ -1764,7 +1949,7 @@ def _refresh_card(logger, hwnd, rect, card, stop_check) -> Tuple[bool, str, str]
     return False, "点右上角后卡名没变（该卡可能不可刷新）", after or before
 
 
-def _do_youli(logger, hwnd, step, stop_check) -> Tuple[bool, str]:
+def _do_youli(logger, hwnd, step, stop_check, *, scales=None, confidences=None) -> Tuple[bool, str]:
     """游历子任务：直接交给 nshm_youli（看板不重复实现地图/任务卡/连点）。"""
     y = _youli()
     sub = step.get("youli")
@@ -1785,8 +1970,14 @@ def _do_youli(logger, hwnd, step, stop_check) -> Tuple[bool, str]:
         timeout = y.CHAIN_TIMEOUT_SEC
     youli_step["timeout_sec"] = timeout
     logger.info("%s 执行游历子任务（预算 %.0fs）...", LOG_TAG, timeout)
+    # 子流程不经 run_flow，没人替它解析流程级 match_scales / match_confidences；
+    # 以前直接调默认 None 把彩色模板匹配打死（2026-12-17 修）。
+    scales, confidences = y.resolve_match_params(scales, confidences, logger)
     try:
-        return y.run_youli_daily(logger, hwnd, youli_step, stop_check=stop_check)
+        return y.run_youli_daily(
+            logger, hwnd, youli_step,
+            scales=scales, confidences=confidences, stop_check=stop_check,
+        )
     except Exception as exc:  # noqa: BLE001 - 子流程异常不该让整块看板崩掉
         detail = f"游历子流程异常: {exc}"
         try:
@@ -2534,14 +2725,27 @@ def _run_carnival_flow(logger, hwnd, step, rect, stop_check, deadline=None):
     # 2) 升级：按钮文案就是状态——「升级礼包」→ 点；变「领取」就停。
     #    不数点击数（用户口径是五次，但状态机自己会停在按钮改名的那一刻）。
     upgrades = 0
-    state, btn = carnival_button(results, region)
+    state, btn, results, region = _carnival_button_settled(
+        logger, hwnd, results, region, stop_check)
+    if _stopped(stop_check):
+        return False, "用户停止", False
     locked = state == "locked"
     if locked:
         logger.info("%s 风云狂欢礼按钮暂不可用（未到开放时间/条件），跳过升级与领取", LOG_TAG)
     while not locked:
         if _stopped(stop_check):
             return False, "用户停止", False
-        state, btn = carnival_button(results, region)
+        state, btn, results, region = _carnival_button_settled(
+            logger, hwnd, results, region, stop_check)
+        if _stopped(stop_check):
+            return False, "用户停止", False
+        if state == "locked":
+            # 升级一次后按钮可能直接变「暂不可用」（2026-12-17 实机：2/5→3/5 后
+            # 周六 05:00 才开放领取），此时停止升级与领取，不能拿旧 locked 继续点。
+            logger.info("%s 风云狂欢礼按钮变为暂不可用（未到开放时间/条件），"
+                        "停止升级并跳过领取", LOG_TAG)
+            locked = True
+            break
         if state in ("claim", "done"):
             break
         if state == "unknown" and upgrades >= 1:
@@ -2580,8 +2784,15 @@ def _run_carnival_flow(logger, hwnd, step, rect, stop_check, deadline=None):
 
     # 3) 领取：用户口径「领完两次」——按钮还是「领取」就继续点，上限 claim_cap。
     #    成功判据是**领奖浮层出现或按钮变「已领取」**，点了按钮本身不算。
+    #    2026-12-19 实跑（#912）多一道取舍：顶部次数行没满（实帧 3/5）时按钮**也**写着
+    #    「领取」，点下去游戏先弹「本周可获取的礼包升级次数未达上限，是否确认领取当前
+    #    礼包？」。用户 2026-12-19 口径（B 方案）：没满就按「取消」，把剩下几次升级留给
+    #    本周后面；只有**升满 M/M** 或**周日整天 / 周一 04:00 前**这个「最后一次能领」
+    #    的尾声才点「确定」，免得整周礼包作废。
+    tail_window = is_claim_tail_window()
     claims = 0
     verified = 0
+    skipped_unfilled = ""
     while claims < claim_cap:
         if _stopped(stop_check):
             return False, "用户停止", False
@@ -2590,6 +2801,27 @@ def _run_carnival_flow(logger, hwnd, step, rect, stop_check, deadline=None):
         state, btn = carnival_button(results, region)
         if state != "claim":
             break
+        # 每次点之前都用**当前这一帧**的次数行重新判：按钮叫「领取」不代表升满了。
+        count = carnival_upgrade_count(results, region)
+        count_cap = count[1] if count else CARNIVAL_UPGRADE_TIMES
+        full = bool(count) and count[0] >= count_cap
+        if not full and not tail_window:
+            if verified:
+                # 已经领到过一次（次数行多半是领完重绘后漏读）：别把已有收益改写成
+                # 「跳过」，直接收口走「领取 N 次」那一支。
+                break
+            skipped_unfilled = (
+                f"本周已获得升级次数 {count[0]}/{count_cap} 未满，按口径不确认领取"
+                "（留给本周后面的升级，周日晚/周一 04:00 前再领）"
+                if count else
+                "面板次数行读不出且不在「最后一次能领」窗口，点「领取」可能弹确认框，"
+                "按口径不确认领取"
+            )
+            logger.info("%s %s", LOG_TAG, skipped_unfilled)
+            break
+        logger.info("%s 本周已获得升级次数 %s（%s）", LOG_TAG,
+                    f"{count[0]}/{count_cap}" if count else "读不出",
+                    "已升满" if full else "未满，已在最后一次能领窗口，会点确定")
         point = btn or CARNIVAL_ACTION_POINT_FRAC
         logger.info("%s 点「领取」（第 %d 次）@ 比例 %s", LOG_TAG, claims + 1,
                     (round(point[0], 4), round(point[1], 4)))
@@ -2599,6 +2831,42 @@ def _run_carnival_flow(logger, hwnd, step, rect, stop_check, deadline=None):
         if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", False
         after, _img, after_region = _scan(logger, hwnd)
+        # 确认框只会出现在「点了领取」之后：认出正文才处理，认不出就当没这个框
+        # （继续走原来的「点了没到账」），绝不凭「取消/确定」两个词乱点。
+        confirm = carnival_claim_confirm(after, after_region) if after_region else None
+        if confirm is not None:
+            # 用点完之后这一帧的次数行再判一次（框会把面板压暗，读不出就退回上一帧的）：
+            after_count = carnival_upgrade_count(after, after_region) or count
+            after_full = bool(after_count) and after_count[0] >= count_cap
+            if after_full or tail_window:
+                logger.info("%s 确认框点「确定」（%s）@ 比例 %s", LOG_TAG,
+                            "已升满" if after_full else "已在最后一次能领窗口",
+                            (round(confirm["ok"][0], 4), round(confirm["ok"][1], 4)))
+                if not _click_frac(logger, after_region, confirm["ok"]):
+                    return fail("风云狂欢礼领取",
+                                "点确认框「确定」失败（前台归属闸拒绝/坐标异常）", after)
+                if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
+                    return False, "用户停止", False
+                after, _img, after_region = _scan(logger, hwnd)
+            else:
+                # 次数没满又不是尾声：按用户口径点「取消」。ESC 就是它的快捷键，
+                # 比按坐标稳；关掉框后正常退面板，不判失败、也不算收益。
+                logger.info("%s 确认框按「取消」（本周升级次数没满，不提前领）", LOG_TAG)
+                _press_escape(logger)
+                if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
+                    return False, "用户停止", False
+                if verified:
+                    # 之前已经领到过一次：保留收益口径，不写成「跳过」
+                    results, region = after, after_region or region
+                    break
+                skipped_unfilled = (
+                    f"本周已获得升级次数 {after_count[0]}/{count_cap} 未满，"
+                    "确认框按了「取消」（留给本周后面的升级，周日晚/周一 04:00 前再领）"
+                    if after_count else
+                    "确认框按了「取消」（次数行读不出，保守不提前领）"
+                )
+                results, region = after, after_region or region
+                break
         popped = _has_reward_popup(after)
         if popped:
             y._dismiss_popups(logger, hwnd, stop_check)
@@ -2613,7 +2881,7 @@ def _run_carnival_flow(logger, hwnd, step, rect, stop_check, deadline=None):
             # 领完面板自己关了（或退回看板）：不再继续点
             break
 
-    if claims and not verified:
+    if claims and not verified and not skipped_unfilled:
         return fail("风云狂欢礼领取",
                     f"点了 {claims} 次「领取」，既没出领奖浮层也没变成「已领取」", results)
 
@@ -2628,14 +2896,23 @@ def _run_carnival_flow(logger, hwnd, step, rect, stop_check, deadline=None):
         return fail("风云狂欢礼后回大世界", back_detail, back_results)
 
     tail = f"ESC {CARNIVAL_EXIT_ESC_PRESSES} 次回主界面"
+    if skipped_unfilled:
+        return True, f"{skipped_unfilled}（{tail}）", False
     if locked:
+        if upgrades:
+            return True, (f"风云狂欢礼升级 {upgrades} 次后按钮暂不可用"
+                          f"（未到开放时间/条件，跳过领取；{tail}）"), False
         return True, f"风云狂欢礼暂不可用（未到开放时间/条件，跳过；{tail}）", False
     if verified:
         return True, f"升级 {upgrades} 次后领取 {verified} 次（{tail}）", True
     if state == "unknown":
-        return fail("风云狂欢礼",
-                    "面板右下角按钮文案读不出（「升级礼包」「领取」都没认到），"
-                    "既没升级也没领取", results)
+        if upgrades:
+            detail = (f"已点 {upgrades} 次「升级礼包」，但面板右下角按钮文案读不出"
+                      "（「升级礼包」「领取」都没认到），无法确认升级是否生效/能否领取")
+        else:
+            detail = ("面板右下角按钮文案读不出（「升级礼包」「领取」都没认到），"
+                      "既没升级也没领取")
+        return fail("风云狂欢礼", detail, results)
     if upgrades:
         return True, f"升级 {upgrades} 次，按钮已是「已领取」（本周领过了，{tail}）", False
     return True, f"本周风云狂欢礼已领完（按钮「已领取」），无需处理（{tail}）", False
@@ -3361,7 +3638,13 @@ def run_daily_board(
             continue
 
         if action == "youli":
-            ok, detail = _do_youli(logger, hwnd, step, stop_check)
+            if scales is None and confidences is None:
+                ok, detail = _do_youli(logger, hwnd, step, stop_check)
+            else:
+                ok, detail = _do_youli(
+                    logger, hwnd, step, stop_check,
+                    scales=scales, confidences=confidences,
+                )
             # 无论成败都记下来：失败还反复重跑会吃掉整个预算
             done_titles.add("游历")
             notes.append(f"游历{'完成' if ok else '失败'}（{detail}）")
@@ -3495,15 +3778,14 @@ def run_daily_board(
     # 收尾指纹取此刻的看板：100 节点与周活跃奖励那一排都与卡槽不重叠，不改变卡片状态
     after_board = read_board(logger, hwnd)
     snap_after = _board_snapshot(after_board)
+    # 复用这一帧的 OCR：判定和取证都基于同一帧（不再为取证多跑一遍识别）
+    after_results = list((after_board or {}).get("results") or [])
 
-    # _back_to_main_world 的契约是 (ok, detail, results) 三元组（nshm_youli）；
-    # 这里曾按二元解包，收尾「回大世界」一走到就
-    # too many values to unpack (expected 2)（2026-12-13 #802/#804）。
-    ok, detail, _results = y._back_to_main_world(logger, hwnd, stop_check)
-    if not ok:
-        y._record_failure(logger, hwnd, "回大世界", detail, _scan(logger, hwnd)[0])
-        return False, detail
-
+    # 三条闸门判的是「看板还亮着哪张卡」，所以判定 + 取证都必须停在**这一帧看板**上，
+    # 回大世界要挪到它们之后。2026-12-18 11:32 实跑（flow_failures #893）就是反例：
+    # 取证发生在 ESC 回大世界之后，证据图是玩家站在大理竹林的空场景，12 条 OCR 全是
+    # 大世界 HUD（跳跃空格 / 冲刺左Shift / 99(28)级 / 菠萝农场·种植），一条看板文字
+    # 都没有——「未做卡：游历、拍照」判得对不对，事后完全没有办法复核。
     parts = [f"领取到账 {claims} 次（点击 {claim_attempts} 次）"]
     claimable_before = _claimable_count(snap_before)
     claimable_after = _claimable_count(snap_after)
@@ -3578,6 +3860,40 @@ def run_daily_board(
         # 摘要不许再写「日课完成」：零收益或半成品都如实说未完成，且按 ERROR 打。
         summary = f"日课未完成（{body}）"
         logger.error("%s %s", LOG_TAG, summary)
-        y._record_failure(logger, hwnd, "日课整体", summary, [])
-        return False, summary
-    return True, f"日课完成（{body}）"
+        # 此刻还没 ESC，屏幕上就是判错的那张看板：截图 + 标注图 + 当帧 OCR 与摘要
+        # 严格同源。`extra` 带上逐卡状态与前后指纹，事后不必再靠猜。
+        y._record_failure(
+            logger, hwnd, "日课整体", summary, after_results,
+            extra={
+                "reasons": list(incomplete_reasons),
+                "claims": claims,
+                "claim_attempts": claim_attempts,
+                "board_is_board": bool((after_board or {}).get("is_board")),
+                "board_cards": [
+                    {
+                        "slot": int(card.get("slot", 0)),
+                        "title": str(card.get("title") or ""),
+                        "bright": card.get("bright"),
+                        "claimable": bool(card.get("claimable")),
+                        "claimed": bool(card.get("claimed")),
+                        "looks_claimed": bool(_card_looks_claimed(card)),
+                    }
+                    for card in ((after_board or {}).get("cards") or [])
+                ],
+                "snap_before": [list(row) for row in (snap_before or ())],
+                "snap_after": [list(row) for row in (snap_after or ())],
+            },
+        )
+    else:
+        summary = f"日课完成（{body}）"
+
+    # _back_to_main_world 的契约是 (ok, detail, results) 三元组（nshm_youli）；
+    # 这里曾按二元解包，收尾「回大世界」一走到就
+    # too many values to unpack (expected 2)（2026-12-13 #802/#804）。
+    # 顺序：先判定+取证（看板帧）→ 再回大世界。回大世界失败单独记一条，日课整体那条
+    # 证据仍然有效，两条都留（不是重复记录：一条是结论，一条是收尾动作）。
+    ok, detail, _results = y._back_to_main_world(logger, hwnd, stop_check)
+    if not ok:
+        y._record_failure(logger, hwnd, "回大世界", detail, _scan(logger, hwnd)[0])
+        return False, detail
+    return (False, summary) if incomplete_reasons else (True, summary)

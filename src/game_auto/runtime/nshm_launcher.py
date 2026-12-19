@@ -44,11 +44,18 @@
   **选角页**（`登录展示` + `资讯` + 右下角「进入游戏」），点它才进主世界。
   12-08 实测登录点击 → 主世界约 3 分 12 秒，12-07 的 300s 接管预算会卡线，
   配置改为 480s（模块内上限 540s，仍低于任务心跳看门狗 600s）。
+  **加载文案会中途换**（2026-12-18 #901 实机）：同一轮前半段是
+  `正在初始化游戏 xx%`，到 80% 换成 `加载游戏中 80.00%`。只认旧文案时这一帧
+  掉进兜底的「公告」判据 → 判成公告面板 → 零等待强杀（见下条），所以
+  `LOADING_ANCHORS` 要同时认「进入/加载」两套写法。
 - **登录后会弹整屏「公告」阅读面板**（2026-12-13 19:39 实机帧）：左侧公告列表 +
   正文 + 底部居中「进入游戏」，把开始页/选角页完全盖住，`闯荡江湖 / 更换 /
   新世界 / 退出` 一个都读不到。旧判据返回 UNKNOWN 后只等不点，白等满 480s。
   现在按「`公告` 字样」判公告面板（排在所有具体判据之后），点底部按钮关闭；
-  按钮漏识/点不动按 45s 或点击上限诚实收口，不空烧满预算。
+  按钮漏识/点不动按 45s 或点击上限诚实收口，不空烧满预算。两道保险（12-18 补）：
+  ①**离开公告面板即作废 45s 起点**（`announcement_since = None`），误判回头要重新计时，
+  不再拿着几分钟前的起点第一帧就判死；②**进度条还在涨就只等不点、不启动止损**——
+  加载画面被误判成公告面板时，`parse_loading_percent` 读到百分比在推进即认定仍在加载。
 - 主世界用 HUD 锚点双帧确认（`跳跃`/`冲刺`/`上马`/`承影` 命中 ≥2 个，连续
   2 帧），不再把“登录按钮消失”当成功——加载页/选角页也会让按钮消失。
 - 进入主世界后还会弹「新活动速递」和「邮箱邮件积压」提示；它们不挡登录，
@@ -121,7 +128,17 @@ ENTRY_TEXTS = ("进入游戏",)
 # 页面专属锚点（阶段判定只用这些界面标签，不掺日志/公告正文）。
 SHELL_ANCHORS = ("当前版本", "新世界")
 LOGIN_ANCHORS = ("使用其他账号登录", "退出")
-LOADING_ANCHORS = ("进入游戏中", "正在初始化", "初始化游戏")
+# 加载页：12-07 记的是「进入游戏中 xx%」，12-18 实机帧变成「加载游戏中 80.00%」
+# （同一轮加载前半段还是「正在初始化游戏 55.00%」，后半段换文案）。三种写法都要认——
+# 12-18 只认旧文案，加载帧掉到兜底的「公告」判据里被判成公告面板，45s 后被强杀
+# 在 80%（flow_failures #901）。
+LOADING_ANCHORS = ("进入游戏中", "加载游戏中", "加载中", "正在初始化", "初始化游戏")
+# 进度百分比行（`80%` / `55.00%` / `加载游戏中80.00%`）：必须是「短前缀 + 数字%」的
+# 独立进度条文本；公告/协议正文里的长句百分比不算。用于「进度还在涨就别止损」。
+LOADING_PROGRESS_RE = re.compile(r"^[^\d%]{0,8}(\d{1,3}(?:\.\d+)?)\s*%$")
+# 进度最后一次变化的时刻在这么久以内 → 认定加载仍在推进。加载页实机约 1 分钟，
+# 留 2 倍余量；真公告面板不会有进度条在涨。
+LOADING_PROGRESS_HOLD_SEC = 120.0
 CHARACTER_SELECT_ANCHORS = ("登录展示", "资讯")
 # 主世界 HUD：默认按键提示 + 坐骑/技能图标，命中 2 个即算（UI 缩放/改键后仍稳）。
 MAIN_HUD_ANCHORS = ("跳跃", "冲刺", "上马", "承影")
@@ -467,6 +484,27 @@ def is_main_level_line(texts: Sequence[str]) -> bool:
     return False
 
 
+def parse_loading_percent(items: Sequence[Dict[str, Any]]) -> Optional[float]:
+    """取加载进度百分比（`加载游戏中80.00%` → 80.0）；没有进度行返回 None。
+
+    只认「短前缀 + 数字%」的整条进度文本：公告/协议正文里的百分比写在长句里，
+    前缀超长不匹配——否则公告面板会被当成"还在加载"，45s 止损永远不生效。
+    """
+    for text in _stage_texts(items):
+        match = LOADING_PROGRESS_RE.match(text)
+        if match:
+            try:
+                return float(match.group(1))
+            except ValueError:
+                continue
+    return None
+
+
+def loading_progress_alive(now: float, changed_at: float) -> bool:
+    """进度条在最近 LOADING_PROGRESS_HOLD_SEC 内动过 → 加载仍在推进（纯函数）。"""
+    return bool(changed_at) and (now - changed_at) < LOADING_PROGRESS_HOLD_SEC
+
+
 def detect_stage(items: Sequence[Dict[str, Any]]) -> str:
     """按 OCR 文本判当前页面阶段（纯函数，便于回归）。
 
@@ -797,6 +835,9 @@ def _drive_to_main(
     last_items: List[Dict[str, Any]] = []
     logged_stage = ""
     shell_since: Optional[float] = None
+    # 加载进度：最新读到的百分比 + 它最后一次变化的时刻（进度在涨=资源还在装）。
+    loading_pct: Optional[float] = None
+    loading_pct_at = 0.0
 
     while time.time() < deadline:
         if _stop(stop_check):
@@ -822,6 +863,13 @@ def _drive_to_main(
             logged_stage = stage
         width, height = window_size(game_hwnd)
         now = time.time()
+
+        # 进度采样与阶段判定解耦：即使这一帧被别的判据认走（12-18 就是被判成公告
+        # 面板），只要进度条在涨，就说明游戏仍在加载，不该按「找不到按钮」止损。
+        pct = parse_loading_percent(items)
+        if pct is not None and pct != loading_pct:
+            loading_pct = pct
+            loading_pct_at = now
 
         if stage == STAGE_ACCOUNT_CONFLICT:
             # 「该账号已经登录，是否顶号？」：点右侧「确认」顶掉旧会话。这是登录
@@ -860,6 +908,11 @@ def _drive_to_main(
 
         # 已离开顶号框：下次再弹重新计 45s 止损窗口（点击次数上限仍全局累计）。
         conflict_since = None
+        # 同理：离开公告面板就作废旧止损起点，回头再判到公告面板要重新计 45s。
+        # 2026-12-18 #901：加载帧被判回公告面板时 announcement_since 还停在 52 秒前，
+        # 于是第一帧就满足「连续 45s 找不到进入游戏」，零等待强杀了 80% 的加载。
+        if stage != STAGE_ANNOUNCEMENT:
+            announcement_since = None
 
         if stage == STAGE_MAIN:
             main_frames += 1
@@ -1000,6 +1053,18 @@ def _drive_to_main(
             # 的「进入游戏」。登录页的中央「进入游戏」在 y≈0.56、公告按钮更靠下，
             # 两个都在 ENTRY_REGION_TOP_FRAC 之下；find_entry 只认精确四字条目，
             # 公告正文长句混不进来（2026-12-13 19:39 失败帧即此屏）。
+            #
+            # 进度条还在涨 = 这一帧其实是加载画面被误判（12-18：加载文案改成
+            # 「加载游戏中」时整屏只剩「公告」兜底命中）。这种帧只等不点，
+            # 也不启动 45s 止损，否则会把正在装资源的游戏强杀在半路。
+            if loading_progress_alive(now, loading_pct_at):
+                announcement_since = None
+                logger.debug(
+                    "[逆水寒] 页面带「公告」但加载进度仍在推进（%s%%），判为加载画面继续等",
+                    f"{loading_pct:g}" if loading_pct is not None else "?",
+                )
+                _sleep(poll_sec, stop_check)
+                continue
             if announcement_since is None:
                 announcement_since = now
                 logger.info("[逆水寒] 已到公告面板，准备点底部「进入游戏」")

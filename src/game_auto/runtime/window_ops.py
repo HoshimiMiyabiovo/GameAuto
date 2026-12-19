@@ -46,11 +46,15 @@ def focus_window(hwnd: int) -> None:
     _focus_window(hwnd)
 
 
-def click_window_local(hwnd: int, lx: int, ly: int) -> bool:
-    """在窗口客户区坐标点击；返回是否真的发出了点击。"""
+def click_window_local(hwnd: int, lx: int, ly: int, *, human_move: bool = False) -> bool:
+    """在窗口客户区坐标点击；返回是否真的发出了点击。
+
+    human_move=True 时由 foreground_flow_runner 按人手缓动轨迹移鼠、停稳后再按
+    （小浣熊签到，2026-12-16 起）；默认 False 保持原单次落点行为。
+    """
     from .foreground_flow_runner import _click_window_local
 
-    return bool(_click_window_local(hwnd, int(lx), int(ly)))
+    return bool(_click_window_local(hwnd, int(lx), int(ly), human_move=bool(human_move)))
 
 
 def click_screen_center(center) -> None:

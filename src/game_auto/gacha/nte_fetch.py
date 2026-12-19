@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..settings.paths import NTE_TAJIDUO_GACHA_DIR
+from ..services.file_ownership import ensure_owner_full_control
 from .nte_analysis import NTE_POOL_NAMES
 
 LOGGER = logging.getLogger("GameAutomation")
@@ -212,6 +213,7 @@ def save_snapshot(uid: str, data: Dict[str, Any], pools: List[Dict[str, Any]],
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, default=str), encoding="utf-8")
         tmp.replace(path)
+        ensure_owner_full_control(path)
         return path
     except OSError as exc:
         LOGGER.warning("[异环抽卡] 快照落盘失败: %s", exc)

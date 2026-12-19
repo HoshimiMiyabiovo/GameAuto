@@ -31,7 +31,6 @@ PROFILE = GameProfile(
     daily_tool="ok-nte",
     daily_parser="game_auto.services.ok_nte_daily_parser:parse_latest_ok_nte_log",
     daily_merge="game_auto.games.nte:merge_daily_log",
-    empty_daily="game_auto.games.nte:build_empty_daily",
     verify_augment="game_auto.games.nte:augment_verify",
     monthly_flow="NTE_MONTHLY",
     monthly_label="异环每月商店",
@@ -111,28 +110,6 @@ PROFILE = GameProfile(
         },
     },
 )
-
-
-def build_empty_daily():
-    """ok-nte 今日未执行时的占位：保留「游戏内每日」一行，标记为待执行。"""
-    return {
-        "game_key": "nte",
-        "game_name": "异环",
-        "uid": "",
-        "nickname": "ok-nte",
-        "is_all_success": False,
-        "has_failed": False,
-        "progress_percent": 0,
-        "tasks": [{
-            "task_key": "游戏内每日",
-            "task_name": "游戏内每日",
-            "status": "pending",
-            "message": "待 ok-nte 执行",
-        }],
-        "errors": [],
-        "report_time": "",
-        "log_date": "",
-    }
 
 
 def merge_daily_log(bridge, game, data, tool_name, game_key):

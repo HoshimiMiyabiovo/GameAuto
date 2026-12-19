@@ -1,7 +1,9 @@
 import json
 import os
+import re
 import threading
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -34,6 +36,43 @@ def today_key(reset_hour: int = 4) -> str:
     if tm.tm_hour < reset_hour:
         tm = time.localtime(time.time() - 86400)
     return time.strftime("%Y-%m-%d", tm)
+
+
+def compose_report_time(date_key: str, clock: str, reset_hour: int = 4) -> str:
+    """把「日志文件日期 + 行内时分秒」拼成 ISO 时间戳（解析器 report_time 口径）。
+
+    背景（2026-12-17）：BetterGI / OneDragon 的日志行只有 `HH:MM:SS(.mmm)`
+    没有日期，解析器原样塞进 report_time 后，游戏进程退出时的「本次报告是否
+    新鲜」门控用 `datetime.fromisoformat()` 必然解析失败，等于把所有报告当成
+    无效（正反两个方向都误判）。这里按日志文件所属日期补全成完整 ISO 时间。
+
+    - date_key：日志文件归属的日期键（`YYYY-MM-DD` 或 `YYYYMMDD`），与
+      `today_key()` 同口径。**4:00 前的行属于前一天的日志文件**（文件 token
+      已按 reset_hour 回退），所以 clock 小时 < reset_hour 时真实日期 +1 天。
+    - clock：行内时间，`HH:MM:SS` 或 `HH:MM:SS.fff`。
+
+    解析不了返回空串——调用方按"无报告时间"处理（fail-closed，不猜）。
+    """
+    digits = str(date_key or "").replace("-", "").strip()
+    if len(digits) != 8 or not digits.isdigit():
+        return ""
+    m = re.match(r"^(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$", str(clock or "").strip())
+    if m is None:
+        return ""
+    hour, minute, second = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    if hour > 23 or minute > 59 or second > 59:
+        return ""
+    try:
+        dt = datetime(
+            int(digits[0:4]), int(digits[4:6]), int(digits[6:8]),
+            hour, minute, second,
+        )
+    except ValueError:
+        return ""
+    if hour < reset_hour:
+        # 日志文件按 4:00 分界归属：文件日期 D 里 00:xx~03:xx 的行其实是 D+1 凌晨
+        dt += timedelta(days=1)
+    return dt.isoformat()
 
 
 def _load_launch_preferences() -> Dict[str, Dict]:

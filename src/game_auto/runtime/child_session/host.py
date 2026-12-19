@@ -15,6 +15,7 @@ import threading
 import winreg
 
 from game_auto.runtime.child_session import protocol
+from game_auto.services.file_ownership import ensure_owner_full_control
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 DEFAULT_RESOLUTION = (1920, 1080)
@@ -151,6 +152,7 @@ def install_autostart(project: str) -> None:
     link.WorkingDirectory = project
     link.Description = 'game_auto child session agent (exits outside a child session)'
     link.Save()
+    ensure_owner_full_control(path)
     _remove_legacy_run_entry(project)
 
 

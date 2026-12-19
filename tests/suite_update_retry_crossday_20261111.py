@@ -74,6 +74,11 @@ def _probe(tmp: Path, entries):
     # 测试进程 import 后几秒内调用必被挡。这里把启动点挪到宽限之外，宽限本身
     # 在 [2] 里单独断言，生产行为不丢覆盖。
     sched._BOOT_MONOTONIC = time.monotonic() - sched.UPDATE_RETRY_STARTUP_GRACE_SEC - 1
+    # 2026-12-17 会话围栏：条目 created_at 必须不早于本进程会话起点才算数。
+    # 本套件的条目是"今天 09:20 / 12:00 创建"的，而进程刚起来（起点=现在），
+    # 不挪起点就会全部被判成上次会话遗留；这里把会话起点挪到创建日零点，
+    # 只为隔离跨日语义，围栏本身由 suite_update_retry_session_fence_20261217 覆盖。
+    sched.RETRY_SESSION_STARTED_AT = _at(DAY1, "00:00")
     p = object.__new__(sched.SchedulerView)
     p._update_retry_lock = threading.Lock()
     p._is_running = False

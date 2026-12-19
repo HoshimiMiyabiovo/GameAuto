@@ -399,10 +399,23 @@ def test_qml_load():
     class _Bridge(QObject):
         toolInstallChanged = Signal(str)
         scriptVersionsChanged = Signal(str)
+        isRunningChanged = Signal(bool)
 
         def __init__(self):
             super().__init__()
             self._install_json = "{}"
+
+        @Property(bool, notify=isRunningChanged)
+        def isRunning(self):
+            return False
+
+        @Slot(result=str)
+        def getModuleScriptGuiStates(self):
+            return "[]"
+
+        @Slot(str, bool, result=bool)
+        def setModuleScriptGuiEnabled(self, key, on):
+            return True
 
         @Property(str, notify=toolInstallChanged)
         def toolInstallJson(self):

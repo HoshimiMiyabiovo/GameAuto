@@ -1,13 +1,18 @@
 # -*- coding: utf-8 -*-
-"""每日进度页宽屏多列布局回归（2026-12-14）。
+"""每日进度页宽屏多列布局回归（2026-12-14，2026-12-17 随下半区重排更新）。
 
 锁定：
 1. 宽屏（视图宽 1647 ≈ 1920 窗口）游戏结果卡按 3 列铺开、列宽一致、列间
    估算高度均衡；中宽（1127）2 列、窄窗口（587）1 列，窗口缩放可即时响应；
-2. 完成率统计 + 历史回看两张信息卡宽屏并排且等高，窄屏上下堆叠；
-3. 最近失败记录明细多列铺开（2 条失败并排 2 列）；
-4. 离屏实例化全程无 QML 报错/递归重排/Binding loop 警告；
-5. buildStatusText 汇总口径（占位卡/完成/失败/未完成计数）未被改版破坏。
+2. 完成率统计 / 历史回看都是全宽卡上下排（不再半宽并排 + 等高把短的一侧
+   拉成大片白板），统计行宽屏 3 列 / 窄屏 1 列，历史回看游戏按列铺开，
+   默认日期（昨天）到达后自动回看；
+3. 三张 HusCard 标题（完成率统计 / 历史回看 / 最近失败记录）真实渲染——
+   HusCard.title 只在默认 contentItem 的 titleDelegate 里渲染，自定义
+   contentItem 会把标题整块替换掉（2026-12-17 截图事故）；
+4. 最近失败记录明细多列铺开（2 条失败并排 2 列）；
+5. 离屏实例化全程无 QML 报错/递归重排/Binding loop 警告；
+6. buildStatusText 汇总口径（占位卡/完成/失败/未完成计数）未被改版破坏。
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_daily_view_layout_20261214.py
 """
@@ -177,6 +182,10 @@ def build_qml_env():
         flowFailuresChanged = Signal(str)
         statusTitleChanged = Signal()
 
+        def __init__(self):
+            super().__init__()
+            self.history_requested = []
+
         @Property(str, notify=statusTitleChanged)
         def statusTone(self):
             return "idle"
@@ -203,7 +212,7 @@ def build_qml_env():
 
         @Slot(str)
         def loadDailyHistory(self, date):
-            pass
+            self.history_requested.append(date)
 
         @Slot(str)
         def openBaijingVerifyImage(self, url):
@@ -255,6 +264,28 @@ def columns_of(grid):
     cols = visible_children(grid)
     cols.sort(key=lambda c: scene_rect(c)[0])
     return cols
+
+
+def distinct_x(item):
+    xs = []
+    for c in visible_children(item):
+        x = round(scene_rect(c)[0])
+        if x not in xs:
+            xs.append(x)
+    return sorted(xs)
+
+
+def collect_texts(item):
+    out = []
+    try:
+        t = item.property("text")
+        if isinstance(t, str) and t:
+            out.append(t)
+    except Exception:
+        pass
+    for ch in item.childItems():
+        out.extend(collect_texts(ch))
+    return out
 
 
 def check_result_grid(root, expected_cols):
@@ -341,17 +372,45 @@ def test_qml_offscreen():
     # 宽屏 1647 → 3 列
     check_result_grid(root, 3)
 
-    # 统计 + 历史回看宽屏并排等高
+    # 默认日期到达后自动回看（卡片不留成空壳）
+    import json as _json
+    bridge.dailyDatesChanged.emit(_json.dumps(
+        {"ok": True, "dates": ["2026-12-13", "2026-12-12"]}, ensure_ascii=False))
+    pump(app, 150)
+    check("日期列表到达后自动回看默认日期（昨天）",
+          bridge.history_requested == ["2026-12-12"],
+          f"requested={bridge.history_requested}")
+
+    # 统计 / 历史回看：全宽上下排、各自按内容收缩（不再半宽并排等高拉出白板）
     stats = root.findChild(QQuickItem, "dailyStatsCard")
     hist = root.findChild(QQuickItem, "dailyHistoryCard")
     check("统计/历史两张信息卡存在", stats is not None and hist is not None)
     if stats is not None and hist is not None:
         sx, sy, sw, sh = scene_rect(stats)
         hx, hy, hw, hh = scene_rect(hist)
-        check("统计/历史宽屏并排（同一行、同宽、等高）",
-              abs(sy - hy) <= 1.5 and abs(sw - hw) <= 1.5 and abs(sh - hh) <= 1.5
-              and sx < hx,
+        check("统计/历史宽屏全宽上下排（同宽、历史在统计下方）",
+              abs(sx - hx) <= 1.5 and abs(sw - hw) <= 1.5 and abs(sw - 1647) <= 2
+              and hy > sy + sh - 2,
               f"stats=({sx:.0f},{sy:.0f},{sw:.0f},{sh:.0f}) hist=({hx:.0f},{hy:.0f},{hw:.0f},{hh:.0f})")
+        check("历史回看按内容收缩、不被拉到与统计卡等高",
+              hh < sh, f"stats_h={sh:.0f} hist_h={hh:.0f}")
+
+    # 卡标题必须真渲染（HusCard.title 在自定义 contentItem 下不生效，2026-12-17）
+    all_texts = collect_texts(root)
+    for title in ("完成率统计", "历史回看", "最近失败记录"):
+        check(f"卡片标题渲染：{title}", any(t == title for t in all_texts))
+
+    # 统计行宽屏 3 列铺开；历史回看 2 款游戏铺成 2 列
+    stats_grid = root.findChild(QQuickItem, "dailyStatsGrid")
+    check("统计网格存在", stats_grid is not None)
+    if stats_grid is not None:
+        check("统计行宽屏 3 列铺开", len(distinct_x(stats_grid)) == 3,
+              f"x={distinct_x(stats_grid)}")
+    hist_grid = root.findChild(QQuickItem, "dailyHistoryGrid")
+    check("历史回看网格存在", hist_grid is not None)
+    if hist_grid is not None:
+        check("历史回看 2 款游戏铺成 2 列", len(distinct_x(hist_grid)) == 2,
+              f"x={distinct_x(hist_grid)}")
 
     # 失败明细多列铺开（2 条并排 2 列）
     fail_grid = root.findChild(QQuickItem, "dailyFailureGrid")
@@ -366,20 +425,26 @@ def test_qml_offscreen():
                   r0 is not None and r1 is not None and abs(r0[1] - r1[1]) <= 1.5 and r0[0] < r1[0],
                   f"r0={r0} r1={r1}")
 
-    # 中宽 1127 → 2 列
+    # 中宽 1127 → 2 列；统计行仍 3 列
     view.setWidth(1127)
     pump(app, 400)
     check_result_grid(root, 2)
+    if stats_grid is not None:
+        check("统计行中宽 1127 仍 3 列铺开", len(distinct_x(stats_grid)) == 3,
+              f"x={distinct_x(stats_grid)}")
 
-    # 窄窗口 587 → 1 列，统计/历史上下堆叠
+    # 窄窗口 587 → 1 列，统计行收成 1 列，统计/历史仍全宽上下排
     view.setWidth(587)
     pump(app, 400)
     check_result_grid(root, 1)
     if stats is not None and hist is not None:
         sx, sy, sw, sh = scene_rect(stats)
         hx, hy, hw, hh = scene_rect(hist)
-        check("统计/历史窄屏上下堆叠", hy > sy + sh - 2, f"sy={sy:.0f} sh={sh:.0f} hy={hy:.0f}")
-        check("统计/历史窄屏等宽", abs(sw - hw) <= 1.5, f"sw={sw} hw={hw}")
+        check("统计/历史窄屏全宽上下排", abs(sw - hw) <= 1.5 and hy > sy + sh - 2,
+              f"stats=({sw:.0f},{sy:.0f},{sh:.0f}) hist=({hw:.0f},{hy:.0f})")
+    if stats_grid is not None:
+        check("统计行窄屏收成 1 列", len(distinct_x(stats_grid)) == 1,
+              f"x={distinct_x(stats_grid)}")
 
     # 拉回宽屏仍恢复 3 列（绑定可逆，不是一次性）
     view.setWidth(1647)

@@ -513,11 +513,9 @@ def build_hoyo_luck(records: List[Dict[str, Any]], game_code: str) -> Dict[str, 
     pity_groups 分组）。
     """
     from .hoyo_importer import get_banner_name, get_game_config
+    from .record_order import sort_records
 
-    ordered = sorted(
-        records,
-        key=lambda record: (str(record.get("time", "")), str(record.get("record_id", ""))),
-    )
+    ordered = sort_records(records)
     high_rank = str(get_game_config(game_code).get("high_rarity_rank", "5") or "5")
     pity_groups: Dict[str, str] = dict(get_game_config(game_code).get("pity_groups", {}))
 
@@ -539,20 +537,28 @@ def build_hoyo_luck(records: List[Dict[str, Any]], game_code: str) -> Dict[str, 
         if group_code in models:
             group_labels[group_code] = get_banner_name(game_code, gacha_type)
             pity_counters[group_code] += int(record.get("count", 1) or 1)
-        if (
-            gacha_type in char_types
-            and str(record.get("item_type", "") or "") == char_item_type
-            and str(record.get("rank_type", "") or "") == high_rank
-        ):
+        rank = str(record.get("rank_type", "") or "")
+        if rank == high_rank:
             # 保底计数器重置前先取值，记录该金实际垫的抽数
-            drop_pity = pity_counters.get(group_code, 0) if group_code in models else 0
-            char_events.append(
-                {
-                    "name": str(record.get("name", "") or ""),
-                    "time": str(record.get("time", "") or ""),
-                    "pity": int(drop_pity),
-                }
-            )
+            drop_pity = pity_counters.get(group_code, 0)
+            # 歪率只统计限定角色池的出金；但**垫数归零对所有池都成立**——
+            # 旧实现把清零写在角色池分支里，武器池/常驻池的金从不清零，
+            # 「距下一个金」于是按历史总抽数往上加（真库武器池一度显示垫 133，
+            # 而上限只有 80）。2026-12-18 与抽序口径一起修。
+            # 注意：不能把 char_events 也挂在 `group_code in models` 上——
+            # 绝区零没有保底预测常量（models 为空），那样会把歪率卡所有金
+            # 都丢掉，up_luck 恒为 0（2026-12-19 回归套件抓到）。
+            if (
+                gacha_type in char_types
+                and str(record.get("item_type", "") or "") == char_item_type
+            ):
+                char_events.append(
+                    {
+                        "name": str(record.get("name", "") or ""),
+                        "time": str(record.get("time", "") or ""),
+                        "pity": int(drop_pity),
+                    }
+                )
             if group_code in models:
                 pity_counters[group_code] = 0
 
@@ -602,7 +608,10 @@ def build_wuwa_luck(records: List[Any]) -> Dict[str, Any]:
     records 是 WuwaGachaRecord 列表；走格用 quantity，与
     build_wuwa_pool_analysis 的保底口径一致。
     """
-    ordered = sorted(records, key=lambda record: str(getattr(record, "time_str", "")))
+    from .wuwa_analysis import sort_wuwa_records
+
+    # 与 hub / 明细共用同一抽序（解析时间 + record_id），不再按时间原串排
+    ordered = sort_wuwa_records(records)
     # PITY_MODELS["wuwa"] 用通配键 "*"（全池同机制），预测按具体池名展开
     wildcard = PITY_MODELS.get("wuwa", {}).get("*")
     models = {pool: wildcard for pool in WUWA_PREDICTION_POOLS} if wildcard else {}

@@ -20,6 +20,7 @@ from typing import Any, Dict
 from ruamel.yaml import YAML
 
 from .base import ConfigError, JsonConfigAdapter
+from ..file_ownership import ensure_owner_full_control
 
 
 class YamlConfigAdapter(JsonConfigAdapter):
@@ -52,6 +53,7 @@ class YamlConfigAdapter(JsonConfigAdapter):
             with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
                 self._yaml().dump(data, handle)
             os.replace(tmp, path)
+            ensure_owner_full_control(path)
         except Exception as exc:
             try:
                 tmp.unlink(missing_ok=True)

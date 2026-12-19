@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
-"""DoubaoWork「每日打开 5s 后关闭」薅羊毛回归（2026-12-02）。
+"""DoubaoWork 薅羊毛回归（2026-12-02 接入；2026-12-17 流程改为签到核验 + 收尾关闭）。
 
 背景：把 `%ProgramFiles%\\DoubaoWork\\DoubaoWork.exe`（豆包工作）加进薅羊毛集合，
-口径「每天打开 5s 关闭即可」——奖励只认当天打开过客户端，零点击。它和 RACCOON
-同族（内建动作 `wool_open_close_app`），但风险更高：**DoubaoWork 就是本 Agent 的
+（2026-12-02 原口径「每天打开 5s 关闭即可」；2026-12-17 客户端新增每日签到，
+流程改为「等主界面 → doubaowork_claim_daily 签到核验 → wool_open_close_app 收尾」，
+签到细节与回归见 `suite_doubaowork_signin_20261217.py`）。它和 RACCOON 同族（收尾
+内建动作 `wool_open_close_app`），但风险更高：**DoubaoWork 就是本 Agent 的
 宿主应用**（本机实测 pwsh 的父进程链即 DoubaoWork.exe），任何"按进程名批量清理"
 都会把宿主和用户正在用的会话一起杀掉。因此这条流程的安全约束必须逐条锁死。
 
 本套件锁：
-[1] 配置契约：双份 flow_configs 的 DOUBAOWORK 存在/启用/窗口关键词/进程名/
-    单步内建动作/hold_sec=5；**close_process_on_finish/fail 必须为 false**
+[1] 配置内容契约已按 01-workflow 口径移除（动作/接线由签到套件锁）；安全开关仍以
+    双份 flow_configs 的 close_process_on_finish/fail=false 为准
     （集合收尾 `_close_wool_flow` 是按进程名开杀）。
 [2] 安全闸行为（真函数 + 桩）：新增 `launched_after` 硬判据——pid 在本轮启动
     前就存在（单实例交接/陈旧窗口兜底）一律不关；以及复用实例/宿主祖先/年龄闸/
@@ -20,7 +22,7 @@
 [4] 本机：flow_exe_paths.DOUBAOWORK 配置存在且路径存在；豆包在跑时窗口标题含
     固定后缀「豆包工作」（进程不在则跳过）。
 
-跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_doubaowork_wool_20261202.py -q
+跑法：.venv\Scripts\python.exe tests\suite_doubaowork_wool_20261202.py
 """
 
 import inspect
@@ -42,7 +44,7 @@ import game_auto.services.launch_task_catalog as catalog  # noqa: E402
 
 FAILURES = []
 
-STEP_NAMES = ["打开即关闭"]
+STEP_NAMES = ["等待豆包工作主界面", "豆包工作每日签到", "打开即关闭"]
 
 
 def check(label, ok, detail=None):
@@ -181,13 +183,15 @@ def test_wiring():
           and btr.WOOL_FLOW_KEYS[-1] == "LINGXI", btr.WOOL_FLOW_KEYS)
     from game_auto.ui.bridge_views.automation import AutomationView
     check("GUI _WOOL_FLOW_META 含 DOUBAOWORK",
-          AutomationView._WOOL_FLOW_META.get("DOUBAOWORK") == "豆包工作 每日打开",
+          AutomationView._WOOL_FLOW_META.get("DOUBAOWORK") == "豆包工作 每日签到",
           AutomationView._WOOL_FLOW_META.get("DOUBAOWORK"))
     webui_src = (PROJECT_ROOT / "src/game_auto/ui/webui/api/wool.py").read_text(encoding="utf-8")
     check("WebUI meta 含 DOUBAOWORK", '"DOUBAOWORK"' in webui_src)
     note = str(catalog.STANDALONE_TASK_APPS.get("WoolFlow", {}).get("friendly_note") or "")
     check("WoolFlow friendly_note 提及豆包工作", "豆包工作" in note, note)
     check("内建动作已登记", "wool_open_close_app" in ffr._BUILTIN_ACTIONS)
+    check("签到动作 doubaowork_claim_daily 已登记",
+          "doubaowork_claim_daily" in ffr._BUILTIN_ACTIONS)
     check("GUI 路径配置页有 DOUBAOWORK 行",
           "flow_exe.DOUBAOWORK" in (PROJECT_ROOT / "src/game_auto/ui/bridge_views/setup.py").read_text(encoding="utf-8"))
 
@@ -207,7 +211,6 @@ def test_local_path():
     # 窗口标题校验：豆包在跑时取和流程同一套过滤逻辑（进程名 + 可见窗口）找窗口，
     # 断言固定后缀「豆包工作」（前缀是当前会话名，会变）。
     try:
-        import win32gui
         hit = ffr._find_window_by_filters(
             title_keywords=["豆包工作"],
             process_names=["DoubaoWork.exe"],

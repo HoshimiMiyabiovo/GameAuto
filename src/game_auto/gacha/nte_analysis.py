@@ -25,6 +25,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
+from .record_order import record_sort_key
+
 LOGGER = logging.getLogger("GameAutomation")
 
 NTE_POOL_NAMES = {
@@ -191,7 +193,9 @@ def load_nte_export(file_path: str) -> List[Dict[str, Any]]:
             "time": time_text,
             "raw": item,
         })
-    records.sort(key=lambda row: (row["time"], row["record_id"]))
+    # 解析时间 + record_id 自然序：异环 record_id 后缀是同一秒多件的序号，
+    # 原串比较会把 _10 排到 _2 前；混合时间写法也按解析后的时间排。
+    records.sort(key=record_sort_key)
     if not records:
         raise ValueError("异环导出文件里没有带时间的有效抽卡记录")
     LOGGER.info("[异环抽卡] 解析完成: records=%d uid=%s", len(records), records[0]["uid"])

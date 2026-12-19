@@ -99,6 +99,9 @@ def ensure_flow_config_path() -> Path:
     if FLOW_CONFIG_EXAMPLE_PATH.is_file():
         try:
             shutil.copy2(FLOW_CONFIG_EXAMPLE_PATH, FLOW_CONFIG_PATH)
+            # 提权进程复制出来的新文件默认属 Administrators 组，复制后立即归给登录用户
+            from ..services.file_ownership import ensure_owner_full_control
+            ensure_owner_full_control(FLOW_CONFIG_PATH)
         except Exception as exc:
             LOGGER.warning("[Paths] flow_configs.json 初始化复制失败: %s", exc)
     return FLOW_CONFIG_PATH

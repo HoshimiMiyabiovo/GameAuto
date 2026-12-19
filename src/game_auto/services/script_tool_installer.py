@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from ..settings.paths import SCRIPT_TOOLS_DEFAULT_DIR
+from .file_ownership import ensure_owner_full_control
 from .script_version_check import GITHUB_HEADERS, fetch_release_with_assets
 
 logger = logging.getLogger(__name__)
@@ -170,6 +171,7 @@ def download_file(url: str, dest: Path, expected_size: int = 0,
         if total and received != total:
             raise RuntimeError(f"下载不完整：{received}/{total} 字节")
         os.replace(part, dest)
+        ensure_owner_full_control(dest)
     finally:
         if part.exists():
             try:
@@ -422,6 +424,8 @@ def install_tool(tool_key: str,
             if backup.exists() and not install_dir.exists():
                 os.replace(backup, install_dir)
             raise
+        # 整棵安装树是提权进程解压/换血出来的，递归归给登录用户并授予完全控制
+        ensure_owner_full_control(install_dir, recursive=True)
 
         new_launcher = install_dir / launcher.relative_to(staging)
         if phase is not None:

@@ -45,6 +45,7 @@ import win32api
 import win32gui
 
 from ..settings.paths import CACHE_DIR
+from ..services.file_ownership import ensure_owner_full_control
 from .ocr_click_tester import _ocr_scan, grab_screen
 from .ocr_text import normalize_ocr_text as _norm_text
 
@@ -82,6 +83,7 @@ def _save_seen(key: str, rows: List[str]) -> None:
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         STATE_FILE.write_text(
             json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        ensure_owner_full_control(STATE_FILE)
     except Exception as exc:  # noqa: BLE001 - 状态写失败只影响下轮去重，不阻断
         LOGGER.warning("[清单同步] 状态文件写入失败: %s", exc)
 

@@ -41,6 +41,8 @@
 
 7. **QtQuick.Dialogs 是「受保护模块」，别让 qrc 抢在磁盘模块前面（2026-12-08）**: 切视图时控制台会刷 `Cannot install element 'MessageDialog' into protected module 'QtQuick.Dialogs' version '6'` + `module "QtQuick.Dialogs" plugin "qtquickdialogsplugin" not found`，每个 import 它的页一组 11 行。该模块的 FileDialog/MessageDialog 等类型只能由 C++ 插件 `qtquickdialogsplugin` 注册；引擎默认 import 路径把 `qrc:/qt-project.org/imports` 排在 `PySide6/qml` 之前，qrc 侧一旦出现 `QtQuick/Dialogs`（模块 QML 编进 `Qt6QuickDialogs2.dll` 的资源，被其它 Qt 组件提前加载就会注册），就会被那份「没有插件」的 qmldir 命中并被拒。`app/gui.py` 已把 `QLibraryInfo.path(QmlImportsPath)` 前插到 import 路径最前（磁盘模块优先）并启动预编译一次。**新增视图时 `import QtQuick.Dialogs` 必须真用到对话框类型**，白导入等于纯刷警告（`ClickSequenceView` 已删）。回归：`tests/suite_qml_dialogs_import_20261208.py`。
 
+8. **HusCard 的 `title` 在自定义 `contentItem` 时不渲染（2026-12-17）**: PyHuskarUI 0.6.1 的 `HusCard` 把标题画在默认 `contentItem` 的 `titleDelegate`（`Column { Loader(titleDelegate) ... }`）里，`title` 属性只被那个 delegate 引用；一旦页面写了 `contentItem: ColumnLayout { ... }`，默认 `contentItem` 连同标题整块被替换，`title: "xxx"` 静默失效、卡片没有标题也不报任何警告（每日进度页三张卡就这样裸奔了数版）。需要自定义内容又要标题时，在 `contentItem` 首行自己放 `HusText { text: ...; font.bold: true }`（`AutomationView` 卡片一直是这么做的）。
+
 ### QML 签到按钮 + 桥接 (重要)
 
 - **"执行签到"按钮必须**调 `bridge.run*Sign()` 才能真正签到，只调 `bridge.saveCredential(...)` 只会把 token 存进 config，**不会触发签到**。各 view 对应关系：

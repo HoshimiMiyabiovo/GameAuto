@@ -185,7 +185,7 @@ is_production_data_path(p)  # p 是否位于 <仓库>/data 下
 | 身份 | `game_key` / `app_key` / `display_name` / `order` / `aliases` | `app_key` 大驼峰，`game_key` 小写；别名用于 CLI/历史 key |
 | 签到 | `sign_section` | `app_config` 顶层节名（`mihoyo_sign` / `wuwa_kujiequ` / `tajiduo_sign` / `skendfield_sign`） |
 | 默认配置 | `default_app` | `DEFAULT_APPS` 单项 |
-| 日常进度 | `daily_tool` / `daily_parser` / `daily_merge` / `empty_daily` / `always_placeholder` / `verify_augment` / `verify_scripts` | 延迟引用 `"module:function"`，由 `load_ref` 每次重新 getattr（便于打桩） |
+| 日常进度 | `daily_tool` / `daily_parser` / `daily_merge` / `verify_augment` / `verify_scripts` | 延迟引用 `"module:function"`，由 `load_ref` 每次重新 getattr（便于打桩）；当日无日志就不出卡片，不做占位 |
 | 调度 | `monthly_flow` / `monthly_label` / `update_window` / `update_key` / `progress_hint` | 月度流程 key、公告 key、维护兜底窗口 |
 | 呈现/配置 | `view_key` / `hint` / `supports_stamina` / `script_tools` / `retired_launcher_options` | QML 专项视图、刷本配置适配器、脚本工具元数据 |
 | 磁盘 | `disk_root_up_levels` | 从 exe 上溯几层是安装根 |
@@ -196,7 +196,6 @@ is_production_data_path(p)  # p 是否位于 <仓库>/data 下
 |---|---|
 | `latest_daily_log()` | `load_ref(daily_parser)()`，无解析器返回 None |
 | `daily_merger()` | `load_ref(daily_merge)`，缺省 `merge_replace_daily_log` |
-| `build_empty_daily()` | 无当日日志时的占位卡 |
 | `augment_verify(data, load_api_tasks, logger)` | 复核前并入 API 关键任务；返回 True 表示保持原判 |
 | `build_progress_hint(logger)` | 维护/更新中快速跳过提示 |
 

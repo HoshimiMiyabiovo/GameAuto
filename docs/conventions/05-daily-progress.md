@@ -122,6 +122,34 @@
   脚本型游戏无计数，用 `KEY_STATUS_TASKS` 按状态判定：`nte=日常领取`
   （2026-11-05 起为主判定口径，解析结果已补落库）、
   `nikki=朝夕心愿`（success=完成，failed=失败，优先级高于计数口径）。
+### 游戏退出收尾门控分三层（2026-12-17 定案，禁止合并）
+
+- **层 1 脚本收尾**（`automation_controller._game_exit_report_fresh`）：游戏进程
+  消失时**只校验「本次报告存在且时间新鲜」**——报告时间不早于本次任务启动
+  （2s 容差），拿不到就按 `game_exited_unconfirmed` 失败收口进统一重试。
+  **不得加 `is_all_success`**：卡更新弹窗被人肉关游戏时脚本根本没写本次报告，
+  "有新报告"已足够挡住假成功；而边角任务（异环影院约会/异象家具/喷泉签到、
+  暖暖美鸭梨挖掘）长期天天失败，用"全部任务成功"当门控会让每次正常收工都
+  白烧一轮重试（2026-12-17 上线首日把 6 条全打红即此故）。
+  解析结果经 `_game_exit_report_snapshot` 交给 `_settle_task_result` 复用，
+  同一份日志不读第二遍。进程消失后先给 `GAME_EXIT_REPORT_GRACE_SEC`(20s) 宽限
+  等报告落盘——脚本常见收尾顺序是「先关游戏、再写汇总」，否则会把正常收尾
+  判成没交作业。
+- **层 2 日常结论**：当天是否完成**只由** `GameDailyRecord.completion_state()`
+  裁决（关键任务口径），不要另写一套。它也**不能**升格成收尾门控：异环
+  11-17「日常领取 success 但活跃度 50/100」被判过 failed，界面数值没刷新时
+  拿它当门控会天天重试。
+- **层 3 明细**：有本次报告即视为正常收工，`_settle_task_result` 返回
+  `success=True`、文案写「已收工（N 项未完成：明细）」（`skipped` 不计入）；
+  合成行 `script_<脚本名>` 不得以 failed 落库——流程结论不写进产品数据，
+  卡片颜色交给层 2。
+- **前提：解析器时间戳必须是完整 ISO**。原神/绝区零日志行只有 `HH:MM:SS`，
+  暖暖原先恒空，`fromisoformat` 一失败就等于"永远没有本次报告"。现统一走
+  `services.utils.compose_report_time(date_key, clock, reset_hour)`：日期取日志
+  文件归属日（原神取文件名 `YYYYMMDD`、绝区零取 `log.txt.YYYY-MM-DD` 后缀或
+  当天口径），**4:00 前的行归到次日**；暖暖直接用行内完整时间。新增解析器
+  一律产出完整 ISO，别只写时分秒。回归 `tests/suite_game_exit_report_verify_20261217.py`。
+
 ### 每日进度 UI 呈现口径（2026-10-19 定案，快赢档）
 
 - **卡片结论（徽标/底色/汇总条）只认 `completion_state`**：活跃度满→"全部完成"
@@ -297,6 +325,26 @@
   `completion_state` 记 failed（不能因为活跃度 0/100 显示「未刷新」而掩盖失败）。
   **查询成功但返回 0 不是「未刷新」**，只有查询失败/接口频繁才是。
   回归 `tests/suite_daily_progress_script_failed_20261102.py`。
+- **ok-ww 日志归属按 4:00 分界，不能按文件日期（2026-12-19 事故）**：`ok-script.log`
+  是滚动文件，「文件首行日期 == 今天」不等于「今天的日常」。事故形状：12-19 00:07
+  启动内置 ok-ww，00:12 起真跑一条龙（`DailyTask:打开每日任务` → `TacetTask` 把体力
+  240 刷到 0），00:16 用户关掉进程（没有 `Successfully Executed Task` 收尾）——这本是
+  **12-18 游戏日**的尾巴，却因文件日期被算进 12-19，08:53 一开每日进度鸣潮卡片就红底
+  「有失败 · 未检测到任务完成标志」。现口径：文件日期 == 今天时先按 `RESET_HOUR`(4:00)
+  切窗口，只解析今天 4:00 之后的行；窗口里没有任何 `DailyTask:` 行 → 今日未跑，
+  `parse_ok_ww_log` 返回 `None`；窗口内有 `open_daily` 却没收尾 → 真中断，仍判失败；
+  文件日期不是今天（历史归档/回放）不切窗口，口径不变。**别的解析器（ok-ef/whimbox/
+  bettergi/zzz/starrail）也按文件日期选文件，同一条 4:00 陷阱还没逐个复核**。
+  回归 `tests/suite_ok_ww_empty_log_20261219.py`。
+- **每日进度不做占位卡片（2026-12-19 用户定案「不要占位，没有就是没有」，推翻 12-11 口径）**：
+  `_inject_external_log_progress` 只处理「今天真有脚本日志」的游戏，`latest_daily_log()`
+  返回 `None` 就整条跳过——既不生成失败红卡，也不生成「待执行」占位卡；已有 API/库里
+  记录的卡片保持原样，不会被空占位合并出假任务。随之下线：`_ensure_baijing_placeholder`、
+  `GameProfile.always_placeholder` / `empty_daily` / `build_empty_daily`（白荆、异环、鸣潮
+  三处档案的占位实现一并删除）。当天没跑的游戏不进每日进度页，也不进汇总条。
+  回归 `tests/suite_daily_placeholder_not_started_20261211.py`（文件名为历史日期，内容
+  已按新口径重写）。**注意**：页面上「游戏全都不见了」不再是 bug 信号——先看当天有没有
+  真写库；排查进度仍以 `daily_progress` 表 + 各脚本日志为准。
 - **ok-ap 汇总有两代落点（2026-12-13）**：旧版写 `%TEMP%/ok-ap/一键日常/`，2026-12
   起的新版写 `<ok-ap 根>/data/apps/ok-ap/working/user_data/reports/ok-ap/一键日常/`
   （安装根从 `app_config.apps.AzurPromilia.launcher` 反推）。`ok_ap_daily_parser`

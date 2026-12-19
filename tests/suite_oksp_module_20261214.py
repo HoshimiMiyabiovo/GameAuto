@@ -87,8 +87,9 @@ def test_profile():
     module = app.get("module_mode") or {}
     check("module_mode 默认关闭", module.get("enabled") is False, module)
     check("runtime_name=ok-sp", module.get("runtime_name") == "ok-sp", module.get("runtime_name"))
-    check("task=LauncherTask（尚未有日常任务）", module.get("task") == "LauncherTask", module.get("task"))
-    check("close_game 默认关（任务目的是把游戏打开）", module.get("close_game") is False, module.get("close_game"))
+    check("task=OneDragonTask（2026-12-18 一条龙整合任务）", module.get("task") == "OneDragonTask",
+          module.get("task"))
+    check("close_game 默认关（一条龙跑完停在主世界）", module.get("close_game") is False, module.get("close_game"))
     check("require_admin 默认开", module.get("require_admin") is True, module.get("require_admin"))
     check("硬超时 1800s", module.get("timeout") == 1800, module.get("timeout"))
     check("停滞熔断 720s", module.get("stall_log_sec") == 720, module.get("stall_log_sec"))
@@ -145,6 +146,8 @@ def test_project_on_disk():
           '"tasks.launcher", "LauncherTask"' in config_src, "任务未注册")
     check("config.py 注册 AutoStartGameTask",
           '"tasks.launcher", "AutoStartGameTask"' in config_src)
+    check("config.py 注册 OneDragonTask（一条龙）",
+          '"tasks.one_dragon", "OneDragonTask"' in config_src)
     check("start_exe=False（走官方启动器）", '"start_exe": False' in config_src)
     check("游戏进程=UE Shipping",
           'SilverPalaceClient-Win64-Shipping.exe' in config_src

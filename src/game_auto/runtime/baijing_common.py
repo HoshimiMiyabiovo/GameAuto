@@ -35,6 +35,7 @@ import win32gui
 from PIL import Image
 
 from ..settings.paths import BAIJING_VERIFY_DIR, TEMPLATES_DIR, WORKFLOW_DB_PATH
+from ..services.file_ownership import ensure_owner_full_control
 from .baijing_flow import (
     BAIJING_GAME_KEY,
     _baijing_today_key,
@@ -374,6 +375,7 @@ def _capture_daily_list_snapshot(
         BAIJING_VERIFY_DIR.mkdir(parents=True, exist_ok=True)
         out_path = BAIJING_VERIFY_DIR / f"{prefix}_{_baijing_today_key()}.jpg"
         img.save(str(out_path), "JPEG", quality=DAILY_LIST_SNAPSHOT_QUALITY, optimize=True)
+        ensure_owner_full_control(out_path)
         logger.info('[白荆回廊·日常] 快照已保存: %s', out_path.name)
         return str(out_path)
     except Exception as e:
@@ -899,5 +901,4 @@ def _in_host_panel_close_zone(hwnd, center) -> bool:
     fx = (cx - left) / width if width else 0.0
     fy = (cy - top) / height if height else 0.0
     return fx >= 0.88 and fy <= 0.25
-
 

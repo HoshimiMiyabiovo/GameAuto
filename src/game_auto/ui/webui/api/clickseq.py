@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 from game_auto.settings.paths import PROTECTED_CLICK_SEQUENCES
+from game_auto.services.file_ownership import ensure_owner_full_control
 from game_auto.ui.webui.state import logger
 
 router = APIRouter(prefix="/api/click-sequences", tags=["clickseq"])
@@ -88,6 +89,7 @@ def restore():
         if src.exists():
             try:
                 shutil.copy2(str(src), str(dst))
+                ensure_owner_full_control(dst)
                 restored.append(name)
             except Exception:
                 missing.append(name)

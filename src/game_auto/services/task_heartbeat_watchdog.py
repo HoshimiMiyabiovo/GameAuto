@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from .file_ownership import ensure_owner_full_control
+
 # dump 文件超过该大小时归档为带时间戳的副本，避免单个文件无限增长且不丢历史
 MAX_DUMP_BYTES = 5 * 1024 * 1024
 
@@ -170,6 +172,7 @@ class TaskHeartbeatWatchdog:
                 )
                 try:
                     self.dump_path.replace(archive)
+                    ensure_owner_full_control(archive)
                 except OSError as exc:
                     self.logger.debug("[任务看门狗] 归档旧 dump 失败: %s", exc)
             with open(self.dump_path, "a", encoding="utf-8") as fh:
@@ -180,6 +183,7 @@ class TaskHeartbeatWatchdog:
                     f"{'=' * 72}\n"
                 )
                 faulthandler.dump_traceback(fh, all_threads=True)
+            ensure_owner_full_control(self.dump_path)
         except Exception as exc:  # 转储失败绝不能影响看门狗本身
             self.logger.warning("[任务看门狗] 线程栈转储失败: %s", exc)
         # dump 可能耗时数秒（线程多/杀软扫描 dump 文件），执行回调前重验代际：

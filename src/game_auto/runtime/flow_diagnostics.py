@@ -36,6 +36,7 @@ from ..settings.paths import (
     is_production_data_path,
     is_test_process,  # noqa: F401  - 对外仍从本模块导入（既有调用/套件）
 )
+from ..services.file_ownership import ensure_owner_full_control
 from .flow_config_schema import (
     WOOL_CLAIM_VERIFY_ACTIONS,
     WOOL_FLOW_KEYS,
@@ -238,6 +239,7 @@ def capture_failure_image(
         name = f"{stem}.jpg"
         path = target_dir / name
         img.save(str(path), "JPEG", quality=EVIDENCE_JPEG_QUALITY, optimize=True)
+        ensure_owner_full_control(path)
 
         annotated_name = ""
         if ocr_results:
@@ -249,6 +251,7 @@ def capture_failure_image(
                     str(target_dir / ann_name), "JPEG",
                     quality=EVIDENCE_JPEG_QUALITY, optimize=True,
                 )
+                ensure_owner_full_control(target_dir / ann_name)
                 annotated_name = ann_name
         return name, annotated_name
     except Exception as exc:

@@ -43,6 +43,7 @@ except Exception:  # pragma: no cover - 录制功能依赖 pynput
     _HAS_PYNPUT = False
 
 from ..settings.paths import CLICK_SEQUENCES_DIR
+from ..services.file_ownership import ensure_owner_full_control
 
 _LOGGER = logging.getLogger("GameAutomation")
 
@@ -462,6 +463,7 @@ class ClickRecorder:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(_seq_to_dict(seq), f, ensure_ascii=False, indent=2)
+        ensure_owner_full_control(path)
         self.logger.info('[录制] 已保存序列: %s', path)
         return str(path)
 

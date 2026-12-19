@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...settings.paths import CONFIG_BACKUP_DIR
+from ..file_ownership import ensure_owner_full_control
 
 LOGGER = logging.getLogger("GameAutomation.StaminaConfigs")
 
@@ -262,6 +263,7 @@ class JsonConfigAdapter:
             stamp = time.strftime("%Y%m%d_%H%M%S")
             dest = dest_dir / f"{path.name}.{stamp}.bak"
             shutil.copy2(path, dest)
+            ensure_owner_full_control(dest)
             self._prune_backups(dest_dir)
             LOGGER.info("[刷本配置] 已备份 %s → %s", path, dest)
             return str(dest)
@@ -276,6 +278,7 @@ class JsonConfigAdapter:
             tmp = path.with_name(path.name + ".tmp")
             tmp.write_text(text, encoding="utf-8")
             os.replace(tmp, path)
+            ensure_owner_full_control(path)
         except Exception as exc:
             raise ConfigError(f"写入 {path.name} 失败: {exc}")
 

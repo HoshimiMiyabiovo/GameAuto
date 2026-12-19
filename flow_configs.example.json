@@ -1812,13 +1812,14 @@
     "close_process_on_finish": false
   },
   "WuwaLauncher": {
-    "_comment": "鸣潮官方启动器前置流程：启动 launcher.exe → 检测并处理游戏更新 → 点击「进入游戏」→ 等游戏进程出现。由 apps.WutheringWaves.prelaunch_flow 引用；本流程跑完后 automation_controller 才启动 ok-ww，从而保证 ok-ww 启动时游戏已在运行。更新检测步骤 optional_if_missing，无更新最多多等 8 秒。",
+    "_comment": "鸣潮官方启动器前置流程：启动 launcher.exe → 检测并处理游戏更新 → 点击「进入游戏」→ 等游戏进程出现。由 apps.WutheringWaves.prelaunch_flow 引用；本流程跑完后 automation_controller 才启动 ok-ww，从而保证 ok-ww 启动时游戏已在运行。更新检测步骤 optional_if_missing，无更新最多多等 8 秒。2026-12-19：3.2.0.2 起启动器改版本目录结构，安装根 launcher.exe 退化成引导 stub，真启动器在 <安装根>\\<版本号>\\launcher.exe，故改 exe_glob 自动跟随（_resolve_exe_path 按 mtime 取最新，勿再写 exe_path——它优先级更高且会锁死 stub）。2026-12-19 二修：启动器主窗标题变成「库洛游戏」（进程仍是 launcher_main.exe），而 launcher_main.exe 属 GENERIC_LAUNCHER_PROCESS_NAMES、必须靠标题认领，旧关键词表全是英文/鸣潮 → 每次都被「窗口归属不符已跳过」滤掉、45 秒后报「未找到窗口」、任务 0 秒失败（12-19 11:52、12-18 11:36 两次实锤），故补「库洛」；同日按现场进程路径（…/3.2.0.2/launcher_main.exe）把 glob 放宽成 launcher*.exe，版本目录里 exe 名两种都认。",
     "enabled": true,
-    "exe_path": "<ProgramFiles>//Game//Wuthering Waves//launcher.exe",
+    "exe_glob": "<ProgramFiles>//Game//Wuthering Waves//[0-9]*//launcher*.exe",
     "window_title_keywords": [
       "wuthering",
       "waves",
       "鸣潮",
+      "库洛",
       "launcher"
     ],
     "window_process_names": [
@@ -2366,7 +2367,7 @@
   },
   "RACCOON": {
     "enabled": true,
-    "_comment": "2026-12-09 用户反馈「小浣熊的积分现在需要手动领取了」——规则变了：打开客户端只让积分可领，不再自动到账（应用内文案 dailyClaimRule：「每日积分需当天领取，领取后到账，有效期为 7 天」；dailyGrantRule：「每天 00:00 发放，默认当日 24:00 清零，当天登录后有效期延长至 7 天」）。实测口径（客户端安装包 app.asar 取证）：侧栏左下角卡片「今日积分待领取 300 / 今日 24:00 前领取·领取后可用 7 天 / [领取积分]」→ 点按钮 → POST /api/web/points/v2/daily-claim/prepare 拿 claim_token → **阿里云验证码滑块（弹窗标题「安全验证」）** → 拖过滑块才 POST /v2/daily-claim 到账 → 卡片就地变「积分已到账 + 我知道了」。所以流程改成两步：①内建动作 raccoon_claim_daily（认卡片→点领取→识别到账/验证/失败，命中安全验证只等人工拖滑块，不解验证码）②wool_open_close_app（停留后按 pid 精确关闭）。用户给的入口仍是开始菜单快捷方式（<ProgramData>\\Microsoft\\Windows\\Start Menu\\Programs\\商汤小浣熊.lnk），run_flow 启动段解析成真实 exe（<ProgramFiles>\\商汤\\@raccoonoffice-desktop\\商汤小浣熊.exe）。**三条安全闸**（runtime/wool_app_session.py）不变：①执行前已有实例（reuse_existing_window=true 命中）只记账、不打开也不关闭；②目标 PID 在本程序祖先链上（宿主应用）不关闭；③PID 存活超过 max_process_age_sec 视为既有实例不关闭。**close_process_on_finish/fail 必须保持 false**：background_template_runner._close_wool_flow 是**按进程名批量**清理的，置 true 会连宿主/用户会话一起杀掉。",
+    "_comment": "2026-12-09 用户反馈「小浣熊的积分现在需要手动领取了」——规则变了：打开客户端只让积分可领，不再自动到账（应用内文案 dailyClaimRule：「每日积分需当天领取，领取后到账，有效期为 7 天」；dailyGrantRule：「每天 00:00 发放，默认当日 24:00 清零，当天登录后有效期延长至 7 天」）。实测口径（客户端安装包 app.asar 取证）：侧栏左下角卡片「今日积分待领取 300 / 今日 24:00 前领取·领取后可用 7 天 / [领取积分]」→ 点按钮 → POST /api/web/points/v2/daily-claim/prepare 拿 claim_token → **阿里云验证码滑块（弹窗标题「请完成安全验证」/「安全验证」）** → 拖过滑块才 POST /v2/daily-claim 到账 → 卡片就地变「积分已到账 + 我知道了」。所以流程改成两步：①内建动作 raccoon_claim_daily（认卡片→点领取→识别到账/验证/失败；命中安全验证先自动点弹窗 × 关掉再点「领取积分」重领（2026-12-17 用户口径，最多 2 次），关不掉/重试用完才留 60s 给人工拖滑块，不解验证码）②wool_open_close_app（停留后按 pid 精确关闭）。用户给的入口仍是开始菜单快捷方式（<ProgramData>\\Microsoft\\Windows\\Start Menu\\Programs\\商汤小浣熊.lnk），run_flow 启动段解析成真实 exe（<ProgramFiles>\\商汤\\@raccoonoffice-desktop\\商汤小浣熊.exe）。**三条安全闸**（runtime/wool_app_session.py）不变：①执行前已有实例（reuse_existing_window=true 命中）只记账、不打开也不关闭；②目标 PID 在本程序祖先链上（宿主应用）不关闭；③PID 存活超过 max_process_age_sec 视为既有实例不关闭。**close_process_on_finish/fail 必须保持 false**：background_template_runner._close_wool_flow 是**按进程名批量**清理的，置 true 会连宿主/用户会话一起杀掉。",
     "window_title_keywords": [
       "商汤小浣熊"
     ],
@@ -2412,7 +2413,7 @@
         "manual_verify_wait_sec": 60,
         "timeout_sec": 240,
         "on_fail": "fail",
-        "_comment": "内建动作全包（runtime/raccoon_claim.py）：左下角区域闸（x≤0.40w、y≥0.55h）内认卡片锚点（今日积分待领取/积分待领取/领取后可用）→ 点「领取积分」→ 识别三种结果：卡片变「积分已到账/我知道了」（成功，顺手点掉我知道了）、弹出「安全验证」（阿里云滑块：只等 manual_verify_wait_sec=60s 让用户自己拖，自动化不解验证码，超时 fail-closed 并保留窗口）、硬失败文案（领取失败/凭证失效/验证服务不可用等）。卡片 40s 未出现→WARN+幂等成功（卡片只在可领时自动渲染，缺席=今日已领或用户手动关掉）。manual_verify_wait_sec=0 表示不等，一看到验证码就失败退出。"
+        "_comment": "内建动作全包（runtime/raccoon_claim.py）：左下角区域闸（x≤0.40w、y≥0.55h）内认卡片锚点（今日积分待领取/积分待领取/领取后可用）→ 点「领取积分」→ 识别结果：卡片变「积分已到账/我知道了」（成功，顺手点掉我知道了）、弹出「安全验证」、硬失败文案（领取失败/凭证失效/验证服务不可用等）。**2026-12-17 用户口径：阿里云滑块弹窗可以点右上角 × 关掉，然后重新点「领取积分」再领一次**——命中安全验证自动点 × 关掉弹窗（OCR 认标题同排右侧的 ×/X 字形块，漏认按标题中心 +0.20w 外推）→ 复核弹窗消失（最多 4s）→ 卡片回到可领态后重新点「领取积分」，最多重领 2 次（关窗后若已到账直接按成功收尾）；× 关不掉/关窗后卡片不回可领态/重试用完仍弹验证码才退回人工兜底：在 manual_verify_wait_sec=60s 内让用户自己拖滑块（期间纯 OCR 轮询、不碰鼠标），超时 fail-closed 并保留窗口；自动化不解验证码（不拖滑块、不伪造参数）。manual_verify_wait_sec=0 表示关窗重领没成功后不再等人工，直接失败退出。"
       },
       {
         "name": "打开即关闭（复用实例时只记账）",
@@ -2429,7 +2430,7 @@
   },
   "DOUBAOWORK": {
     "enabled": true,
-    "_comment": "2026-12-02 用户需求：DoubaoWork（<ProgramFiles>\\DoubaoWork\\DoubaoWork.exe）并入薅羊毛集合，用户口径「每天打开 5s 关闭即可」——奖励只认当天打开过客户端，零点击。**本流程最危险的一点：DoubaoWork 就是本 Agent 的宿主应用**（本机实测 pwsh 的父进程链即 DoubaoWork.exe），所以 close_process_on_finish/fail 必须是 false（集合收尾 _close_wool_flow 按进程名批量清理，置 true 会把宿主和用户正在用的会话一起杀掉），真正的关闭只由内建动作 wool_open_close_app 按 pid 精确完成。安全闸四条：①执行前已有实例（reuse_existing_window=true 命中）只记「今天已打开」、不打开也不关闭——用户正在聊天时绝不关它；②目标 PID 在本程序祖先链上（宿主）不关闭；③PID 在本轮启动前就存在（launched_after 硬判据，防单实例交接把既有 pid 交回来）不关闭；④存活超过 max_process_age_sec 视为既有实例不关闭。窗口标题取固定后缀「豆包工作」（前缀是当前会话名，会变），进程名 DoubaoWork.exe。",
+    "_comment": "2026-12-02 用户需求：DoubaoWork（<ProgramFiles>\\DoubaoWork\\DoubaoWork.exe）并入薅羊毛集合。2026-12-17 客户端新增每日签到：左侧栏底部（用户头像上方）「今日签到领 200 额度」卡片（「额度可用于完成工作任务」+ 蓝底通栏按钮 [立即签到]），用户要求把签到纳入——流程改为「等主界面 → doubaowork_claim_daily 点「立即签到」并核验 → wool_open_close_app 收尾关闭」。实机取证（用户截图 OCR + 应用前端日志）：点按钮 0.4s 后卡片被移出侧栏（sidebar_card_popup_action_result {buttonId:checkin, cardCode:daily_signin, outcome:exit} → sidebar_card_popup_emptied）；卡片不在且今日前端日志无签到记录时 fail-closed 判失败，不伪造幂等成功。**本流程最危险的一点：DoubaoWork 就是本 Agent 的宿主应用**（本机实测 pwsh 的父进程链即 DoubaoWork.exe），所以 close_process_on_finish/fail 必须是 false（集合收尾 _close_wool_flow 按进程名批量清理，置 true 会把宿主和用户正在用的会话一起杀掉），真正的关闭只由内建动作 wool_open_close_app 按 pid 精确完成。安全闸四条：①执行前已有实例（reuse_existing_window=true 命中）只记账、不打开也不关闭——用户正在聊天时绝不关它；②目标 PID 在本程序祖先链上（宿主）不关闭；③PID 在本轮启动前就存在（launched_after 硬判据，防单实例交接把既有 pid 交回来）不关闭；④存活超过 max_process_age_sec 视为既有实例不关闭。窗口标题取固定后缀「豆包工作」（前缀是当前会话名，会变），进程名 DoubaoWork.exe。",
     "window_title_keywords": [
       "豆包工作"
     ],
@@ -2452,6 +2453,31 @@
     "close_process_on_fail": false,
     "steps": [
       {
+        "name": "等待豆包工作主界面",
+        "action": "wait_template",
+        "template": "",
+        "target_text": [
+          "新工作任务",
+          "豆包工作",
+          "发送消息或创建任务"
+        ],
+        "enable_ocr_fallback": true,
+        "confirm_type": "none",
+        "timeout_sec": 60,
+        "post_delay_sec": 1.0,
+        "on_fail": "fail",
+        "search_interval_sec": 1.5,
+        "_comment": "Chromium 冷启动容错：侧栏「新工作任务」/ 左上「豆包工作」/ 输入框「发消息或创建任务」任一命中即主界面就绪；先确认界面再判签到卡片，把「没登录/页面没加载」和「卡片没渲染」分开报。"
+      },
+      {
+        "name": "豆包工作每日签到",
+        "action": "doubaowork_claim_daily",
+        "timeout_sec": 90,
+        "on_fail": "retry_step",
+        "max_attempts": 2,
+        "_comment": "内建动作 doubaowork_claim_daily（runtime/doubaowork_claim.py）：等左侧栏底部「今日签到领 200 额度」卡片（锚点 今日签到领/额度可用于完成工作任务）→ 点正下方「立即签到」→ 核验卡片消失（或已签到态/今日前端日志签到记录）；卡片不在且今日日志无签到记录 → 失败（不伪造幂等成功）。"
+      },
+      {
         "name": "打开即关闭",
         "action": "wool_open_close_app",
         "app_label": "豆包工作",
@@ -2460,7 +2486,7 @@
         "graceful_close": true,
         "max_process_age_sec": 600,
         "on_fail": "fail",
-        "_comment": "内建动作 wool_open_close_app：停留 5s（用户口径「打开 5s 关闭即可」）→ 发 WM_CLOSE 走正常退出 → 20s 内没退再按 pid 精确结束进程树。零点击、零 OCR；复用既有实例时直接按「今天已打开」记成功（不关闭）。"
+        "_comment": "内建动作 wool_open_close_app：签到核验通过后收尾——停留 5s → 发 WM_CLOSE 走正常退出 → 20s 内没退再按 pid 精确结束进程树。复用既有实例/宿主/非本轮启动/年龄超限时只记账不关闭；2026-12-17 起签到由前一步核验，复用实例跨天未重启不再判失败（仍不关闭）。"
       }
     ]
   },
@@ -2777,7 +2803,8 @@
     "window_title_keywords": [
       "wuthering",
       "waves",
-      "鸣潮"
+      "鸣潮",
+      "库洛"
     ],
     "window_process_names": [
       "Wuthering Waves.exe",

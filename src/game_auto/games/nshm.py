@@ -165,8 +165,10 @@ PROFILE = GameProfile(
     # 官方全称「逆水寒手游桌面版」（nshm_Data/app.info 实锤）；
     # 命令行/社区语境常出现无「手游」的「逆水寒」
     aliases=("逆水寒手游桌面版", "逆水寒", "Justice Mobile"),
-    # 暂无任何外部日志源与第三方脚本：不设 daily_parser / daily_tool，
-    # 每日进度里不会出现这张卡片（有日志源后再补，别先塞占位假数据）。
+    # 无外部日志源/第三方脚本（日常走本仓库内建 action + 一条龙 NSHM_*，
+    # 见 hint 与 post_launch_ingame_flow），故不设 daily_parser / daily_tool，
+    # 每日进度里也不会出现这张卡片（有外部日志源后再补，别先塞占位假数据）。
+    # 2026-12-19 更正：旧注释只写「暂无…」易被读成「没有日常」，实际日课/战令/回赞已接入。
     # 提示里点明「管理员」：壳是 requireAdministrator，非提权启动时会卡在 UAC
     # 安全桌面，用户需要知道这不是脚本 bug（2026-12-06 实机）
     hint=(

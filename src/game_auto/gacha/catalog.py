@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from urllib.request import Request, urlopen
 
+from ..services.file_ownership import ensure_owner_full_control
+
 LOGGER = logging.getLogger("GameAutomation")
 
 UA = (
@@ -53,6 +55,19 @@ NTE_WIKI_BASE = "https://wiki.mysqil.com"
 # imageProvider 同款路径），URL 由 item_id 直接拼出、无需联网拉元数据；
 # 新部件未上架 CDN 时下载失败，自动退回文字头像。
 NIKKI_ICON_CDN = "https://cdn.gongeo.us/images/items/icons"
+# 绝区零图鉴：Starward 现行静态源是 game-assets 路径；旧的 metadata/v1/zzz 停在
+# 3.1-2（206 条），3.4（2026-12-02）新出的 挽昼/蜃炎梦火/星韵流彩/梦游布 全缺，
+# 「最近获得」只能显示首字色块。老路径留着当兜底（新源偶发失败时至少还有旧图）。
+ZZZ_GACHA_INFO_URLS = (
+    "https://starward-static.scighost.com/game-assets/zzz/gacha/ZZZGachaInfo.nap_cn.zh-cn.json",
+    "https://starward-static.scighost.com/metadata/v1/zzz/ZZZGachaInfo.nap_cn.zh-cn.json",
+)
+# 绝区零代理人方形头像 URL 由 item_id 直接拼出（1401/1601 等实测 200），
+# 图鉴元数据滞后于卡池时用它兜底（仅 item_type=代理人 才拼，音擎/邦布不是这个路径）。
+ZZZ_SQUARE_AVATAR_URL = (
+    "https://act-webstatic.mihoyo.com/game_record/zzzv2/role_square_avatar/"
+    "role_square_avatar_{item_id}.png"
+)
 ENDFIELD_SLUG_ALIAS = {
     "azrila": "alesh",
     "aglina": "gilberta",
@@ -152,13 +167,24 @@ def _fetch_hoyo_metadata() -> Dict[str, Dict[str, Any]]:
     except Exception as exc:
         games.setdefault("hkrpg", {"by_id": {}, "by_name": {}, "errors": []})["errors"].append(f"星铁: {exc}")
 
-    try:
-        data = _http_json("https://starward-static.scighost.com/metadata/v1/zzz/ZZZGachaInfo.nap_cn.zh-cn.json")
-        if data.get("retcode") == 0:
-            for item in (data.get("data") or {}).get("list") or []:
+    nap_errors: List[str] = []
+    for index, url in enumerate(ZZZ_GACHA_INFO_URLS):
+        try:
+            data = _http_json(url)
+            if data.get("retcode") != 0:
+                raise RuntimeError(data.get("message") or f"retcode={data.get('retcode')}")
+            items = (data.get("data") or {}).get("list") or []
+            if not items:
+                raise RuntimeError("图鉴列表为空")
+            for item in items:
                 _add("nap", item.get("id"), item.get("name"), item.get("icon"))
-    except Exception as exc:
-        games.setdefault("nap", {"by_id": {}, "by_name": {}, "errors": []})["errors"].append(f"绝区零: {exc}")
+            break
+        except Exception as exc:  # noqa: BLE001 - 主源失败退老源，全失败按原口径记 errors
+            nap_errors.append(f"{'主源' if index == 0 else '兜底源'}: {exc}")
+    else:
+        games.setdefault("nap", {"by_id": {}, "by_name": {}, "errors": []})["errors"].append(
+            f"绝区零: {'; '.join(nap_errors)}"
+        )
     return games
 
 
@@ -526,15 +552,17 @@ class Catalog:
             tmp = self.meta_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
             tmp.replace(self.meta_path)
+            ensure_owner_full_control(self.meta_path)
         except Exception as exc:  # noqa: BLE001
             LOGGER.debug("[GachaCatalog] 缓存写入失败: %s", exc)
         self._memory = merged
         return merged
 
     # ── 查询 / 附加 ──
-    def lookup(self, game_code: str, item_id: str, name: str) -> Optional[Dict[str, Any]]:
+    def lookup(self, game_code: str, item_id: str, name: str, item_type: str = "") -> Optional[Dict[str, Any]]:
         item_id = str(item_id or "")
         name = str(name or "")
+        item_type = str(item_type or "")
         if game_code == "nikki":
             # 暖暖部件头像 URL 由 item_id 直接拼出，不必为头像拉五源元数据
             if re.fullmatch(r"\d{10}", item_id):
@@ -549,6 +577,14 @@ class Catalog:
                 candidates.append(game["by_id"][item_id])
             if name and name in (game.get("by_name") or {}):
                 candidates.append(game["by_name"][name])
+            if game_code == "nap":
+                # 图鉴滞后时代理人头像仍可由 item_id 拼出（元数据优先，没图才拼）
+                with_icon = next((c for c in candidates if c.get("icon")), None)
+                if with_icon:
+                    return with_icon
+                if item_type == "代理人" and item_id.isdigit():
+                    return {"name": name, "icon": ZZZ_SQUARE_AVATAR_URL.format(item_id=item_id)}
+                return candidates[0] if candidates else None
         elif game_code == "wuwa":
             if name and name in (game.get("by_name") or {}):
                 candidates.append(game["by_name"][name])
@@ -621,6 +657,7 @@ class Catalog:
             tmp = target.with_suffix(target.suffix + ".tmp")
             tmp.write_bytes(data)
             tmp.replace(target)
+            ensure_owner_full_control(target)
             return target.resolve().as_uri()
         except Exception:
             self._icon_failures.add(url)
@@ -644,7 +681,10 @@ class Catalog:
             unique.append(item)
         icon_jobs: Dict[str, str] = {}
         for item in unique:
-            hit = self.lookup(game_code, str(item.get("item_id") or ""), str(item.get("name") or ""))
+            hit = self.lookup(
+                game_code, str(item.get("item_id") or ""), str(item.get("name") or ""),
+                str(item.get("item_type") or ""),
+            )
             if not hit:
                 continue
             if not item.get("name") and hit.get("name"):

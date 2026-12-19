@@ -181,6 +181,11 @@
 ### OCR 引擎：onnxocr v6 单档（2026-11-07 晚定稿）
 
 - **单档架构**（`runtime/ocr_click_tester.py`）：唯一引擎 `_get_onnxocr_engine()` = onnxocr PP-OCRv6（CUDA）。RapidOCR（v3 mobile）与 v4 server / v5 onnxocr 已于 2026-11-07 全部删除——基准实测 v3 全窗漏检、v4 慢（窗口 1019ms）、v5 det box_thresh=0.6 漏检；v6 全窗命中且最快（窗口 239ms / panel 15ms，相似度 1.00）。Tesseract 仅作可选兜底。
+- **免检测单行识别（2026-12-17）**：`ocr_recognize_region(logger, region)` →
+  `OnnxOcrEngine.recognize` 用 `det=False` 只走识别头，用于检测头丢首字/并框的
+  场景（逆水寒回赞按钮首字被顶部装饰压住，全窗只剩 `赞167.6万|详情`；把按钮
+  左段按一行裁出来直接识别，两帧都稳定读回 `已赞`）。只用于「复核一行文字」，
+  不替代整窗 OCR；截图/识别失败返回 None，调用方按读不出处理。
 - **步骤 opt-in**：`"ocr_precision": true` 步骤走高精度链（`_locate_with_ocr_fallback` → `ocr_find_any_text` 透传 `engine=`）；失败取证同步骤也用高精度引擎。引擎不可用时 `_get_onnxocr_engine` 返回 None，上层按未匹配重试。
 - **CUDA 依赖**：onnxruntime-gpu + NVIDIA 运行库 pip 轮子（cublas/cudnn9/cufft/curand/cusolver/cusparse/cuda-runtime/nvjitlink，共约 2.5GB DLL）。`_ensure_nvidia_cuda_dlls(force=True)` 把 site-packages/nvidia/*/bin 加进 DLL 搜索路径 + PATH（必须在 session 创建前；CUDA EP 缺 DLL 会**静默回退 CPU**）。全局 env 门控 `GAMEAUTO_OCR_CUDA=1`。
 - **显存错峰**：v6 走 CUDA EP 单进程常驻 ~730MB（nvidia-smi 实测）。GUI 常驻但 OCR 只在批次任务时用，`run_task_batch` 收尾调 `_release_onnxocr_engine()` 卸载引擎（断引用 + gc），与 ok-ww（鸣潮）/ok-ef 等独立 GPU 进程错峰；下次批次首次 OCR 自动重建（冷启动 ~450ms）。实测释放回落 ~81%、残留 ~137MB（onnxruntime CUDA 显存池固有，Python 侧无法完全消除，要 100% 归还需子进程隔离）。
@@ -492,6 +497,14 @@
   `click_hold_sec: 0`。默认 0 之外的值才影响行为，别把它当成"越大越像人"。
 - 回归：`suite_zzz_click_hold_20261104.py` [3][4][6][8][9]（默认按住、
   显式 0 瞬时、透传、`src` 里不再有裸 `pyautogui.click`）。
+- **人手缓动移鼠（2026-12-16 起，opt-in）**：`_pyautogui_click_held/guarded(...,
+  human_move=True)` 走 `_human_move_to`（min-jerk 五次缓动分步 `pyautogui.moveTo(..., _pause=False)`，
+  按距离 0.16–0.48s、0.012s/步、≤3px 弧线+轻抖、末点精确等于目标；到点停
+  `HUMAN_CLICK_SETTLE_SEC=0.12s` 再按）。`_click_window_local(..., human_move=)` 与
+  `window_ops.click_window_local(..., human_move=True)` 透传；目前只给小浣熊签到开
+  （`runtime/raccoon_claim.py` 三处点击）。**默认 False**：其它流程仍单次 `moveTo` 落点，
+  别把默认改 True——会拖慢所有点击，且旧套件按「moveTo 一次」锁行为。
+  回归 `tests/suite_raccoon_human_move_20261216.py`（已登记 CI）。
 - **UIPI 只护 `run_flow` 路径，白荆 `execute_task` 路径没有预检（2026-10-25 实锤）**：用非提权驱动跑白荆（artifacts 单游戏驱动脚本），启动器「开始游戏」能点中（启动器是自己拉的非提权进程），但游戏本体（腾讯反作弊 TQMCenter 全家桶，提权）之后**所有点击/ESC 全被静默拦截**——"已点击关闭公告"打了日志但弹窗纹丝不动，常态匹配 ESC 按 10 次全无效。日志特征签名：`SetWindowPos 置顶失败: (5, 拒绝访问)` + `_terminate_process` 一片"终止进程异常"（OpenProcess 被拒）。**白荆/游戏内流程的任何驱动（CLI、测试、临时脚本）必须和 GUI 一样提权跑**；诊断时看到"点击日志正常但画面不变"先查权限再查模板。
 
 ### 模板/资源路径必须锚到 BASE_DIR，不许依赖进程 CWD（2026-12-15 实锤）
@@ -523,6 +536,33 @@
 与 `flow_vision._get_cached_template` 里的 `os.path.exists` 仍是裸相对判定；
 `zzz_scene.py:67-68` 两个相对常量直接进该函数，现在靠 OCR 兜底静默降级，不会报错但会
 悄悄丢掉模板通道。
+
+### 模板匹配参数缺省必须归一化，别把 TypeError 吞成「未命中」（2026-12-17 游历实锤）
+
+现象：逆水寒游历日志稳定出现「彩色模板未命中」/「彩色模板匹配异常」，随后因
+`marker_point_fracs` 为空走到「没有可试的候选点」硬失败；但两张蓝档模板根本没上过场。
+
+链路：`nshm_daily._do_youli → run_youli_daily(scales=None, confidences=None) →
+_locate_marker → _locate_template_in_window(..., use_color=True)`。整屏分支在
+`for scale in scales` 抛 `TypeError`，被外层 `except Exception` 吞成「未命中」；局部兜底
+分支同样抛 `TypeError`，被 `_locate_marker` 包成「彩色模板匹配异常」；另外
+`_match_template_cv2_once` 里 `min(confidences)` 在 `confidences=None` 时也会静默返回
+`None`。
+
+口径：
+1. `nshm_youli.resolve_match_params` 按「显式入参 > `flow_configs` 的
+   `match_scales`/`match_confidences` > 模块默认（1.0/1.25/0.8、0.9/0.85/0.8）」解析；
+   `nshm_daily._do_youli`、`run_youli_daily`、`run_youli_visit`、`run_youli_task` 入口
+   都调它（直接走模块、不经 `run_flow` 时没人替你读流程级匹配参数）。
+2. `_locate_marker` 再做一道纯默认兜底，保证交给 runner 的永远是非空数值列表。
+3. `flow_vision._normalize_match_scales` / `_normalize_match_confidences` 在
+   `_locate_template_on_screen`、`_locate_template_in_window`、`_match_template_cv2_once`
+   统一兜住 None/空/非法值；整屏分支的宽 `except` 至少 `debug` 留痕。
+4. 新增模板通道入口同样要先归一化参数，不许直接迭代可能为 None 的 scales/confidences。
+
+回归：`tests/suite_nshm_youli_marker_params_20261217.py`（resolve 优先级 / `_locate_marker`
+喂有效参数 / runner 两条路径接受 None / 彩色匹配缺省阈值 / `_do_youli` 透传 / 直接调
+`run_youli_daily` 解析），已登记 `tests/ci_suites.txt`。
 
 ## SQLite / GUI 卡死避坑 (重要)
 
@@ -606,6 +646,18 @@
 - **窗口不可用不退化全屏约定**：`capture_failure_image` 传了 hwnd 但 rect 取不到时**直接不存图**，绝不退化成全屏截图（调用方显式不传 hwnd 时才走全屏，如启动器级失败/游戏窗已关闭的兜底）。
 - 回归：`artifacts/test_flow_diagnostics_20261018.py`（落库字段/查询过滤/聚合/清理/报告渲染/
   不抛异常/埋点仍在/三个 bridge slot 的 MetaObject 返回类型，共 48 项断言）。
+- **小字日志面板单独放大识别（2026-12-18）**：某些流程的成败证据不在按钮上、而在**脚本自己
+  左下那块 ~10px 的日志面板**里（点完按钮有没有回显「开始匹配」只有面板知道）。
+  `runtime/log_panel_ocr.capture_log_panel(logger, hwnd, frac=…)` 按窗口相对比例裁剪
+  （与步骤 `ocr_region_frac` 同一套坐标，换算走 `flow_vision._step_ocr_region`，
+  别另写一份免得和实际搜索区域错开），Lanczos 放大（默认 ×3，按 1600 万像素上限
+  自动夹住）+ 轻提对比后送同一个 onnxocr v6，识别框按纵向中心并回"行"（面板一行
+  常被检测头切成「时间戳 + 正文」两段）。两处接线：`_collect_failure_evidence`
+  失败时把原文写进 `extra.log_panel_texts` 并落一条 `日志面板原文:` warning；
+  `run_flow` 步骤成功后按流程配置 `log_panel_ocr.capture_every_step` 每步记一行，
+  这样"三次点击里哪次没回显"不用等最终失败那一帧。起因：CJ「确认开打」整窗 OCR
+  只认出时间戳、正文全丢（#891），而工具自己的日志文件在安装目录（工作区外）读不到。
+  只对**面板即证据**的流程开（每步多一次截图+识别，约 0.3~1s）。
 
 ### pyautogui fail-safe (重要)
 

@@ -133,6 +133,25 @@ ACE-BASE.sys、ACE-CORE.sys*、ACE-Service64.exe、ACE-Setup64.exe）；
 不设 update_window / update_key：game_update_calendar 按游戏逐家适配公告
 解析，乐元素公告源未取样本前不猜；留空走「无官方公告」路径，不影响其他
 游戏补跑。
+
+2026-12-18 **module_mode.task 改指 OneDragonTask**：ok-sp 侧新增整合任务
+「一条龙」（`tasks/one_dragon.py`：待办领取 → 邮箱领取 → 清体力进「实战锻炼」
+副本 → 副本内驱动自动战斗 → 等回主世界，失败页只取证不点未知的「复苏」）。
+此前 task 是 `LauncherTask`（只启动链路），日常流程要靠独立跑 Ko 任务；
+`close_game` 保持 False（跑完停在主世界）。
+
+2026-12-19 **提权实机整链复测通过**（ok-sp 1.0.0.31，管理员 `.venv` python +
+`OK(headless).run_task`）：冷启动轮（`AutoStartGameTask` → `LauncherTask` → 一条龙）
+待办/邮箱/进本/自动战斗约 2m17s 回主世界/侦探行令纪事页一键收取（行录等级 8→9）跑通；
+修掉三处实机问题：① `AutoStartGameTask` 同步调未入队的 `LauncherTask.run()` 被输入守卫
+误判 stopped（`delegated_task_run` 委派标记）；② 1.0.0.31 更新完成弹窗文字先到、按钮淡入期
+首次点击被吞（先等 1.5s，20s 未重启就重新定位「确认」最多重点 3 次）；③ 侦探行令收取后
+「一键收取」消失被误判离开页面（页面判据改「标题+按钮或常驻锚点『真理的信标』」，回执新增
+「按钮消失且标题仍在」；「已领取」系任务状态标签不当收取提示）。修复后从主世界起第二轮
+351s 全链完成，日志「一条龙完成：待办领取 0 项；邮箱领取完成；历练副本 1 轮；侦探行令
+纪事无可收/行录已收」。同轮 ok-sp 页面骨架统一为 `PageSkeletonTask` 管线并补编排器适配器
+（默认仍禁用/PLANNED，26 个离线测试；全量 552 项通过）。仍未做：读屏校准（E/Q/F 盲发）、
+闪光提示音模板、`战斗失败` 页自动退出（只取证不点「复苏」）、多轮副本实机验证。
 """
 
 from .base import GameProfile, ModuleScriptSpec
@@ -153,7 +172,8 @@ PROFILE = GameProfile(
     # 每日进度里不会出现这张卡片（有日志源后再补，别先塞占位假数据）。
     hint=(
         "白银之城已接入 ok-sp 工程（独立 ok-script 3.0.13 工程，module 模式默认关）："
-        "启动链整条提权，需管理员运行 GameAuto；当前只有启动链路，日常流程待实机取证。"
+        "启动链整条提权，需管理员运行 GameAuto；默认任务为一条龙 OneDragonTask"
+        "（待办/邮箱/清体力进本/副本自动战斗/回主世界/侦探行令，2026-12-19 提权实机整链跑通）。"
     ),
     # ok-sp 没有打包 exe（独立 ok-script 工程 + 自带 .venv），路径配置是「工程根目录 +
     # python.exe」两个值，进不了 script_tools（那边是单 exe 口径）；在这里声明给路径
@@ -188,17 +208,20 @@ PROFILE = GameProfile(
         "timeouts": {"launch": 600, "monitor": 1800},
         "initial_wait": 5,
         # 阶段 2：headless ok-script runner + ok-sp 工程（2026-12-14 接入）。
-        # 默认关闭：ok-sp 目前只有 LauncherTask（启动→等客户端进程），没有日常任务。
-        # task 先指向 LauncherTask 让 module 链路可跑通；接日常流程后改日常任务类名。
-        # close_game=False：本任务的目的就是「把游戏打开」，跑完不能自己关掉。
-        # timeout=1800s 是 controller 硬上限（启动器界面 180s + 客户端 900s + 余量），
+        # 默认关闭；本机填 runtime_root / python_exe 后再在 GUI/CLI 启用。
+        # 2026-12-18 起 task 指向 ok-sp 整合任务 OneDragonTask「一条龙」：
+        # 待办领取 → 邮箱领取 → 清体力进「实战锻炼」副本 → 副本内自动战斗 → 等回主世界。
+        # （之前是只走启动链路的 LauncherTask；ok-sp 侧 OneDragonTask 见 tasks/one_dragon.py，
+        # 具体行为/失败页边界以 ok-sp README 为准，GameAuto 只负责拉起 runner 并等退出。）
+        # close_game=False：一条龙跑完停在主世界，不自动关游戏。
+        # timeout=1800s 是 controller 硬上限（启动器界面 180s + 客户端 900s + 副本 600s 余量），
         # stall_log_sec=720s 高于启动器阶段最长静默等待，真卡死先熔断。
         # 本机 app_config.apps.SilverPalace 填 runtime_root / python_exe / script_exe
         # （机器路径不入库）；require_admin：整条启动链提权，非管理员直接失败。
         "module_mode": {
             "enabled": False,
             "runtime_name": "ok-sp",
-            "task": "LauncherTask",
+            "task": "OneDragonTask",
             "timeout": 1800,
             "close_game": False,
             "stall_log_sec": 720,

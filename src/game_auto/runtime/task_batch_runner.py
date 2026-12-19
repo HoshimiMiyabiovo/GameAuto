@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..games import iter_profiles
+from . import endfield_war_echo
 from .automation_controller import GAME_UPDATING_SKIP
 from .skip_signals import is_updating_skip
 from .background_template_runner import (
@@ -89,6 +90,7 @@ from ..settings import (
 )
 from ..settings.discovery import prepare_app_for_runtime
 from ..settings.paths import WORKFLOW_DB_PATH
+from ..services.file_ownership import ensure_owner_full_control
 from ..services.daily_progress_tracker import get_tracker
 from ..services.launch_task_catalog import is_standalone_task
 from ..services.startup_sign_runner import run_startup_sign_tasks
@@ -567,19 +569,28 @@ def _sweep_pending_version_cycle_flows(
 
 
 # ── N 天周期流程（2026-12-12）：终末地战争回响三档 ─────────────────────────
-# 与月度/每周/版本周期同构，门控是「距上次成功 ≥ N 天」（background_template_runner
-# 的 interval_flow 纯函数）。战争回响每 14 天轮换一期，任务内部按星级跳过已
-# 通关的档，重复执行无副作用；执行走 ok-ef 的调度层专用方案 WarEchoDirect
-# （app_config 的 periodic_launch_options，不进 GUI「启动方式」下拉；
-# ok-ef.exe -t WarEchoBothTask -e，类名匹配对任务列表排序免疫），
-# 成功后写 interval_flow:<KEY>=YYYY-MM-DD；失败不写标记，下次批次自动重试。
+# 与月度/每周/版本周期同构，interval_flow 纯函数是「距上次成功 ≥ N 天」的门控；
+# 但战争回响 2026-12-19 起改成**按赛季轮换周对齐**（runtime/endfield_war_echo：
+# 森空岛 warEchoes 当周星级未满、且距换批还有 20 分钟以上才跑），N 天只作降级
+# 兜底——读不到周状态时用 7 天：赛季里每周换一批三关，≥7 天的采样不会整轮漏掉，
+# 只是可能拖到换批前一天（原先是 14 天，等于隔一周打一次，整轮漏）。
+# 任务内部按星级跳过已通关的档，重复执行无副作用；执行走 ok-ef 的调度层专用
+# 方案 WarEchoDirect（app_config 的 periodic_launch_options，不进 GUI「启动
+# 方式」下拉；ok-ef.exe -t WarEchoBothTask -e，类名匹配对任务列表排序免疫）。
+# 成功后写 interval_flow:<KEY>=YYYY-MM-DD 与 war_echo_week:<KEY>=<周身份>；
+# 失败不写标记，下次批次自动重试。
 # 2026-12-15：任务扩成普通/困难/残酷三档（3 星），结算后自检目标星级全亮，
 # 并在 ok-ef 日志落 WarEchoBothTask:WarEchoResult:SUCCESS/FAIL 标记；
-# 调度层只认本次运行时间点之后的 SUCCESS 标记才写 14 天标记——ok-ef 单次
-# 任务失败时仍以 0 退出并打「Successfully Executed Task」，不能只看进程正常退出。
+# 调度层只认本次运行时间点之后的 SUCCESS 标记才写标记——ok-ef 单次任务失败时
+# 仍以 0 退出并打「Successfully Executed Task」，不能只看进程正常退出。
 _INTERVAL_FLOW_BY_APP: Dict[str, Tuple[str, str, int, str]] = {
-    "ArknightsEndfield": ("EF_WAR_ECHO", "终末地战争回响三档", 14, "WarEchoDirect"),
+    "ArknightsEndfield": ("EF_WAR_ECHO", "终末地战争回响三档", 7, "WarEchoDirect"),
 }
+
+# 走「赛季轮换周」门控的流程（其余仍纯 N 天）。GUI 周期文案显示「每周」，
+# 真正的判定看 endfield_war_echo.evaluate_gate；这里只决定走哪条门控。
+_WEEK_GATED_INTERVAL_FLOWS = frozenset({"EF_WAR_ECHO"})
+
 
 # 本批次已检查过周期流程的游戏（批次开始时清空，收尾补漏不再重复触发）。
 _INTERVAL_CHECKED: set = set()
@@ -637,6 +648,7 @@ def _ensure_ok_ef_war_echo_task(
         tmp = target.with_name(target.name + ".tmp")
         tmp.write_bytes(data)
         tmp.replace(target)
+        ensure_owner_full_control(target)
     except OSError as exc:
         if logger is not None:
             logger.warning("[战争回响] 同步自定义 ok-ef 任务失败: %s", exc)
@@ -713,7 +725,7 @@ def _verify_interval_flow_result(
 
     目前只覆盖终末地战争回响（EF_WAR_ECHO）：必须读到本次运行的 SUCCESS 标记
     （任务结算后自检目标档位星级全亮才会打）。没有标记或 FAIL 都按失败处理，
-    不写 14 天标记、下批重试。
+    不写本周/间隔标记、下批重试。
     """
     if flow_key != "EF_WAR_ECHO":
         return None
@@ -761,17 +773,44 @@ def iter_periodic_flows() -> List[Dict[str, str]]:
                 "game": game,
             })
     for app_key, (flow_key, label, days, _choice) in _INTERVAL_FLOW_BY_APP.items():
+        cycle = "每周" if flow_key in _WEEK_GATED_INTERVAL_FLOWS else f"每{days}天"
         rows.append({
-            "flow_key": flow_key, "label": label, "cycle": f"每{days}天",
+            "flow_key": flow_key, "label": label, "cycle": cycle,
             "game": get_app_display_name(app_key),
         })
     return rows
 
 
+def _interval_flow_due_now(
+    controller, app_key: str, flow_key: str, interval_days: int
+) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """这一刻要不要跑该周期流程（返回 (是否到期, 当周状态)）。
+
+    按赛季轮换周对齐的流程先问 endfield_war_echo.evaluate_gate：拿到周数据就按
+    「当周是否满星 / 本周是否已打过 / 离换批还剩多久」说话；拿不到周数据（没配
+    token、网络失败、无缓存、缓存里的周已结束）返回 None，回落 N 天口径。
+    两条路都不会整轮漏，只是精度不同，所以门控自身异常也只降级不抛出。
+    """
+    if flow_key in _WEEK_GATED_INTERVAL_FLOWS:
+        try:
+            gate = endfield_war_echo.evaluate_gate(flow_key, app_key)
+        except Exception as exc:  # noqa: BLE001 - 门控异常按 N 天兜底，不阻断当天批次
+            controller.logger.warning("[%s] 周门控判定异常，回落 N 天口径: %s", flow_key, exc)
+            gate = None
+        if gate is not None:
+            due, reason, week_state = gate
+            if due:
+                controller.logger.info("[%s] 本轮待跑：%s", flow_key, reason)
+            else:
+                controller.logger.info("[%s] 本轮不跑：%s", flow_key, reason)
+            return due, week_state
+    return is_interval_flow_due(flow_key, interval_days), None
+
+
 def _run_pending_interval_flow(
     controller, app_key: str
 ) -> Optional[Tuple[str, bool]]:
-    """该游戏的 N 天周期流程到期时补跑一次，返回 (报告行, 是否成功)。
+    """该游戏的周期流程到期时补跑一次，返回 (报告行, 是否成功)。
 
     未到期、无映射、用户请求停止、维护窗口内都返回 None（零窗口操作）。
     """
@@ -786,7 +825,8 @@ def _run_pending_interval_flow(
     if not is_periodic_flow_enabled(flow_key):
         controller.logger.info("[%s] 流程已禁用，跳过", label)
         return None
-    if not is_interval_flow_due(flow_key, interval_days):
+    due, week_state = _interval_flow_due_now(controller, app_key, flow_key, interval_days)
+    if not due:
         return None
 
     # 维护/更新窗口内不启动客户端（镜像月商店口径）：顺延到开服后的下一次
@@ -820,6 +860,14 @@ def _run_pending_interval_flow(
             controller.logger.warning("[%s] 结果复核未通过: %s", label, verify_msg)
             return (f"{label:20} ❌ {verify_msg}（下次运行重试）", False)
         mark_interval_flow_done(flow_key)
+        if week_state is not None:
+            # 周标记是"本周已打过"的唯一依据：换批后身份变化，自然重新参与调度。
+            try:
+                endfield_war_echo.mark_week_done(
+                    flow_key, endfield_war_echo.week_identity(week_state)
+                )
+            except Exception as exc:  # noqa: BLE001 - 标记写失败只影响下周去重
+                controller.logger.warning("[%s] 写本周标记失败: %s", label, exc)
         return (f"{label:20} ✅ {msg}", True)
     return (f"{label:20} ❌ {msg}（下次运行重试）", False)
 

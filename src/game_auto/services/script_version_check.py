@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..settings.paths import CACHE_DIR
+from .file_ownership import ensure_owner_full_control
 
 logger = logging.getLogger(__name__)
 
@@ -326,6 +327,7 @@ def _save_cache(cache: Dict[str, Any]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cache, f, ensure_ascii=False, indent=2)
         os.replace(tmp, CACHE_FILE)
+        ensure_owner_full_control(CACHE_FILE)
     except Exception as exc:
         logger.debug("[脚本版本] 缓存写入失败: %s", exc)
         try:

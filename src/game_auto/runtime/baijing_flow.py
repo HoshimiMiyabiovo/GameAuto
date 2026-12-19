@@ -39,6 +39,7 @@ import win32gui
 import win32process
 
 from ..settings.paths import BAIJING_VERIFY_DIR, TEMPLATES_DIR, WORKFLOW_DB_PATH
+from ..services.file_ownership import ensure_owner_full_control
 from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import (
     ocr_and_template_match,
@@ -1272,6 +1273,7 @@ def _capture_and_compress_verify(
         elif img.mode != "RGB":
             img = img.convert("RGB")
         img.save(str(out_path), "JPEG", quality=BAIJING_VERIFY_JPEG_QUALITY, optimize=True)
+        ensure_owner_full_control(out_path)
         # 清理旧图
         _prune_old_verify_images(logger)
         # 返回相对 artifacts 的路径，便于 bridge 转 file://

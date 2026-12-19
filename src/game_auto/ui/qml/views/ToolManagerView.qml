@@ -13,6 +13,8 @@ Item {
     property var tools: []
     // 当前安装任务 {tool_key, phase, received, total, message}；空 = 无任务
     property var installState: ({})
+    // 独立 ok-script 工程（因缘精灵 ok-hna / 白银之城 ok-sp）GUI 启停状态：key → 状态对象
+    property var moduleGuis: ({})
 
     Component.onCompleted: loadTools()
     onVisibleChanged: if (visible) loadTools()
@@ -38,6 +40,35 @@ Item {
         } catch(e) {
             root.tools = []
         }
+        refreshModuleGuis()
+    }
+
+    function refreshModuleGuis() {
+        var map = {}
+        try {
+            var arr = JSON.parse(bridge.getModuleScriptGuiStates() || "[]")
+            for (var i = 0; i < arr.length; i++) map[arr[i].key] = arr[i]
+        } catch(e) { map = {} }
+        root.moduleGuis = map
+        // 启动/关闭过程中不要被中间态把开关拨回去，结束后再同步真实状态
+        for (var j = 0; j < moduleGuiRepeater.count; j++) {
+            var item = moduleGuiRepeater.itemAt(j)
+            if (!item) continue
+            var st = map[item.scriptKey] || ({})
+            if (!st.busy) item.syncChecked(!!st.running)
+        }
+    }
+
+    function toggleModuleGui(key, on) {
+        if (!bridge.setModuleScriptGuiEnabled(key, on)) refreshModuleGuis()
+    }
+
+    Timer {
+        id: moduleGuiTimer
+        interval: 2500
+        repeat: true
+        running: root.visible
+        onTriggered: root.refreshModuleGuis()
     }
 
     function statusMeta(row) {
@@ -167,6 +198,93 @@ Item {
                                 root.loadTools()
                             }
                         }
+                    }
+                }
+            }
+
+            // 独立 ok-script 工程（因缘精灵 ok-hna / 白银之城 ok-sp）GUI 启停
+            HusCard {
+                Layout.fillWidth: true
+                padding: 16
+
+                contentItem: ColumnLayout {
+                    spacing: 10
+
+                    // HusCard.title 只在默认 contentItem 里渲染；自定义 contentItem 时标题要自己写
+                    HusText {
+                        text: "独立脚本启动"
+                        font.pixelSize: Math.round(16 * root.fs)
+                        font.bold: true
+                    }
+
+                    Repeater {
+                        id: moduleGuiRepeater
+                        model: ["ok-hna", "ok-sp"]
+
+                        delegate: RowLayout {
+                            id: moduleGuiRow
+                            required property string modelData
+                            readonly property string scriptKey: modelData
+                            readonly property var state: root.moduleGuis[scriptKey] || ({})
+                            property alias switchChecked: moduleGuiSwitch.checked
+                            property alias switchLoading: moduleGuiSwitch.loading
+
+                            function syncChecked(v) {
+                                moduleGuiSwitch.checked = v
+                            }
+
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            HusText {
+                                text: moduleGuiRow.state.title || moduleGuiRow.scriptKey
+                                font.pixelSize: Math.round(13 * root.fs)
+                                font.bold: true
+                                Layout.minimumWidth: Math.round(150 * root.fs)
+                            }
+
+                            HusSwitch {
+                                id: moduleGuiSwitch
+                                text: moduleGuiRow.state.running ? "已启动" : "启动"
+                                checked: false
+                                loading: !!moduleGuiRow.state.busy
+                                enabled: !!moduleGuiRow.state.installed && !bridge.isRunning && !moduleGuiRow.state.busy
+                                onClicked: root.toggleModuleGui(moduleGuiRow.scriptKey, checked)
+                            }
+
+                            HusText {
+                                text: {
+                                    var st = moduleGuiRow.state
+                                    if (!st.installed) return "未找到工程"
+                                    if (st.busy) return "正在处理..."
+                                    if (st.running)
+                                        return "运行中" + (st.pid ? "（PID " + st.pid + "）" : "")
+                                    return "未运行"
+                                }
+                                font.pixelSize: Math.round(12 * root.fs)
+                                color: moduleGuiRow.state.running ? "#16a34a" : "#71717a"
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            HusText {
+                                visible: !!moduleGuiRow.state.root
+                                text: moduleGuiRow.state.root || ""
+                                font.pixelSize: Math.round(11 * root.fs)
+                                color: "#a1a1aa"
+                                elide: Text.ElideMiddle
+                                Layout.maximumWidth: Math.round(360 * root.fs)
+                            }
+                        }
+                    }
+
+                    HusText {
+                        text: "直接拉起工程自带 .venv 运行 start_gui.py（非管理员会请求 UAC 提权）；" +
+                              "关闭开关即结束该脚本进程。一条龙运行中不可操作。"
+                        font.pixelSize: Math.round(12 * root.fs)
+                        color: "#71717a"
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
                     }
                 }
             }

@@ -56,6 +56,8 @@ Item {
             if (dateSelectModel.count > 0 && dateSelect.currentIndex < 0) {
                 // 默认选中"昨天"，回看当天没意义（今日数据在主列表里）
                 dateSelect.currentIndex = Math.min(1, dateSelectModel.count - 1)
+                // 顺手把默认日期回看出来，卡片不留成空壳
+                root.queryHistory()
             }
         }
         function onDailyHistoryChanged(jsonStr) {
@@ -185,6 +187,12 @@ Item {
         return JSON.stringify(keys)
     }
 
+    function queryHistory() {
+        if (dateSelect.currentIndex < 0) return
+        root.historyLoading = true
+        bridge.loadDailyHistory(dateSelect.model.get(dateSelect.currentIndex).label)
+    }
+
     // ── 宽屏多列布局（2026-12-14）──
     // 视口宽度按侧栏 233 + 外边距 40 扣除后的视图宽度估算：
     // 1920 窗口 ≈ 1647 → 3 列；2560 全屏 ≈ 2287 → 4 列；1400 默认 ≈ 1127 → 2 列；
@@ -192,8 +200,11 @@ Item {
     readonly property int cardCols: root.width >= 2000 ? 4
                                      : (root.width >= 1440 ? 3
                                      : (root.width >= 920 ? 2 : 1))
-    // 统计 / 历史回看两张信息卡：宽屏并排，窄屏上下堆叠
-    readonly property int lowerCols: root.width >= 980 ? 2 : 1
+    // 完成率统计 / 历史回看两张全宽卡：内容行再按列铺开，不再半宽并排——
+    // 半宽并排 + 等高会把短的一侧拉成大片白板（2026-12-17）
+    readonly property int statsCols: root.width >= 1900 ? 4
+                                   : (root.width >= 1080 ? 3
+                                   : (root.width >= 620 ? 2 : 1))
 
     readonly property int resultCols: {
         var games = root.progressData.games || []
@@ -206,6 +217,11 @@ Item {
     readonly property int failureCols: Math.max(1, Math.min(root.cardCols, root.failureItems.length))
     readonly property var failureBuckets: root.splitBalanced(
         root.failureItems, root.failureCols, root.failureWeight)
+
+    readonly property var historyGames: root.historyData.games || []
+    readonly property int historyCols: Math.max(1, Math.min(root.cardCols, root.historyGames.length))
+    readonly property var historyBuckets: root.splitBalanced(
+        root.historyGames, root.historyCols, root.historyWeight)
 
     // 估算卡片相对高度（单位≈一行任务），用于把卡片均衡分到各列，避免长短悬殊的列
     function gameWeight(game) {
@@ -225,6 +241,15 @@ Item {
 
     function failureWeight(item) {
         return 4 + (item && item.image_url ? 9 : 0)
+    }
+
+    function historyWeight(game) {
+        var ts = (game && game.tasks) || []
+        var w = 2
+        for (var i = 0; i < ts.length; i++) {
+            if (ts[i] && ts[i].total > 0) w += 0.7
+        }
+        return w
     }
 
     // 均衡分列：按估算高度做 LPT（大卡先放）分列，再用少量移动/交换做局部优化，
@@ -563,67 +588,77 @@ Item {
                 }
             }
 
-            // ── 完成率统计 + 历史回看（宽屏并排）──
-            GridLayout {
+            // ── 完成率统计（全宽，行按列铺开）──
+            // 注意：标题必须写在 contentItem 里——HusCard 的 title 属性只在默认
+            // contentItem 的 titleDelegate 中渲染，自定义 contentItem 会把整个
+            // 默认内容（含标题）替换掉，只写 title 标题会凭空消失（2026-12-17）
+            HusCard {
+                objectName: "dailyStatsCard"
                 Layout.fillWidth: true
-                columns: root.lowerCols
-                columnSpacing: 12
-                rowSpacing: 12
+                padding: 14
 
-                // ── 完成率统计（最近 N 天）──
-                HusCard {
-                    objectName: "dailyStatsCard"
+                contentItem: ColumnLayout {
+                    spacing: 10
                     Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    Layout.fillHeight: true
-                    title: "完成率统计"
-                    padding: 14
 
-                    contentItem: ColumnLayout {
-                        spacing: 8
+                    RowLayout {
                         Layout.fillWidth: true
-
-                        RowLayout {
-                            spacing: 10
-                            HusText { text: "最近"; font.pixelSize: Math.round(13 * root.fs) }
-                            HusSelect {
-                                id: statsDaysSelect
-                                clearEnabled: false
-                                model: ListModel {
-                                    ListElement { label: "7 天";  value: 7 }
-                                    ListElement { label: "30 天"; value: 30 }
-                                    ListElement { label: "90 天"; value: 90 }
-                                }
-                                currentIndex: 1
-                                onActivated: {
-                                    root.statsDays = statsDaysSelect.model.get(currentIndex).value
-                                    bridge.loadDailyStats(root.statsDays)
-                                }
-                            }
-                            HusText {
-                                text: {
-                                    var s = root.statsData
-                                    if (!s.ok) return "统计失败"
-                                    if (!s.date_from) return "暂无记录"
-                                    return s.date_from + " ~ " + s.date_to
-                                }
-                                font.pixelSize: Math.round(12 * root.fs)
-                                color: "#71717a"
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
+                        spacing: 10
 
                         HusText {
-                            visible: !root.statsData.ok || (root.statsData.stats || []).length === 0
-                            text: "暂无统计数据"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#a1a1aa"
+                            text: "完成率统计"
+                            font.pixelSize: Math.round(14 * root.fs)
+                            font.bold: true
+                            color: Theme.text
                         }
+                        HusText { text: "最近"; font.pixelSize: Math.round(12 * root.fs); color: Theme.textSecondary }
+                        HusSelect {
+                            id: statsDaysSelect
+                            clearEnabled: false
+                            model: ListModel {
+                                ListElement { label: "7 天";  value: 7 }
+                                ListElement { label: "30 天"; value: 30 }
+                                ListElement { label: "90 天"; value: 90 }
+                            }
+                            currentIndex: 1
+                            onActivated: {
+                                root.statsDays = statsDaysSelect.model.get(currentIndex).value
+                                bridge.loadDailyStats(root.statsDays)
+                            }
+                        }
+                        HusText {
+                            text: {
+                                var s = root.statsData
+                                if (!s.ok) return "统计失败"
+                                if (!s.date_from) return "暂无记录"
+                                return s.date_from + " ~ " + s.date_to
+                            }
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: Theme.textTertiary
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    HusText {
+                        visible: !root.statsData.ok || (root.statsData.stats || []).length === 0
+                        text: "暂无统计数据"
+                        font.pixelSize: Math.round(12 * root.fs)
+                        color: Theme.textTertiary
+                    }
+
+                    GridLayout {
+                        objectName: "dailyStatsGrid"
+                        Layout.fillWidth: true
+                        visible: (root.statsData.stats || []).length > 0
+                        columns: root.statsCols
+                        columnSpacing: 24
+                        rowSpacing: 10
 
                         Repeater {
                             model: root.statsData.stats || []
                             ColumnLayout {
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 1
                                 spacing: 3
 
                                 RowLayout {
@@ -633,6 +668,7 @@ Item {
                                         text: modelData.game_name || modelData.game_key
                                         font.pixelSize: Math.round(13 * root.fs)
                                         Layout.preferredWidth: Math.round(120 * root.fs)
+                                        elide: Text.ElideRight
                                     }
                                     // 完成率进度条
                                     Rectangle {
@@ -662,7 +698,7 @@ Item {
                                             return r + "%"
                                         }
                                         font.pixelSize: Math.round(12 * root.fs)
-                                        color: "#71717a"
+                                        color: Theme.textSecondary
                                         Layout.preferredWidth: Math.round(70 * root.fs)
                                     }
                                 }
@@ -672,115 +708,117 @@ Item {
                                         var eff = modelData.days_recorded - unk
                                         var base = "完成 " + modelData.days_completed + " / 有效 " + eff + " 天"
                                         if (unk > 0) {
-                                            base += "　（另有 " + unk + " 天数据未刷新，不计入分母）"
+                                            base += "　（另 " + unk + " 天未刷新，不计入分母）"
                                         }
                                         return base
                                     }
                                     font.pixelSize: Math.round(11 * root.fs)
-                                    color: "#a1a1aa"
-                                    Layout.leftMargin: Math.round(120 * root.fs)
+                                    color: Theme.textTertiary
+                                    // 多列后单元格变窄，不再跟条形对齐缩进——紧贴名称列左缘
+                                    // 才能一行放下「另 N 天未刷新」的说明（2026-12-17）
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                // ── 历史回看（按日期）──
-                HusCard {
-                    objectName: "dailyHistoryCard"
+            // ── 历史回看（按日期，全宽，游戏按列铺开）──
+            HusCard {
+                objectName: "dailyHistoryCard"
+                Layout.fillWidth: true
+                padding: 14
+
+                contentItem: ColumnLayout {
+                    spacing: 8
                     Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    Layout.fillHeight: true
-                    title: "历史回看"
-                    padding: 14
 
-                    contentItem: ColumnLayout {
-                        spacing: 8
+                    RowLayout {
                         Layout.fillWidth: true
-
-                        RowLayout {
-                            spacing: 10
-                            HusText { text: "日期:"; font.pixelSize: Math.round(13 * root.fs) }
-                            HusSelect {
-                                id: dateSelect
-                                clearEnabled: false
-                                model: ListModel { id: dateSelectModel }
-                                currentIndex: -1
-                            }
-                            HusButton {
-                                text: root.historyLoading ? "查询中..." : "查看这天"
-                                type: HusButton.Type_Primary
-                                enabled: !root.historyLoading && dateSelect.currentIndex >= 0
-                                onClicked: {
-                                    if (dateSelect.currentIndex < 0) return
-                                    root.historyLoading = true
-                                    bridge.loadDailyHistory(dateSelect.model.get(dateSelect.currentIndex).label)
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
+                        spacing: 10
 
                         HusText {
-                            visible: root.historyData.message !== undefined && root.historyData.message !== ""
-                            text: root.historyData.message || ""
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#a1a1aa"
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
+                            text: "历史回看"
+                            font.pixelSize: Math.round(14 * root.fs)
+                            font.bold: true
+                            color: Theme.text
                         }
+                        HusText {
+                            visible: !!root.historyData.date_key
+                            text: root.historyData.date_key ? (root.historyData.date_key + " 当天") : ""
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: Theme.textTertiary
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    RowLayout {
+                        spacing: 10
+                        HusText { text: "日期:"; font.pixelSize: Math.round(13 * root.fs) }
+                        HusSelect {
+                            id: dateSelect
+                            clearEnabled: false
+                            model: ListModel { id: dateSelectModel }
+                            currentIndex: -1
+                        }
+                        HusButton {
+                            text: root.historyLoading ? "查询中..." : "查看这天"
+                            type: HusButton.Type_Primary
+                            enabled: !root.historyLoading && dateSelect.currentIndex >= 0
+                            onClicked: root.queryHistory()
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    HusText {
+                        visible: root.historyData.message !== undefined && root.historyData.message !== ""
+                        text: root.historyData.message || ""
+                        font.pixelSize: Math.round(12 * root.fs)
+                        color: Theme.textTertiary
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    // 空态占位：未查询/当天无记录时给一块紧凑提示，不再是一整张被拉高的白板
+                    Rectangle {
+                        objectName: "dailyHistoryEmpty"
+                        visible: root.historyGames.length === 0
+                                && (root.historyData.message === undefined || root.historyData.message === "")
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 72
+                        radius: 8
+                        color: Theme.bgSubtle
+                        border.color: Theme.hairline
+                        border.width: 1
+
+                        HusText {
+                            anchors.centerIn: parent
+                            text: root.historyLoading ? "正在读取历史记录..." : "选择日期后点击「查看这天」查看当天各游戏完成情况"
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: Theme.textTertiary
+                        }
+                    }
+
+                    RowLayout {
+                        objectName: "dailyHistoryGrid"
+                        Layout.fillWidth: true
+                        spacing: 16
+                        visible: root.historyGames.length > 0
 
                         Repeater {
-                            model: root.historyData.games || []
+                            model: root.historyCols
+
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 2
+                                Layout.preferredWidth: 1
+                                Layout.alignment: Qt.AlignTop
+                                spacing: 10
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-                                    HusText {
-                                        text: modelData.game_name || modelData.game_key
-                                        font.pixelSize: Math.round(13 * root.fs)
-                                        font.bold: true
-                                        Layout.fillWidth: true
-                                    }
-                                    HusTag {
-                                        text: {
-                                            var st = modelData.completion_state
-                                            if (st === "completed") return "已完成"
-                                            if (st === "unknown") return "数据未刷新"
-                                            if (st === "failed") return "有失败"
-                                            return "未完成"
-                                        }
-                                        tagState: {
-                                            var st = modelData.completion_state
-                                            if (st === "completed") return HusTag.State_Success
-                                            if (st === "failed") return HusTag.State_Error
-                                            return HusTag.State_Warning
-                                        }
-                                    }
-                                    HusText {
-                                        text: (modelData.progress_percent || 0) + "%"
-                                        font.pixelSize: Math.round(12 * root.fs)
-                                        color: "#71717a"
-                                    }
-                                }
-                                // 关键任务明细（只列带数值的，避免刷屏）
                                 Repeater {
-                                    model: {
-                                        var out = []
-                                        var ts = modelData.tasks || []
-                                        for (var i = 0; i < ts.length; i++) {
-                                            if (ts[i].total > 0) out.push(ts[i])
-                                        }
-                                        return out
-                                    }
-                                    HusText {
-                                        text: "  · " + modelData.task_name + " " + (modelData.message || "")
-                                        font.pixelSize: Math.round(11 * root.fs)
-                                        color: "#71717a"
-                                        Layout.fillWidth: true
-                                    }
+                                    model: root.historyBuckets[index] || []
+                                    delegate: historyGameComponent
                                 }
                             }
                         }
@@ -791,12 +829,33 @@ Item {
             // ── 最近失败记录（失败取证：截图 + 当帧文字，事后定位"哪一步最常失败"）──
             HusCard {
                 Layout.fillWidth: true
-                title: "最近失败记录"
                 padding: 14
 
                 contentItem: ColumnLayout {
                     spacing: 8
                     Layout.fillWidth: true
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        HusText {
+                            text: "最近失败记录"
+                            font.pixelSize: Math.round(14 * root.fs)
+                            font.bold: true
+                            color: Theme.text
+                        }
+                        Item { Layout.fillWidth: true }
+                        HusText {
+                            text: {
+                                var d = root.failuresData
+                                if (d && d.error) return d.error
+                                var n = (d && d.items) ? d.items.length : 0
+                                return n > 0 ? ("共 " + n + " 条") : "最近无失败记录 ✅"
+                            }
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: Theme.textSecondary
+                        }
+                    }
 
                     RowLayout {
                         spacing: 10
@@ -826,16 +885,6 @@ Item {
                             onClicked: bridge.openFlowFailureDir()
                         }
                         Item { Layout.fillWidth: true }
-                        HusText {
-                            text: {
-                                var d = root.failuresData
-                                if (d && d.error) return d.error
-                                var n = (d && d.items) ? d.items.length : 0
-                                return n > 0 ? ("共 " + n + " 条") : "最近无失败记录 ✅"
-                            }
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
-                        }
                     }
 
                     // 高频失败聚合（次数最多的前几条：最该优化的步骤）：宽屏按列铺开
@@ -1290,6 +1339,66 @@ Item {
                             color: "white"
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // ── 历史回看单款游戏（多列复用）──
+    Component {
+        id: historyGameComponent
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 3
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                HusText {
+                    text: modelData.game_name || modelData.game_key
+                    font.pixelSize: Math.round(13 * root.fs)
+                    font.bold: true
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+                HusTag {
+                    text: {
+                        var st = modelData.completion_state
+                        if (st === "completed") return "已完成"
+                        if (st === "unknown") return "数据未刷新"
+                        if (st === "failed") return "有失败"
+                        return "未完成"
+                    }
+                    tagState: {
+                        var st = modelData.completion_state
+                        if (st === "completed") return HusTag.State_Success
+                        if (st === "failed") return HusTag.State_Error
+                        return HusTag.State_Warning
+                    }
+                }
+                HusText {
+                    text: (modelData.progress_percent || 0) + "%"
+                    font.pixelSize: Math.round(12 * root.fs)
+                    color: Theme.textSecondary
+                }
+            }
+            // 关键任务明细（只列带数值的，避免刷屏）
+            Repeater {
+                model: {
+                    var out = []
+                    var ts = modelData.tasks || []
+                    for (var i = 0; i < ts.length; i++) {
+                        if (ts[i].total > 0) out.push(ts[i])
+                    }
+                    return out
+                }
+                HusText {
+                    text: "  · " + modelData.task_name + " " + (modelData.message || "")
+                    font.pixelSize: Math.round(11 * root.fs)
+                    color: Theme.textSecondary
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
                 }
             }
         }

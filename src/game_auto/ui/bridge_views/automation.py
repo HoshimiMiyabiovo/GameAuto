@@ -507,7 +507,7 @@ class AutomationView:
         "ASTUDIO": "AStudio 每日福利领取",
         "DUMATE": "DuMate 每日福利",
         "RACCOON": "商汤小浣熊 每日积分",
-        "DOUBAOWORK": "豆包工作 每日打开",
+        "DOUBAOWORK": "豆包工作 每日签到",
         "LINGXI": "灵犀AI助手 每日算力豆",
     }
 

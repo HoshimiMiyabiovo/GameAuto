@@ -216,7 +216,7 @@
     `runtime/skip_signals.py`，新增加「因更新跳过」的流程一律复用这里的常量，
     不要再写字面量。
 
-### 商汤小浣熊 每日积分领取（2026-11-22 接入，2026-12-09 改口径）
+### 商汤小浣熊 每日积分领取（2026-11-22 接入，2026-12-09 改口径；2026-12-17 滑块弹窗可关掉重领）
 
 - **任务事实**：商汤小浣熊桌面端（Electron）。入口仍是开始菜单快捷方式
   `<ProgramData>\Microsoft\Windows\Start Menu\Programs\商汤小浣熊.lnk`，
@@ -227,13 +227,22 @@
 - **流程（三步）**：①等主界面（OCR「新建任务 / 我的文档 / 历史会话」任一）→
   ②内建动作 `raccoon_claim_daily`（`runtime/raccoon_claim.py`）→ ③`wool_open_close_app`。
   ①② 的参数在配置里：`card_wait_sec=40`（冷启动等卡片）、
-  `manual_verify_wait_sec=60`（留给人拖滑块）、`timeout_sec=240`（总预算）。
+  `manual_verify_wait_sec=60`（关弹窗重领没成功时留给人拖滑块）、`timeout_sec=240`（总预算）。
 - **领取内建动作的边界（重要，别"顺手"扩功能）**：自动化只做「认卡片 → 点
-  『领取积分』→ 识别结果」，**不解验证码**。命中「安全验证」后只在
-  `manual_verify_wait_sec` 内等用户自己拖滑块，期间纯 OCR 轮询、不碰鼠标；拖完看到
-  「积分已到账」就点掉「我知道了」按成功收尾；超时 fail-closed 报「需要完成安全验证（阿里云滑块）」，
-  流程失败退出、窗口保留（`close_process_on_fail=false`），用户回来还能直接拖。
-  `manual_verify_wait_sec=0` = 一看到验证码就失败退出，不干等。
+  『领取积分』→ 识别结果 + 关滑块弹窗重领」，**不解验证码**（不拖滑块、不伪造
+  `captcha_param`）。**2026-12-17 用户口径：滑块弹窗可以关掉，然后点击『领取积分』
+  重新领取**——命中「安全验证」不再原地干等：`captcha_close_point` 定位弹窗右上角 ×
+  （优先当帧 OCR 里与标题「请完成安全验证」同排右侧的 ×/X 字形块，取最近者；漏认时按
+  「标题中心 + `CAPTCHA_CLOSE_DX_FRAC`(0.20)·w」同排外推；同排容差 0.08h + 右侧 0.45w
+  上限，排除窗口标题栏最顶端的关闭 X）→ `_click`（human_move）点 × → 轮询复核弹窗特征
+  消失（`CAPTCHA_CLOSE_WAIT_SEC=4s`，关掉后再停 `CAPTCHA_CLOSE_SETTLE_SEC=0.8s` 等遮罩
+  淡出）→ 卡片回到可领态后重新点「领取积分」，`CAPTCHA_RETRY_MAX=2` 次封顶（关窗后若
+  已是「积分已到账 / 已领取」直接按成功收尾）。× 关不掉 / 关窗后卡片迟迟不回可领态 /
+  重试用完仍弹验证码 → 退回旧口径：在 `manual_verify_wait_sec` 内等用户自己拖滑块，
+  期间纯 OCR 轮询、不碰鼠标；拖完看到「积分已到账」就点掉「我知道了」按成功收尾；
+  超时 fail-closed 报「需要完成安全验证（阿里云滑块）」，流程失败退出、窗口保留
+  （`close_process_on_fail=false`），用户回来还能直接拖。`manual_verify_wait_sec=0`
+  = 关窗重领没成功后不再等人工，直接失败退出。
 - **成败口径（强制 fail-closed，2026-12-13 收紧）**：成功只认「积分已到账 / 我知道了」、
   「该笔每日积分已领取」（幂等），或人工验证后上述证据迟到出现。**「积分领取处理中 /
   领取结果确认中 / 正在领取积分」不再立即返回成功**（12-13 12:45 实锤 3 秒秒过假成功），
@@ -248,45 +257,97 @@
   `_close_wool_flow` 是**按进程名批量**清理，置 true 会连宿主/用户会话一起杀掉；
   真正的关闭由第③步按 pid 精确完成。本机 `flow_configs.json` 那两个是 GUI 个人开关，
   套件只报告不判红（口径见 `tests/wool_config_contract.py`）。
+- **签到点击走人手缓动（2026-12-16 用户口径）**：用户要求「小浣熊签到的时候不要瞬间把
+  鼠标挪过去点击，一点点模拟人手的启动停止再点击」。`raccoon_claim` 的「领取积分」「我
+  知道了」「补点」三处点击（2026-12-17 起再加关弹窗的「×」）统一走 `_click`（3 参包装，固定 `human_move=True`）→
+  `window_ops.click_window_local(..., human_move=True)` →
+  `foreground_flow_runner._click_window_local(..., human_move=True)` → `_pyautogui_click_guarded`
+  / `_pyautogui_click_held`：min-jerk 五次缓动（起止速度/加速度为 0）分步
+  `pyautogui.moveTo(..., _pause=False)`（按距离 0.16–0.48s、0.012s 一步 ≈80Hz、≤3px 小弧线 +
+  亚像素轻抖，末点精确等于目标），落点停 `HUMAN_CLICK_SETTLE_SEC=0.12s` 再按（沿用全局
+  按住 0.06s）。**默认 `human_move=False`**，其它流程仍是一次 `moveTo` 落点——别全局打开，
+  会拖慢所有点击且旧套件按「moveTo 一次」锁行为。
 - **回归**：`tests/suite_raccoon_claim_20261209.py`（区域闸/状态机/并块点击点、领取行为
   全打桩、dispatch 参数透传、双份配置三步契约，已登记 CI）+
+  `tests/suite_raccoon_captcha_reclaim_20261217.py`（× 定位纯函数：字形块/外推/排除窗口
+  标题栏 X 与左侧字形/无标题 None；关窗重领到账成功与「领取→×→重新领取→我知道了」点击
+  顺序；OCR 漏认 × 走外推；关窗后直接成功态；重试用完退人工兜底；关掉后卡片不回可领态
+  不瞎点；`_close_captcha_popup` 复核消失/定位不到不点/关不掉 False）+
+  `tests/suite_raccoon_human_move_20261216.py`（缓动轨迹起止慢/末点精确、分步 `_pause=False`、
+  点击前停稳时序、默认不改其它流程、两层接线、`_click` 包装固定 human_move）+
   `tests/suite_raccoon_wool_20261122.py`（配置契约 / 三道安全闸 / 接线 / `.lnk` 解析）。
 - **实机验证到哪一步**：交互与文案来自 `app.asar` 与实机截图取证；纯函数与全链路行为由
-  打桩套件覆盖。**「拉起 → 点领取 → 真机过验证码」尚未实机跑通**（验证码必须人工），
-  首跑按日志核对三件事：卡片命中坐标对不对、点完是直接到账还是弹「安全验证」、
-  人工拖完后是否识别到「积分已到账」。
+  打桩套件覆盖。「关弹窗重领」口径来自用户实机观察（点 × 关掉滑块弹窗后重新点
+  「领取积分」能领到），外推偏移 0.20w 量自 2026-12-17 失败取证帧
+  `20261217_114137_RACCOON_领取每日积分_含安全验证交接`（标题中心 0.41w、× 0.61w，同排）。
+  **自动关窗重领链路尚未实机跑通**；首跑按日志核对三件事：× 命中坐标对不对、点完 × 弹窗
+  是否消失且卡片回到可领态、「重新点击」后是直接到账还是又弹验证码。
 > 本节的事故现场、根因与逐条复盘已移到 [07-operations 事故复盘](../notes/incidents/07-operations.md)，此处只保留判据与接线。
 
-### DoubaoWork 每日打开 5 秒（2026-12-02 接入薅羊毛集合）
+### DoubaoWork 每日签到领 200 额度（2026-12-02 接入；2026-12-17 改签到）
 
 - **任务事实**：豆包工作（`<ProgramFiles>\DoubaoWork\DoubaoWork.exe`，进程 `DoubaoWork.exe`，
-  窗口标题 `<会话名> - 豆包工作`）。口径「**每天打开 5s 关闭即可**」——打开动作本身
-  即完成当天任务，零点击、零 OCR。WOOL_FLOW_KEYS 追加 DOUBAOWORK（排末位），
-  GUI/WebUI/WoolFlow 自动获得；exe 走 `flow_exe_paths.DOUBAOWORK`。
+  窗口标题 `<会话名> - 豆包工作`）。2026-12-02 原口径「**每天打开 5s 关闭即可**」（打开即入账、
+  零点击）；**2026-12-17 客户端左侧栏底部（用户头像正上方）新增每日签到卡片**，口径改为
+  「打开客户端 → 点卡片 [立即签到] 领 200 额度」：标题「今日签到领 200 额度」（200 蓝色）+
+  副标题「额度可用于完成工作任务」+ 蓝底白字通栏胶囊按钮「立即签到」，卡片内无关闭 ×。
+  实机截图 OCR（1919×1031 窗口）：标题 box [18,860,154,882] center (86,871)；副标题
+  center (85,892)；按钮文字 box [82,920,142,942] center (112,931)（蓝底按钮视觉范围约
+  [19,905,202,952]；锚点→按钮纵距 39~60px ≈ 0.038~0.058h）。WOOL_FLOW_KEYS 含 DOUBAOWORK
+  （排末位），GUI/WebUI/WoolFlow 自动获得；exe 走 `flow_exe_paths.DOUBAOWORK`。
+- **点击后的真实状态机（2026-12-17 22:19:33 本机用户手动点击 + 前端日志实锤）**：点
+  「立即签到」→ 416ms 后 `%LOCALAPPDATA%\DoubaoWork\User Data\sdk_storage\log\saman_frontend_*.log`
+  出现 `sidebar_card_popup_action_result {buttonId:"checkin", cardCode:"daily_signin", outcome:"exit"}`
+  → 紧接 `sidebar_card_popup_emptied {cardCode:"daily_signin"}` —— **卡片被移出侧栏，没有留在
+  卡片上的「已签到」态**；重复运行 / 用户已手签时卡片同样不在。
 - **⚠ 最高风险：DoubaoWork 就是本 Agent 的宿主应用**（2026-12-02 实测：pwsh 的
   父进程链即 `DoubaoWork.exe`，`pwsh 13436 → DoubaoWork 40208 → DoubaoWork 32384`）。
   `background_template_runner._close_wool_flow` 是**按进程名批量**清理
   （`close_flow_processes` 的 `process_names` 分支），置 `close_process_on_finish/fail=true`
-  会把宿主和用户正在开的会话一起杀掉。所以本流程两份配置固定 **false**；真正的关闭只由
-  内建动作 `wool_open_close_app` 按 pid 精确完成。**不要**在 GUI 给它勾「完成后关闭」，
+  会把宿主和用户正在开的会话一起杀掉。所以本流程两份配置固定 **false**（2026-12-17 发现
+  本机 `flow_configs.json` 被漂移成 `close_process_on_finish=true`，已改回 false）；真正的
+  关闭只由内建动作 `wool_open_close_app` 按 pid 精确完成。**不要**在 GUI 给它勾「完成后关闭」，
   也不要改成 `close_reused_window: true`。
-- **实现**：单步内建动作 `wool_open_close_app`，`hold_sec=5`、`close_timeout_sec=20`、
-  `max_process_age_sec=600`；流程 `reuse_existing_window=true`、`startup_wait_sec=8`。
+- **流程设计（2026-12-17 起三步）**：等主界面（wait_template，OCR 候选「新工作任务」/
+  「豆包工作」/「发送消息或创建任务」）→ 内建动作 `doubaowork_claim_daily`
+  （`runtime/doubaowork_claim.py` 全包，timeout 90、on_fail retry_step ×2）→
+  `wool_open_close_app` 收尾（`hold_sec=5`、`close_timeout_sec=20`、
+  `max_process_age_sec=600`；流程 `reuse_existing_window=true`、`startup_wait_sec=8`）。
   窗口关键词只取固定后缀「豆包工作」（前缀是当前会话名，会变），进程名 `DoubaoWork.exe`。
-- **四道安全闸**：①执行前已有实例 → 只记「今天已打开」、不打开也不关闭（用户正在
-  聊天时绝不关它）；②目标 PID 在本程序祖先链上（宿主）→ 不关闭；③**新增
-  `launched_after` 硬判据**：`run_flow` 把本轮启动时刻透传进 `open_close_app_once`，
-  pid 在这之前就存在（Electron 单实例交接、`_wait_window_for_flow` 的陈旧窗口兜底会把
-  既有 pid 交回来）→ 不关闭。旧实现的年龄闸 600s 挡不住「用户刚打开客户端几分钟就
-  最小化」这种场景，所以补上这条（同族 RACCOON 一并受益）；④存活超过
-  `max_process_age_sec` 视为既有实例不关闭。
-- 回归 `tests/suite_doubaowork_wool_20261202.py`（双份配置契约 / 四道闸 / dispatch 透传
-  `launched_after` / 接线锁 / 本机窗口标题实拍 `薅羊毛操作 - 豆包工作`），已登记 CI。
-- **实机验证到哪一步**：真机跑过一遍 `run_flow("DOUBAOWORK")`（豆包开着），日志
-  「发现已存在的窗口，直接复用 HWND=… PID=32384」→「复用已开启的 豆包工作，无需打开」，
-  流程成功、进程原样保留——复用闸有效。**「豆包没开 → 拉起 → 5s → 关闭」这条路径
-  未实机跑过**：首次遇到时看日志应有「停留 5s → WM_CLOSE」。若豆包最小化到托盘导致
-  找不到窗口，流程按失败记录但**不关进程**（`close_process_on_fail=false`），不会误杀。
+- **签到核验口径（fail-closed，无模板全 OCR）**：先认卡片锚点（今日签到领 / 额度可用于
+  完成工作任务 / 今日签到），再认**锚点正下方**纵距 ≤0.20h 的「立即签到」块（无锚点不认，
+  防点到页面别处同名文字；纵距上限拦 OCR 坐标系错位帧）；点击走 `human_move=True` 缓动，
+  点后立即复核一帧、按钮位漂移 ≥40px 按最新帧补点一次。**点击后**必须见下列之一才算成功：
+  ① 已签到类文案（已签到/今日已签/明日再来/签到成功）；② 锚点与按钮一起消失且整帧 OCR 仍
+  读得到主界面文字；③ 前端日志今日签到成功记录。**卡片不在时**先查前端日志当天是否已有
+  `sidebar_card_popup_action_result`（cardCode=daily_signin、buttonId=checkin、
+  outcome=exit）→ 有则「今日已签到（应用日志确认）」幂等通过（用户可能已手签）；日志也没有
+  → 失败并写明（未登录/活动未下发/页面未加载都可能让卡片缺席，不伪造幂等成功——沿用
+  ASTUDIO 2026-12-13 收紧口径）。schema 同步去掉 DOUBAOWORK 的 `wool_open_close_app` 特例
+  （与其他羊毛流程一样，开合收尾前必须有非 optional 核验步），成功取证会落在签到核验步。
+- **四道安全闸**：①执行前已有实例 → 只记账、不打开也不关闭（用户正在聊天时绝不关它）；
+  ②目标 PID 在本程序祖先链上（宿主）→ 不关闭；③`launched_after` 硬判据：pid 在本轮启动前
+  就存在（Electron 单实例交接/陈旧窗口兜底会把既有 pid 交回来）→ 不关闭；④存活超过
+  `max_process_age_sec` 视为既有实例不关闭。**跨天复用特例（2026-12-17）**：DOUBAOWORK 已有
+  前置签到核验步，`wool_app_session.CLAIM_VERIFIED_REUSE_FLOWS` 收录后，复用实例跨天未重启
+  不再判失败（仍只记账不关闭）；RACCOON 等「打开即入账」语义的流程保持原跨天失败闸。
+- **权限**：本流程与宿主应用同权限（普通进程）；若客户端以管理员启动，run_flow 的 UIPI
+  预检会拦并给出可行动报错。
+- 回归 `tests/suite_doubaowork_wool_20261202.py`（四道闸 / dispatch 透传 `launched_after` /
+  接线锁 / 本机窗口标题）与 `tests/suite_doubaowork_signin_20261217.py`（接线锁 / schema 契约 /
+  纯函数三态与纵距 / 前端日志行与文件读取 / 打桩 claim_daily 10 组），均已登记 CI。
+- **实机验证到哪一步**：①2026-12-17 22:19:33 用户手动点击「立即签到」→ 前端日志
+  `sidebar_card_popup_action_result outcome=exit` → `sidebar_card_popup_emptied`，随后
+  整窗截图/OCR 确认卡片已消失、无卡片文案（参考帧 `data/artifacts/ref_doubaowork_signin_card_20261217.png`
+  为点击前用户截图，记录卡片文字与几何）；②22:41 提权探针对真实窗口跑 `claim_daily`
+  （今日已签）：日志「未看到签到卡片，但应用日志显示今日已签到（幂等通过）」，`ok=True`
+  零点击——幂等分支实机通过。**未领态的完整「点击 → 卡片消失」实机链路待次日首跑验证**：
+  日志应出现「已点击「立即签到」」→「签到核验通过: 签到成功（已点击「立即签到」，签到卡片已消失）」。
+- 历史口径（仍适用）：真机曾跑过 `run_flow("DOUBAOWORK")` 复用已开窗口路径，日志「发现已
+  存在的窗口，直接复用 HWND=… PID=…」→「复用已开启的 豆包工作，无需打开」，进程原样保留；
+  「豆包没开 → 拉起 → 5s → 关闭」路径未实机跑过，首次遇到时看日志应有「停留 5s → WM_CLOSE」。
+  若豆包最小化到托盘导致找不到窗口，流程按失败记录但**不关进程**（`close_process_on_fail=false`），
+  不会误杀。
 
 ### 灵犀AI助手 每日算力豆（2026-12-08 接入薅羊毛集合）
 
@@ -375,6 +436,37 @@
   `tests/suite_wool_mandatory_verdict_20261213.py`（11 个羊毛流程强制结束成败判定：
   schema 约束 + `run_flow` 运行期终验守卫 + CodeArts/AStudio/Raccoon/DoubaoWork
   防假成功 + 账本清旧消息 + 集合停机语缀拦截）。运行时代码改动需重启 GUI 生效。
+
+## 补跑只在当前 GUI 会话内有效（2026-12-17）
+
+用户定性：「这个标记应该只存活到 GUI 关闭，哪有电脑都重启了还补跑」。
+
+- **事故链条**（`data/logs/auto_runner.log` 12-17 实证）：19:47:40
+  `[更新补跑] 到点执行: NevernessToEverness, WoolFlow`（异环被强杀重开）→ 19:48:18
+  `[Bridge] Initialized`（用户关掉 GUI 想让它停）→ 19:50:18 又一批同样的补跑。
+  根因不是「停止按钮坏了」，而是**队列是磁盘文件**：`_auto_run_paused` 只在内存里
+  （`stopAutomation` 置 True、手动「开始」置 False、进程重启后回落到 False），
+  而 `data/cache/update_retries.json` 会跨 GUI 重启、跨开关机一直挂着，宽限期一过
+  30s 定时器就把它兑现。顺带两个观感问题：`attempt` 用尽的条目只是 `continue`
+  跳过、不删除（要等隔天按日期清），界面上像「永远挂着」。
+- **规则**：执行侧只承认 `created_at >= RETRY_SESSION_STARTED_AT` 的条目——
+  `RETRY_SESSION_STARTED_AT` 是 `ui/bridge_views/scheduler.py` 的模块级常量
+  （进程启动时刻）。更早的一律丢弃并记日志
+  `[更新补跑] 放弃 N 条上次会话遗留的补跑…`——口径一句话：**补跑不跨 GUI 会话**
+  （也不跨开关机），纯函数在 `services/update_retry_queue.py::split_stale_session_entries`
+  （`created_at` 缺失/解析失败按遗留处理，fail-safe）。
+- **接线三处**：`_check_update_retries`（触发前，连同过期清理一起落盘）、
+  `_pending_update_retries`（收尾判定：遗留条目不再算「今天还有补跑」，不再挡
+  日报邮件/关机）、`_schedule_client_update_retry`（不给上次会话的条目续命，
+  attempt 从 0 起算）。
+- **代价（有意接受）**：WebUI / CLI 在 GUI 没开时排的队，等 GUI 起来后也不再自动
+  执行——本模块 docstring 里「等 GUI 在同一应执行日内运行」的交接语义因此收窄为
+  「同一 GUI 会话内」。要补当天没跑的，用定时任务的「仅补跑今日未完成」或手动跑。
+- 回归 `tests/suite_update_retry_session_fence_20261217.py`（旧会话不兑现 / 本会话
+  照跑 / 跨开机形态 / pending 与收尾闸 / 坏 created_at / 纯函数边界 / 客户端更新
+  重排 / 静态接线）；`suite_update_retry_crossday_20261111.py` 的 `_probe` 把会话起点
+  挪到创建日零点，只为隔离跨日语义。**运行时代码改动需重启 GUI 生效**——重启后
+  残留条目会被判成遗留并丢弃，这正是要的行为。
 
 ## 定时任务补跑 (2026-10-21)
 

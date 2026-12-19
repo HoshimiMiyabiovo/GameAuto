@@ -35,6 +35,12 @@
   右上 **点赞按钮与计数、详情被 OCR 并成一个框**：点赞前 `点赞82.2万详情`，
   点完变 `已赞82.2万详情`（两张实帧对比，conf 0.95~0.99）。背景大字
   `互赞恢复 / 补赞中！/ 漏私` 不含「点赞」「已赞」，不会误命中。
+  **2026-12-17 补充（装饰压首字）**：部分主页顶部的金色徽章/花饰会压住按钮
+  首字，OCR 退化出三种形态——`赞167.6万|详情`（首字整体丢失，两帧取证都是它）、
+  `已费` + `167.6万详情`（首字独立成框、赞读成费）、`费167.6万|详情`。
+  此时 `已` 与 `点` 在字形上都被遮住，单帧文字不足以判态；`like_button_state`
+  按结构认出按钮并返回 `ambiguous`，再把按钮左段裁成一行直接送识别头
+  （免检测；两帧都稳定读回 `已赞`），读不出就不点（已赞再点会取消）。
 - **ESC 一次回到点赞记录，且列表不会删掉已回赞的那条**（第 10 张实帧：从对方主页
   ESC 后弹窗回到主世界背景上，8 条记录原样还在，含刚回赞的第 1 条）。所以流程
   按时间戳（只取数字，屏蔽 `:`/`;` OCR 抖动）记「本轮已处理」，每条当天记录只进
@@ -51,11 +57,15 @@
   记录更新可能会延迟 / 点赞主页为你增加）。
 - `_is_other_profile_page`：标题「个人主页」AND 他人专属词 ≥2（加为好友 / 私聊 / 打赏），
   先排除点赞记录弹窗。「点赞 / 已赞」只作按钮状态，不单独当页面判据。
+- `like_button_state`（非页面判据）：完整词（点赞 / 已赞 / 已点赞）优先；再按结构认
+  「首字可丢」的按钮 `赞82.2万详情`、`已费`、`赞`。返回 liked / todo / ambiguous /
+  unknown；ambiguous 只表示按钮在、状态不明。
 
 ## 诚实失败与熔断
 
-- **点赞成功只认「已赞」**：点「点赞」后轮询到 OCR 出现 `已赞` 才算成功；只点一次，
-  等不到就如实失败并取证（再点一次可能把赞取消，不做盲目重试）。
+- **点赞成功只认「已赞」**：点「点赞」后轮询到 OCR 出现 `已赞`（或按结构认出的
+  `已费`/`已赞…`）才算成功；整窗只剩「赞…」时先把按钮左段裁成一行直接识别
+  （免检测），仍读不出就如实失败并取证（再点一次可能把赞取消，不做盲目重试）。
 - 头像点一次没弹「进入个人主页」才重试，最多 `AVATAR_CLICK_ATTEMPTS=2` 次；
   弹窗出现后只点一次「进入个人主页」。
 - 从对方主页 **只按一次 ESC**，然后等「点赞记录」弹窗出现；没回来就失败取证，
@@ -130,9 +140,26 @@ RECORD_BUTTON_EXCLUDE_TEXTS = ("点赞记录",)
 ENTER_PROFILE_TEXTS = ("进入个人主页",)
 LIKE_TODO_TEXTS = ("点赞",)
 LIKE_DONE_TEXTS = ("已赞", "已点赞")
+# 2026-12-17 实机：对方主页顶部装饰（金色徽章/花饰）会压住点赞按钮首字，
+# OCR 把「已赞」读成「已费」，或整个首字丢掉只剩「赞167.6万|详情」。按钮词
+# 不能再按 startswith 硬判，改为「首字 + 按钮词 + 计数/详情」的结构匹配；
+# 首字丢失时按 ambiguous 处理，再由 like_prefix_regions 裁左段免检测识别。
+LIKE_DONE_LEADS = ("已", "己", "纪", "尺")   # 已 的常见 OCR 混淆（纪赞@0.54、尺赞@0.69 实帧）
+LIKE_TODO_LEADS = ("点",)
+LIKE_WORD_CHARS = ("赞", "费")         # 赞 被读成 费（已费@0.82 实帧）
+LIKE_COUNT_PATTERN = r"[0-9][0-9,，]*(?:\.[0-9]+)?[万亿]?"
+LIKE_BUTTON_CLUSTER_RE = re.compile(
+    rf"^([{''.join(LIKE_DONE_LEADS + LIKE_TODO_LEADS)}])?"
+    rf"[{''.join(LIKE_WORD_CHARS)}]"
+    rf"(?:{LIKE_COUNT_PATTERN})?[|｜]?(?:详情)?[0-9|｜]*$"
+)
 # 「点赞记录」「点赞主页为你增加了1点热度」也以「点赞」开头或含「点赞」，
 # 在对方主页上不会出现，但做状态解析时仍显式排除，避免串页误判。
 LIKE_TODO_EXCLUDES = ("主页为你", "记录", "增加")
+# 首字复核：检测头丢字后，把按钮左段按「一行文字」直接送识别头（免检测）。
+# 区域按按钮框高 h 相对取，2026-12-17 两帧实测三刀都读到 已赞/已费（conf 0.53~0.67）；
+# 若 OCR 只给出一个「赞」小框（不含被遮首字），再从框左缘再向左挪一个字符宽。
+LIKE_PREFIX_REGION_ATTEMPTS = 5
 
 # ── 点赞记录弹窗：时间解析与头像几何 ─────────────────────────────────────────
 # 实帧格式「2026/12/15 18:35:44」；OCR 常把时间冒号读成「;」，日期斜杠稳定。
@@ -269,6 +296,16 @@ def _item_box_width(item: Dict) -> float:
     return 0.0
 
 
+def _item_box_height(item: Dict) -> float:
+    try:
+        box = item.get("box")
+        if box and len(box) == 4:
+            return max(0.0, float(box[3]) - float(box[1]))
+    except (TypeError, ValueError):
+        pass
+    return 0.0
+
+
 def _item_center(item: Dict) -> Optional[Tuple[float, float]]:
     try:
         center = item.get("center")
@@ -355,17 +392,47 @@ def _find_label_item(
     return best
 
 
-def like_button_state(results: Sequence[Dict]) -> Tuple[str, Optional[Dict]]:
-    """对方个人主页右上角点赞按钮的状态：liked / todo / unknown。
+def _like_text_state(text: str) -> Optional[str]:
+    """单条 OCR 文字 → liked / todo / ambiguous；不是点赞按钮返回 None。
 
-    实帧 OCR 把按钮与计数、详情并成一个框：`点赞82.2万详情`（未赞）与
-    `已赞82.2万详情`（已赞）。背景 `互赞恢复 / 补赞中！` 不含这两个词；记录
-    弹窗的「点赞主页为你增加了1点热度」按 `LIKE_TODO_EXCLUDES` 排除。
+    先认完整词（`已点赞` 这类旧词表原样保留），再按结构认「首字可丢」的按钮：
+    `点赞82.2万详情`、`已赞82.2万详情`、`已费`、`赞167.6万|详情`、`赞` 都算；
+    `互赞恢复 / 补赞中！/ 点赞记录 / 点赞主页为你增加了1点热度` 不算。
     """
-    liked: Optional[Dict] = None
-    liked_conf = -1.0
-    todo: Optional[Dict] = None
-    todo_conf = -1.0
+    t = _norm(text)
+    if not t:
+        return None
+    if any(t.startswith(_norm(w)) for w in LIKE_DONE_TEXTS):
+        return "liked"
+    if any(t.startswith(_norm(w)) for w in LIKE_TODO_TEXTS):
+        if any(_norm(x) in t for x in LIKE_TODO_EXCLUDES):
+            return None
+        return "todo"
+    m = LIKE_BUTTON_CLUSTER_RE.match(t)
+    if m is None:
+        return None
+    lead = m.group(1) or ""
+    if lead in LIKE_DONE_LEADS:
+        return "liked"
+    if lead in LIKE_TODO_LEADS:
+        return "todo"
+    # 首字被装饰压掉：只剩「赞167.6万|详情」。按钮确实在，但状态读不出，
+    # 交给调用方裁按钮左段免检测识别，绝不按 todo 盲点（可能是已赞，再点会取消）。
+    return "ambiguous"
+
+
+def like_button_state(results: Sequence[Dict]) -> Tuple[str, Optional[Dict]]:
+    """对方个人主页右上角点赞按钮的状态：liked / todo / ambiguous / unknown。
+
+    实帧 OCR 把按钮与计数、详情并成一个框：`点赞82.2万详情`（未赞）、
+    `已赞82.2万详情`（已赞）。2026-12-17 实机出现两种退化：
+    ① 首字被顶部装饰压住，整框只剩 `赞167.6万|详情`（读不出点/已）；
+    ② 首字单独成框且「赞」被读成「费」（`已费` + `167.6万详情`）。
+    状态判据因此改为结构匹配；ambiguous 表示「按钮在、状态不明确」，
+    由 `like_prefix_regions` 裁按钮左段免检测识别。
+    """
+    best: Dict[str, Dict] = {}
+    best_conf: Dict[str, float] = {}
     for item in results or []:
         try:
             conf = float(item.get("confidence") or 0)
@@ -373,23 +440,143 @@ def like_button_state(results: Sequence[Dict]) -> Tuple[str, Optional[Dict]]:
             conf = 0.0
         if conf < MIN_CONF:
             continue
-        t = _norm(str(item.get("text") or ""))
-        if not t:
+        state = _like_text_state(str(item.get("text") or ""))
+        if state is None:
             continue
-        if any(t.startswith(_norm(w)) for w in LIKE_DONE_TEXTS):
-            if conf > liked_conf:
-                liked, liked_conf = item, conf
-            continue
-        if any(t.startswith(_norm(w)) for w in LIKE_TODO_TEXTS):
-            if any(_norm(x) in t for x in LIKE_TODO_EXCLUDES):
-                continue
-            if conf > todo_conf:
-                todo, todo_conf = item, conf
-    if liked is not None:
-        return "liked", liked
-    if todo is not None:
-        return "todo", todo
+        if conf > best_conf.get(state, -1.0):
+            best[state] = item
+            best_conf[state] = conf
+    for state in ("liked", "todo", "ambiguous"):
+        if state in best:
+            return state, best[state]
     return "unknown", None
+
+
+def like_prefix_regions(item: Dict) -> List[Tuple[int, int, int, int]]:
+    """按钮左段（两字）免检测识别候选裁图（屏幕绝对坐标 x, y, w, h）。
+
+    2026-12-17 两帧实测：检测头把被装饰压住的 `已` 丢掉，全窗只剩
+    `赞167.6万|详情`；把按钮左段按一行文字裁出来直接送识别头（det=False），
+    两帧都稳定读回 `已赞`。区域按按钮框高 h 相对取三刀；如果 OCR 只给出
+    一个「赞」小框（不含被遮首字），再把左缘向左挪约一个字符宽补两刀。
+    """
+    center = _item_center(item)
+    width = _item_box_width(item)
+    height = _item_box_height(item)
+    if center is None or width <= 0 or height <= 0:
+        return []
+    cx, cy = center
+    h = min(max(height, 20.0), 60.0)
+    left = cx - width / 2.0
+    top = cy - height / 2.0
+    offsets = [
+        (-0.12 * h, -0.22 * h, 2.3 * h, 1.25 * h),
+        (-0.20 * h, -0.30 * h, 2.5 * h, 1.40 * h),
+        (-0.06 * h, -0.33 * h, 2.2 * h, 1.36 * h),
+        (-1.12 * h, -0.22 * h, 2.3 * h, 1.25 * h),
+        (-0.95 * h, -0.30 * h, 2.5 * h, 1.40 * h),
+    ]
+    regions: List[Tuple[int, int, int, int]] = []
+    for dx, dy, w, hh in offsets[:LIKE_PREFIX_REGION_ATTEMPTS]:
+        regions.append((
+            int(round(left + dx)),
+            int(round(top + dy)),
+            int(round(w)),
+            int(round(hh)),
+        ))
+    return regions
+
+
+def _clamp_region(
+    region: Tuple[int, int, int, int],
+    rect: Optional[Tuple[int, int, int, int]],
+) -> Tuple[int, int, int, int]:
+    """把裁图区域夹在窗口内，避免越界截图拿到黑边。"""
+    x0, y0, width, height = region
+    if rect and len(rect) == 4:
+        left, top, rect_w, rect_h = rect
+        x0 = max(int(left), min(int(x0), int(left) + int(rect_w) - 8))
+        y0 = max(int(top), min(int(y0), int(top) + int(rect_h) - 8))
+        width = max(8, min(int(width), int(left) + int(rect_w) - x0))
+        height = max(8, min(int(height), int(top) + int(rect_h) - y0))
+    return int(x0), int(y0), int(width), int(height)
+
+
+def _recognize_region(
+    logger: logging.Logger,
+    region: Tuple[int, int, int, int],
+) -> Optional[Tuple[str, float]]:
+    """免检测识别一块区域（一行文字）；失败返回 None，不打断主流程。"""
+    try:
+        from .ocr_click_tester import ocr_recognize_region
+
+        return ocr_recognize_region(logger, region)
+    except Exception as exc:  # noqa: BLE001 - 复核是旁路，失败按读不出处理
+        logger.debug("%s 免检测识别失败 region=%s: %s", LOG_TAG, region, exc)
+        return None
+
+
+def _resolve_like_state(
+    logger: logging.Logger,
+    hwnd: int,
+    item: Dict,
+    *,
+    verbose: bool = True,
+) -> str:
+    """ambiguous → 免检测识别按钮左段；返回 liked / todo / ambiguous。
+
+    多刀结果冲突时按「已赞优先」：把已赞误点成取消，比漏点一条更糟。
+    """
+    rect = _rect(hwnd)
+    item_text = _norm(str(item.get("text") or ""))
+    readings: List[Tuple[str, str, float]] = []
+    for region in like_prefix_regions(item):
+        region = _clamp_region(region, rect)
+        got = _recognize_region(logger, region)
+        if not got:
+            continue
+        try:
+            text, conf = str(got[0] or ""), float(got[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if conf < MIN_CONF:
+            continue
+        state = _like_text_state(text)
+        if state == "liked":
+            # 误点已赞会取消赞，读到已赞立即收口；todo 继续看后面几刀有没有已赞。
+            if verbose:
+                logger.info(
+                    "%s 点赞按钮 OCR 丢字（读到「%s」），免检测识别读到「%s」"
+                    "（%.2f）→ liked",
+                    LOG_TAG, item_text, _norm(text), conf,
+                )
+            return "liked"
+        if state == "todo":
+            readings.append((state, _norm(text), conf))
+    if readings:
+        if verbose:
+            _state, best_text, best_conf = max(readings, key=lambda r: r[2])
+            logger.info(
+                "%s 点赞按钮 OCR 丢字（读到「%s」），免检测识别读到「%s」"
+                "（%.2f）→ todo",
+                LOG_TAG, item_text, best_text, best_conf,
+            )
+        return "todo"
+    if verbose:
+        logger.info(
+            "%s 点赞按钮 OCR 丢字（读到「%s」），免检测识别仍读不出「已赞/点赞」",
+            LOG_TAG, item_text,
+        )
+    return "ambiguous"
+
+
+def like_click_point(item: Dict) -> Tuple[float, float]:
+    """点赞按钮的点击点：合框时点「点赞」二字；丢首字时点剩下的「赞」。"""
+    t = _norm(str(item.get("text") or ""))
+    for keyword in ("点赞", "点", "赞", "费"):
+        if keyword in t:
+            return label_point(item, keyword)
+    return _item_center(item) or (0.0, 0.0)
 
 
 # ── 点赞记录解析（纯函数，套件可直接单测）────────────────────────────────────
@@ -768,26 +955,45 @@ def _like_back_one(logger, hwnd, entry: Dict, stop_check, deadline):
         )
 
     state, btn = like_button_state(results)
+    if state == "ambiguous" and btn is not None:
+        # 首字被装饰压掉：裁按钮左段免检测识别，能读出「已/点」再决定，读不出不盲点。
+        state = _resolve_like_state(logger, hwnd, btn)
     if state == "liked":
         outcome = "already"
         logger.info("%s 对方主页已是「已赞」，跳过（不重复点）", LOG_TAG)
     elif state == "todo" and btn is not None:
-        like_pt = label_point(btn, "点赞")
+        like_pt = like_click_point(btn)
         logger.info("%s 点对方主页「点赞」@ (%.0f, %.0f)", LOG_TAG, like_pt[0], like_pt[1])
         if not _click_point(logger, like_pt):
             return fail("点赞", "点「点赞」失败（前台归属闸拒绝/坐标异常）", results)
         if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", "", results
+
+        def verify_liked(res: Sequence[Dict]) -> bool:
+            """验证轮询：整窗读不出时同样做首字复核，别把丢字当成没点上。"""
+            now, now_item = like_button_state(res)
+            if now == "liked":
+                return True
+            if now == "ambiguous" and now_item is not None:
+                return _resolve_like_state(
+                    logger, hwnd, now_item, verbose=False) == "liked"
+            return False
+
         ok, results = _wait_page(
-            logger, hwnd,
-            lambda res: like_button_state(res)[0] == "liked",
-            stop_check, _remaining(deadline, LIKE_VERIFY_WAIT_SEC),
+            logger, hwnd, verify_liked, stop_check,
+            _remaining(deadline, LIKE_VERIFY_WAIT_SEC),
         )
         if _stopped(stop_check):
             return False, "用户停止", "", results
         if not ok:
-            now_state, _ = like_button_state(results)
-            reason = "仍显示「点赞」" if now_state == "todo" else "读不到点赞状态"
+            now_state, now_item = like_button_state(results)
+            if now_state == "ambiguous" and now_item is not None:
+                now_state = _resolve_like_state(
+                    logger, hwnd, now_item, verbose=False)
+            reason = (
+                "仍显示「点赞」" if now_state == "todo"
+                else "读不到点赞状态（OCR 丢字，首字复核也未读出「已赞」）"
+            )
             return fail(
                 "点赞",
                 f"点「点赞」后没等到「已赞」确认（{reason}，未写成功）",
@@ -795,6 +1001,13 @@ def _like_back_one(logger, hwnd, entry: Dict, stop_check, deadline):
             )
         outcome = "liked"
         logger.info("%s 已确认变成「已赞」", LOG_TAG)
+    elif state == "ambiguous":
+        return fail(
+            "点赞",
+            "点赞按钮状态读不出（OCR 丢字，只读到「赞/费…」；首字复核也未读出"
+            "「已赞/点赞」，不盲点，防止误触取消赞）",
+            results,
+        )
     else:
         return fail("点赞", "他人个人主页上没找到可点的「点赞」按钮", results)
 

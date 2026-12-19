@@ -41,6 +41,11 @@ def main():
     from ..services.logging_setup import ensure_file_log_handler
 
     ensure_file_log_handler()
+    # 提权进程历史上落盘的文件默认属 Administrators 组，后台扫一遍把配置/日志/
+    # 证据/数据库/点击序列的所有者归给当前登录用户（仅所有者不符才改，不阻塞首窗）
+    from ..services.file_ownership import start_ownership_repair_async
+
+    start_ownership_repair_async()
 
     # 依赖检测丢后台线程，首窗先出（dep_report 在 QML 侧仅透传未消费，结果就绪后 toast 提示）
     import threading as _th

@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from ..settings.paths import CACHE_DIR
+from .file_ownership import ensure_owner_full_control
 
 logger = logging.getLogger(__name__)
 
@@ -532,6 +533,7 @@ def _save_cache(cache: Dict[str, Any]) -> None:
         tmp = CACHE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(CACHE_FILE)
+        ensure_owner_full_control(CACHE_FILE)
     except Exception as e:
         logger.warning("[更新日历] 写缓存失败: %s", e)
 

@@ -26,6 +26,7 @@ import time
 import traceback
 
 from game_auto.runtime.child_session import protocol, win_api
+from game_auto.services.file_ownership import ensure_owner_full_control
 
 AGENT_VERSION = 1
 STARTUP_CLEANUP_SECONDS = 180
@@ -43,6 +44,7 @@ class AgentLog:
         os.makedirs(folder, exist_ok=True)
         self.path = os.path.join(folder, 'child_session_agent.log')
         self._lock = threading.Lock()
+        self._owner_fixed = False
         try:
             if os.path.getsize(self.path) > LOG_MAX_BYTES:
                 os.replace(self.path, self.path + '.1')
@@ -55,6 +57,8 @@ class AgentLog:
             try:
                 with open(self.path, 'a', encoding='utf-8') as f:
                     f.write(line + '\n')
+                if not self._owner_fixed:
+                    self._owner_fixed = ensure_owner_full_control(self.path)
             except OSError as e:
                 _ = e  # 日志盘写不进去时不让 agent 崩（帧/输入照常工作）
 

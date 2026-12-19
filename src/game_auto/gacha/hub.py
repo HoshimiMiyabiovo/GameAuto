@@ -18,7 +18,10 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter, defaultdict
+from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from .record_order import parse_record_time, sort_records
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -126,7 +129,18 @@ def _rate_value(part: int, total: int) -> float:
 
 
 def _sort_time(value: Any) -> str:
-    return str(value or "").replace("T", " ").replace("Z", "")
+    """时间字段规范化：统一成「YYYY-MM-DD HH:MM:SS」。
+
+    真库同一账号并存 `2026-12-16T20:03:42+08:00`（官方导出）与
+    `2026-12-16 20:03:42`（webcache 同步）。界面按前 16 字符显示，两种写法
+    QML 都能截对，但「点最近获得卡片定位到同一抽」的比较用的是全串，
+    格式不同就跳不过去，索性统一。解析失败退回旧的字符串清洗。
+    """
+    text = str(value or "")
+    parsed = parse_record_time(text)
+    if parsed != datetime.min:
+        return parsed.strftime("%Y-%m-%d %H:%M:%S")
+    return text.replace("T", " ").replace("Z", "")
 
 
 def _category_from_text(pool_name: str, item_type: str, game_code: str) -> str:
@@ -395,7 +409,9 @@ def _build_hoyo(db, game_code: str, uid: str) -> Dict[str, Any]:
 
     group_pity: Dict[str, int] = defaultdict(int)
     pool_types: Dict[str, set] = defaultdict(set)
-    for record in sorted(records, key=lambda r: (str(r.get("time") or ""), str(r.get("record_id") or ""))):
+    # 走真实抽序（解析后的时间 + 数值 record_id）：卡池垫数必须与 hoyo_analysis /
+    # luck_analysis 同一口径，否则「池头垫数」与「最近获得」的 X 抽会互相打架。
+    for record in sort_records(records):
         gacha_type = str(record.get("gacha_type") or "")
         pool_types[get_banner_name(game_code, gacha_type)].add(gacha_type)
         group = str(pity_groups.get(gacha_type, gacha_type))
@@ -481,6 +497,7 @@ def _build_wuwa(db, uid: str) -> Dict[str, Any]:
         build_wuwa_overview,
         build_wuwa_pool_analysis,
         db_to_wuwa_records,
+        sort_wuwa_records,
     )
 
     db_rows = db.get_gacha_records("wuwa", uid)
@@ -492,7 +509,7 @@ def _build_wuwa(db, uid: str) -> Dict[str, Any]:
     high_label = GACHA_GAME_DEFS["wuwa"]["high_label"]
 
     current: Dict[str, int] = defaultdict(int)
-    for record in sorted(records, key=lambda r: r.time_str):
+    for record in sort_wuwa_records(records):
         pool = record.pool_display
         current[pool] += record.quantity
         if record.rarity == 5:
@@ -543,6 +560,7 @@ def _build_endfield(db, uid: str) -> Dict[str, Any]:
         build_pool_analysis,
         build_six_star_history,
         db_to_endfield_records,
+        endfield_record_sort_key,
     )
 
     db_rows = db.get_gacha_records("endfield", uid)
@@ -555,7 +573,9 @@ def _build_endfield(db, uid: str) -> Dict[str, Any]:
 
     current: Dict[str, int] = defaultdict(int)
     pool_items: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for record in sorted(records, key=lambda r: (r.get("gacha_ts", ""), r.get("seq_id", ""))):
+    # 抽序按 gachaTs 数值 + seqId 数值（同毫秒十连的 seqId 是数字串，
+    # 字符串比较会把 _100 排到 _91 前面，见 endfield_record_sort_key）。
+    for record in sorted(records, key=endfield_record_sort_key):
         pool = record.get("pool_display", "")
         pool_items[pool].append(record)
         current[pool] += 1
@@ -747,7 +767,9 @@ def _build_nte(db, uid: str) -> Dict[str, Any]:
             "pool_name": pool_name,
             "rare_pity": _nte_raw_rare_pity(row),
         })
-    records.sort(key=lambda r: (r["time"], r["record_id"]))
+    # 解析时间 + 复合 record_id 自然序（同一秒多件按数值序位）；旧写法比原串，
+    # 高潮记录之外的批内顺序也会错。
+    records = sort_records(records)
 
     current: Dict[str, int] = defaultdict(int)
     pool_items: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -859,7 +881,9 @@ def _build_azur_promilia(db, uid: str) -> Dict[str, Any]:
         if pool_name and rank >= display_rank.get(pool_key, (0, 0)):
             display_name[pool_key] = pool_name
             display_rank[pool_key] = rank
-    records.sort(key=lambda item: (item["time"], item["record_id"]))
+    # 解析时间 + record_id 自然序：蓝原十连 record_id 尾号 1..10 按原串排会
+    # 变成 1,10,2,...,9，批内抽序与垫数错位（2026-12-19 审计）。
+    records = sort_records(records)
 
     current: Dict[str, int] = defaultdict(int)
     pool_items: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -1104,8 +1128,9 @@ def _build_nikki(db, uid: str) -> Dict[str, Any]:
             total_records_sum += _num(summary.get("event_count", 0))
 
     if recent:
+        # 无时间戳的 pearpal 摘要行时间解析成 datetime.min，倒序后自然垫底。
         recent.sort(
-            key=lambda item: (str(item.get("time") or ""), _num(item.get("draw_index", 0))),
+            key=lambda item: (parse_record_time(item.get("time")), _num(item.get("draw_index", 0))),
             reverse=True,
         )
     overview_raw = {
@@ -1199,10 +1224,9 @@ def _records_hoyo(db, game_code: str, uid: str):
     from .hoyo_analysis import _pity_group_code, get_high_rarity_rank
     from .hoyo_importer import get_banner_name
 
-    records = sorted(
-        db.get_gacha_records(game_code, uid),
-        key=lambda r: (str(r.get("time") or ""), str(r.get("record_id") or "")),
-    )
+    # 解析时间 + record_id 统一抽序（2026-12-18 口径）；旧原串排序在 ISO/朴素
+    # 时间混存时会把同一天的记录排反，明细垫数跟着错。
+    records = sort_records(db.get_gacha_records(game_code, uid))
     high_rank = get_high_rarity_rank(game_code)
     pity: Dict[str, int] = defaultdict(int)
     draw_index: Dict[str, int] = defaultdict(int)
@@ -1230,10 +1254,11 @@ def _records_hoyo(db, game_code: str, uid: str):
 
 
 def _records_wuwa(db, uid: str):
-    from .wuwa_analysis import db_to_wuwa_records
+    from .wuwa_analysis import db_to_wuwa_records, sort_wuwa_records
 
-    records = db_to_wuwa_records(db.get_gacha_records("wuwa", uid))
-    records.sort(key=lambda r: (r.time_str, r.name))
+    # 曾按 (时间, 名字) 排序：同秒十连里中文名会把抽序打乱（鉴心/心被算成
+    # 2 抽，主页面 11 抽）。这里与主页面共用同一 canonical 抽序。
+    records = sort_wuwa_records(db_to_wuwa_records(db.get_gacha_records("wuwa", uid)))
     high_rank = str(GACHA_GAME_DEFS["wuwa"]["high_rank"])
     pity: Dict[str, int] = defaultdict(int)
     draw_index: Dict[str, int] = defaultdict(int)
@@ -1292,10 +1317,7 @@ def _records_nte(db, uid: str):
     draw_index: Dict[str, int] = defaultdict(int)
     rows: List[Dict[str, Any]] = []
     pools: List[str] = []
-    records = sorted(
-        db.get_gacha_records("nte", uid),
-        key=lambda r: (str(r.get("time") or ""), str(r.get("record_id") or "")),
-    )
+    records = sort_records(db.get_gacha_records("nte", uid))
     for record in records:
         raw_pool = str(record.get("gacha_type") or "")
         pool = NTE_POOL_NAMES.get(raw_pool, raw_pool or "限定棋盘")
@@ -1386,8 +1408,22 @@ def _records_nikki(db, uid: str):
             else:
                 continue
             pools.append(pool_name)
-        # 无时间戳的 pearpal 行排到最后（"9999" 垫底），有时间的按时间升序
-        rows.sort(key=lambda row: (str(row.get("time") or "9999"), _num(row.get("draw_index", 0))))
+        # build_high_rarity_records 末尾统一 reverse() 成「新→旧」。这里按
+        # 升序排：有时间的按解析时间；无时间戳的 pearpal 摘要行放最前，
+        # reverse 后才会落到列表最后（原先用 "9999" 垫底，反转后反而顶到
+        # 最前面，165 条老池摘要排在 60 条带时间的新记录之上）。无时间的
+        # 行没有跨池可比性：按池序分组、池内按 draw_index 升序，反转后就是
+        # 池序正序 + 池内最新在前。
+        pool_order = {str(name): idx for idx, name in enumerate(GACHA_POOLS.values())}
+
+        def _nikki_row_order(row: Dict[str, Any]) -> Tuple[int, int, Any, int]:
+            time_text = str(row.get("time") or "")
+            draw = _num(row.get("draw_index", 0))
+            if time_text:
+                return (1, 0, parse_record_time(time_text), draw)
+            return (0, -pool_order.get(str(row.get("pool_name") or ""), 0), datetime.min, draw)
+
+        rows.sort(key=_nikki_row_order)
         return rows, pools, used_pearpal
 
     return [], [], False
@@ -1406,10 +1442,7 @@ def _nikki_raw_pool_id(row: Dict[str, Any]) -> str:
 def _records_azur_promilia(db, uid: str):
     """蓝色星原出金明细：按池号归并、垫数按池号累计（口径见 _build_azur_promilia）。"""
     high_rank = str(GACHA_GAME_DEFS["azur_promilia"]["high_rank"])
-    records = sorted(
-        db.get_gacha_records("azur_promilia", uid),
-        key=lambda r: (str(r.get("time") or ""), str(r.get("record_id") or "")),
-    )
+    records = sort_records(db.get_gacha_records("azur_promilia", uid))
     pity: Dict[str, int] = defaultdict(int)
     draw_index: Dict[str, int] = defaultdict(int)
     rows: List[Dict[str, Any]] = []

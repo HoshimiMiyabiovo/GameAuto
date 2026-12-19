@@ -22,6 +22,7 @@ from ...services.update_retry_queue import (
     parse_entry_dt as _parse_queue_dt,
     retry_scheduled_date as _queue_scheduled_date,
     save_entries as save_retry_entries,
+    split_stale_session_entries as _split_stale_session_entries,
 )
 from .common import logger
 from ...runtime.skip_signals import CLIENT_UPDATING_SKIP
@@ -32,6 +33,14 @@ from ...runtime.skip_signals import CLIENT_UPDATING_SKIP
 # 宽限期内补跑不自动开跑，让用户有机会点自己的一条龙。
 UPDATE_RETRY_STARTUP_GRACE_SEC = 120.0
 _BOOT_MONOTONIC = time.monotonic()
+
+# GUI 会话起点：更新补跑条目只在**创建它的那个会话**里有效（2026-12-17 用户口径
+# 「这个标记应该只存活到 GUI 关闭，哪有电脑都重启了还补跑」）。执行侧按
+# `created_at >= RETRY_SESSION_STARTED_AT` 过滤，更早的条目丢弃并记账——
+# 否则磁盘上的队列会让补跑跨 GUI 重启、跨开关机自己复活：
+# 12-17 实测 19:47:40 跑一批 → 19:48:18 GUI 重启 → 19:50:18 又跑一批（异环重开）。
+# 规则本体在 `services/update_retry_queue.split_stale_session_entries`。
+RETRY_SESSION_STARTED_AT = datetime.now(CN_TZ)
 
 # 客户端自身更新（无公告可查）的补跑延迟：首次 20 分钟，之后逐次翻倍（见
 # `_schedule_client_update_retry`）。773MB 实测量级 ~10 分钟，留一倍余量；
@@ -296,6 +305,26 @@ class SchedulerView:
         """原子写队列（实现见 ``services/update_retry_queue.save_entries``）。"""
         save_retry_entries(items, path=UPDATE_RETRY_FILE)
 
+    def _retry_session_started_at(self) -> datetime:
+        """本次 GUI 会话起点（按调用时刻读模块常量，套件可 patch 它）。"""
+        return RETRY_SESSION_STARTED_AT
+
+    def _fence_retry_session(self, items: List[Dict]) -> tuple:
+        """丢掉上一次 GUI 会话遗留的补跑条目，返回 ``(保留条目, 是否丢弃过)``。
+
+        规则本体（时间比较 + fail-safe 口径）在
+        ``services/update_retry_queue.split_stale_session_entries``，这里只负责
+        记账：丢了哪几条要能在日志里查到，别让用户以为补跑凭空消失。
+        """
+        kept, dropped = _split_stale_session_entries(items, self._retry_session_started_at())
+        if dropped:
+            logger.info(
+                "[更新补跑] 放弃 %d 条上次会话遗留的补跑（补跑不跨 GUI 会话/开关机复活）: %s",
+                len(dropped),
+                ", ".join(str(e.get("app_key") or "?") for e in dropped),
+            )
+        return kept, bool(dropped)
+
     @staticmethod
     def _parse_retry_dt(value) -> Optional[datetime]:
         """条目时间串 → 带时区 datetime（实现见 services/update_retry_queue）。"""
@@ -317,6 +346,8 @@ class SchedulerView:
         today = now.strftime("%Y-%m-%d")
         with self._update_retry_lock:
             items = self._load_update_retries()
+        # 会话围栏：上一次 GUI 会话（含上一次开机）排下的补跑不算数
+        items, _dropped = self._fence_retry_session(items)
         out: List[Dict] = []
         for e in items:
             if self._retry_scheduled_date(e) != today:
@@ -422,7 +453,9 @@ class SchedulerView:
         now = now or datetime.now(CN_TZ)
         today = now.strftime("%Y-%m-%d")
         with self._update_retry_lock:
-            items = [e for e in self._load_update_retries()
+            # 会话围栏先行：上一次会话的条目不能被当成"本条已有条目"继续续命
+            items, _fenced = self._fence_retry_session(self._load_update_retries())
+            items = [e for e in items
                      if self._retry_scheduled_date(e) >= today]
             entry = next(
                 (e for e in items
@@ -578,11 +611,14 @@ class SchedulerView:
         today = now.strftime("%Y-%m-%d")
         with self._update_retry_lock:
             items = self._load_update_retries()
+            # 会话围栏（2026-12-17）：上一次 GUI 会话 / 上一次开机留下的补跑
+            # 一律不兑现——补跑只在创建它的那个会话里活着。
+            items, fenced = self._fence_retry_session(items)
             # 应执行日已过的残留直接丢弃，不再挂在文件里
             fresh = [e for e in items if self._retry_scheduled_date(e) >= today]
-            changed = len(fresh) != len(items)
+            changed = fenced or len(fresh) != len(items)
             if changed:
-                logger.info("[更新补跑] 清理 %d 条过期队列", len(items) - len(fresh))
+                logger.info("[更新补跑] 清理 %d 条过期/跨会话队列", len(items) - len(fresh))
                 items = fresh
             due = []
             for e in items:

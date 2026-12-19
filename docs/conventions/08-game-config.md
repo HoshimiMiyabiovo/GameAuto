@@ -155,6 +155,31 @@
 - **回归**：`tests/suite_oksp_module_20261214.py`（档案默认值 / 两处白名单 /
   `config.py` 路径解析 / ok-sp 工程落盘契约 / 本机 module_mode 路径；本机没工程或
   没填路径时 SKIP，不在 CI 上红）。
+
+## 脚本管理页「独立脚本启动」开关（ok-hna / ok-sp，2026-12-17）
+
+- 对齐鸣潮专项页「内置 ok-ww」开关（`bridge.getBuiltinOkwwState / setBuiltinOkwwEnabled`）：
+  脚本管理页新增「独立脚本启动」卡，两行 HusSwitch 分别启停 **因缘精灵 ok-hna** 与
+  **白银之城 ok-sp**（`bridge.getModuleScriptGuiStates / setModuleScriptGuiEnabled`，
+  逻辑在同文件 `ui/bridge_views/tool_manager.py` 的 `resolve_module_script_gui_paths`
+  / `_find_module_script_gui_pids`）。
+- **路径解析**：`get_app_config(app_key).module_mode` 的 `runtime_root` + `python_exe`
+  （缺省回落 `script_exe` → `<root>/.venv/Scripts/python.exe`），要求 `start_gui.py`
+  与解释器都在；`_module_script_gui_targets` 是唯一目标表（`ok-hna`→`NexusAnima`、
+  `ok-sp`→`SilverPalace`），以后接同类源码工程在此加一行。
+- **启动**：`subprocess.Popen([python_exe, start_gui.py], cwd=root)`，日志
+  `data/logs/<key>_gui_launch.log`；一条龙运行中（`_is_running`）或该 key busy 时拒绝。
+  `start_gui.py` 非管理员会 `ShellExecuteW(runas)` 重新拉起自己后 exit(0)：Popen 退出码 0
+  且非管理员时提示「请在 UAC 弹窗确认」不算失败。
+- **进程识别**：ok-script 实例锁在 `%TEMP%` 写 `ok-script-<md5(cwd)>.pid`
+  （`pid / create_time / executable / mode`）——**只认 `mode=gui`**（headless runner 写
+  `console`，不算 GUI 在跑），`executable` 必须等于本工程解释器、`create_time` 校验
+  PID 复用；再以命令行扫描兜底（python/pythonw 且命令行带本工程 `start_gui.py`；
+  提权进程命令行读不到时靠 owner 文件）。关闭即 `safe_kill_process` 结束进程树。
+  **不要同时开脚本 GUI 和 GameAuto 一条龙**（同一游戏窗口/配置，一条龙中开关禁用）。
+- **回归**：`tests/suite_module_script_gui_20261217.py`（解析 / owner 文件 /
+  命令行过滤 / 槽 result 声明与 QML 接线 / 脚本管理页离屏加载）。
+
 ## flow_configs 本地/示例拆分（2026-10-28）
 
 - **背景**：`flow_configs.json` 同时含共享流程定义和 GUI 写入的个人开关

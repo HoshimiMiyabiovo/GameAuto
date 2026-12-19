@@ -254,10 +254,6 @@ class GameProfile:
     daily_parser: str = ""
     # 合并策略延迟引用 "module:function"；空 = merge_replace_daily_log
     daily_merge: str = ""
-    # 无当日日志时是否仍生成占位卡片（NTE / 白荆）
-    empty_daily: str = ""
-    # 白荆类“永远注入占位”的游戏：没有任何日志源也要能看到卡片
-    always_placeholder: bool = False
     # 复核兜底钩子 "module:function"：向 data 追加 API 关键任务，
     # 返回 "keep_verdict" 表示直接保持原判（异环活跃度已满）
     verify_augment: str = ""
@@ -305,10 +301,6 @@ class GameProfile:
 
     def daily_merger(self) -> Callable:
         return load_ref(self.daily_merge) or merge_replace_daily_log
-
-    def build_empty_daily(self) -> Optional[Dict[str, Any]]:
-        builder = load_ref(self.empty_daily)
-        return builder() if builder else None
 
     def augment_verify(self, data: Dict[str, Any], load_api_tasks: Callable[[str, Any], List[Dict[str, Any]]], logger) -> bool:
         """复核前把 API 关键任务并入脚本数据；返回 True 表示直接保持原判。"""

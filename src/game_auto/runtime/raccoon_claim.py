@@ -29,12 +29,14 @@
   「该笔每日积分已领取，请查看积分明细。」/「积分领取处理中，请稍后重试…」/
   「领取失败，请稍后重试。」/「领取结果未确认…」/「领取信息加载失败，请重试。」
 
-为什么不能全自动
-----------------
-第 2 步是**阿里云滑块安全验证**。本模块的边界是「点按钮 + 识别状态 + 交接人工」：
-不实现、也不尝试绕过验证码。命中验证弹窗后按 `manual_verify_wait_sec` 给用户
-一段时间自己拖滑块（期间只 OCR 轮询，不碰鼠标），拖完就按成功收尾；超时则
-fail-closed 报「需人工完成安全验证」，**不把没领到记成成功**。
+自动关弹窗重领（2026-12-17 用户口径）
+------------------------------------
+用户实测：阿里云滑块弹窗可以点右上角 × 关掉，然后重新点「领取积分」再领一次。
+命中安全验证后不再原地干等人工：点 × 关掉弹窗 → 复核弹窗消失 → 卡片回到可领态
+后重新点「领取积分」，最多 `CAPTCHA_RETRY_MAX` 次。仍弹验证码、× 关不掉或重试用完
+则退回原口径：按 `manual_verify_wait_sec` 给用户一段时间自己拖滑块（期间只 OCR
+轮询，不碰鼠标），拖完就按成功收尾；超时 fail-closed 报「需人工完成安全验证」，
+**不把没领到记成成功**。全程不拖滑块、不伪造验证参数（不解验证码）。
 
 成败口径（fail-closed，无本地领取日志）
 --------------------------------------
@@ -69,7 +71,7 @@ from typing import List, Optional, Sequence, Tuple
 from .ocr_poll import claim_budget
 from .ocr_text import normalize_ocr_text as _norm_text
 from .window_ops import (
-    click_window_local as _click,
+    click_window_local as _click_window_local,
     ensure_visible as _ensure_visible,
     ocr_window as _ocr,
     to_local as _to_local,
@@ -98,6 +100,28 @@ PROCESSING_TEXTS = ("积分领取处理中", "领取结果确认中", "正在领
 # **不要收裸「滑块」**：窗口里还开着用户的会话/文档，正文提到「滑块」会被误判成
 # 验证码，白等 manual_verify_wait_sec 再报「需要安全验证」。只认弹窗/提示语全串。
 CAPTCHA_TEXTS = ("安全验证", "拖动滑块", "按住滑块", "请完成验证", "完成安全验证", "验证失败")
+
+# ── 关掉安全验证弹窗 + 重新领取（2026-12-17 用户口径）────────────────────
+# 「滑块弹窗可以关掉（弹窗右上角 ×），然后点击『领取积分』重新领取」。
+# × 字形候选：直接比原文（× 会被 _norm_text 当边缘装饰符剥成空串，不能归一化后比）。
+CAPTCHA_CLOSE_GLYPHS = ("×", "x", "X", "✕", "ⅹ", "Ⅹ")
+# 弹窗标题（全串优先，兼容 OCR 截断成「完成安全验证」）；「验证失败」是错误提示不是标题。
+CAPTCHA_TITLE_TEXTS = ("请完成安全验证", "完成安全验证", "安全验证")
+# 关掉弹窗后重新点「领取积分」的次数上限；用完仍弹验证码 → 退回人工拖滑块兜底。
+CAPTCHA_RETRY_MAX = 2
+# 点 × 后等弹窗消失的复核窗口 / 关掉后等遮罩淡出收尾 / 等卡片回到可领态的窗口。
+CAPTCHA_CLOSE_WAIT_SEC = 4.0
+CAPTCHA_CLOSE_SETTLE_SEC = 0.8
+CAPTCHA_RECLAIM_WAIT_SEC = 5.0
+# 弹窗 × 相对标题中心的外推偏移（窗宽比例）。2026-12-17 实机取证帧
+# `20261217_114137_RACCOON_领取每日积分_含安全验证交接` 实测：标题「请完成安全验证」
+# 中心 x≈0.41w、× 中心 x≈0.61w，同排（dy≈0）。当帧 OCR 漏认 × 字形
+# （十几像素、conf 0.60 左右）时按它兜底。
+CAPTCHA_CLOSE_DX_FRAC = 0.20
+# × 字形候选筛选容差：与标题同排（|dy| ≤ 0.08h）且在标题右侧 0.45w 内——用来
+# 排除窗口标题栏右上角的关闭 X（在窗口最顶端，远离弹窗标题）和页面其它 ×。
+CAPTCHA_CLOSE_DY_BAND_FRAC = 0.08
+CAPTCHA_CLOSE_DX_MAX_FRAC = 0.45
 
 # 硬失败文案（i18n `dailyClaim.errors`）。「验证服务暂不可用」不再重试：
 # SDK 起不来时点多少次都是同一结果，留给用户手动处理。
@@ -288,6 +312,61 @@ def captcha_present(results: Sequence[dict]) -> bool:
     return _has_any(_texts(results), CAPTCHA_TEXTS)
 
 
+def captcha_title_block(results: Sequence[dict]) -> Optional[dict]:
+    """安全验证弹窗标题块（「请完成安全验证」/「安全验证」）；找不到返回 None。"""
+    for item in results or []:
+        text = _norm_text((item or {}).get("text"))
+        if not text:
+            continue
+        if any(marker in text for marker in CAPTCHA_TITLE_TEXTS):
+            center = (item or {}).get("center")
+            if center and len(center) >= 2:
+                return item
+    return None
+
+
+def captcha_close_point(results: Sequence[dict], rect=None) -> Optional[Tuple[int, int]]:
+    """安全验证弹窗右上角 × 的屏幕坐标（纯函数）；定位不到返回 None。
+
+    主判据：当帧 OCR 里与标题同排（|dy| ≤ CAPTCHA_CLOSE_DY_BAND_FRAC·h）、位于
+    标题右侧 CAPTCHA_CLOSE_DX_MAX_FRAC·w 内的 ×/X 字形块，取离标题最近者——弹窗
+    × 钉在标题行右端（2026-12-17 实机帧：标题「请完成安全验证」@ 0.41w、× @ 0.61w，
+    同排），窗口标题栏的关闭 X 在窗口最顶端，被同排容差排除。
+    兜底：当帧漏认 × 字形时按「标题中心 + (CAPTCHA_CLOSE_DX_FRAC·w, 0)」外推。
+    找不到标题或没有合法窗口矩形 → None（调用方放弃自动关闭，退回人工兜底）。
+    """
+    title = captcha_title_block(results)
+    tcenter = (title or {}).get("center")
+    if not tcenter or len(tcenter) < 2 or not rect or len(rect) < 4:
+        return None
+    width, height = float(rect[2]), float(rect[3])
+    if width <= 0 or height <= 0:
+        return None
+    tx, ty = float(tcenter[0]), float(tcenter[1])
+    glyphs = {str(g).strip() for g in CAPTCHA_CLOSE_GLYPHS}
+    best = None
+    best_dist = None
+    for item in results or []:
+        if str((item or {}).get("text") or "").strip() not in glyphs:
+            continue
+        center = (item or {}).get("center")
+        if not center or len(center) < 2:
+            continue
+        cx, cy = float(center[0]), float(center[1])
+        if cx <= tx:
+            continue
+        if abs(cy - ty) > height * CAPTCHA_CLOSE_DY_BAND_FRAC:
+            continue
+        if (cx - tx) > width * CAPTCHA_CLOSE_DX_MAX_FRAC:
+            continue
+        dist = (cx - tx) ** 2 + (cy - ty) ** 2
+        if best_dist is None or dist < best_dist:
+            best, best_dist = (cx, cy), dist
+    if best is not None:
+        return int(round(best[0])), int(round(best[1]))
+    return int(round(tx + width * CAPTCHA_CLOSE_DX_FRAC)), int(round(ty))
+
+
 def error_text(results: Sequence[dict], rect) -> str:
     """卡片区域里的硬失败文案（没有返回空串）。优先返回命中的那条原文。"""
     for item in card_region_blocks(results, rect):
@@ -309,6 +388,15 @@ def success_ack_block(blocks: Sequence[dict]) -> Optional[dict]:
 
 # ── 真机交互层（pytest 全部打桩，绝不真动鼠标）────────────────────────
 # 窗口矩形 / 点击 / OCR / 前台化统一走 window_ops（别名导入，保持模块级打桩点）。
+
+
+def _click(hwnd: int, lx: int, ly: int) -> bool:
+    """小浣熊签到的统一点击：固定 human_move=True（人手缓动移鼠 + 停稳再按）。
+
+    2026-12-16 用户口径「不要瞬间把鼠标挪过去点击，一点点模拟人手的启动停止再
+    点击」；包装成固定 3 参函数，pytest 仍可按 `(hwnd, lx, ly)` 打桩拦截。
+    """
+    return _click_window_local(hwnd, lx, ly, human_move=True)
 
 
 def _snapshot_texts(results: Sequence[dict], limit: int = 24) -> str:
@@ -369,9 +457,13 @@ def _wait_outcome(
     base_wait_sec: float,
     manual_wait_sec: float,
     stop_check=None,
+    captcha_immediate: bool = False,
 ):
     """点击后等结果；命中安全验证则把等待窗口延长到 manual_wait_sec。
 
+    captcha_immediate=True（自动关弹窗重领阶段）：一看到验证码特征立即返回
+    "captcha"，不延长等待——调用方去点 × 关弹窗、重新点「领取积分」；
+    False 保持原口径（等人工拖滑块，命中后把窗口延长到 manual_wait_sec）。
     返回 (verdict, payload)：verdict ∈ success / claimed / processing / captcha / error / timeout。
     """
     from .foreground_flow_runner import _heartbeat_beat
@@ -406,6 +498,8 @@ def _wait_outcome(
         if err:
             return "error", err
         if captcha_present(results):
+            if captcha_immediate:
+                return "captcha", _snapshot_texts(results)
             if not captcha_seen:
                 captcha_seen = True
                 manual_deadline = start + max(0.0, float(manual_wait_sec))
@@ -424,6 +518,52 @@ def _wait_outcome(
     return "timeout", _snapshot_texts(last_results)
 
 
+def _close_captcha_popup(
+    logger: logging.Logger,
+    hwnd: int,
+    rect,
+    results: Sequence[dict],
+    stop_check=None,
+) -> bool:
+    """关掉阿里云安全验证弹窗：点右上角 × → 复核弹窗特征消失。
+
+    返回 True 表示弹窗已确认关掉（调用方可以重新点「领取积分」）；False 表示没
+    关掉（定位不到 × / 点完弹窗还在 / 用户停止）——调用方退回人工拖滑块兜底，
+    绝不假装关掉后继续瞎点。
+    """
+    from .foreground_flow_runner import _heartbeat_beat
+
+    point = captcha_close_point(results, rect)
+    if not point:
+        logger.warning(
+            "[小浣熊] 检测到安全验证弹窗但定位不到关闭 ×（当帧 OCR: %s）",
+            _snapshot_texts(results),
+        )
+        return False
+    _click(hwnd, *_to_local(rect, point))
+    logger.info(
+        "[小浣熊] 已点击安全验证弹窗 × @ (%d, %d)，等待弹窗关闭",
+        int(point[0]),
+        int(point[1]),
+    )
+    end = time.time() + CAPTCHA_CLOSE_WAIT_SEC
+    while time.time() < end:
+        _heartbeat_beat()
+        if stop_check and stop_check():
+            return False
+        time.sleep(POLL_INTERVAL_SEC)
+        if not captcha_present(_ocr(logger, hwnd)):
+            logger.info("[小浣熊] 安全验证弹窗已关闭")
+            # 弹窗关闭动画/遮罩淡出收尾，避免紧接着的重领点击被残留遮罩吞掉。
+            time.sleep(CAPTCHA_CLOSE_SETTLE_SEC)
+            return True
+    logger.warning(
+        "[小浣熊] 点击 × 后安全验证弹窗仍在，放弃自动关闭（当帧 OCR: %s）",
+        _snapshot_texts(_ocr(logger, hwnd)),
+    )
+    return False
+
+
 def _click_ack(logger: logging.Logger, hwnd: int, rect, block: Optional[dict]) -> None:
     """点成功态里的「我知道了」；没有块就跳过（只是收尾，不影响已到账判定）。"""
     if not block:
@@ -431,6 +571,7 @@ def _click_ack(logger: logging.Logger, hwnd: int, rect, block: Optional[dict]) -
     point = block.get("center")
     if not point or len(point) < 2:
         return
+    # 2026-12-16 用户口径：签到点击走 `_click` 的人手缓动移鼠，不瞬移鼠标。
     _click(hwnd, *_to_local(rect, point))
     logger.info("[小浣熊] 已点击「我知道了」 @ (%d, %d)", int(point[0]), int(point[1]))
 
@@ -450,14 +591,16 @@ def claim_daily(
     点击前对候选帧做「锚点行→按钮」纵距 sanity check（防 OCR 帧坐标系错位时
     照坐标点偏）；点击后立即复核一帧，按钮仍可点且与已点位偏差超过
     `CLICK_MISALIGN_RETRY_PX` 则按最新帧补点一次，再进结果判定窗口。
+    命中安全验证（阿里云滑块）时自动点弹窗右上角 × 关掉它、再点「领取积分」
+    重领（最多 `CAPTCHA_RETRY_MAX` 次）；仍弹验证码/关不掉才交回人工拖滑块。
 
     契约：成功返回 (True, 说明)；失败返回 (False, 原因)。全程尊重 stop_check，
     并遵守 `timeout_sec` 总预算（分相等待按剩余预算封顶，防 OCR 变慢时叠加
     穿透上层步骤超时）。
 
     `card_wait_sec`：等卡片出现的窗口（默认 `CARD_WAIT_SEC`）。
-    `manual_verify_wait_sec`：命中安全验证后留给用户拖滑块的时间（默认
-    `MANUAL_VERIFY_WAIT_SEC`；0 = 明确「需人工验证」立刻失败，不干等）。
+    `manual_verify_wait_sec`：关弹窗重领未成功后留给用户拖滑块的时间（默认
+    `MANUAL_VERIFY_WAIT_SEC`；0 = 不再等人工，直接失败退出）。
     `scales`/`confidences` 仅为签名兼容（全 OCR 零模板）。
     """
     logger = logger or LOGGER
@@ -516,39 +659,11 @@ def claim_daily(
         _click_ack(logger, hwnd, rect, block)
         return True, "卡片已是「积分已到账」成功态（视为今日已领）"
 
-    # ── Phase 2：点「领取积分」──
-    point = claim_click_point(block)
-    if not point:
-        return False, "「领取积分」块缺少 center 坐标，无法换算点击点"
-    if not button_gap_ok(blocks, block, rect):
-        # 锚点行与按钮的纵距远超真实卡片形态：OCR 帧坐标系错位（截图帧与窗口
-        # 矩形不齐），照坐标点必偏（2026-12-09 RACCOON 实锤 Y 偏 153px）。
-        # 重抓一帧复核；仍是坏帧就 fail-closed，绝不点可能落在无关区域的坐标。
-        logger.warning(
-            "[小浣熊] 锚点-按钮纵距异常（疑似 OCR 帧坐标系错位），重抓一帧复核: %s",
-            _snapshot_texts(blocks),
-        )
-        blocks = _refresh()
-        if stopped():
-            return False, "用户请求停止"
-        found = judge_card(blocks)
-        if found is None or found[0] != "claimable":
-            return False, (
-                "「领取积分」按钮帧异常（锚点-按钮纵距超限）且复核帧不可领，"
-                f"为避免点偏放弃点击。当帧 OCR: {_snapshot_texts(blocks)}"
-            )
-        block = found[1]
-        if not button_gap_ok(blocks, block, rect):
-            return False, (
-                "「领取积分」按钮帧异常（锚点-按钮纵距超限），重抓一帧后仍异常，"
-                f"为避免点偏放弃点击。当帧 OCR: {_snapshot_texts(blocks)}"
-            )
-        point = claim_click_point(block)
-        if not point:
-            return False, "「领取积分」块缺少 center 坐标，无法换算点击点"
-
-    def _press(label: str, target_point) -> None:
+    # ── Phase 2：点「领取积分」（含点击前纵距校验 + 点击后点偏补点）──
+    def _press(label: str, target_point, src_block=None) -> None:
         lx, ly = _to_local(rect, target_point)
+        # 2026-12-16 用户口径：小浣熊签到点击不要瞬间把鼠标挪过去，一点点模拟
+        # 人手的启动/停止再点击（`_click` 固定 human_move=True：缓动移鼠 + 停稳再按）。
         _click(hwnd, lx, ly)
         logger.info(
             "[小浣熊] %s「%s」 @ (%d, %d) [块: %s]",
@@ -556,50 +671,169 @@ def claim_daily(
             CLAIM_BUTTON_TEXT,
             target_point[0],
             target_point[1],
-            str((block or {}).get("text"))[:48],
+            str((src_block or {}).get("text"))[:48],
         )
 
-    _press("已点击", point)
-    clicked_point = point
+    def _click_claim(blocks_now, block_now) -> str:
+        """点一次「领取积分」；成功返回空串，失败返回原因文案（不点）。"""
+        point = claim_click_point(block_now)
+        if not point:
+            return "「领取积分」块缺少 center 坐标，无法换算点击点"
+        if not button_gap_ok(blocks_now, block_now, rect):
+            # 锚点行与按钮的纵距远超真实卡片形态：OCR 帧坐标系错位（截图帧与窗口
+            # 矩形不齐），照坐标点必偏（2026-12-09 RACCOON 实锤 Y 偏 153px）。
+            # 重抓一帧复核；仍是坏帧就 fail-closed，绝不点可能落在无关区域的坐标。
+            logger.warning(
+                "[小浣熊] 锚点-按钮纵距异常（疑似 OCR 帧坐标系错位），重抓一帧复核: %s",
+                _snapshot_texts(blocks_now),
+            )
+            blocks_now = _refresh()
+            if stopped():
+                return "用户请求停止"
+            found_now = judge_card(blocks_now)
+            if found_now is None or found_now[0] != "claimable":
+                return (
+                    "「领取积分」按钮帧异常（锚点-按钮纵距超限）且复核帧不可领，"
+                    f"为避免点偏放弃点击。当帧 OCR: {_snapshot_texts(blocks_now)}"
+                )
+            block_now = found_now[1]
+            if not button_gap_ok(blocks_now, block_now, rect):
+                return (
+                    "「领取积分」按钮帧异常（锚点-按钮纵距超限），重抓一帧后仍异常，"
+                    f"为避免点偏放弃点击。当帧 OCR: {_snapshot_texts(blocks_now)}"
+                )
+            point = claim_click_point(block_now)
+            if not point:
+                return "「领取积分」块缺少 center 坐标，无法换算点击点"
+        _press("已点击", point, block_now)
+        clicked_point = point
+        # 点击后立即复核一帧：若按钮仍是 claimable 且最新按钮位与已点坐标明显
+        # 不一致，说明刚才点偏了（判定窗口里干等 20s 也等不到结果）。此时不再
+        # 干等，直接用最新帧坐标补点一次（CLICK_RETRY_MAX 次内），再进结果判定。
+        for _attempt in range(CLICK_RETRY_MAX):
+            if stopped():
+                return "用户请求停止"
+            recheck = _refresh()
+            found_now = judge_card(recheck)
+            if found_now is None or found_now[0] != "claimable":
+                break  # 卡片已进终态/消失/整帧异常 → 交给结果判定
+            latest_block = found_now[1]
+            latest_point = claim_click_point(latest_block)
+            if not latest_point:
+                break
+            drift = max(abs(latest_point[0] - clicked_point[0]), abs(latest_point[1] - clicked_point[1]))
+            if drift < CLICK_MISALIGN_RETRY_PX:
+                break  # 位置一致（±CLICK_MISALIGN_RETRY_PX 内）→ 认为已点中，正常等结果
+            if not button_gap_ok(recheck, latest_block, rect):
+                break  # 复核帧本身就是坐标系错位帧，不能用它的坐标补点
+            logger.warning(
+                "[小浣熊] 复核发现点击位与按钮现位偏差 %dpx（疑似点偏），按最新帧补点",
+                int(drift),
+            )
+            _press("补点", latest_point, latest_block)
+            clicked_point = latest_point
+        return ""
 
-    # 点击后立即复核一帧：若按钮仍是 claimable 且最新按钮位与已点坐标明显
-    # 不一致，说明刚才点偏了（判定窗口里干等 20s 也等不到结果）。此时不再
-    # 干等，直接用最新帧坐标补点一次（CLICK_RETRY_MAX 次内），再进结果判定。
-    for _attempt in range(CLICK_RETRY_MAX):
+    click_error = _click_claim(blocks, block)
+    if click_error:
+        return False, click_error
+
+    # ── Phase 3：识别结果；命中安全验证 → 关掉弹窗、重新点「领取积分」再领 ──
+    from .foreground_flow_runner import _heartbeat_beat
+
+    def _auto_wait():
+        """关弹窗重领阶段的结果判定：一见验证码立即返回，不原地等人工。"""
+        return _wait_outcome(
+            logger,
+            hwnd,
+            rect,
+            base_wait_sec=budgeted(VERIFY_WAIT_SEC),
+            manual_wait_sec=0.0,
+            stop_check=stop_check,
+            captcha_immediate=True,
+        )
+
+    retries_used = 0
+    while True:
+        verdict, payload = _auto_wait()
         if stopped():
             return False, "用户请求停止"
-        blocks = _refresh()
-        found = judge_card(blocks)
-        if found is None or found[0] != "claimable":
-            break  # 卡片已进终态/消失/整帧异常 → 交给 Phase 3 判定
-        latest_block = found[1]
-        latest_point = claim_click_point(latest_block)
-        if not latest_point:
+        if verdict != "captcha":
             break
-        drift = max(abs(latest_point[0] - clicked_point[0]), abs(latest_point[1] - clicked_point[1]))
-        if drift < CLICK_MISALIGN_RETRY_PX:
-            break  # 位置一致（±CLICK_MISALIGN_RETRY_PX 内）→ 认为已点中，正常等结果
-        if not button_gap_ok(blocks, latest_block, rect):
-            break  # 复核帧本身就是坐标系错位帧，不能用它的坐标补点
-        logger.warning(
-            "[小浣熊] 复核发现点击位与按钮现位偏差 %dpx（疑似点偏），按最新帧补点",
-            int(drift),
+        if retries_used >= CAPTCHA_RETRY_MAX:
+            break  # 重领次数用完（弹窗留在原地）→ 走人工拖滑块兜底
+        # 2026-12-17 用户口径：滑块弹窗可以关掉（弹窗右上角 ×），然后重新点「领取积分」。
+        frame = _ocr(logger, hwnd)
+        if stopped():
+            return False, "用户请求停止"
+        if not _close_captcha_popup(logger, hwnd, rect, frame, stop_check=stop_check):
+            logger.warning("[小浣熊] 安全验证弹窗没关掉，放弃自动重领，退回人工校验兜底")
+            break
+        if stopped():
+            return False, "用户请求停止"
+        # 关掉弹窗后卡片应回到可领态（也可能直接到账/已领）；轮询找可处理态。
+        re_found = None
+        re_blocks: List[dict] = []
+        reclaim_end = time.time() + budgeted(CAPTCHA_RECLAIM_WAIT_SEC)
+        while time.time() < reclaim_end:
+            _heartbeat_beat()
+            if stopped():
+                return False, "用户请求停止"
+            re_blocks = _refresh()
+            re_found = judge_card(re_blocks)
+            if re_found is not None:
+                break
+            time.sleep(POLL_INTERVAL_SEC)
+        if re_found is None:
+            logger.warning(
+                "[小浣熊] 关掉安全验证弹窗后卡片未回到可领态，放弃自动重领（当帧 OCR: %s）",
+                _snapshot_texts(_ocr(logger, hwnd)),
+            )
+            break
+        if re_found[0] in ("success", "claimed"):
+            verdict, payload = re_found
+            break
+        retries_used += 1
+        logger.info(
+            "[小浣熊] 已关闭安全验证弹窗，第 %d/%d 次重新点击「领取积分」",
+            retries_used,
+            CAPTCHA_RETRY_MAX,
         )
-        block = latest_block
-        _press("补点", latest_point)
-        clicked_point = latest_point
+        click_error = _click_claim(re_blocks, re_found[1])
+        if click_error:
+            return False, click_error
 
-    # ── Phase 3：识别结果（成功 / 安全验证 / 失败）──
-    verdict, payload = _wait_outcome(
-        logger,
-        hwnd,
-        rect,
-        base_wait_sec=budgeted(VERIFY_WAIT_SEC),
-        manual_wait_sec=manual_wait,
-        stop_check=stop_check,
-    )
     if stopped():
         return False, "用户请求停止"
+    if verdict == "captcha":
+        # 关弹窗重领没成功（× 关不掉 / 重试用完仍弹验证码）→ 旧口径兜底：
+        # 按 manual_verify_wait_sec 等人工拖滑块，期间只 OCR 轮询、不碰鼠标。
+        if manual_wait <= 0:
+            return False, (
+                "点击「领取积分」后需要完成安全验证（阿里云滑块），自动化不解验证码；"
+                "已停在验证弹窗，请手动拖动滑块完成领取"
+            )
+        logger.info(
+            "[小浣熊] 关闭滑块弹窗重领 %d 次后仍停在安全验证，等待人工完成滑块（最多 %ds，"
+            "期间不操作鼠标）",
+            retries_used,
+            int(manual_wait),
+        )
+        verdict, payload = _wait_outcome(
+            logger,
+            hwnd,
+            rect,
+            base_wait_sec=budgeted(VERIFY_WAIT_SEC),
+            manual_wait_sec=manual_wait,
+            stop_check=stop_check,
+        )
+        if stopped():
+            return False, "用户请求停止"
+        if verdict == "captcha":
+            return False, (
+                f"点击「领取积分」后弹出了安全验证（阿里云滑块），等 {int(manual_wait)}s "
+                "内未检测到到账：自动化不解验证码，窗口已保留在验证弹窗，请手动拖动滑块完成领取"
+            )
     if verdict == "success":
         _click_ack(logger, hwnd, rect, payload)
         msg = "领取成功（已看到「积分已到账」）"
@@ -616,16 +850,6 @@ def claim_daily(
         )
     if verdict == "error":
         return False, f"领取失败：{payload}"
-    if verdict == "captcha":
-        if manual_wait <= 0:
-            return False, (
-                "点击「领取积分」后需要完成安全验证（阿里云滑块），自动化不解验证码；"
-                "已停在验证弹窗，请手动拖动滑块完成领取"
-            )
-        return False, (
-            f"点击「领取积分」后弹出了安全验证（阿里云滑块），等 {int(manual_wait)}s "
-            "内未检测到到账：自动化不解验证码，窗口已保留在验证弹窗，请手动拖动滑块完成领取"
-        )
     return False, (
         "点击「领取积分」后既没看到「积分已到账」也没看到失败提示（可能弹窗未渲染/OCR 漏字）；"
         f"当帧 OCR: {payload}"

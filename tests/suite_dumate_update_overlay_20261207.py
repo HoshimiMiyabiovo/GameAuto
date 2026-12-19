@@ -10,6 +10,8 @@
     不误点窗口按钮；
 [2] 打桩流程：浮层收起成功→继续签到并成功；收不起→返回 CLIENT_UPDATING_SKIP；
     核验途中出现浮层→收不起时立刻跳过（不白等 25s）；收起后重点能成功；
+[2b] 无「最小化」的瞬时浮层（2026-12-19）：先等它自行消失→继续签到；
+    等满仍不消失→才按更新中跳过；
 [3] 跨层语义：run_flow 遇更新跳过不写失败取证；wool 汇总记 ⏭ 而非 ❌；
     只有整批都跳过才算整批 skipped（混合批次仍按失败侧处理）；
 [4] 补跑队列：客户端更新跳过排 20 分钟补跑，不查更新日历（查不到会丢条目）。
@@ -122,6 +124,7 @@ def _run_flow(ocr_sequence, *, rect=(0, 0, 1936, 1048), timeout_sec=30):
          mock.patch.object(dclaim, "POINTS_PAGE_WAIT_SEC", 0.01), \
          mock.patch.object(dclaim, "VERIFY_POLL_SEC", 0.01), \
          mock.patch.object(dclaim, "UPDATE_DISMISS_WAIT_SEC", 0.05), \
+         mock.patch.object(dclaim, "UPDATE_TRANSIENT_WAIT_SEC", 0.05), \
          mock.patch.object(dclaim.time, "time", side_effect=lambda: clock["t"]), \
          mock.patch.object(dclaim.time, "sleep", side_effect=fake_sleep):
         result = dclaim.claim_daily(mock.Mock(), 1234, timeout_sec=timeout_sec)
@@ -159,6 +162,36 @@ def test_flow():
     # 核验途中出现浮层但能收起 → 重点一次并成功
     result, click = _run_flow([button, button, UPDATE_FRAME, [], button, claimed])
     check("浮层收起后重点成功", result[0] and "签到成功" in result[1], result)
+
+
+NO_MINIMIZE_FRAME = [
+    # 2026-12-19 1.0.103 下载中的真实形态：只有标题+进度，没有「最小化」
+    {"text": "正在下载更新...v1.0.103", "center": (880, 463)},
+    {"text": "剩余12秒", "center": (813, 501)},
+    {"text": "363.53 / 773.46 MB", "center": (1083, 499)},
+    {"text": "立即签到", "center": (359, 836)},
+]
+
+
+def test_transient_overlay():
+    print("[2b] 无「最小化」的瞬时更新浮层（2026-12-19）")
+    check("无最小化按钮也识别为更新浮层", dclaim.update_overlay_present(NO_MINIMIZE_FRAME))
+    check("无最小化时定位返回 None", dclaim.update_minimize_point(NO_MINIMIZE_FRAME) is None)
+
+    button = [{"text": "立即签到", "center": (500, 700)}]
+    claimed = [{"text": "今日已签到", "center": (500, 700)}]
+
+    # 浮层下一帧自行消失（下载完成）→ 继续签到，且不应误点「最小化」
+    result, click = _run_flow([NO_MINIMIZE_FRAME, [], button, button, claimed])
+    check("浮层自行消失后签到成功", result[0] and "签到成功" in result[1], result)
+    check("自行消失路径只点签到按钮", click.call_count == 1,
+          [c.args for c in click.call_args_list])
+
+    # 浮层等满窗口仍不消失（安装阶段/仍在下载）→ 照旧按更新中跳过
+    result, click = _run_flow([NO_MINIMIZE_FRAME, NO_MINIMIZE_FRAME, NO_MINIMIZE_FRAME])
+    check("浮层持续存在才跳过",
+          not result[0] and is_updating_skip(result[1]), result)
+    check("跳过路径不点签到按钮", click.call_count == 0, click.call_count)
 
 
 def test_cross_layer():
@@ -259,6 +292,7 @@ def test_retry_queue():
 def main():
     test_detection()
     test_flow()
+    test_transient_overlay()
     test_cross_layer()
     test_retry_queue()
     print("-" * 60)

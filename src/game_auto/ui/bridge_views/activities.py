@@ -19,6 +19,7 @@ from ...services.game_activities import (
     fetch_all,
     load_cache,
 )
+from ...services.file_ownership import ensure_owner_full_control
 from .common import logger
 
 # 自动刷新延迟：启动 20s 后跑（错开首屏渲染与网络预检）
@@ -99,6 +100,7 @@ class ActivitiesViewMixin:
 
             GAME_ACTIVITIES_CACHE.write_text(
                 json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            ensure_owner_full_control(GAME_ACTIVITIES_CACHE)
         except OSError:
             logger.debug("[Bridge] 活动提醒去重标记写入失败", exc_info=True)
 

@@ -11,7 +11,7 @@
 
 import logging
 import time
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -47,6 +47,34 @@ class OnnxOcrEngine:
         for box, (text, score) in (out[0] if out else []):
             results.append([[[float(x), float(y)] for x, y in box], text, float(score)])
         return results, [elapsed]
+
+    def recognize(self, img) -> Optional[Tuple[str, float]]:
+        """免检测单行识别：把整张图当一行文字识别，返回 (text, score) 或 None。
+
+        检测头会因装饰遮挡/并框丢掉首字（2026-12-17 逆水寒点赞按钮实帧：
+        `已赞` 首字被金色徽章压住时全窗只剩 `赞167.6万|详情`）；调用方把按钮
+        文字行裁出来后走这里，识别头仍能读回 `已赞`。只做识别不做检测，
+        裁图由调用方负责。
+        """
+        if not isinstance(img, np.ndarray):
+            if hasattr(img, "convert"):
+                img = img.convert("RGB")
+            img = np.asarray(img)
+        out = self._ocr.ocr(img, det=False, rec=True, cls=False)
+        best: Optional[Tuple[str, float]] = None
+        for entry in out or []:
+            if not isinstance(entry, (list, tuple)):
+                continue
+            for cand in entry:
+                if not isinstance(cand, (list, tuple)) or len(cand) < 2:
+                    continue
+                try:
+                    text, score = str(cand[0]), float(cand[1])
+                except (TypeError, ValueError):
+                    continue
+                if best is None or score > best[1]:
+                    best = (text, score)
+        return best
 
 
 def build_onnxocr_engine(

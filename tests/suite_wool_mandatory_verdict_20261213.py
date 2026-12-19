@@ -3,8 +3,8 @@
 
 覆盖六层防假成功机制：
 1. schema 强制约束：11 个 WOOL_FLOW_KEYS 必须以非 optional 的终验动作收尾；
-   optional_if_missing=true、未核验点击、或仅关闭进程（非 DOUBAOWORK 且缺前置
-   领取核验）均在启动前报错拦截；
+   optional_if_missing=true、未核验点击、或仅关闭进程（缺前置领取核验，
+   DOUBAOWORK 自 2026-12-17 起同样要求先有签到核验步）均在启动前报错拦截；
 2. run_flow 运行期终验守卫：即使流程跳过配置校验或步骤被跳过，结束前若未真实
    通过终验步骤，强制判失败并取证；
 3. codearts_claim 强制核验：浮层未弹出不再假定「今日已领」；点击后「每日领取」
@@ -99,7 +99,10 @@ def _make_valid_wool_cfg(key: str) -> dict:
             {"name": "打开即关闭", "action": "wool_open_close_app"},
         ]
     elif key == "DOUBAOWORK":
-        steps = [{"name": "打开即关闭", "action": "wool_open_close_app"}]
+        steps = [
+            {"name": "每日签到", "action": "doubaowork_claim_daily"},
+            {"name": "打开即关闭", "action": "wool_open_close_app"},
+        ]
     else:
         raise ValueError(f"unknown wool key: {key}")
     return {"enabled": True, "window_title_keywords": [key], "steps": steps}
@@ -137,8 +140,11 @@ def test_schema_mandatory_verdict():
         ],
     }
     errs_close = schema.errors(schema.validate_flow_config(bad_close, "RACCOON", check_templates=False))
-    check("非 DOUBAOWORK 流程仅以 wool_open_close_app 收尾（缺前置非 optional 核验）被拦截",
+    check("仅以 wool_open_close_app 收尾（缺前置非 optional 核验）被拦截",
           len(errs_close) == 1, errs_close)
+    errs_close_dw = schema.errors(schema.validate_flow_config(bad_close, "DOUBAOWORK", check_templates=False))
+    check("DOUBAOWORK 同样要求 wool_open_close_app 前有非 optional 签到核验步（2026-12-17 去掉特例）",
+          len(errs_close_dw) == 1, errs_close_dw)
 
 
 def test_run_flow_runtime_guard():
@@ -340,12 +346,20 @@ def test_raccoon_processing_and_absent():
 
 def test_session_progress_and_collection_guards():
     print("[6] 会话/账本/集合层防线")
-    # 1) wool_app_session：跨天复用实例拒判成功；stop_check 中断停留判失败
+    # 1) wool_app_session：打开即入账型流程跨天复用实例拒判成功；
+    #    DOUBAOWORK 已有前置签到核验步，跨天复用只记账不关闭、不判失败；
+    #    stop_check 中断停留判失败。
+    with patch.object(was, "_created_before_today", return_value=True):
+        ok, msg = was.open_close_app_once(
+            LOGGER, "RACCOON", hwnd=1234, pid=4321, reused_window=True
+        )
+    check("跨天未重启的复用实例 → 强制失败且不关进程", ok is False and "跨天未重启" in msg, (ok, msg))
     with patch.object(was, "_created_before_today", return_value=True):
         ok, msg = was.open_close_app_once(
             LOGGER, "DOUBAOWORK", hwnd=1234, pid=4321, reused_window=True
         )
-    check("跨天未重启的复用实例 → 强制失败且不关进程", ok is False and "跨天未重启" in msg, (ok, msg))
+    check("DOUBAOWORK 已有签到核验步：跨天复用实例只记账不关闭、不判失败",
+          ok is True and "无需打开" in msg, (ok, msg))
 
     with patch.object(was, "_pid_is_self_ancestor", return_value=False), \
             patch.object(was, "_process_started_before", return_value=False), \

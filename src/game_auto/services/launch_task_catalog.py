@@ -27,7 +27,7 @@ STANDALONE_TASK_APPS: Dict[str, Dict[str, object]] = {
         "friendly_note": (
             "依次执行各软件签到薅羊毛流程（当前：MiniMax Code 每日签到、WorkBuddy 每日领取、"
             "Trae CN 每日签到、Qoder 每日积分领取、TeleAgent 每日签到、码道Agent Space 每日领取、"
-            "AStudio 每日福利领取、DuMate 每日福利、商汤小浣熊 每日打开、豆包工作 每日打开、"
+            "AStudio 每日福利领取、DuMate 每日福利、商汤小浣熊 每日打开、豆包工作 每日签到、"
             "灵犀AI助手 每日算力豆）。"
         ),
     },

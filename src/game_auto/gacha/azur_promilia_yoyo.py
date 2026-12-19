@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .azur_promilia_sync import format_gacha_time, load_mapping, resolve_item
+from .record_order import record_sort_key
 
 GAME_CODE = "azur_promilia"
 EXPORT_APP = "yoyo-gate"
@@ -140,7 +141,9 @@ def build_rows(
             }
         )
 
-    rows.sort(key=lambda row: (row["time"], row["record_id"]))
+    # 悠悠的 record_id = <十连键>_<reward_index>（1..10 倒序），按原串排会
+    # 1,10,2,...；解析时间 + 自然序与抓包/展示层同口径。
+    rows.sort(key=record_sort_key)
     return uid, rows
 
 

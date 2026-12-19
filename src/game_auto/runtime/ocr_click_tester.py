@@ -27,6 +27,7 @@ from ..settings.paths import (
     OCR_DEBUG_DIR, TEMPLATES_DIR, TESSDATA_DIR, TESSERACT_EXE,
     WORKFLOW_DB_PATH as PROJECT_WORKFLOW_DB_PATH,
 )
+from ..services.file_ownership import ensure_owner_full_control
 
 _LOGGER = logging.getLogger("GameAutomation")
 
@@ -1007,6 +1008,7 @@ def _save_match_debug(
         safe_tag = re.sub(r'[\\/:*?"<>|\s]+', "_", key)[:80] or "ocr"
         out = os.path.join(PROJECT_OCR_DEBUG_DIR, f"ocr_match_{safe_tag}_{int(now * 1000)}.jpg")
         base.convert("RGB").save(out, quality=82)
+        ensure_owner_full_control(out)
         _LOGGER.info('[OCR标注] 候选标注图已保存: %s', out)
         return out
     except Exception as exc:
@@ -1075,6 +1077,7 @@ def _save_ocr_overlay(
             draw.text((left, max(0, top - 12)), text, fill="yellow")
         out = os.path.join(debug_dir, f"ocr_overlay_{tag}_{int(time.time())}.png")
         overlay.save(out)
+        ensure_owner_full_control(out)
     except Exception as exc:
         _LOGGER.debug("[OCR] 保存调试覆盖图失败: %s", exc)
 
@@ -1608,6 +1611,7 @@ def _click_text_with_retry(
         debug_file = os.path.join(debug_dir, f"ocr_fail_{_normalize_text(text)}_{int(time.time())}.png")
         shot = grab_screen(region=region) if region else grab_screen()
         shot.save(debug_file)
+        ensure_owner_full_control(debug_file)
         logger.warning('已保存失败截图: %s', debug_file)
         # 额外输出 OCR 框选叠加图，便于定位识别偏差
         try:
@@ -1628,6 +1632,7 @@ def _click_text_with_retry(
                             draw.text((x1, max(0, y1 - 12)), f"{text}({confidence:.2f})", fill="cyan")
                         overlay_path = os.path.join(debug_dir, f"ocr_overlay_{_normalize_text(text)}_{int(time.time())}.png")
                         overlay.save(overlay_path)
+                        ensure_owner_full_control(overlay_path)
 
             # 同时输出 Tesseract 的调试信息作为对比
             data = pytesseract.image_to_data(
@@ -1946,6 +1951,39 @@ def ocr_window_content(
     """对窗口/区域做一次 OCR，只返回识别结果（防护逻辑见 _ocr_scan）。"""
     results, _screenshot, _region = _ocr_scan(logger, hwnd=hwnd, region=region, engine=engine)
     return results
+
+
+def ocr_recognize_region(
+    logger: logging.Logger,
+    region: Tuple[int, int, int, int],
+    engine: Optional[object] = None,
+) -> Optional[Tuple[str, float]]:
+    """免检测单行识别：裁一块图直接送识别头，返回 (text, score) 或 None。
+
+    场景（2026-12-17 逆水寒回赞实帧）：点赞按钮首字被顶部装饰压住，检测头
+    把 `已赞` 整个丢掉，全窗只剩 `赞167.6万|详情`；把按钮左段按文字行裁出来
+    直接走识别头（det=False），两帧都稳定读出 `已赞`。调用方负责把区域裁成
+    一行文字；引擎没有免检测入口/识别失败时返回 None（按读不出处理）。
+    """
+    if not region or len(region) != 4 or region[2] <= 0 or region[3] <= 0:
+        return None
+    try:
+        screenshot = grab_screen(region=region)
+    except Exception as exc:  # noqa: BLE001 - 旁路识别，失败不打断主流程
+        logger.debug("[OCR] 免检测识别截图失败 region=%s: %s", region, exc)
+        return None
+    if screenshot is None:
+        return None
+    eng = engine if engine is not None else (_get_onnxocr_engine() if _get_onnxocr_engine else None)
+    recognize = getattr(eng, "recognize", None)
+    if recognize is None:
+        # 旧引擎/自定义引擎没有免检测识别入口，调用方按读不出处理
+        return None
+    try:
+        return recognize(screenshot)
+    except Exception as exc:  # noqa: BLE001 - 旁路识别，失败不打断主流程
+        logger.debug("[OCR] 免检测识别失败 region=%s: %s", region, exc)
+        return None
 
 
 def ocr_find_any_text(
@@ -2412,4 +2450,3 @@ def run_xm_enhanced_flow(
     logger.info("[增强版XM流程] ✅ 流程执行完成")
     logger.info("=" * 60)
     return True
-

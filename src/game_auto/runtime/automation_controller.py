@@ -12,6 +12,7 @@ import pyautogui
 import win32gui
 import win32process
 from logging.handlers import QueueHandler, QueueListener, TimedRotatingFileHandler
+from datetime import datetime
 from pathlib import Path
 from typing import Tuple, Optional, Dict, List
 
@@ -35,6 +36,7 @@ from ..settings import (
     resolve_game_key,
 )
 from ..settings.discovery import remember_process_snapshot
+from ..services.logging_setup import OwnedTimedRotatingFileHandler
 from ..services.utils import clear_keyboard_buffer, get_saved_script_choice
 
 
@@ -58,6 +60,34 @@ GAME_UPDATING_SKIP = "游戏更新中，跳过"
 # timeouts.launch（600s）才记「启动超时」。这里给一个「引擎该出现却没出现」
 # 的宽限窗口：超窗即判定脚本已死，立刻收口，别把 10 分钟烧在等一个不会来的进程上。
 SCRIPT_ENGINE_MISSING_GRACE_SEC = 90
+
+# 游戏进程消失后等脚本把当日报告写完的宽限（秒）。脚本常见收尾顺序是「先关
+# 游戏、再写汇总报告」，进程一消失就立刻判"没交作业"会把正常收尾误判成失败
+# 并白烧一轮重试；这里只给有界等待，超过仍无报告才按 game_exited_unconfirmed
+# 收口（2026-12-17 分层定案配套）。
+GAME_EXIT_REPORT_GRACE_SEC = 20
+
+
+# 报告里算"收干净了"的任务状态：skipped（已跳过/暂不支持）与 success/already
+# 一样不作为未完成项——团队口径里跳过项不进失败明细（05-daily-progress）。
+_REPORT_FINISHED_STATUSES = ("success", "already", "skipped")
+
+
+def _unfinished_task_names(report: Optional[Dict]) -> List[str]:
+    """报告里"没收干净"的任务名（供收工文案带上明细项数）。
+
+    只做展示：层 2 的成败结论一律走 `GameDailyRecord.completion_state()`
+    （关键任务口径），这里数的是明细条数，不参与任何判定。
+    """
+    names: List[str] = []
+    for item in (report or {}).get("tasks") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("status") or "pending").strip() in _REPORT_FINISHED_STATUSES:
+            continue
+        name = str(item.get("task_name") or item.get("task_key") or "").strip()
+        names.append(name or "未命名任务")
+    return names
 
 
 def _brief_flow_failure(message) -> str:
@@ -147,7 +177,9 @@ def _rebuild_log_queue(logger: logging.Logger) -> None:
             os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
             from ..settings.manager import get_log_config
             backup_count = max(0, int(get_log_config().get("backup_count", BACKUP_COUNT) or 0))
-            new_file = TimedRotatingFileHandler(
+            # 提权进程新建的日志文件默认属 Administrators 组；handler 重写 _open，
+            # 创建/轮转时自动把所有者归给当前登录用户并授予完全控制。
+            new_file = OwnedTimedRotatingFileHandler(
                 LOG_FILE, when='midnight', interval=1, backupCount=backup_count, encoding='utf-8'
             )
             new_file.setFormatter(_LOG_FORMATTER)
@@ -370,6 +402,11 @@ class AutomationController:
         # （2026-12-03 #629 事故：卡等待主界面 89 分钟空转到超时）。
         # 测试桩 __new__ 绕过构造时，读取侧一律 getattr 防御。
         self.active_bettergi_monitor = None
+        # 本次任务「游戏正常退出」时解析到的那份脚本报告（_monitor_game 写入、
+        # _settle_task_result 读出并清空）。只为省一次重复读日志——收尾文案与
+        # 未完成明细直接用这份解析结果。测试桩 __new__ 绕过构造时，读取侧
+        # 一律 getattr 防御。
+        self._game_exit_report_snapshot: Optional[Dict] = None
         # 最近一次 _start_launcher 经 CreateProcess 拿到的 PID（ShellExecuteW 通道
         # 拿不到，保持 None）。cleanup_by_pid_only 的任务靠它认领本轮进程——只认
         # 自己拉起的那个 PID，不按启动器文件名去猜（见 _launch_normal）。
@@ -1009,27 +1046,69 @@ class AutomationController:
             self.logger.error('[%s] 前置启动流程失败: %s', game_display, msg)
         return ok, msg
 
+    def _game_exit_report_fresh(self, app_name: str, profile, started_at: float) -> Optional[Dict]:
+        """层 1：取「本次任务启动后新写」的脚本日常报告（只校验时间新鲜度）。
+
+        返回解析结果 dict（供收尾/明细复用，省一次重复读日志），没有本次报告
+        返回 None。**刻意不判 is_all_success**（2026-12-17 分层定案）：
+
+        - 进程消失不等于脚本交了作业：卡更新弹窗被人肉关游戏时脚本根本没写
+          本次报告，靠"报告时间晚于本次启动"就能挡住这类假成功，不需要额外
+          要求"全部任务成功"。
+        - 边角任务（异环影院约会/异象家具、暖暖美鸭梨挖掘）天天失败，把它们
+          当成整轮失败的判据会让每次正常收工都触发重试，与 2026-10 定案的
+          「边角失败不重试」口径直接冲突。
+        - 当天是否完成是另一件事，由 `completion_state()`（层 2）裁决，不能
+          拿来当"脚本有没有交作业"的判据（异环活跃度没刷新时会误判 failed）。
+
+        档案没有 daily_parser 的游戏（模块模式/暂无外部脚本）不走这条门控，
+        调用方按 `getattr(profile, "daily_parser", "")` 自行跳过。
+        """
+        if profile is None or not getattr(profile, "daily_parser", ""):
+            return None
+        try:
+            data = profile.latest_daily_log()
+        except Exception as exc:
+            self.logger.warning('[%s] 读取脚本日常报告失败，按无本次报告处理: %s', app_name, exc)
+            return None
+        if not data:
+            return None
+        report_time = str(data.get("report_time") or "").strip()
+        if not report_time:
+            # 解析器没给时间就是无法确认新鲜度（fail-closed）：空串、只有
+            # 时分秒（老格式）都在这里被挡下，不再靠异常穿透到上层。
+            # debug 级：宽限轮询里会重复命中，最终由出口那条 ERROR 说明结论。
+            self.logger.debug('[%s] 脚本报告缺少时间戳，无法确认是本次产出', app_name)
+            return None
+        try:
+            report_dt = datetime.fromisoformat(report_time)
+        except (TypeError, ValueError):
+            self.logger.warning(
+                '[%s] 脚本报告时间戳无法解析（%s），按无本次报告处理', app_name, report_time
+            )
+            return None
+        if report_dt.timestamp() < float(started_at) - 2.0:
+            # 2s 容差：报告写盘与监控起点的时钟毛刺，不能把刚写的报告判成旧的。
+            # 用 debug：进程消失后的宽限轮询里会反复命中"只有昨天的报告"。
+            self.logger.debug(
+                '[%s] 脚本报告（%s）早于本次任务，不当作本次收工凭据', app_name, report_time
+            )
+            return None
+        return data
+
     def _script_daily_completed_since(self, app_name: str, started_at: float) -> bool:
-        """本次启动后新增的脚本日志是否确认日常完成。
+        """本次启动后新增的脚本日志是否确认日常完成（短时长豁免用）。
 
         短时长本身不能证明成功；必须同时满足「档案解析器判定完成」和
         「报告时间不早于本次任务」，避免把当天早先的成功报告借给本次失败运行。
+        这里**仍要**看 `is_all_success`：短时长豁免的含义是"脚本自己说全跑完了"，
+        与游戏退出时"脚本有没有交作业"是两件事（后者见 `_game_exit_report_fresh`）。
         """
         try:
-            from datetime import datetime
             from ..games import get_profile
 
-            profile = get_profile(app_name)
-            if profile is None or not profile.daily_parser:
-                return False
-            data = profile.latest_daily_log()
-            if not data or not data.get("is_all_success"):
-                return False
-            report_time = str(data.get("report_time") or "").strip()
-            if not report_time:
-                return False
-            report_dt = datetime.fromisoformat(report_time)
-            return report_dt.timestamp() >= float(started_at) - 2.0
+            data = self._game_exit_report_fresh(app_name, get_profile(app_name), started_at)
+            return bool(data and data.get("is_all_success"))
         except Exception as exc:
             self.logger.warning('[%s] 脚本日志复核失败，按原时长判定: %s', app_name, exc)
             return False
@@ -1974,6 +2053,8 @@ class AutomationController:
         script_choice: Optional[str] = None,
     ) -> Tuple[bool, int, str]:
         runtime_processes = runtime_processes if runtime_processes is not None else {}
+        # 上一条任务/上一轮重试的报告快照不能借给本次收尾判定
+        self._game_exit_report_snapshot = None
         # 游戏收到关闭指令后若优雅关闭过久，超过宽限则强制结束（避免进程在后台残留）。默认开启。
         force_kill_game_on_close = bool(config.get("force_kill_game_on_close", True))
         game_close_grace = max(1, int(config.get("game_close_grace_sec", GAME_CLOSE_GRACE_SEC)))
@@ -2174,6 +2255,46 @@ class AutomationController:
 
             if not current_game or not self._is_pid_running(current_game.pid):
                 duration = int(time.time() - start_time)
+                # 层 1（2026-12-17 分层定案）：进程消失只校验「本次报告是否存在且
+                # 时间新鲜」，不判 is_all_success。人肉关游戏/卡更新弹窗时脚本还没
+                # 写本次报告，这一条足以挡住假成功；而边角任务天天失败（异环影院
+                # 约会/异象家具、暖暖美鸭梨挖掘），拿"全部任务成功"当门控会把每次
+                # 正常收工都判成失败并白烧一轮重试（当天 6 条全被打红）。
+                gate_applies = profile is not None and bool(getattr(profile, "daily_parser", ""))
+                report = (
+                    self._game_exit_report_fresh(app_name, profile, start_time)
+                    if gate_applies else None
+                )
+                if gate_applies and report is None:
+                    # 脚本常先关游戏再写汇总：宽限内继续等报告落盘，20s 仍没有
+                    # 才认定这次没交作业（人肉关游戏/卡更新弹窗就是这种形态）。
+                    deadline = time.time() + GAME_EXIT_REPORT_GRACE_SEC
+                    while (
+                        report is None
+                        and time.time() < deadline
+                        and not self._task_abort_requested()
+                    ):
+                        self._watchdog_beat()
+                        time.sleep(2.0)
+                        report = self._game_exit_report_fresh(app_name, profile, start_time)
+                if gate_applies and report is None:
+                    self.logger.error(
+                        '[%s] 游戏进程已退出，但脚本本次没有产出报告，按未完成收口', game_display
+                    )
+                    self._capture_monitor_evidence(
+                        app_name, game_display, "game_exited_unconfirmed", start_time,
+                        detail="游戏进程消失但无本次报告",
+                    )
+                    self._kill_related_processes(
+                        config,
+                        script_pid,
+                        include_game=False,
+                        runtime_processes=runtime_processes,
+                    )
+                    return False, duration, "game_exited_unconfirmed"
+                # 已解析的报告交给 _settle_task_result 复用（层 2/3 的明细与文案），
+                # 不再为同一份日志读第二遍。
+                self._game_exit_report_snapshot = report
                 self.logger.info('游戏进程正常退出 (运行时间: %s分%s秒)', duration//60, duration%60)
                 self._kill_related_processes(
                     config,
@@ -3063,6 +3184,17 @@ class AutomationController:
             ), status, duration
         return None
 
+    def _take_game_exit_report(self) -> Optional[Dict]:
+        """取出并清空「本次游戏正常退出」时解析到的脚本报告（无则 None）。
+
+        `_monitor_game` 写、`_settle_task_result` 读：两个出口之间只传这份
+        解析结果，避免为同一份日志再读一遍。用 getattr 防御是因为测试桩常用
+        `__new__` 绕过 __init__；取完即清，防止重试轮借到上一轮的明细。
+        """
+        report = getattr(self, "_game_exit_report_snapshot", None)
+        self._game_exit_report_snapshot = None
+        return report
+
     def _settle_task_result(
         self,
         app_name: str,
@@ -3077,6 +3209,14 @@ class AutomationController:
 
         模块模式的成败来自 runner 的 task 返回值；普通模式按时长 + 脚本日志复核判定，
         状态文案按 end_reason 映射。只读任务级停止/止损标志，不动任何进程与标志。
+
+        三层口径（2026-12-17 定案，别再往这里塞第四种判据）：
+          层 1 脚本收尾 —— `_monitor_game` 只用「本次报告是否存在且新鲜」放行，
+                 `game_exited_unconfirmed` 只在这种真无报告的情况出现；
+          层 2 日常结论 —— 由 `completion_state()` 在展示层/日志复核层裁决，
+                 本方法不重新实现；
+          层 3 明细 —— 有本次报告时一律按收工处理（success=True），未完成项
+                 只写进 message 与明细行，不把流程结论写成 failed。
         """
         # 模块模式下结果来自 runner 的 task 返回值，不再依赖日志标记和
         # MIN_RUN_TIME；DailyTask 2-4 分钟完成是正常现象。
@@ -3106,10 +3246,14 @@ class AutomationController:
             return monitor_result and not self._task_abort_requested(), status, duration
 
         # ok 系日常可能不足 5 分钟；游戏是自己退出时，只接受本次启动后
-        # 新增的成功报告，避免早先的成功日志把本次短失败误判为成功。
+        # 新写的报告，避免早先的报告把本次短失败误判为成功。
+        # 层 1 已经把「本次报告」解析过一次（_monitor_game 写入快照），这里直接
+        # 复用：有本次报告就算脚本交了作业，不再要求 is_all_success。
+        report = self._take_game_exit_report()
+        unfinished = _unfinished_task_names(report)
         script_daily_done = False
         if end_reason == "game_exited" and duration < MIN_RUN_TIME:
-            script_daily_done = self._script_daily_completed_since(
+            script_daily_done = bool(report) or self._script_daily_completed_since(
                 app_name, time.time() - duration
             )
             if script_daily_done:
@@ -3133,8 +3277,20 @@ class AutomationController:
         elif end_reason == "genshin_retry_claims_done":
             # 2026-12-18：第二遍跑只领委托/派遣，领完即按计划收工（不是失败也不是事故）
             status = "重跑只领委托/派遣，已收工（狗粮每天只能捡一次）"
+        elif end_reason == "game_exited_unconfirmed":
+            # 只在"脚本这次根本没交作业"时出现（人肉关游戏/卡更新弹窗）
+            status = "游戏退出但脚本未确认日常完成"
         elif not monitor_result:
             status = "超时"
+        elif end_reason == "game_exited" and report is not None:
+            # 层 3：游戏正常退出 + 有本次报告 = 脚本已收工，成就不再看明细。
+            # 未完成项只进 message 与明细行，不把 process 结论写成 failed
+            # （旧口径把"游戏退出但未确认"当失败落库，把流程状态污染成产品数据）。
+            if unfinished:
+                shown = "、".join(unfinished[:5]) + (" 等" if len(unfinished) > 5 else "")
+                status = f"已收工（{len(unfinished)} 项未完成：{shown}）"
+            else:
+                status = "成功"
         elif duration < MIN_RUN_TIME and not script_daily_done:
             status = f"运行时间过短(小于{MIN_RUN_TIME//60}分钟)"
         else:

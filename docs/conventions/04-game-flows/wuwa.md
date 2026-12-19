@@ -24,6 +24,19 @@
   运行才能恢复管理员的启动器窗口）。非管理员进程恢复无效会表现为"模板一直匹配不到"。
 - WuwaLauncher 开了 `enable_ocr_fallback=true`（OCR 找「进入游戏」兜底），
   模板分辨率与实际屏幕不符时靠它救。
+- **启动器改版本目录结构（2026-12-19 实锤）**：3.2.0.2 更新（12-18）后，安装根
+  `launcher.exe` 退化成 714KB 引导 stub（拉起新版本后自退），真启动器三件套
+  `launcher.exe` + `launcher_main.exe` + `launcher_updater.exe` 移到
+  `<安装根>\<版本号>\` 子目录（当前 `3.2.0.2\`），另多出 `kr_game_cache` 目录。
+  `WuwaLauncher` 原先 `exe_path` 仍指根目录 stub，前置流程必超时（12-19
+  10:31/11:51 两次「未找到窗口（目标进程存活=False）」；错误里列的
+  `inkstone*.exe`（书生）/`FufuLauncher.exe`（米游社扫码工具，虽被路径发现误写进
+  Nshm.script_process_name 但非逆水寒脚本）是桌面常驻进程，模糊匹配干扰项，与鸣潮无关）。修法：配置改 `exe_glob: .../Wuthering Waves/[0-9]*/launcher.exe`
+  （`_resolve_exe_path` 按 mtime 取最新，游戏再更新不用改；**必须删掉 `exe_path`**，
+  它优先级更高，存在时不会落到 `exe_glob`）；`flow_configs.json` 与
+  `flow_configs.example.json` 已同步；上游 ok-ww 不碰启动器（其 `config.py` 只找
+  `Wuthering Waves Game\Wuthering Waves.exe` 本体），升级 ok-ww 修不了这条，
+  `window_process_names` 不变。
 - **2026-11-04 起可选模块模式**：`apps.WutheringWaves.module_mode.enabled=true`
   时，WuwaLauncher 之后不再启动 `ok-ww.exe`，而是启动常驻 headless runner
   （`tools/okww_module/runner.py`，ok-ww bundled python）并调度 `DailyTask`。

@@ -22,6 +22,7 @@ import time
 from typing import Any, Dict, Optional
 
 from ..settings.paths import BASE_DIR, MONTHLY_SHOP_EVIDENCE_DIR
+from ..services.file_ownership import ensure_owner_full_control
 
 LOGGER = logging.getLogger("GameAutomation.MonthlyShop")
 
@@ -67,6 +68,7 @@ def _append_index(entry: Dict[str, Any]) -> None:
         path = MONTHLY_SHOP_EVIDENCE_DIR / INDEX_FILENAME
         with open(path, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        ensure_owner_full_control(path)
     except Exception as exc:  # noqa: BLE001 - 索引只是便利，失败不影响主流程
         LOGGER.debug("[月商店证据] 写索引失败: %s", exc)
 
@@ -116,6 +118,7 @@ def capture_shop_evidence(
         name = f"{stamp}_{_safe_tag(flow_label)}_{_safe_tag(stage)}.jpg"
         path = MONTHLY_SHOP_EVIDENCE_DIR / name
         img.save(str(path), "JPEG", quality=EVIDENCE_JPEG_QUALITY, optimize=True)
+        ensure_owner_full_control(path)
 
         rel_path = path.relative_to(BASE_DIR).as_posix()
         logger.info("[%s] 已留%s截图: %s", flow_label, stage, rel_path)
@@ -162,6 +165,7 @@ def _save_annotated(
         name = f"{stamp}_{_safe_tag(flow_label)}_{_safe_tag(stage)}_ocr.jpg"
         path = MONTHLY_SHOP_EVIDENCE_DIR / name
         annotated.save(str(path), "JPEG", quality=EVIDENCE_JPEG_QUALITY, optimize=True)
+        ensure_owner_full_control(path)
         rel_path = path.relative_to(BASE_DIR).as_posix()
         logger.info("[%s] %s截图已叠加 OCR 标注: %s", flow_label, stage, rel_path)
         return rel_path

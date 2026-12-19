@@ -16,9 +16,10 @@
 客户端自身的更新下载浮层（「正在下载更新...v1.0.101」+ 进度条 + 「最小化」，
 2026-12-07 #694 实锤）：它带全屏半透明遮罩，整页压灰、签到点击原样被吞，
 且不像「项目功能上新」那样有明确标题可判。处理顺序是「先收起来，再不行就跳过」——
-最小化能收起（浮层本身就是最小化按钮），收不起说明更新已在安装，此时任何点击
-都不会生效，按 `CLIENT_UPDATING_SKIP` 出口交给上层记 skipped（不记失败、不重试），
-绝不把「客户端自己在下 773MB 更新」写成签到失败。
+最小化能收起（浮层本身就是最小化按钮）；当帧没认到「最小化」时，浮层也可能只是
+下载中的瞬时态（2026-12-19 实锤：1.0.103 下载完成就自行收起，OCR 只抓到标题+进度），
+先轮询等它自行消失，仍不消失才按 `CLIENT_UPDATING_SKIP` 出口交给上层记 skipped
+（不记失败、不重试），绝不把「客户端自己在下 773MB 更新」写成签到失败。
 """
 
 from __future__ import annotations
@@ -81,6 +82,14 @@ UPDATE_MINIMIZE_TEXT = "最小化"
 # 收起浮层后的复核窗口：点「最小化」到遮罩淡出要一点时间，太短会误判没收起
 # 而白走「跳过」分支（跳过会让当天不签到，代价比多等两秒大）。
 UPDATE_DISMISS_WAIT_SEC = 3.0
+
+# 当帧认不到「最小化」时的自行消失等待窗口（2026-12-19）。新版客户端检测到
+# 更新后是「先下载、下完自动收起浮层」，下载中的帧经常只有标题+进度、没有按钮：
+# 12-09/12-11/12-16/12-17 的浮层都在 1~3 秒后自行消失，旧逻辑当帧判死白丢当天
+# 签到；12-19 的 1.0.103 冷下载用了 12 秒（10 秒仍可能赶不上，交给 20 分钟补跑）。
+# 轮询间隔沿用收起复核的 0.4s，避免把「下完收起」的一瞬拖成整秒。
+UPDATE_TRANSIENT_WAIT_SEC = 10.0
+UPDATE_POLL_SEC = 0.4
 
 MENU_WAIT_SEC = 10.0
 POINTS_PAGE_WAIT_SEC = 20.0
@@ -189,16 +198,44 @@ def update_minimize_point(results: Sequence[dict]) -> Optional[Tuple[int, int]]:
     return min(candidates, key=lambda c: c[0])
 
 
+def _wait_update_overlay_gone(logger, hwnd, wait_sec: Optional[float] = None) -> bool:
+    """轮询等待更新浮层自行消失（下载完成后客户端会收起）；返回是否已消失。
+
+    `wait_sec` 默认取 `UPDATE_TRANSIENT_WAIT_SEC`。调用方只在「当帧没有
+    『最小化』按钮」时进来：此时浮层可能是下载中的瞬时态，也可能是已经进入
+    安装阶段（不会自行消失，等满窗口后仍返回 False，由上层按更新中跳过）。
+    """
+    wait_sec = UPDATE_TRANSIENT_WAIT_SEC if wait_sec is None else wait_sec
+    end = time.time() + wait_sec
+    while time.time() < end:
+        time.sleep(UPDATE_POLL_SEC)
+        if not update_overlay_present(_ocr(logger, hwnd)):
+            return True
+    return False
+
+
 def _dismiss_update_overlay(logger, hwnd, rect, results) -> bool:
     """点「最小化」收起更新下载浮层；复核浮层消失才算收起。
 
     返回 True 表示浮层已消失（可以继续签到），False 表示收不起（调用方按
     「客户端更新中」跳过）。收不起的典型场景是更新已进入安装阶段——此时
     最小化按钮失效、遮罩仍在，任何点击都不会被业务界面接收。
+    当帧没有「最小化」按钮时先等 `UPDATE_TRANSIENT_WAIT_SEC` 看它是否自行
+    消失（下载完成会收起），避免把只持续几秒的下载浮层当成安装阶段跳过。
     """
     point = update_minimize_point(results)
     if not point:
-        logger.warning("[DuMate] 检测到更新下载浮层，但未找到「最小化」按钮")
+        logger.warning(
+            "[DuMate] 检测到更新下载浮层，但未找到「最小化」按钮，先等 %.0f 秒看是否自行收起",
+            UPDATE_TRANSIENT_WAIT_SEC,
+        )
+        if _wait_update_overlay_gone(logger, hwnd):
+            logger.info("[DuMate] 更新浮层已自行消失（下载完成），继续签到")
+            return True
+        logger.warning(
+            "[DuMate] 更新浮层 %.0f 秒内未消失（更新仍在下载/安装），按「客户端更新中」跳过",
+            UPDATE_TRANSIENT_WAIT_SEC,
+        )
         return False
     lx, ly = _to_local(rect, point)
     if not _click(hwnd, lx, ly):
@@ -207,7 +244,7 @@ def _dismiss_update_overlay(logger, hwnd, rect, results) -> bool:
     logger.info("[DuMate] 已点击更新浮层「最小化」@ (%d, %d)，等待遮罩收起", point[0], point[1])
     end = time.time() + UPDATE_DISMISS_WAIT_SEC
     while time.time() < end:
-        time.sleep(0.4)
+        time.sleep(UPDATE_POLL_SEC)
         if not update_overlay_present(_ocr(logger, hwnd)):
             logger.info("[DuMate] 更新浮层已收起，继续签到")
             return True

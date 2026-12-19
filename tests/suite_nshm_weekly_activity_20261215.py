@@ -113,7 +113,7 @@ def _fake_youli():
             "dismiss", calls["dismiss"] + 1),
         _back_to_main_world=lambda logger, hwnd, stop_check: (
             calls.__setitem__("back", calls["back"] + 1), (True, "已回大世界", []))[1],
-        _record_failure=lambda logger, hwnd, stage, detail, results: calls[
+        _record_failure=lambda logger, hwnd, stage, detail, results, **kw: calls[
             "record_failure"].append(stage),
     )
     return fake, calls

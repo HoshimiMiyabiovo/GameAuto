@@ -241,7 +241,6 @@ def _run_daily_check_backend(bridge, game_keys: List[str]):
 
         bridge._inject_external_log_progress(games_data)
         bridge._inject_sign_task_into_games(games_data)
-        bridge._ensure_baijing_placeholder(games_data)
         bridge._attach_completion_state(games_data)
         bridge.emit_event("daily_progress", games=games_data, date_key="")
         bridge.emit_event("status", title="查询完成",
@@ -433,7 +432,6 @@ def _load_daily_progress_backend(bridge):
 
         bridge._inject_external_log_progress(games_data)
         bridge._inject_sign_task_into_games(games_data)
-        bridge._ensure_baijing_placeholder(games_data)
         bridge._attach_completion_state(games_data)
         bridge.emit_event("daily_progress", games=games_data, date_key=snapshot.date_key)
         logger.info("[Bridge] 加载持久化进度: date_key=%s games=%d",
@@ -569,6 +567,9 @@ def _inject_external_log_progress(bridge, games_data: List[Dict[str, Any]]):
     行为：
       - whimbox：保留原有 tasks，**前置插入**白名单任务（同名不重复），用于细化任务细节
       - 其他：如果今天的日志存在，整体替换原有的对应 game 项；否则保持原数据不变
+      - **今日没有日志就不注入卡片**（2026-12-19 用户定案「不要占位，没有就是没有」）：
+        以前会给异环/白荆补一张待执行占位卡，用户明确否定——没做过的游戏不出现在
+        每日进度页，也不进汇总条。
     """
     from ...games import iter_profiles
     from ...settings import resolve_game_key
@@ -578,13 +579,9 @@ def _inject_external_log_progress(bridge, games_data: List[Dict[str, Any]]):
             continue
         try:
             data = profile.latest_daily_log()
-            placeholder = data is None
-            if placeholder:
-                # 异环今天没执行 ok-nte 时仍保留「游戏内每日」占位；
-                # 没有 empty_daily 的游戏直接跳过（保持原有 API 数据）。
-                data = profile.build_empty_daily()
-                if data is None:
-                    continue
+            if data is None:
+                # 今天没跑过：卡片不出现（已有 API 数据的游戏保持原样，不合并空占位）
+                continue
             replaced = False
             for game in games_data:
                 if resolve_game_key(game.get("game_key", "")) != profile.game_key:
@@ -593,36 +590,8 @@ def _inject_external_log_progress(bridge, games_data: List[Dict[str, Any]]):
                 replaced = True
                 break
             if not replaced:
-                if placeholder:
-                    # 今天压根没跑过：卡片只为「还有哪些没做」可见，不能和
-                    # 真实记录混在一起被 UI 判成「未完成」（2026-12-11）。
-                    data["not_started"] = True
                 games_data.append(data)
                 logger.info("[Bridge] 已注入 %s %s 进度: success=%s",
                             profile.daily_tool, profile.game_key, data.get("is_all_success"))
         except Exception as exc:
             logger.warning("[Bridge] 读取 %s 日志失败: %s", profile.daily_tool, exc)
-
-
-def _ensure_baijing_placeholder(bridge, games_data: List[Dict[str, Any]]):
-    """为 always_placeholder 的游戏注入待执行占位（今日无记录时卡片仍可见）。
-
-    目前只有白荆回廊：没有外部脚本日志，执行结果由内置流程写库。
-    """
-    try:
-        from ...games import iter_profiles
-        from ...settings import resolve_game_key
-
-        for profile in iter_profiles():
-            if not profile.always_placeholder:
-                continue
-            if any(resolve_game_key(g.get("game_key", "")) == profile.game_key for g in games_data):
-                continue
-            data = profile.build_empty_daily()
-            if not data:
-                continue
-            data["not_started"] = True
-            games_data.append(data)
-            logger.info("[Bridge] 已注入 %s 占位进度（今日无记录）", profile.display_name)
-    except Exception as exc:
-        logger.debug("[Bridge] 注入占位失败: %s", exc)

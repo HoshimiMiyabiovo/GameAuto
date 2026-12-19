@@ -135,3 +135,9 @@ storage/cache/
 
 # Qoder IDE 会话输入图目录（会话产物不入库，2026-12-10 批次提交前兜底）
 /.qoder-input-images/
+
+# 无前缀 mkdtemp 落到根目录的测试残留（Tempfile 默认名 case+8 位随机；
+# 2026-12-17 ok-script GUI 模块套件在根目录留了 4 个 case_* 目录，补兜底）
+/case_*/
+# 一次性探针脚本产物（OCR/模板取样等临时文件，不入库）
+/data/tmp/

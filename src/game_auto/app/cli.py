@@ -97,6 +97,11 @@ def main():
 
     warn_once_at_startup(bootstrap_logger)
 
+    # 提权进程历史上落盘的文件默认属 Administrators 组，后台修一遍所有者（同 GUI 口径）
+    from ..services.file_ownership import start_ownership_repair_async
+
+    start_ownership_repair_async()
+
     dep_report = run_full_dependency_check(bootstrap_logger)
     if dep_report.errors:
         bootstrap_logger.error(

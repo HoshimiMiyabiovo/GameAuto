@@ -249,9 +249,9 @@ zzz_notorious_hunt      zzz_enter_main          nikki_enter_game
 nikki_calendar          starrail_enter_main     genshin_enter_main
 azur_enter_main         qoder_open_campaign     qoder_verify_claim
 codearts_claim_daily    astudio_claim_daily     dumate_claim_daily
-lingxi_claim_daily      raccoon_claim_daily     wool_open_close_app
-wool_dismiss_update     wool_verify_log         script_checklist_sync
-press_key               wait_for_log
+lingxi_claim_daily      raccoon_claim_daily     doubaowork_claim_daily
+wool_open_close_app     wool_dismiss_update     wool_verify_log
+script_checklist_sync   press_key               wait_for_log
 ```
 
 另有流程配置里出现的 `self_update_swap` / `click_fixed` / `anchor_click` / `uia_close` 等由
@@ -373,7 +373,7 @@ press_key               wait_for_log
 |---|---|
 | `wool_claim_logs.py` | MiniMax/TRAE 等日志核验（claim 接口 200 才算成功） |
 | `qoder_claim.py` | Qoder main.log `[Campaign]` 状态，读不到一律 fail-closed |
-| `codearts_claim.py` / `astudio_claim.py` / `dumate_claim.py` / `lingxi_claim.py` / `raccoon_claim.py` | 各客户端内建领取动作 |
+| `codearts_claim.py` / `astudio_claim.py` / `dumate_claim.py` / `lingxi_claim.py` / `raccoon_claim.py` / `doubaowork_claim.py` | 各客户端内建领取动作（豆包工作：卡片「今日签到领 200 额度」+ 前端日志证据） |
 | `wool_app_session.py` | 客户端会话/窗口复用 |
 | `wool_progress.py` | 当日账本 `data/cache/wool_daily_state.json`（ok/failed/skipped/stopped） |
 | `trae_activation.py` | 托盘/窗口唤醒辅助 |

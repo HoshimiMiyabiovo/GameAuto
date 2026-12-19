@@ -41,6 +41,7 @@ import win32process
 from ..settings import manager as cfg_manager
 from ..settings.defaults import DEFAULT_GAME_SHOT
 from ..settings.paths import GAME_SHOT_DIR
+from .file_ownership import ensure_owner_full_control
 
 try:  # Windows 标准库；非 Windows 环境（含纯逻辑回归）允许缺席
     import winsound
@@ -366,6 +367,7 @@ class GameShotService:
                 # optimize=True 在 1920x1080 上要 1s+，会把"按键即截"拖成卡顿。
                 # 低压缩级别换速度，本地留存的图片大一点无所谓。
                 img.save(path, "PNG", compress_level=1)
+            ensure_owner_full_control(path)
 
             if self._config.get("sound", True) and winsound is not None:
                 try:

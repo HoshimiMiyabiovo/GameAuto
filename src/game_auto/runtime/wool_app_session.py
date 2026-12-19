@@ -3,10 +3,13 @@
 
 职责
 ----
-给「奖励只认当天打开过客户端、不需要点任何按钮」的应用做统一的
+给「打开后停留、再按 pid 精确关闭」型羊毛流程做统一的
 **停留 + 关闭** 收尾。首个用户是商汤小浣熊桌面端（口径：
 「每天打开一次再关闭就行了」）；2026-12-02 起豆包工作（DoubaoWork，
-本 Agent 的宿主应用）也走这条动作（口径「每天打开 5s 关闭即可」）。
+本 Agent 的宿主应用）也走这条动作（原口径「每天打开 5s 关闭即可」；
+2026-12-17 起其奖励改为「每日签到」，由前置步骤 `doubaowork_claim_daily`
+核验，本动作只做收尾——复用的跨天实例不再按「今天没重新打开」判失败，
+仍只记账不关闭）。
 启动、找窗口仍由
 `foreground_flow_runner.run_flow` 既有链路负责（它是所有流程的公共骨架），
 本模块只接管「窗口已经在了，接下来要不要关、怎么关」。
@@ -57,6 +60,11 @@ DEFAULT_HOLD_SEC = 10.0
 DEFAULT_CLOSE_TIMEOUT_SEC = 20.0
 DEFAULT_MAX_PROCESS_AGE_SEC = 600.0
 _POLL_SEC = 0.5
+
+# 已有前置领取/签到核验步的羊毛流程：复用实例不再以「今天重新打开过客户端」
+# 判定入账，跨天旧实例照常只记账不关闭（2026-12-17 豆包工作新增签到核验，
+# 成败由 doubaowork_claim_daily 步骤核验，不靠「今天重新打开过」）。
+CLAIM_VERIFIED_REUSE_FLOWS = frozenset({"DOUBAOWORK"})
 
 
 def _pid_is_self_ancestor(pid: int) -> bool:
@@ -196,7 +204,9 @@ def open_close_app_once(
     ----
     hwnd / pid : run_flow 已定位到的目标窗口与进程（pid 可能被窗口承载进程改写）。
     reused_window : run_flow 是否复用了"执行前就已存在"的窗口。True 时本函数
-        只记账不动作（今天已经被打开过，关掉等于打断用户）。
+        只记账不动作（今天已经被打开过，关掉等于打断用户）。跨天旧实例对
+        「打开即入账」型流程拒绝假成功；在 CLAIM_VERIFIED_REUSE_FLOWS 里的
+        流程（前置签到已核验）照常只记账成功。
     launched_after : run_flow 本轮拉起进程的时刻（time.time()；复用窗口时为 0）。
         目标 pid 在这之前就已存在 → 不是本轮拉起的进程，只记账不关闭。
     step : 流程配置里的步骤字典，可含 hold_sec / close_timeout_sec /
@@ -213,6 +223,13 @@ def open_close_app_once(
 
     if reused_window:
         if pid and _created_before_today(int(pid)):
+            if str(flow_key or "").strip().upper() in CLAIM_VERIFIED_REUSE_FLOWS:
+                logger.info(
+                    '[%s] 复用的 %s 实例跨天未重启，但流程已有前置签到核验步，只记账不关闭',
+                    flow_key,
+                    app_label,
+                )
+                return True, f"复用已开启的 {app_label}，无需打开"
             logger.warning(
                 '[%s] 该 %s 实例是今天 0 点前启动的（跨天未关），「打开一次」型奖励无法确认今日已入账，拒绝假成功并保留进程',
                 flow_key,

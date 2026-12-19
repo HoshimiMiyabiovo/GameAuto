@@ -15,6 +15,8 @@ import os
 import socket
 import tempfile
 
+from ...services.file_ownership import ensure_owner_full_control
+
 PROTOCOL_VERSION = 1
 HOST = '127.0.0.1'
 
@@ -61,6 +63,7 @@ def write_json(path: str, data) -> None:
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
+    ensure_owner_full_control(path)
 
 
 def send_message(sock: socket.socket, message: dict, payload: bytes = None) -> None:

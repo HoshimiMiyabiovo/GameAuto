@@ -36,6 +36,7 @@ from sandbox_temp import install  # noqa: E402
 install()
 
 import game_auto.runtime.background_template_runner as btr  # noqa: E402
+import game_auto.runtime.endfield_war_echo as ew  # noqa: E402
 import game_auto.runtime.task_batch_runner as tbr  # noqa: E402
 import game_auto.settings.manager as cfg_manager  # noqa: E402
 
@@ -106,7 +107,8 @@ def test_iter_periodic_flows():
     check("版本周期 2 条", all(k in keys for k in ("HSR_VERSION_SHOP", "WUWA_VERSION_SHOP")))
     check("N 天周期 1 条", "EF_WAR_ECHO" in keys)
     cycle_by_key = {r["flow_key"]: r["cycle"] for r in rows}
-    check("周期标签", cycle_by_key["EF_WAR_ECHO"] == "每14天"
+    # 战争回响 2026-12-19 起按赛季轮换周对齐（每周换一批三关），文案随之改「每周」
+    check("周期标签", cycle_by_key["EF_WAR_ECHO"] == "每周"
           and cycle_by_key["ZZZ_NOTORIOUS_HUNT"] == "每周"
           and cycle_by_key["HSR_VERSION_SHOP"] == "版本"
           and cycle_by_key["HSR_MONTHLY"] == "每月", str(cycle_by_key))
@@ -179,6 +181,7 @@ def test_scheduler_short_circuit():
                 patch.object(tbr, "is_periodic_flow_enabled", return_value=True), \
                 patch.object(tbr, "_verify_interval_flow_result", return_value=None), \
                 patch.object(tbr, "_ensure_ok_ef_war_echo_task", return_value=Path(".")), \
+                patch.object(ew, "evaluate_gate", return_value=None), \
                 _patch_maintenance(None):
             ctrl = FakeController()
             one = tbr._run_pending_interval_flow(ctrl, "ArknightsEndfield")

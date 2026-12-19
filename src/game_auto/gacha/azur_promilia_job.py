@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from ..settings.paths import AZUR_GACHA_CAPTURE_DIR
+from ..services.file_ownership import ensure_owner_full_control
 from .azur_promilia_kcp import GachaRecord
 from .azur_promilia_sync import build_rows, resolve_record_uid, summarize
 
@@ -229,6 +230,7 @@ class AzurCaptureJob:
             return
         try:
             self.stop_path.write_text("stop", encoding="utf-8")
+            ensure_owner_full_control(self.stop_path)
         except OSError as exc:
             LOGGER.warning("[蓝色星原抽卡] 写停止标志失败：%s", exc)
             return

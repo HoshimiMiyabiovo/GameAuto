@@ -28,6 +28,7 @@ runner 只留编排。
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -39,6 +40,44 @@ _LOGGER = logging.getLogger("GameAutomation")
 # 模板图缓存：避免每次匹配都 Image.open 读盘（抄 ok-script FeatureSet 预加载思路）
 _TEMPLATE_IMAGE_CACHE: Dict[str, Any] = {}
 _TEMPLATE_CACHE_LIMIT = 64
+# 模板匹配参数兜底（与 run_flow 的默认 match_scales / match_confidences 同源）。
+DEFAULT_MATCH_SCALES: Tuple[float, ...] = (1.0, 1.25, 0.8)
+DEFAULT_MATCH_CONFIDENCES: Tuple[float, ...] = (0.9, 0.85, 0.8)
+
+
+def _coerce_match_values(values, *, kind: str) -> List[float]:
+    """清洗模板匹配参数：返回有效浮点列表；空列表表示没给有效值，由调用方回落默认。"""
+    out: List[float] = []
+    if values is None or isinstance(values, (str, bytes)):
+        return out
+    try:
+        items = list(values)
+    except TypeError:
+        return out
+    for item in items:
+        try:
+            value = float(item)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(value):
+            continue
+        if kind == "scale":
+            if value <= 0:
+                continue
+        elif not (0.0 < value <= 1.0):
+            continue
+        out.append(value)
+    return out
+
+
+def _normalize_match_scales(scales) -> List[float]:
+    """None/空/非法值回落到默认尺度，避免 `for scale in scales` 抛 TypeError。"""
+    return _coerce_match_values(scales, kind="scale") or list(DEFAULT_MATCH_SCALES)
+
+
+def _normalize_match_confidences(confidences) -> List[float]:
+    """None/空/非法值回落到默认阈值，避免匹配在 `min(confidences)` 处静默失败。"""
+    return _coerce_match_values(confidences, kind="confidence") or list(DEFAULT_MATCH_CONFIDENCES)
 
 
 def _get_cached_template(template_path: str) -> Optional[Any]:
@@ -79,6 +118,7 @@ def _match_template_cv2_once(
     try:
         import cv2
         import numpy as np
+        confidences = _normalize_match_confidences(confidences)
 
         def _to_array(src):
             if hasattr(src, "convert"):
@@ -105,10 +145,7 @@ def _match_template_cv2_once(
             return None
         res = cv2.matchTemplate(scr_img, tpl_img, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        try:
-            min_conf = float(min(float(c) for c in confidences))
-        except Exception:
-            return None
+        min_conf = float(min(confidences))
         if max_val >= min_conf:
             h, w = tpl_img.shape[:2]
             return int(max_loc[0] + w // 2), int(max_loc[1] + h // 2)

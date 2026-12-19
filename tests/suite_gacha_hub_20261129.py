@@ -479,6 +479,126 @@ def test_hoyo_sync_probe():
                 check("网络错误原样抛出", "网络错误" in str(exc), str(exc))
 
 
+def test_hoyo_cache_shared_read():
+    print("[3c] 米哈游缓存共享读 / 读不到要报对原因")
+    from unittest import mock
+
+    import game_auto.gacha.sync as sync_mod
+
+    api = (
+        "https://public-operation-hkrpg.mihoyo.com/common/hkrpg_gacha_record/api/getGachaLog"
+        "?authkey=SHARED&auth_appid=webview_gacha&game_biz=hkrpg_cn"
+    )
+
+    def _root(tmp):
+        root = Path(tmp)
+        cache = root / "StarRail_Data" / "webCaches" / "2.0.0.0" / "Cache" / "Cache_Data"
+        cache.mkdir(parents=True)
+        (cache / "data_1").write_bytes(b"\x00locked\x00")
+        (cache / "data_2").write_bytes(b"\x00free\x00")
+        os.utime(cache / "data_1", (time.time() + 10, time.time() + 10))
+        return root, cache
+
+    # ① 新文件被占用读不到 → 跳过它继续用旧文件，不能整体失败
+    with tempfile.TemporaryDirectory() as tmp:
+        root, cache = _root(tmp)
+
+        def fake_read(path):
+            if path.name == "data_1":
+                raise OSError(13, "sharing violation")
+            _ = cache
+            return b"\x00" + api.encode() + b"\x00"
+
+        with mock.patch.object(sync_mod, "_read_cache_bytes", fake_read):
+            candidates, unreadable = sync_mod._collect_hoyo_candidates(root, "hkrpg")
+            picked = sync_mod.extract_hoyo_api_url_candidates(root, "hkrpg")
+        check("被占用文件跳过不阻断", picked and "authkey=SHARED" in picked[0], picked[:1])
+        check("读不到的文件计数", unreadable == 1, unreadable)
+        check("_collect 与 extract 口径一致", candidates == picked, (candidates, picked))
+
+    # ② 全部读不到 → 报「缓存被占用」，不能报成「链接已过期」（否则把用户引去重开页面）
+    with tempfile.TemporaryDirectory() as tmp:
+        root, _cache = _root(tmp)
+
+        def fail_read(path):
+            raise OSError(13, "sharing violation")
+
+        with mock.patch.object(sync_mod, "_read_cache_bytes", fail_read):
+            try:
+                sync_mod.sync_hoyo_gacha("hkrpg", install_root=root)
+                check("全读不到要报占用", False, "没有抛异常")
+            except sync_mod.GachaSyncError as exc:
+                check("全读不到要报占用", "缓存读不到" in str(exc), str(exc))
+                check("全读不到不算过期", "已过期" not in str(exc), str(exc))
+
+
+def test_hoyo_rate_limit_retry():
+    print("[3d] 抽卡接口 2001 退避重试 / 中断要说清停在哪")
+    from unittest import mock
+
+    import game_auto.gacha.sync as sync_mod
+
+    api = (
+        "https://public-operation-hkrpg.mihoyo.com/common/hkrpg_gacha_record/api/getGachaLog"
+        "?authkey=FRESH&auth_appid=webview_gacha&game_biz=hkrpg_cn"
+    )
+
+    def _prepare(tmp):
+        root = Path(tmp)
+        cache = root / "StarRail_Data" / "webCaches" / "2.0.0.0" / "Cache" / "Cache_Data"
+        cache.mkdir(parents=True)
+        (cache / "data_2").write_bytes(b"\x00" + api.encode() + b"\x00")
+        return root
+
+    # ① 前两次 2001，第三次成功 → 换池后仍能把整次同步跑完（不再一刀切 break）
+    state = {"limited": 0}
+
+    def fetch_flaky(api_url, game_code, gacha_type, page, end_id):
+        if page == 1 and state["limited"] < 2:
+            state["limited"] += 1
+            raise sync_mod.GachaSyncError("抽卡接口被限流了（visit too frequently）", partial=True)
+        if page == 1:
+            return [{
+                "id": f"{gacha_type}-1", "uid": "9001", "gacha_type": str(gacha_type),
+                "name": "测试角色", "item_type": "角色", "rank_type": "5",
+                "time": "2026-12-16 20:01:30",
+            }]
+        return []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _prepare(tmp)
+        sleeps = []
+        with mock.patch.object(sync_mod, "_hoyo_fetch_page", fetch_flaky), \
+                mock.patch.object(sync_mod.time, "sleep", lambda sec: sleeps.append(sec)):
+            result = sync_mod.sync_hoyo_gacha("hkrpg", install_root=root)
+    check("2001 退避后仍成功", result["ok"] and not result["partial"], result.get("warning"))
+    check("退避梯度用上", sleeps[:1] == [sync_mod.HOYO_RATE_LIMIT_BACKOFFS[0]], sleeps[:3])
+    check("换池有间隔", sync_mod.HOYO_POOL_GAP in sleeps, sleeps[:6])
+
+    # ② 持续 2001 → partial 收尾，并说清停在哪个池、还剩几个池
+    def fetch_limited(api_url, game_code, gacha_type, page, end_id):
+        if page == 1 and gacha_type != 1:
+            raise sync_mod.GachaSyncError("抽卡接口被限流了（visit too frequently）", partial=True)
+        if page == 1:
+            return [{
+                "id": "1-1", "uid": "9001", "gacha_type": "1",
+                "name": "测试角色", "item_type": "角色", "rank_type": "5",
+                "time": "2026-12-16 20:01:30",
+            }]
+        return []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _prepare(tmp)
+        with mock.patch.object(sync_mod, "_hoyo_fetch_page", fetch_limited), \
+                mock.patch.object(sync_mod.time, "sleep", lambda *_: None):
+            result = sync_mod.sync_hoyo_gacha("hkrpg", install_root=root)
+    check("限流中断仍保留已抓数据", result["ok"] and len(result["rows"]) == 1, len(result["rows"]))
+    check("中断标明停在哪池", result["partial"] and result["stopped_pool"] == "新手跃迁",
+          result.get("stopped_pool"))
+    check("中断标明剩余池", result["remaining_pools"] == ["角色活动跃迁", "光锥活动跃迁"],
+          result.get("remaining_pools"))
+
+
 def test_wuwa_log():
     print("[4] 鸣潮日志/链接")
     from game_auto.gacha.sync import (
@@ -821,6 +941,8 @@ def main():
     test_record_tags()
     test_hoyo_cache()
     test_hoyo_sync_probe()
+    test_hoyo_cache_shared_read()
+    test_hoyo_rate_limit_retry()
     test_wuwa_log()
     test_endfield_log()
     test_catalog()

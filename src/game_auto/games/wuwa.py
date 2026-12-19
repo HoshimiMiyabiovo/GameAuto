@@ -14,6 +14,7 @@ PROFILE = GameProfile(
     sign_section="wuwa_kujiequ",
     daily_tool="ok-ww",
     daily_parser="game_auto.services.ok_ww_daily_parser:parse_latest_ok_ww_log",
+    # 今天没跑 ok-ww 就不出卡片（2026-12-19 定案「不要占位，没有就是没有」）
     daily_merge="game_auto.games.wuwa:merge_daily_log",
     verify_augment="game_auto.games.wuwa:augment_verify",
     update_window=("04:00", "11:00"),

@@ -7,10 +7,15 @@ from .hoyo_importer import (
     get_banner_name,
     get_game_config,
 )
+from .record_order import parse_record_time, sort_records
 
 
 def _sort_records(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return sorted(records, key=lambda record: (str(record.get("time", "")), str(record.get("record_id", ""))))
+    # 走真实抽序（解析后的时间 + 数值 record_id），别按时间原串比大小：
+    # 同一账号里 ISO「2026-12-16T20:03:42+08:00」与朴素「2026-12-16 20:03:42」
+    # 并存时，' ' < 'T' 会把同日记录拆成两段，垫数随之错位（2026-12-18 复盘，
+    # 详见 record_order 模块头注释）。
+    return sort_records(records)
 
 
 def _format_percent(count: int, total: int) -> str:
@@ -154,9 +159,13 @@ def build_pool_analysis(records: List[Dict[str, Any]], game_code: str) -> Dict[s
         pool["total"] += count
         pool["rank_counts"][rank] += count
         pool["item_type_counts"][item_type] += count
-        if not pool["earliest_time"] or record_time < pool["earliest_time"]:
+        # 最早/最晚时间也要按解析后的时间比：混着 ISO 与朴素写法时字符串比大小会
+        # 把「2026-12-16 20:04」判早于「2026-12-16T20:03」（' ' < 'T'），卡池时间
+        # 范围就会显示错日子。
+        record_dt = parse_record_time(record_time)
+        if not pool["earliest_time"] or record_dt < parse_record_time(pool["earliest_time"]):
             pool["earliest_time"] = record_time
-        if record_time > pool["latest_time"]:
+        if record_dt > parse_record_time(pool["latest_time"]):
             pool["latest_time"] = record_time
 
         if rank == high_rank:

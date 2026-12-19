@@ -1,13 +1,19 @@
-"""每日进度占位卡不得冒充「未完成」回归（2026-12-11）。
+"""每日进度不做占位卡片回归（2026-12-19 口径）。
 
-背景：2026-12-11 用户还没开始跑，每日进度页却显示「2026-12-11 记录：2 款游戏，
-0 完成，0 失败，2 未完成」。当天库里一条记录都没有，那两张卡片是
-`_inject_external_log_progress`（异环）与 `_ensure_baijing_placeholder`（白荆）
-注入的占位卡；`_attach_completion_state` 把它们判成 pending，QML 直接按
-「未完成」计入汇总——把"没跑过"说成了"跑了没做完"。
+历史：2026-12-11 曾在异环/白荆没有当日数据时注入「待执行」占位卡，并打
+`not_started` 让 UI 显示「未开始」而不是「未完成」（见 changelog 12-11）。
 
-口径：占位卡打 `not_started=True`，UI 单独显示「未开始 / 待执行」并排除出
-「未完成」计数；库里已有真实记录、或当日脚本日志存在时不得打该标记。
+2026-12-19 用户定案推翻该口径：**「不要占位，没有就是没有」**——当天没跑过的
+游戏不进每日进度页，也不进汇总条。占位卡会让人误以为「今天有记录」，而且
+鸣潮曾因为「有日志但没跑成」被算成失败，占位与真实记录混在一起更难分辨。
+
+现口径：
+  1. `_inject_external_log_progress` 只处理「今天真有脚本日志」的游戏，
+     `latest_daily_log()` 返回 None 时直接跳过，不生成任何卡片；
+  2. 库里/API 已有记录的卡片保持原样，不会被空占位合并出「待执行」假任务；
+  3. 白荆这类无外部日志的游戏，当天没写库就不出现（`_ensure_baijing_placeholder`
+     已删除，`GameProfile.always_placeholder` / `empty_daily` / `build_empty_daily`
+     一并移除）。
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_daily_placeholder_not_started_20261211.py
 """
@@ -47,7 +53,6 @@ def _inject(games, log_by_game=None):
 
     with patch.object(base.GameProfile, "latest_daily_log", _fake_latest):
         dp._inject_external_log_progress(FakeBridge(), games)
-        dp._ensure_baijing_placeholder(FakeBridge(), games)
     return games
 
 
@@ -55,50 +60,18 @@ def _by_key(games, key):
     return [g for g in games if g.get("game_key") == key]
 
 
-def test_placeholder_marked():
-    print("[1] 今日无记录：占位卡必须带 not_started")
+def test_no_placeholder_without_log():
+    print("[1] 今天哪个游戏都没日志：一张卡片都不生成")
     games = _inject([])
-    nte = _by_key(games, "nte")
-    baijing = _by_key(games, "baijing")
-    check("异环占位卡存在", len(nte) == 1, games)
-    check("白荆占位卡存在", len(baijing) == 1, games)
-    check("异环占位卡 not_started=True", bool(nte) and nte[0].get("not_started") is True, nte)
-    check("白荆占位卡 not_started=True",
-          bool(baijing) and baijing[0].get("not_started") is True, baijing)
-    # 占位卡仍要保留可见的任务清单（异环「游戏内每日」/白荆内置流程）
-    check("异环占位保留「游戏内每日」",
-          bool(nte) and any(t.get("task_name") == "游戏内每日" for t in nte[0].get("tasks") or []),
-          nte)
-    check("白荆占位保留内置任务清单",
-          bool(baijing) and len(baijing[0].get("tasks") or []) > 0, baijing)
+    check("games 保持为空", games == [], games)
+    check("没有异环占位卡", not _by_key(games, "nte"), games)
+    check("没有白荆卡片", not _by_key(games, "baijing"), games)
+    check("没有任何卡片带 not_started",
+          not any(g.get("not_started") for g in games), games)
 
 
-def test_real_record_not_marked():
-    print("[2] 库里有真实记录：合并占位任务但不打 not_started")
-    games = [{
-        "game_key": "nte",
-        "game_name": "异环",
-        "uid": "",
-        "nickname": "",
-        "is_all_success": False,
-        "has_failed": False,
-        "progress_percent": 0,
-        "tasks": [{"task_key": "社区签到", "task_name": "社区签到",
-                   "status": "success", "message": ""}],
-        "errors": [],
-    }]
-    _inject(games)
-    nte = _by_key(games, "nte")
-    check("真实记录卡片只有一张", len(nte) == 1, games)
-    check("真实记录卡片不带 not_started",
-          bool(nte) and not nte[0].get("not_started"), nte)
-    check("真实记录的任务没被占位覆盖",
-          bool(nte) and any(t.get("task_name") == "社区签到" for t in nte[0].get("tasks") or []),
-          nte)
-
-
-def test_log_present_not_marked():
-    print("[3] 当日脚本日志存在：注入的是真实进度，不打 not_started")
+def test_real_log_still_injected():
+    print("[2] 当天有脚本日志：照常注入真实进度")
     log = {
         "game_key": "nte",
         "game_name": "异环",
@@ -114,35 +87,63 @@ def test_log_present_not_marked():
     games = _inject([], log_by_game={"nte": log})
     nte = _by_key(games, "nte")
     check("日志卡片存在", len(nte) == 1, games)
-    check("日志卡片不带 not_started", bool(nte) and not nte[0].get("not_started"), nte)
+    check("卡片就是日志内容（有「日常领取」）",
+          bool(nte) and any(t.get("task_name") == "日常领取" for t in nte[0].get("tasks") or []),
+          nte)
 
 
-def test_baijing_not_duplicated():
-    print("[4] 白荆已有卡片：不重复注入占位")
+def test_existing_record_untouched():
+    print("[3] 已有记录但当天没日志：原数据保持，不合并空占位")
     games = [{
-        "game_key": "baijing",
-        "game_name": "白荆回廊",
+        "game_key": "nte",
+        "game_name": "异环",
         "uid": "",
         "nickname": "",
         "is_all_success": False,
         "has_failed": False,
         "progress_percent": 0,
-        "tasks": [{"task_key": "daily", "task_name": "日常任务",
+        "tasks": [{"task_key": "签到", "task_name": "签到",
                    "status": "success", "message": ""}],
         "errors": [],
     }]
+    before = [dict(g) for g in games]
+    _inject(games)
+    nte = _by_key(games, "nte")
+    check("卡片只有一张", len(nte) == 1, games)
+    check("任务清单没被塞进「游戏内每日」假任务",
+          bool(nte) and [t.get("task_name") for t in nte[0]["tasks"]] == ["签到"], nte)
+    check("原有数据完全没动", games == before, games)
+
+
+def test_baijing_only_from_real_records():
+    print("[4] 白荆：只有真实写库的卡片，不会被补出来")
+    games = _inject([])
+    check("无记录 → 不出现白荆卡片", not _by_key(games, "baijing"), games)
+
+    real = {
+        "game_key": "baijing",
+        "game_name": "白荆回廊",
+        "uid": "",
+        "nickname": "",
+        "is_all_success": True,
+        "has_failed": False,
+        "progress_percent": 100,
+        "tasks": [{"task_key": "daily", "task_name": "日常任务",
+                   "status": "success", "message": ""}],
+        "errors": [],
+    }
+    games = [real]
     _inject(games)
     baijing = _by_key(games, "baijing")
-    check("白荆卡片仍只有一张", len(baijing) == 1, games)
-    check("已有白荆卡片不带 not_started",
-          bool(baijing) and not baijing[0].get("not_started"), baijing)
+    check("有真实记录时卡片仍在", len(baijing) == 1, games)
+    check("真实记录原样保留", baijing and baijing[0] == real, baijing)
 
 
 def main():
-    test_placeholder_marked()
-    test_real_record_not_marked()
-    test_log_present_not_marked()
-    test_baijing_not_duplicated()
+    test_no_placeholder_without_log()
+    test_real_log_still_injected()
+    test_existing_record_untouched()
+    test_baijing_only_from_real_records()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

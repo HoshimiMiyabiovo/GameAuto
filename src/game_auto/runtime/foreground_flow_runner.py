@@ -3,7 +3,9 @@ import glob
 import importlib
 import json
 import logging
+import math
 import os
+import random
 import re
 import subprocess
 import threading
@@ -30,6 +32,7 @@ from .flow_config_schema import (
 from .skip_signals import is_updating_skip
 from ..settings.paths import BASE_DIR, CACHE_DIR, ensure_flow_config_path
 from ..services.task_heartbeat_watchdog import beat_thread_heartbeat
+from ..services.file_ownership import ensure_owner_full_control
 
 # ── pyautogui fail-safe 全局关闭（2026-11-10 定案）─────────────────────
 # pyautogui 的 FAILSAFE 把"鼠标顶到左上角 (0,0)"当紧急停止，但它的触发条件
@@ -1324,6 +1327,10 @@ def _locate_template_on_screen(
     `_match_template_cv2_once` 的 runner 全局名，测试对这两个名字的打桩才生效
     （见 flow_vision 模块 docstring 的兼容契约）。
     """
+    # 调用方漏传 scales/confidences（None）时按默认参数继续匹配，绝不让
+    # `for scale in scales` 抛 TypeError 被外层吞成「未命中」（2026-12-17 游历）。
+    scales = _flow_vision._normalize_match_scales(scales)
+    confidences = _flow_vision._normalize_match_confidences(confidences)
     tpl0 = _get_cached_template(template_path)
     if tpl0 is None:
         return None
@@ -1396,6 +1403,8 @@ def _locate_template_in_window(
     **刻意留在 runner**：它要调 runner 全局名的 `_window_rect` 与
     `_locate_template_on_screen`，`mock.patch.object(ffr, ...)` 打桩才生效。
     """
+    scales = _flow_vision._normalize_match_scales(scales)
+    confidences = _flow_vision._normalize_match_confidences(confidences)
     if not os.path.exists(template_path):
         return None
     rect = _window_rect(hwnd)
@@ -1428,7 +1437,9 @@ def _locate_template_in_window(
     except OSError:
         # 桌面临时不可用（锁屏/RDP/窗口刚关闭），视为未命中而非崩溃
         return None
-    except Exception:
+    except Exception as exc:
+        # 不再静默吞异常：至少留 debug 线索，避免把真正的调用错误当成「未命中」。
+        _LOGGER.debug("[模板] 整屏定位异常: %s", exc)
         screen_center = None
     if screen_center:
         return screen_center[0] - left, screen_center[1] - top
@@ -1861,7 +1872,8 @@ def _fixed_click_point(hwnd: int, step: dict) -> Optional[Tuple[int, int]]:
 
 def _click_window_local(hwnd: int, x_local: int, y_local: int, clicks: int = 1,
                         interval: float = 0.2, background: bool = False,
-                        hold_sec: Optional[float] = None):
+                        hold_sec: Optional[float] = None,
+                        human_move: bool = False):
     """窗口内点击。默认前台真实输入（pyautogui），XM/CJ 等游戏只吃这个。
 
     background=True 才是 ok-script 式 PostMessage 后台点击，需按 step/cfg
@@ -1869,6 +1881,8 @@ def _click_window_local(hwnd: int, x_local: int, y_local: int, clicks: int = 1,
     （其 DOWN/UP 之间已有 20ms 间隔，天然是按住式）。
     hold_sec 交给 `_pyautogui_click_guarded`：None=全局默认按住，
     0=显式瞬时，>0=指定时长。
+    human_move=True 时先按人手缓动轨迹移鼠（起步慢→滑行→刹停）、停稳再按，
+    目前只给小浣熊签到用；默认 False 保持其它流程原有的单次落点行为。
 
     返回值：True=已发出点击；False=前台点击被防护闸拦下（没有发任何输入）。
     """
@@ -1901,7 +1915,10 @@ def _click_window_local(hwnd: int, x_local: int, y_local: int, clicks: int = 1,
             block_reason, hwnd, x_local, y_local,
         )
         return False
-    _pyautogui_click_guarded(sx, sy, clicks=clicks, interval=interval, hold_sec=hold_sec)
+    _pyautogui_click_guarded(
+        sx, sy, clicks=clicks, interval=interval, hold_sec=hold_sec,
+        human_move=bool(human_move),
+    )
     return True
 
 
@@ -1964,20 +1981,131 @@ except (TypeError, ValueError):
     DEFAULT_CLICK_HOLD_SEC = 0.06
 
 
+# ── 人手缓动移鼠（2026-12-16 用户口径：小浣熊签到不要瞬间把鼠标挪过去点击，
+# 要一点点模拟人手的启动/停止再点）────────────────────────────────────
+# 仅 human_move=True 的点击路径启用；其它流程默认仍是 pyautogui.moveTo 一次落点
+# （既有套件按「moveTo 只调用一次」锁行为，别全局打开）。
+HUMAN_MOVE_MIN_SEC = 0.16       # 再近也走满 ~0.16s，避免「闪一下」
+HUMAN_MOVE_MAX_SEC = 0.48       # 远距离封顶，别让每次点击都等半秒以上
+HUMAN_MOVE_BASE_SEC = 0.12      # 起步时长 + 距离折算
+HUMAN_MOVE_PER_PX_SEC = 1.0 / 2400.0
+HUMAN_MOVE_STEP_SEC = 0.012     # 轨迹点间隔（≈80Hz，看起来是连续滑动）
+HUMAN_MOVE_MIN_STEPS = 8
+HUMAN_MOVE_MAX_STEPS = 60
+HUMAN_CLICK_SETTLE_SEC = 0.12   # 到点后停稳再按（人手刹停→按下，不是落点瞬发）
+
+
+def _human_move_duration(distance: float) -> float:
+    """按距离估算缓动时长（秒）：近处短、远处封顶。"""
+    dist = max(0.0, float(distance))
+    return min(
+        HUMAN_MOVE_MAX_SEC,
+        max(HUMAN_MOVE_MIN_SEC, HUMAN_MOVE_BASE_SEC + dist * HUMAN_MOVE_PER_PX_SEC),
+    )
+
+
+def _human_ease(t: float) -> float:
+    """五次 smoothstep（min-jerk）：起止速度和加速度都为 0，即起步/刹停都慢。"""
+    t = min(1.0, max(0.0, float(t)))
+    return t * t * t * (10.0 + t * (6.0 * t - 15.0))
+
+
+def _human_move_path(
+    start: Tuple[int, int],
+    end: Tuple[int, int],
+    duration: Optional[float] = None,
+    rng=None,
+) -> List[Tuple[int, int]]:
+    """生成人手缓动轨迹（整数点列，不含起点、末点精确等于 end）。
+
+    - min-jerk 缓动：先慢起步、中段快、再慢刹停；
+    - 叠一条 ≤3px 的侧向弧线 + 亚像素级轻抖（rng 提供，可注入种子做回归）；
+    - 点列去重但保留终点，调用方只负责逐步 moveTo 与步间隔。
+    """
+    sx, sy = int(start[0]), int(start[1])
+    ex, ey = int(end[0]), int(end[1])
+    dx, dy = ex - sx, ey - sy
+    dist = math.hypot(dx, dy)
+    if dist < 1.0:
+        return [(ex, ey)]
+    dur = _human_move_duration(dist) if duration is None else max(0.0, float(duration))
+    if dur <= 0:
+        steps = 1
+    else:
+        steps = int(round(dur / HUMAN_MOVE_STEP_SEC))
+        steps = max(HUMAN_MOVE_MIN_STEPS, min(HUMAN_MOVE_MAX_STEPS, steps))
+    arc_amp = min(3.0, max(0.6, dist * 0.004))
+    arc_sign = 1.0
+    jitter_amp = 0.0
+    if rng is not None:
+        arc_sign = 1.0 if rng.random() < 0.5 else -1.0
+        jitter_amp = rng.uniform(0.0, 0.6)
+    nx, ny = -dy / dist, dx / dist
+    points: List[Tuple[int, int]] = []
+    for i in range(1, steps + 1):
+        s = _human_ease(i / steps)
+        arc = arc_amp * arc_sign * math.sin(math.pi * s)
+        wobble = jitter_amp * math.sin(math.pi * s * 3.0)
+        px = sx + dx * s + nx * (arc + wobble)
+        py = sy + dy * s + ny * (arc + wobble)
+        p = (int(round(px)), int(round(py)))
+        if p == (sx, sy):
+            continue
+        if not points or points[-1] != p:
+            points.append(p)
+    if not points or points[-1] != (ex, ey):
+        points.append((ex, ey))
+    return points
+
+
+def _human_move_to(x: int, y: int, duration: Optional[float] = None) -> int:
+    """按人手缓动轨迹分步移动鼠标到屏幕坐标 (x, y)，返回实际移动步数。
+
+    每一步 `pyautogui.moveTo(..., _pause=False)`（默认 PAUSE 0.1s/步会把几十步
+    拖成几秒）；步间隔由总时长均摊，到点后的短暂停顿由点击调用方负责。
+    """
+    target = (int(x), int(y))
+    try:
+        cur = pyautogui.position()
+        start = (int(cur[0]), int(cur[1]))
+    except Exception as exc:  # 极少数桌面会话读不到光标：退化为一步落点，别卡流程
+        _LOGGER.debug("[鼠标] 读取光标位置失败，退回单步移动: %s", exc)
+        start = target
+    dist = math.hypot(target[0] - start[0], target[1] - start[1])
+    dur = _human_move_duration(dist) if duration is None else max(0.0, float(duration))
+    points = _human_move_path(start, target, duration=dur, rng=random)
+    step_sec = dur / max(1, len(points))
+    for i, (px, py) in enumerate(points):
+        pyautogui.moveTo(px, py, _pause=False)
+        if i + 1 < len(points):
+            time.sleep(step_sec)
+    _LOGGER.info(
+        "[鼠标] 人手缓动移鼠 %d 步 → (%d, %d)，约 %.2fs",
+        len(points), target[0], target[1], dur,
+    )
+    return len(points)
+
+
 def _pyautogui_click_guarded(x: int, y: int, clicks: int = 1, interval: float = 0.2,
-                             button: str = "left", hold_sec: Optional[float] = None):
+                             button: str = "left", hold_sec: Optional[float] = None,
+                             human_move: bool = False):
     """前台点击统一收口：默认走极短按住式点击。
 
     hold_sec=None → 用 `DEFAULT_CLICK_HOLD_SEC`（全局默认，所有调用点自动受益）；
     hold_sec=0    → 显式瞬时 `pyautogui.click`（确有需要时才用）；
     hold_sec>0    → 按住指定秒数（如绝区零启动器用 0.08）。
+    human_move=True → 先走人手缓动移鼠、停稳再按（小浣熊签到，2026-12-16 起）。
     """
     hold = DEFAULT_CLICK_HOLD_SEC if hold_sec is None else max(0.0, float(hold_sec))
     try:
         if hold > 0:
             _pyautogui_click_held(int(x), int(y), hold, clicks=clicks,
-                                  interval=interval, button=button)
+                                  interval=interval, button=button,
+                                  human_move=bool(human_move))
         else:
+            if human_move:
+                _human_move_to(int(x), int(y))
+                time.sleep(HUMAN_CLICK_SETTLE_SEC)
             pyautogui.click(int(x), int(y), clicks=clicks, interval=interval, button=button)
     except pyautogui.FailSafeException as exc:
         # pyautogui.FAILSAFE 已全局关闭，正常路径进不来；保留兜底以防
@@ -1989,7 +2117,7 @@ def _pyautogui_click_guarded(x: int, y: int, clicks: int = 1, interval: float = 
 
 def _pyautogui_click_held(
     x: int, y: int, hold_sec: float = 0.08, clicks: int = 1,
-    interval: float = 0.2, button: str = "left",
+    interval: float = 0.2, button: str = "left", human_move: bool = False,
 ):
     """按住式点击：Unity 启动器的按钮不认瞬时 `pyautogui.click`。
 
@@ -2001,7 +2129,12 @@ def _pyautogui_click_held(
     """
     count = max(1, int(clicks))
     try:
-        pyautogui.moveTo(int(x), int(y))
+        if human_move:
+            _human_move_to(int(x), int(y))
+            # 手到位后短暂停顿再按下：模拟「刹停→点击」，不是落点瞬间触发。
+            time.sleep(HUMAN_CLICK_SETTLE_SEC)
+        else:
+            pyautogui.moveTo(int(x), int(y))
         for i in range(count):
             pyautogui.mouseDown(button=button)
             try:
@@ -2743,8 +2876,9 @@ def _act_wool_open_close_app(ctx: _StepActionContext) -> _StepActionResult:
     """「打开一次再关闭」型羊毛任务的收尾动作（商汤小浣熊 / 豆包工作）。
 
     2026-12-09 起小浣熊的积分要先手动领取（见 `_act_raccoon_claim_daily`），本动作
-    只负责收尾；豆包工作仍是「打开即完成」。三条安全闸在 wool_app_session：复用
-    实例不关 / 宿主祖先进程不关 / 非本轮拉起的进程不关。
+    只负责收尾；豆包工作 2026-12-17 起也先走 `doubaowork_claim_daily` 签到核验
+    （卡片「今日签到领 200 额度」→ 点「立即签到」），本动作只负责收尾关闭。
+    三条安全闸在 wool_app_session：复用实例不关 / 宿主祖先进程不关 / 非本轮拉起的进程不关。
     """
     from .wool_app_session import open_close_app_once
 
@@ -2963,6 +3097,11 @@ _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
         style=_STYLE_TIMEOUT, timeout_default=90),
     # 商汤小浣熊：左下角「今日积分待领取 300」卡片 → 点「领取积分」→ 三态识别
     "raccoon_claim_daily": _custom_action(_act_raccoon_claim_daily, "小浣熊每日积分领取完成"),
+    # 豆包工作：左侧栏底部「今日签到领 200 额度」卡片 → 点「立即签到」→
+    # 核验卡片消失 / 已签态 / 应用前端日志今日签到记录（全 OCR 零模板）
+    "doubaowork_claim_daily": _module_action(
+        ".doubaowork_claim", "claim_daily", "豆包工作每日签到完成",
+        style=_STYLE_TIMEOUT, timeout_default=90),
     # 「打开一次再关闭」型羊毛任务的收尾（商汤小浣熊 / 豆包工作）
     "wool_open_close_app": _custom_action(_act_wool_open_close_app, "打开即关完成"),
     # MiniMax：关掉「更新已来」公告弹窗（非致命，关不掉也继续）
@@ -3108,11 +3247,17 @@ def _collect_failure_evidence(
     max_attempts: int,
     step_enable_ocr: bool,
     error: str = "未匹配模板/OCR（超过重试上限）",
+    log_panel_frac=None,
 ) -> None:
     """步骤重试耗尽时抓当帧 OCR + 截图并落库（一次识别，两处复用）。
 
     error 允许调用方覆盖：2026-11-03 崩铁自塑尘脂是 action 分支自己失败返回，
     以前只把原因写进日报一行，日志和 flow_failures 全空，事后查不出点歪在哪。
+
+    log_panel_frac：日志面板相对区域，取不到时用步骤自己的 ocr_region_frac。
+    小字面板单独裁剪放大再识别（见 runtime/log_panel_ocr.py），识别行写进
+    extra["log_panel_texts"] 并打一条 warning——CJ「确认开打」那类步骤的
+    成败证据就在面板上，整窗 OCR 只会剩下时间戳。
     """
     ocr_results = None
     try:
@@ -3134,6 +3279,22 @@ def _collect_failure_evidence(
         logger.debug("[%s] 输出 OCR 失败样本异常: %s", flow_key, exc)
     # 失败取证：截图 + 当帧文字 + 结构化落库（复用上面的 OCR 结果，
     # 不重复识别），供 tools/flow_failure_report.py 事后聚合分析
+    # 日志面板小字单独再识别一次（区域优先步骤自己的 ocr_region_frac，
+    # 其次流程级 log_panel_ocr.region_frac；都没有就不做，不知道面板在哪）
+    panel: Dict[str, Any] = {}
+    try:
+        from .log_panel_ocr import capture_log_panel
+
+        panel = capture_log_panel(
+            logger,
+            hwnd,
+            frac=step.get("ocr_region_frac") or log_panel_frac,
+            tag=f"{flow_key}_{name}",
+        )
+        for line in (panel.get("lines") or [])[:12]:
+            logger.warning('[%s] 日志面板原文: %s', flow_key, line)
+    except Exception as exc:
+        logger.debug("[%s] 日志面板取证异常（已忽略）: %s", flow_key, exc)
     try:
         from .flow_diagnostics import record_failure
 
@@ -3154,6 +3315,10 @@ def _collect_failure_evidence(
                 "ocr_anchor": step.get("ocr_anchor"),
                 "max_attempts": max_attempts,
                 "kind": "flow_step",
+                "log_panel_texts": panel.get("lines") or [],
+                "log_panel_region": panel.get("region"),
+                "log_panel_scale": panel.get("scale") or 0,
+                "log_panel_note": panel.get("reason") or "",
             },
         )
     except Exception as exc:
@@ -3266,6 +3431,7 @@ def _log_script_version(flow_key: str, exe_path: str, logger: logging.Logger) ->
             _SCRIPT_VERSION_STATE.parent.mkdir(parents=True, exist_ok=True)
             _SCRIPT_VERSION_STATE.write_text(
                 json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+            ensure_owner_full_control(_SCRIPT_VERSION_STATE)
         except Exception as exc:  # noqa: BLE001 - 同上，展示性状态，失败不影响流程
             logger.debug('[%s] 写脚本版本状态失败: %s', flow_key, exc)
 
@@ -4525,6 +4691,67 @@ def _capture_wool_success_evidence(logger, flow_key: str, hwnd, spec, cfg=None) 
             pass
 
 
+def _flow_log_panel_frac(cfg: Any):
+    """流程级日志面板区域（flow_configs 的 log_panel_ocr.region_frac）。
+
+    取不到返回 None——没有配置就不做面板取证，别拿全窗猜面板在哪。
+    """
+    try:
+        panel = (cfg or {}).get("log_panel_ocr") or {}
+        return panel.get("region_frac") or None
+    except Exception:
+        return None
+
+
+def _capture_log_panel_progress(
+    logger: logging.Logger,
+    flow_key: str,
+    hwnd: int,
+    spec: "_StepSpec",
+    step: Dict[str, Any],
+    cfg: Any,
+) -> None:
+    """关键步骤成功后把日志面板原文记一行（2026-12-18 CJ 取证升级）。
+
+    为什么放在成功路径：CJ 这类"点完看面板有没有回显"的流程，成功后**下一步
+    的判据就是面板文字**。只在最终失败时抓一帧，等于放弃中间过程——三次点击
+    里哪一次没回显就分不出来。每步存一行，工具自己的日志就进了 auto_runner.log，
+    事后不用再碰工具安装目录。
+
+    只在流程配置打开时才做（log_panel_ocr.capture_every_step），每步多一次
+    截图+识别（约 0.3~1s），不是所有流程都值得。旁路取证，异常一律吞掉。
+    """
+    try:
+        panel_cfg = (cfg or {}).get("log_panel_ocr") or {}
+        if not panel_cfg.get("enabled") or not panel_cfg.get("capture_every_step"):
+            return
+        from .log_panel_ocr import capture_log_panel
+
+        panel = capture_log_panel(
+            logger,
+            hwnd,
+            frac=step.get("ocr_region_frac") or panel_cfg.get("region_frac"),
+            scale=panel_cfg.get("scale"),
+            max_lines=panel_cfg.get("max_lines"),
+            tag=f"{flow_key}_s{spec.no}",
+        )
+        lines = panel.get("lines") or []
+        if lines:
+            logger.info(
+                '[%s] 步骤%s 日志面板: %s', flow_key, spec.no, " | ".join(lines[-4:])
+            )
+        else:
+            logger.debug(
+                '[%s] 步骤%s 日志面板未读出文字（%s）',
+                flow_key, spec.no, panel.get("reason") or "empty",
+            )
+    except Exception as exc:  # noqa: BLE001 - 旁路取证，失败只记 debug
+        try:
+            logger.debug("[%s] 日志面板取证异常（忽略）: %s", flow_key, exc)
+        except Exception:
+            pass
+
+
 def run_flow(
     logger: logging.Logger,
     flow_key: str,
@@ -4990,6 +5217,7 @@ def run_flow(
                         retry_count=step_attempts[i],
                         max_attempts=spec.max_attempts,
                         step_enable_ocr=spec.enable_ocr,
+                        log_panel_frac=_flow_log_panel_frac(cfg),
                     )
 
                     return False, f"[{flow_key}] 步骤失败: {spec.name} 未匹配模板/OCR（超过重试上限）"
@@ -5131,6 +5359,7 @@ def run_flow(
                         max_attempts=spec.max_attempts,
                         step_enable_ocr=spec.enable_ocr,
                         error=str(dispatch_msg)[:500],
+                        log_panel_frac=_flow_log_panel_frac(cfg),
                     )
                     return False, dispatch_msg
 
@@ -5176,6 +5405,7 @@ def run_flow(
                             max_attempts=spec.max_attempts,
                             step_enable_ocr=spec.enable_ocr,
                             error=f"确认失败: {reason}"[:500],
+                            log_panel_frac=_flow_log_panel_frac(cfg),
                         )
                         return False, f"[{flow_key}] 步骤失败: {spec.name} ({reason})（超过重试上限）"
                     i = next_i
@@ -5185,6 +5415,10 @@ def run_flow(
             # 薅羊毛成功取证（2026-12-13）：判成功也要留帧 + 当帧 OCR 原文，
             # 否则"领到了"同样只是一句自证。只对领取/核验动作生效，失败不影响流程。
             _capture_wool_success_evidence(logger, flow_key, hwnd, spec, cfg)
+
+            # 日志面板逐步原文（2026-12-18）：只在流程配置 log_panel_ocr 打开时做，
+            # 把工具自己的面板日志搬进 auto_runner.log（CJ 这类流程的唯一证据）。
+            _capture_log_panel_progress(logger, flow_key, hwnd, spec, step, cfg)
 
             if not spec.optional_if_missing:
                 verified_step_indices.add(i)

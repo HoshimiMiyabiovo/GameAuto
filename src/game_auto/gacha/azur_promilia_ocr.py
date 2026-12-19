@@ -63,6 +63,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .azur_promilia_kcp import GachaRecord
 from .azur_promilia_sync import load_mapping
+from .record_order import parse_record_time
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -437,7 +438,9 @@ def dedupe_rows(rows: Iterable[HistoryRow]) -> List[HistoryRow]:
             continue
         seen.add(key)
         unique.append(row)
-    unique.sort(key=lambda item: (item.time_text or "", item.name))
+    # 空时间（OCR 没读到时刻）落到最早，与 record_order 的「无时间排最前、
+    # 展示层反转后垫底」口径一致；有时间的按解析后的时刻排。
+    unique.sort(key=lambda item: (parse_record_time(getattr(item, "time_text", "")), item.name))
     return unique
 
 

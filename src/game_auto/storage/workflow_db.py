@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 from ..settings.paths import is_production_data_path, is_test_process
+from ..services.file_ownership import ensure_owner_full_control
 
 _logger = logging.getLogger("GameAutomation.WorkflowDB")
 
@@ -23,6 +24,10 @@ class WorkflowDB:
         os.makedirs(os.path.dirname(db_path), exist_ok=True) if os.path.dirname(db_path) else None
         self._init_schema()
         self._enable_wal()
+        # 提权进程首次建库时 workflow.sqlite3 默认归 Administrators 组，普通权限下
+        # 备份/删除会受限；建库后立刻把主库与可能存在的 wal/shm 边车归给登录用户。
+        for suffix in ("", "-wal", "-shm"):
+            ensure_owner_full_control(f"{db_path}{suffix}")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -1042,4 +1047,3 @@ class WorkflowDB:
                 (game_code, uid),
             ).fetchall()
             return [dict(row) for row in rows]
-

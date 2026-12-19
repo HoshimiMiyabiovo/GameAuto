@@ -24,6 +24,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from .file_ownership import ensure_owner_full_control
+
 # dump 文件超过该大小时归档为带时间戳的副本，避免单个文件无限增长且不丢历史
 MAX_DUMP_BYTES = 5 * 1024 * 1024
 
@@ -101,6 +103,7 @@ class HangWatchdog:
                 )
                 try:
                     self.dump_path.replace(archive)
+                    ensure_owner_full_control(archive)
                 except OSError as exc:
                     _logger.debug("[看门狗] 归档旧 dump 失败: %s", exc)
             with open(self.dump_path, "a", encoding="utf-8") as fh:
@@ -113,6 +116,7 @@ class HangWatchdog:
                     f"{'=' * 72}\n"
                 )
                 faulthandler.dump_traceback(fh, all_threads=True)
+            ensure_owner_full_control(self.dump_path)
             self._logger.warning(
                 "[卡死看门狗] 主线程已 %.1fs 无响应，线程栈已写入 %s",
                 stall,

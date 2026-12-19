@@ -218,6 +218,29 @@
   `workflow.sqlite3` 一律按新的 `data/` 路径理解。`storage/` 目录现在只放
   SQLite 访问层代码，不再存缓存。
 
+## 文件所有者归还登录用户（2026-12-19 起）
+
+- 管理员（UAC 提权）进程的令牌默认所有者是 `BUILTIN\Administrators`，它落盘的
+  `app_config.json`、日志、证据图、缓存、`workflow.sqlite3` 等会变成管理员组所有，
+  普通权限下编辑/删除/同步都受限（用户实报「有时候会导致问题」）。**新增保存点
+  落盘后必须调用 `services.file_ownership.ensure_owner_full_control(路径)`**：
+  走 `settings.manager.atomic_write_json` 的自动覆盖；直写点（图片 `.save`、
+  `write_text`、`shutil.copy2`、`os.replace`、日志 handler、SQLite 建库等）手动调。
+- 目标用户取 WTS 交互登录会话的用户：进程自身在交互会话时优先取本会话（多会话
+  下谁拉起进程就归谁），会话 0 的进程（计划任务/SYSTEM/服务）枚举活动/已连接
+  会话，都取不到才回退进程用户。函数永不抛异常、失败按错误码节流告警且
+  不阻断保存；**禁止**把权限异常上抛到保存链路，也**禁止**改成每次保存拉起
+  `icacls`/`takeown` 子进程（开销与口径都差）。
+- 所有者已是登录用户时提前返回 True、不重复写 DACL；只有所有者不符（提权进程
+  新落盘）才改所有者并合并一条显式「登录用户完全控制」ACE，目录用可继承 ACE。
+- 存量修复：`app/gui.py` / `app/cli.py` 启动边界调 `start_ownership_repair_async()`，
+  后台扫默认范围（配置 + `data/{logs,artifacts,cache,backups,tmp}` + 数据库 +
+  点击序列），跳过 `data/okww` / `reference` / `models` 等大目录。新增运行时保存
+  目录/资产保存根时同步加进 `file_ownership._default_repair_targets()`。
+- 回归：`tests/suite_file_ownership_20261219.py`；真机核对方式：管理员启动 GUI
+  保存一次配置后 `(Get-Acl app_config.json).Owner` 应为登录用户而不是
+  `BUILTIN\Administrators`。
+
 ## 工作区卫生（2026-11-17 起定案）
 
 **根目录禁止堆临时产物，用完即删。** 适用于所有 AI 会话（Claude Code / Trae /

@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List
 
 from .hoyo_importer import BANNER_NAMES
+from .record_order import sort_records
 
 
 STANDARD_FIVE_STAR_CHARACTERS = {
@@ -21,7 +22,8 @@ FOCUS_RANK_TYPES = {"4", "5"}
 
 
 def _sort_records(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return sorted(records, key=lambda record: (str(record.get("time", "")), str(record.get("record_id", ""))))
+    # 与 hoyo_analysis 同一套抽序口径（时间解析 + 数值 record_id），见 record_order。
+    return sort_records(records)
 
 
 def _banner_name(gacha_type: str) -> str:

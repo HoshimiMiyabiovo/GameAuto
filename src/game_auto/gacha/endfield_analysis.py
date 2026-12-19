@@ -6,7 +6,9 @@ import re
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Tuple
+
+from .record_order import record_id_sort_key
 
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -34,6 +36,20 @@ def _ms_to_datetime(ts_ms: str) -> datetime:
 
 def _ms_to_str(ts_ms: str) -> str:
     return _ms_to_datetime(ts_ms).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def endfield_record_sort_key(record: Dict[str, Any]) -> Tuple[Any, ...]:
+    """终末地抽序键：gachaTs 毫秒时间戳（数值）+ seqId（数值）。
+
+    同一发十连共享同一个 gachaTs，seqId 才是批内抽序；seqId 存的是数字串，
+    按原串比会把 `..._91` 排到 `..._100` 后面（跨位数 3 组真实数据中招），
+    批内抽序与垫数随之错位。时间戳也按数值比，避免有位宽差异的脏时间串
+    被字典序排错。缺字段/非数字的脏行退回自然序，不抛异常。
+    """
+    ts_text = str(record.get("gacha_ts", "") or "")
+    seq_text = str(record.get("seq_id", "") or "")
+    ts_key: Tuple[Any, ...] = (0, int(ts_text)) if ts_text.isdigit() else (1, ts_text)
+    return (ts_key, record_id_sort_key(seq_text), ts_text)
 
 
 def _rarity_label(rarity: int) -> str:
@@ -145,7 +161,7 @@ def load_records_from_dict(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     与 clients.endfield_gacha.fetch_gacha_records() 的返回值同构。
     """
     records = _normalize_character_records(data) + _normalize_weapon_records(data)
-    records.sort(key=lambda r: (r["gacha_ts"], r["seq_id"]))
+    records.sort(key=endfield_record_sort_key)
     return records
 
 
@@ -181,12 +197,13 @@ def db_to_endfield_records(db_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]
                 records.append(parsed)
         except (json.JSONDecodeError, TypeError):
             continue
-    records.sort(key=lambda r: (r.get("gacha_ts", ""), r.get("seq_id", "")))
+    records.sort(key=endfield_record_sort_key)
     return records
 
 
 def _sort_records(records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return sorted(records, key=lambda r: (r["gacha_ts"], r["seq_id"]))
+    # 与 load_records_from_dict / db_to_endfield_records 同一口径（数值序位）
+    return sorted(records, key=endfield_record_sort_key)
 
 
 def build_overview(records: List[Dict[str, Any]]) -> Dict[str, Any]:

@@ -60,6 +60,7 @@ BUILTIN_ACTIONS: Tuple[str, ...] = (
     "dumate_claim_daily",
     "lingxi_claim_daily",
     "raccoon_claim_daily",
+    "doubaowork_claim_daily",
     "wool_open_close_app",
     "wool_dismiss_update",
     "wool_verify_log",
@@ -159,6 +160,7 @@ WOOL_CLAIM_VERIFY_ACTIONS: Tuple[str, ...] = (
     "dumate_claim_daily",
     "lingxi_claim_daily",
     "raccoon_claim_daily",
+    "doubaowork_claim_daily",
     "wait_template",
 )
 
@@ -191,7 +193,7 @@ def wool_required_verify_indices(cfg: Any, flow_key: str) -> List[int]:
         return []
     if last_action not in WOOL_TERMINAL_VERIFY_ACTIONS:
         return []
-    if last_action == "wool_open_close_app" and key != "DOUBAOWORK":
+    if last_action == "wool_open_close_app":
         claim_indices = [
             idx
             for idx, s in enumerate(steps[:last_idx])
@@ -733,7 +735,7 @@ def validate_flow_config(
                     f"薅羊毛流程最后一步动作 {last_action!r} 不能作为强制结束成败判定"
                     f"（允许：{', '.join(WOOL_TERMINAL_VERIFY_ACTIONS)}）",
                 )
-            elif last_action == "wool_open_close_app" and upper_key != "DOUBAOWORK":
+            elif last_action == "wool_open_close_app":
                 has_claim_verify = any(
                     isinstance(s, dict)
                     and not bool(s.get("optional_if_missing", False))

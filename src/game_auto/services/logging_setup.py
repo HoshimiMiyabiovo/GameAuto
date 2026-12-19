@@ -23,6 +23,8 @@ import os
 from logging.handlers import TimedRotatingFileHandler
 from typing import Optional
 
+from .file_ownership import ensure_owner_full_control
+
 _FORMAT = (
     "[%(asctime)s.%(msecs)03d] [%(levelname)-8s] "
     "%(name)s:%(funcName)s:%(lineno)d - %(message)s"
@@ -31,6 +33,23 @@ _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 # 标记自己挂的 handler，便于排查与测试（不改任何现有 handler 行为）
 _HANDLER_FLAG = "_gameauto_file_handler"
+
+
+class OwnedTimedRotatingFileHandler(TimedRotatingFileHandler):
+    """按午夜轮转的日志 handler：每次打开/轮转新文件后把所有者归给当前登录用户。
+
+    提权进程新建的日志文件默认属 Administrators 组，普通权限下查看/归档/删除
+    都不方便。重写 _open 一次覆盖「首次创建」和「doRollover 后重开」两个时机；
+    修正失败只记 debug，不能影响日志写入本身。
+    """
+
+    def _open(self):
+        stream = super()._open()
+        try:
+            ensure_owner_full_control(self.baseFilename)
+        except Exception as exc:  # 日志设施自身失败不能影响日志写入
+            logging.getLogger("GameAutomation").debug("[日志] 修正日志所有者失败: %s", exc)
+        return stream
 
 
 def log_file_disabled() -> bool:
@@ -71,7 +90,7 @@ def ensure_file_log_handler(
         log_path = _paths.LOG_FILE
         backup_count = max(0, int(get_log_config().get("backup_count", 0) or 0))
         os.makedirs(os.path.dirname(str(log_path)), exist_ok=True)
-        handler = TimedRotatingFileHandler(
+        handler = OwnedTimedRotatingFileHandler(
             str(log_path),
             when="midnight",
             interval=1,

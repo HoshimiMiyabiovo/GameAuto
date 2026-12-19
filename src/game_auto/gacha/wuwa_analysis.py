@@ -11,6 +11,13 @@ try:
 except ImportError:
     openpyxl = None  # type: ignore
 
+from .record_order import (
+    parse_record_time,
+    record_id_sort_key,
+    sort_records,
+    time_sort_key,
+)
+
 CST = timezone(timedelta(hours=8))
 
 SHEET_POOL_MAP = {
@@ -41,6 +48,7 @@ class WuwaGachaRecord:
     __slots__ = (
         "name", "item_type", "rarity", "time_str", "quantity",
         "resource_id", "pool_name", "pool_display", "sheet_name", "gacha_time_str",
+        "record_id",
     )
 
     def __init__(
@@ -55,6 +63,7 @@ class WuwaGachaRecord:
         pool_display: str,
         sheet_name: str,
         gacha_time_str: str,
+        record_id: str = "",
     ):
         self.name = name
         self.item_type = item_type
@@ -66,6 +75,8 @@ class WuwaGachaRecord:
         self.pool_display = pool_display
         self.sheet_name = sheet_name
         self.gacha_time_str = gacha_time_str
+        # 入库行的业务键（db_to_wuwa_records 才带）；排序同 record_order.sort_records
+        self.record_id = record_id
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -168,7 +179,7 @@ def load_all_wuwa_records(file_path: str) -> List[WuwaGachaRecord]:
     all_records: List[WuwaGachaRecord] = []
     for sheet_records in grouped.values():
         all_records.extend(sheet_records)
-    all_records.sort(key=lambda r: r.gacha_time_str)
+    all_records.sort(key=lambda r: time_sort_key(r.gacha_time_str))
     return all_records
 
 
@@ -280,7 +291,7 @@ def load_wuwa_pool_json(file_paths) -> List[WuwaGachaRecord]:
         )
 
     records = list(seen.values())
-    records.sort(key=lambda r: r.gacha_time_str)
+    records.sort(key=lambda r: time_sort_key(r.gacha_time_str))
     return records
 
 
@@ -319,6 +330,24 @@ def wuwa_pool_json_to_db_records(
             "raw_json": raw,
         })
     return results
+
+
+def wuwa_record_sort_key(record: Any) -> Tuple[Any, Tuple[int, int, str]]:
+    """鸣潮记录抽序键：解析后的时间 + record_id，与 record_order.sort_records 同口径。
+
+    同秒十连的记录在库里时间完全相同，必须靠 record_id 排稳定抽序；
+    展示层曾用 (时间, 名字) 排序，中文名会把十连内部顺序打乱、垫数算错
+    （2026-12-19：鉴心/心同分钟被排成 52 抽 / 2 抽，主页面却是 51 / 11）。
+    非 DB 记录（xlsx/pool.json 直接加载）没有 record_id，退回 resource_id。
+    """
+    time_text = str(getattr(record, "gacha_time_str", "") or getattr(record, "time_str", "") or "")
+    rid = str(getattr(record, "record_id", "") or getattr(record, "resource_id", "") or "")
+    return (parse_record_time(time_text), record_id_sort_key(rid))
+
+
+def sort_wuwa_records(records: List[WuwaGachaRecord]) -> List[WuwaGachaRecord]:
+    """按真实抽序升序返回鸣潮记录（不改入参；同秒按 record_id 稳定）。"""
+    return sorted(records, key=wuwa_record_sort_key)
 
 
 def build_wuwa_overview(records: List[WuwaGachaRecord]) -> Dict[str, Any]:
@@ -492,8 +521,14 @@ def wuwa_to_db_records(records: List[WuwaGachaRecord], uid: str) -> List[Dict[st
 
 
 def db_to_wuwa_records(db_rows: List[Dict[str, Any]]) -> List[WuwaGachaRecord]:
+    """DB 行 -> 鸣潮记录（按解析时间 + record_id 排好抽序后返回）。
+
+    SQL 的 ORDER BY time 是原串比较，ISO 的 'T' 与朴素空格的 ' ' 同一天会
+    排反（见 record_order 模块头），所以入口统一在这里按 record_order.sort_records
+    重排；同秒十连由 record_id 决定稳定顺序。
+    """
     results: List[WuwaGachaRecord] = []
-    for row in db_rows:
+    for row in sort_records(db_rows):
         try:
             raw = json.loads(row.get("raw_json", "{}"))
         except (json.JSONDecodeError, TypeError):
@@ -509,6 +544,7 @@ def db_to_wuwa_records(db_rows: List[Dict[str, Any]]) -> List[WuwaGachaRecord]:
             pool_display=str(raw.get("pool_display", "")),
             sheet_name=str(raw.get("sheet_name", "")),
             gacha_time_str=str(raw.get("time", row.get("time", ""))),
+            record_id=str(row.get("record_id", "")),
         ))
     return results
 

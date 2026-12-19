@@ -14,6 +14,8 @@ import zlib
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from ..services.file_ownership import ensure_owner_full_control
+
 LOGGER = logging.getLogger("GameAutomation")
 
 if sys.platform == "win32":
@@ -315,6 +317,7 @@ def _read_store_file(path: Path) -> StoreData:
 def _write_store_file(path: Path, data: StoreData):
     ordered = {pool_id: data[pool_id] for pool_id in GACHA_POOLS if pool_id in data}
     path.write_text(json.dumps(ordered, ensure_ascii=False, indent=4), encoding="utf-8")
+    ensure_owner_full_control(path)
 
 
 def _decompress_response(body: bytes, content_encoding: Optional[str]) -> bytes:
@@ -636,7 +639,8 @@ def fetch_pearpal_notebook_summary(
     output = Path(output_path) if output_path else Path(f"nikki-resonance-data-{resolved_uid}-pearpal.json")
     if output.parent and str(output.parent) not in {"", "."}:
         output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+        output.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+        ensure_owner_full_control(output)
 
     summary["output_path"] = str(output)
     if progress_callback is not None:
@@ -915,6 +919,7 @@ def fetch_all_records(
             "pearpal": pearpal_by_pool,
         }
         output.write_text(json.dumps(merged_document, ensure_ascii=False, indent=2), encoding="utf-8")
+        ensure_owner_full_control(output)
 
     total = sum(len(rows) for rows in result.values())
     summary = {

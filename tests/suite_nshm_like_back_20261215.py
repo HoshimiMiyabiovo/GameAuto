@@ -13,7 +13,8 @@ flow_configs.json（配置内容不参与回归断言）、不碰真实窗口/OC
    他人个人主页（点赞/已赞两态）/ 点击头像弹窗，各自只命中自己；
 2. 标签定位：OCR 合框文字（`2879详情`、`点赞82.2万详情`、`已赞82.2万详情`）里
    子串点击点按字符权重估算；`_find_label_item` 精确优先并排除 `个人主页` / `点赞记录`
-   这类子串噪声；点赞按钮状态只认 `点赞` / `已赞`（背景 `互赞恢复` 不误命中）；
+   这类子串噪声；点赞按钮状态完整词优先、再按结构认「首字被装饰压丢」的
+   `赞167.6万|详情` / `已费` / `赞`（ambiguous），免检测识别按钮左段读到已/点才判态；
 3. 点赞记录解析：只认时间行文字（支持 OCR 把时间冒号读成 `;`、缺空格紧凑日期），
    当天过滤、左右两列 UI 顺序、时间戳数字键抗分隔符抖动、头像点按时间框反推；
 4. `load_like_back_step`：配置读取 / 禁用 / 无步骤 / 异常 → None / 返回副本；
@@ -23,9 +24,12 @@ flow_configs.json（配置内容不参与回归断言）、不碰真实窗口/OC
 6. 诚实失败：菜单/主页/详情/记录/弹窗/他人主页/点赞按钮任一识别不到、点赞后没变
    「已赞」（只点一次不重试）、ESC 一次没回记录、回不到主世界，全部如实失败并先取证；
    用户停止不取证；
-7. 接线：`BUILTIN_ACTIONS` 含 `nshm_like_back`、`_STEP_ACTION_SPECS` 指向
+7. 12-17 OCR 丢首字现场：整窗只剩 `赞167.6万|详情` 时——已赞的靠首字复核
+   跳过、未赞的认出「点赞」点一次并确认、点完才丢字也判成功、复核仍读不出则
+   一次不点如实失败（防误触取消赞）；
+8. 接线：`BUILTIN_ACTIONS` 含 `nshm_like_back`、`_STEP_ACTION_SPECS` 指向
    `run_like_back`、控制器钩子把它排在战令之后、页面判据已登记；
-8. 真机帧回放（显式开关 `GAMEAUTO_NSHM_REAL_FRAMES=1`）：用真实 OCR 引擎跑 9 张
+9. 真机帧回放（显式开关 `GAMEAUTO_NSHM_REAL_FRAMES=1`）：用真实 OCR 引擎跑 9 张
    参考帧验证判据矩阵与记录解析，默认跳过（不付引擎冷启动成本）。
 
 跑法：.venv\\Scripts\\python.exe tests/suite_nshm_like_back_20261215.py
@@ -183,7 +187,7 @@ def popup_frame():
     return items
 
 
-def other_profile_frame(liked=False, with_like=True):
+def other_profile_frame(liked=False, with_like=True, degraded=False):
     items = [
         ocr("个人主页", 254, 60, w=196, h=55, conf=1.0),
         ocr("沉浸加为好友私聊", 1224, 100, w=302, h=38, conf=1.0),
@@ -192,8 +196,12 @@ def other_profile_frame(liked=False, with_like=True):
         ocr("补赞中！", 716, 704, w=1250, h=580, conf=1.0),
     ]
     if with_like:
-        text = "已赞82.2万详情" if liked else "点赞82.2万详情"
-        items.append(ocr(text, 1700, 75, w=334, h=44, conf=0.98))
+        if degraded:
+            # 2026-12-17 两帧取证形态：装饰压掉首字，只剩「赞167.6万|详情」。
+            items.append(ocr("赞167.6万|详情", 1720, 76, w=334, h=44, conf=0.96))
+        else:
+            text = "已赞82.2万详情" if liked else "点赞82.2万详情"
+            items.append(ocr(text, 1700, 75, w=334, h=44, conf=0.98))
     return items
 
 
@@ -289,8 +297,90 @@ def test_label_and_like_state():
     state, _ = lb.like_button_state(both)
     check("已赞与点赞同帧时以已赞为准（避免误点取消）", state == "liked", state)
 
+    # ── 2026-12-17 OCR 丢首字：结构匹配 + 首字复核 ──────────────────────────
+    degraded = other_profile_frame(degraded=True)
+    state, item = lb.like_button_state(degraded)
+    check("丢首字只剩 赞167.6万|详情 → 仍认出按钮（ambiguous）",
+          state == "ambiguous" and item is not None, (state, item and item["text"]))
+    pt = lb.like_click_point(item)
+    check("丢字按钮的点击点落在左侧「赞」上",
+          1530 <= pt[0] <= 1625 and abs(pt[1] - 76) <= 1, pt)
+
+    region = lb.like_prefix_regions(item)[0]
+    check("首字复核区域从按钮左缘向左扩、约 2.3 行高宽",
+          region is not None
+          and region[0] <= 1720 - 334 / 2
+          and 88 <= region[2] <= 110
+          and 48 <= region[3] <= 62,
+          region)
+    check("首字复核默认五刀（框内三刀 + 只给「赞」小框时左移两刀）",
+          len(lb.like_prefix_regions(item)) == 5,
+          lb.like_prefix_regions(item))
+
+    split_liked = [ocr("已费", 1603, 72, w=64, h=41, conf=0.82),
+                   ocr("167.6万详情", 1740, 78, w=230, h=33, conf=1.0)]
+    state, item = lb.like_button_state(split_liked)
+    check("首字独立成框且赞读成费（已费）→ liked",
+          state == "liked" and item is not None and item["text"] == "已费",
+          (state, item and item["text"]))
+    state, _ = lb.like_button_state(
+        [ocr("赞167.6万|详情", 1720, 76, w=334, h=44, conf=0.96),
+         ocr("已赞", 1603, 72, w=64, h=41, conf=0.81)])
+    check("同帧丢字框 + 独立已赞 → 以已赞为准",
+          state == "liked", state)
+    state, _ = lb.like_button_state([ocr("赞", 1603, 72, w=32, h=41, conf=0.97)])
+    check("只剩一个「赞」也算按钮（ambiguous），不再报找不到按钮",
+          state == "ambiguous", state)
+
+    calls = []
+
+    def fake_recognize(logger, region):
+        calls.append(region)
+        return "已赞", 0.66
+
+    orig_rect, orig_recognize = lb._rect, lb._recognize_region
+    lb._rect = lambda hwnd: REGION
+    lb._recognize_region = fake_recognize
+    try:
+        resolved = lb._resolve_like_state(LOG, 1234, item)
+        check("首字复核读到已赞 → liked", resolved == "liked", resolved)
+        check("首字复核只裁按钮左段（约 2 行字宽）",
+              calls and all(r[2] <= 130 for r in calls), calls)
+        lb._recognize_region = lambda logger, region: ("赞", 0.9)
+        resolved = lb._resolve_like_state(LOG, 1234, item)
+        check("首字复核仍只读到赞 → ambiguous（不盲点）", resolved == "ambiguous", resolved)
+    finally:
+        lb._rect, lb._recognize_region = orig_rect, orig_recognize
+
 
 # ── 3. 点赞记录解析 ───────────────────────────────────────────────────────────
+
+def test_recognize_wrapper():
+    print("[2b] 免检测识别适配层")
+    import numpy as np
+
+    from game_auto.runtime.onnxocr_precision import OnnxOcrEngine
+
+    seen = {}
+
+    class FakeInner:
+        def ocr(self, img, det=True, rec=True, cls=False):
+            seen.update(det=det, rec=rec, cls=cls)
+            return [[("已赞", 0.87), ("已赞", 0.50)]]
+
+    eng = OnnxOcrEngine(FakeInner(), "fake")
+    got = eng.recognize(np.zeros((20, 64, 3), dtype=np.uint8))
+    check("免检测识别只走识别头（det=False）",
+          seen == {"det": False, "rec": True, "cls": False}, seen)
+    check("多个候选取最高分", got == ("已赞", 0.87), got)
+
+    class Empty:
+        def ocr(self, img, det=True, rec=True, cls=False):
+            return []
+
+    check("识别头无结果 → None", OnnxOcrEngine(Empty(), "fake").recognize(
+        np.zeros((20, 64, 3), dtype=np.uint8)) is None)
+
 
 def test_parse_like_records():
     print("[3] 点赞记录解析：日期/当天过滤/排序/头像几何/键稳定")
@@ -393,20 +483,45 @@ class FlowEnv:
     """回赞流程的假界面状态机：点哪个控件就切到对应下一页，OCR 返回该页帧。"""
 
     def __init__(self, *, today_count=4, already_keys=(), fails=None,
-                 records_over_self=False, click_allowed=True):
+                 records_over_self=False, click_allowed=True, like_mode="normal"):
         self.today_count = today_count
         self.already_keys = set(already_keys)
         self.fails = dict(fails or {})
         self.records_over_self = records_over_self
         self.click_allowed = click_allowed
+        # normal / degraded_liked / degraded_todo / degraded_verify / degraded_unreadable
+        self.like_mode = like_mode
         self.state = "main"
         self.pending = None
         self.clicks = []
         self.avatar_clicks = []
         self.like_clicks = []
         self.escapes = []
+        self.prefix_calls = []
         self.sleeps = 0.0
         self.entries = lb.parse_like_records(record_frame(today_count), REGION, today=TODAY)
+
+    def _like_frame_degraded(self, liked):
+        if self.like_mode in ("degraded_liked", "degraded_todo", "degraded_unreadable"):
+            return True
+        if self.like_mode == "degraded_verify":
+            return bool(liked)
+        return False
+
+    def _other_frame(self, liked):
+        return other_profile_frame(
+            liked, degraded=self._like_frame_degraded(liked))
+
+    def recognize_region(self, logger, region):
+        """首字复核打桩：按当前页面返回按钮左段应读到的单行文字。"""
+        self.prefix_calls.append(region)
+        if self.like_mode == "degraded_unreadable":
+            return "赞", 0.93
+        if self.state == "other_liked":
+            return "已赞", 0.68
+        if self.state == "other_todo":
+            return "点赞", 0.72
+        return None
 
     def frame(self):
         st = self.state
@@ -426,9 +541,9 @@ class FlowEnv:
         if st == "popup":
             return popup_frame()
         if st == "other_todo":
-            return other_profile_frame(False)
+            return self._other_frame(False)
         if st == "other_liked":
-            return other_profile_frame(True)
+            return self._other_frame(True)
         if st == "other_no_like":
             return other_profile_frame(False, with_like=False)
         return [ocr("未知画面", 500, 500)]
@@ -553,8 +668,10 @@ def _run_env(env, *, step=None, stop_check=None):
 
     orig_youli = lb._youli
     orig_record = lb._record_failure
+    orig_recognize = lb._recognize_region
     lb._youli = lambda: env.make_fake(stop_check)[0]
     lb._record_failure = record
+    lb._recognize_region = env.recognize_region
     try:
         ok, msg = lb.run_like_back(
             LOG, 1234, step or {"action": "nshm_like_back", "timeout_sec": 60},
@@ -563,6 +680,7 @@ def _run_env(env, *, step=None, stop_check=None):
     finally:
         lb._youli = orig_youli
         lb._record_failure = orig_record
+        lb._recognize_region = orig_recognize
     return ok, msg, failures
 
 
@@ -610,6 +728,44 @@ def test_main_flow():
     ok, msg, failures = _run_env(env)
     check("记录弹窗盖在自己主页上时多次 ESC 也能回主世界",
           ok is True and env.state == "main", (ok, msg, failures, env.state))
+
+
+def test_degraded_like_ocr():
+    print("[5b] OCR 丢首字：结构识别 + 首字复核")
+    # 12-17 第 2 轮现场：其实已赞，整窗只剩 赞167.6万|详情，旧实现报「没找到按钮」。
+    env = FlowEnv(today_count=1, like_mode="degraded_liked")
+    first = [e for e in env.entries if e["is_today"]][0]["key"]
+    env.already_keys.add(first)
+    ok, msg, failures = _run_env(env)
+    check("已赞但丢首字：首字复核认出已赞 → 跳过不点",
+          ok is True and not failures and not env.like_clicks,
+          (ok, msg, failures, env.like_clicks))
+    check("摘要记已赞跳过 1", "已赞跳过 1 条" in msg, msg)
+    check("复核只用按钮左段",
+          bool(env.prefix_calls) and all(r[2] <= 130 for r in env.prefix_calls),
+          env.prefix_calls)
+
+    # 12-17 第 1 轮现场：其实未赞，点了但验证帧同样只剩 赞...，旧实现写「未写成功」。
+    env = FlowEnv(today_count=1, like_mode="degraded_todo")
+    ok, msg, failures = _run_env(env)
+    check("未赞但丢首字：首字复核认出点赞 → 点一次",
+          ok is True and len(env.like_clicks) == 1,
+          (ok, msg, failures, env.like_clicks))
+    check("点完验证仍丢字，首字复核已赞 → 成功", "新回赞 1 条" in msg, msg)
+
+    env = FlowEnv(today_count=1, like_mode="degraded_verify")
+    ok, msg, failures = _run_env(env)
+    check("点完才丢字：验证轮询首字复核为已赞，不误判失败",
+          ok is True and len(env.like_clicks) == 1,
+          (ok, msg, failures, env.like_clicks))
+
+    env = FlowEnv(today_count=1, like_mode="degraded_unreadable")
+    ok, msg, failures = _run_env(env)
+    check("首字复核也读不出：一次都不点、如实失败取证",
+          ok is False and not env.like_clicks and failures,
+          (ok, msg, failures, env.like_clicks))
+    check("失败文案点明 OCR 丢字与状态读不出",
+          "丢字" in msg and "读不出" in msg, msg)
 
 
 def test_failures():
@@ -799,9 +955,11 @@ def test_real_frames():
 def main():
     test_page_predicates()
     test_label_and_like_state()
+    test_recognize_wrapper()
     test_parse_like_records()
     test_load_like_back_step()
     test_main_flow()
+    test_degraded_like_ocr()
     test_failures()
     test_wiring()
     test_real_frames()
