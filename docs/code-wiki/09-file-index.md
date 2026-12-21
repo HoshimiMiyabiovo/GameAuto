@@ -1,7 +1,9 @@
 # 09 · 文件索引
 
 按目录列出 `src/game_auto/` 全部模块（一句话职责），以及仓库其他目录概览。
-行数为 2026-12-12 的粗测值（不同统计口径会差空行，误差约 5%），用于判断改动面，不是质量指标。
+行数列是 2026-12-12 的粗测快照（2026-12-21 补了当期新增模块），**只用于判断改动面，不是质量指标**；
+要看最新规模跑 `python tools/docs_stats.py`，各清单条数见
+[项目说明文档 §16](../项目说明文档.md)。新增模块请顺手加一行，别让索引变成"半年前的目录"。
 
 ---
 
@@ -119,6 +121,8 @@
 | `runtime/bettergi_log_monitor.py` | 346 | BetterGI 委托/派遣完成监控 |
 | `runtime/whimbox_log_monitor.py` | 287 | whimbox 任务结果监控 |
 | `runtime/tray_activation.py` | 116 | 托盘图标激活 |
+| `runtime/log_panel_ocr.py` | 303 | 日志面板小字取证（裁窗口 + 放大再 OCR，2026-12-18） |
+| `runtime/evidence_guard.py` | 102 | 异常退出必须留证守卫（挂内建动作/控制器钩子，2026-12-13） |
 
 ### 7.2 游戏/商店/领取业务
 
@@ -164,6 +168,15 @@
 | `runtime/wool_claim_logs.py` | 745 | MiniMax/TRAE 领取日志核验 |
 | `runtime/wool_app_session.py` | 234 | 打开即关闭型羊毛收尾 |
 | `runtime/wool_progress.py` | 123 | 羊毛当日账本 |
+| `runtime/nte_hunter_exchange.py` | 1029 | 异环猎人交易所随版本全换（三段式成交 + 卡片消失取证，2026-12-20） |
+| `runtime/nshm_youli.py` | 1298 | 逆水寒日课「游历」日常（小镇/游历各走各的路径，2026-12-14） |
+| `runtime/endfield_war_echo.py` | 356 | 终末地战争回响按赛季周轮换门控（2026-12-19，取代固定 14 天） |
+
+### 7.3 子会话（`runtime/child_session/`）
+
+远程子会话承载：`launcher`/`rdp_connector`（mstscax ActiveX 拉起）· `agent`/`agent_server`/
+`agent_capture`/`agent_input`（子进程内截屏与输入）· `client`/`protocol`/`facade`（对外 API）·
+`host`/`keys`/`drag`/`credentials`/`win_api`（宿主交互与凭据）。2026-12-13 接入。
 
 ## 8. `services/` 服务
 
@@ -272,7 +285,7 @@
 
 ## 11. 仓库其他目录
 
-### `tests/`（216 个 `.py`，约 5.4 万行）
+### `tests/`（文件数与行数见 [项目说明文档 §16](../项目说明文档.md)）
 
 | 文件 | 作用 |
 |---|---|
@@ -280,7 +293,7 @@
 | `test_suites.py` | 套件调度器：tier/shard/timeout、清单漂移闸门 |
 | `ci_suites.txt` | CI 套件清单（`!` 前缀为排除 + 原因） |
 | `sandbox_temp.py` | 沙箱临时目录垫片（mkdtemp 默认权限版 + 防回退 cwd） |
-| `suite_*.py` | 212 个独立回归套件 |
+| `suite_*.py` | 独立回归套件（个数见 §16） |
 
 ### `tools/`
 
@@ -322,7 +335,7 @@
 | 文件 | 说明 |
 |---|---|
 | `app_config.example.json` | 配置模板（`apps` 为空，由注册表补全） |
-| `flow_configs.example.json` | 28 条流程定义（本地 `flow_configs.json` 首启复制） |
+| `flow_configs.example.json` | 视觉流程定义（条数见 §16；本地 `flow_configs.json` 首启复制） |
 | `requirements.txt` / `requirements.lock` | 运行时依赖清单 / 精确快照 |
 | `requirements-dev.txt` | pytest / ruff / mypy |
 | `pyproject.toml` | pytest / ruff / mypy 配置 |

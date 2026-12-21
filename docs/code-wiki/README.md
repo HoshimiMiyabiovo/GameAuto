@@ -4,10 +4,11 @@
 > 与用户向的 [README](../../README.md)、全景说明 [项目说明文档](../项目说明文档.md)、
 > 开发约定 [conventions/](../conventions/) 互补；本目录只讲"代码怎么组织、为什么这样组织"。
 
-- 生成日期：2026-12-12（按当前工作区代码逐文件核对）
+- 生成日期：2026-12-12（按当时工作区代码逐文件核对）；2026-12-21 做过一次断层补齐（新增模块/流程/套件）
 - 适用版本：`master` 工作区
-- 代码规模（实测）：`src/game_auto` 203 个 `.py`、约 9.9 万行（含暂停维护的 Flet 界面约 7k 行）；
-  QML 24 个文件、约 1.0 万行；`tests` 216 个 `.py`、约 5.4 万行；`flow_configs.example.json` 28 条流程
+- 代码规模与各类清单条数：**本目录不写死**，一律看
+  [项目说明文档 §16](../项目说明文档.md) 的实时统计块（由 `tools/docs_stats.py` 从代码算出，
+  `tests/suite_docs_stats.py` 是漂移闸门）
 - 技术栈：Python 3.13（Windows）· PySide6 + QML + PyHuskarUI · FastAPI WebUI · OpenCV + onnxocr PP-OCRv6 · SQLite(WAL) · Win32 API
 
 ---
@@ -131,7 +132,9 @@ flowchart TB
 
 - 代码改动影响模块边界、入口、配置键、依赖或运行方式时，同步更新对应分篇；只改实现细节不必动。
 - 文中路径均相对仓库根或 `src/game_auto/`，不写本机绝对路径（与 `docs/conventions/01-workflow.md` 一致）。
-- 数字（套件数、流程数、视图数）易漂移，正文只保留"本轮实测"口径；新增时优先引用清单文件（`tests/ci_suites.txt`、`flow_configs.example.json`）。
+- 数字（套件数、流程数、视图数、行数）易漂移：**正文不写死**，引用
+  [项目说明文档 §16](../项目说明文档.md) 或直接引用清单文件（`tests/ci_suites.txt`、
+  `flow_configs.example.json`）；需要更新就 `python tools/docs_stats.py --write`。
 - 每次改动仍按仓库约定在 [docs/changelog.md](../changelog.md) 追加一行。
 
 > AI生成

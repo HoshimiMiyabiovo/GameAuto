@@ -9,7 +9,7 @@
 | [01-workflow.md](docs/conventions/01-workflow.md) | 执行工作流、依赖规则、日志规则、注释规范、工程化基线、数据目录 | 任何改动 |
 | [02-credentials-security.md](docs/conventions/02-credentials-security.md) | DPAPI 凭据、米游社/库街区协议事实、WebUI 安全 | 碰凭据、签到、WebUI |
 | [03-ui-qml.md](docs/conventions/03-ui-qml.md) | QML 视图回收、PyHuskarUI 避坑、@Slot 返回值、桥接 | 改 UI/QML/bridge |
-| [04-game-flows.md](docs/conventions/04-game-flows.md) | 各游戏进入主界面、日常/月度流程、白荆/终末地踩坑 | 改流程或模板点击 |
+| [04-game-flows.md](docs/conventions/04-game-flows.md) | 各游戏进入主界面、日常/月度流程、页面判定铁律；按游戏拆在 `04-game-flows/`（zzz/wuwa/nikki/hsr/genshin/baijing/yihuan/endfield/azur/petit-planet/nshm/silver-palace/nexus-anima + gacha/monthly-shops） | 改流程或模板点击 |
 | [05-daily-progress.md](docs/conventions/05-daily-progress.md) | 每日进度口径、API 回填、日志复核、签到双写 | 改进度/日报/统计 |
 | [06-robustness.md](docs/conventions/06-robustness.md) | 长等待可中断、OCR 铁律、fail-safe、finally 收尾、失败诊断 | 改执行链路 |
 | [07-operations.md](docs/conventions/07-operations.md) | 定时任务补跑、更新日历、薅羊毛、月度合成/周常 | 改调度与后台任务 |
@@ -69,5 +69,10 @@ venv 3.13 / 内置 3.12 双解释器、.temp / data/cache / 系统 temp 三处�
 ## 变更记录
 
 每次改动在 [docs/changelog.md](docs/changelog.md) 追加一行（只写"做了什么/为什么"）。
+
+**文档里的数量不写死**（2026-12-21 起）：文件数/流程数/套件数/Signal 数这类会漂的数字，
+正文一律引用 `docs/项目说明文档.md` §16，由 `python tools/docs_stats.py --write` 生成；
+改了代码没回写就由 `tests/suite_docs_stats.py` 判红。清单本来就是"唯一真相"的
+（`tests/ci_suites.txt`、`flow_configs.example.json`）直接引用文件，别再抄第三份。
 
 > AI生成

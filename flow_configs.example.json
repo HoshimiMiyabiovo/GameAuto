@@ -1812,9 +1812,9 @@
     "close_process_on_finish": false
   },
   "WuwaLauncher": {
-    "_comment": "鸣潮官方启动器前置流程：启动 launcher.exe → 检测并处理游戏更新 → 点击「进入游戏」→ 等游戏进程出现。由 apps.WutheringWaves.prelaunch_flow 引用；本流程跑完后 automation_controller 才启动 ok-ww，从而保证 ok-ww 启动时游戏已在运行。更新检测步骤 optional_if_missing，无更新最多多等 8 秒。2026-12-19：3.2.0.2 起启动器改版本目录结构，安装根 launcher.exe 退化成引导 stub，真启动器在 <安装根>\\<版本号>\\launcher.exe，故改 exe_glob 自动跟随（_resolve_exe_path 按 mtime 取最新，勿再写 exe_path——它优先级更高且会锁死 stub）。2026-12-19 二修：启动器主窗标题变成「库洛游戏」（进程仍是 launcher_main.exe），而 launcher_main.exe 属 GENERIC_LAUNCHER_PROCESS_NAMES、必须靠标题认领，旧关键词表全是英文/鸣潮 → 每次都被「窗口归属不符已跳过」滤掉、45 秒后报「未找到窗口」、任务 0 秒失败（12-19 11:52、12-18 11:36 两次实锤），故补「库洛」；同日按现场进程路径（…/3.2.0.2/launcher_main.exe）把 glob 放宽成 launcher*.exe，版本目录里 exe 名两种都认。",
+    "_comment": "鸣潮官方启动器前置流程：启动 launcher.exe → 检测并处理游戏更新 → 点击「进入游戏」→ 等游戏进程出现。由 apps.WutheringWaves.prelaunch_flow 引用；本流程跑完后 automation_controller 才启动 ok-ww，从而保证 ok-ww 启动时游戏已在运行。更新检测步骤 optional_if_missing，无更新最多多等 8 秒。2026-12-19：3.2.0.2 起启动器改版本目录结构，安装根 launcher.exe 退化成引导 stub，真启动器在 <安装根>\\<版本号>\\launcher.exe，故改 exe_glob 自动跟随（_resolve_exe_path 按 mtime 取最新，勿再写 exe_path——它优先级更高且会锁死 stub）。2026-12-19 二修：启动器主窗标题变成「库洛游戏」（进程仍是 launcher_main.exe），而 launcher_main.exe 属 GENERIC_LAUNCHER_PROCESS_NAMES、必须靠标题认领，旧关键词表全是英文/鸣潮 → 每次都被「窗口归属不符已跳过」滤掉、45 秒后报「未找到窗口」、任务 0 秒失败（12-19 11:52、12-18 11:36 两次实锤），故补「库洛」；同日按现场进程路径（…/3.2.0.2/launcher_main.exe）把 glob 放宽成 launcher*.exe，版本目录里 exe 名两种都认。2026-12-21：更正——版本目录里的 launcher.exe 同样是引导 stub，真启动器就是本条说的 launcher_main.exe；launcher*.exe 按 mtime 选中的仍是 launcher.exe，而 Popen 的 cwd 固定为 exe 所在版本目录，stub 把版本目录当安装根再拼一层，去找 .../3.2.0.2/3.2.0.2/launcher_main.exe 并弹 Windows「找不到文件」（12-20 15:20 实锤），流程白等 3600s；故 exe_glob 收窄直指 launcher_main.exe。",
     "enabled": true,
-    "exe_glob": "<ProgramFiles>//Game//Wuthering Waves//[0-9]*//launcher*.exe",
+    "exe_glob": "<ProgramFiles>//Game//Wuthering Waves//[0-9]*//launcher_main.exe",
     "window_title_keywords": [
       "wuthering",
       "waves",
@@ -1935,12 +1935,12 @@
         "name": "进入无限暖暖主界面",
         "action": "nikki_enter_game",
         "target_text": "主界面",
-        "timeout_sec": 900,
+        "timeout_sec": 1200,
         "launcher_timeout_sec": 60,
         "update_timeout_sec": 3600,
         "game_window_timeout_sec": 300,
         "login_timeout_sec": 180,
-        "loading_timeout_sec": 240,
+        "loading_timeout_sec": 600,
         "on_fail": "retry_step",
         "max_attempts": 2
       },
@@ -2209,6 +2209,160 @@
         "on_fail": "fail",
         "max_attempts": 1,
         "_comment": "2026-11-01 用户确认：只换**质感骰子（限定抽卡道具）5 个 + 三重钥匙 20 个**，捏造骰子不换（2026-11-01 16:06 明确）。页签按固定比例坐标点（RapidOCR 把「迷迭兑换」认成「迷送兑换」），页签点完用 tab_content_markers 内容校验；商品只认**彩色模板 / OCR 商品名**（color_match：红/蓝骰子灰度互匹配 0.976、彩色 0.689）。**2026-11-08 起废除 item point_frac 盲点购买**：11-07 月初布局变化，质感骰子旧坐标 (0.256,0.371) 落到第一格捏造骰子上，5 连击买光捏造骰子 + 缀缀棉花 3 个，报告假成功「质感骰子 5/5」——迷迭是抽卡兑换货币，模板/OCR 找不到就失败落证据，绝不按旧布局盲点。质感骰子/三重钥匙 11-07 起不在首屏，item_scroll_search 开翻页找，找到哪屏算哪屏。点完商品仍要等「购买」弹窗。"
+      }
+    ]
+  },
+  "NTE_VERSION_SHOP": {
+    "enabled": true,
+    "_comment": "2026-12-20 用户需求：异环商城「猎人交易所」每个版本更新后把环石、三重钥匙、材料自选箱全部换空（买完的物品会从货架消失）。商店随版本刷新（页头 TYCOON LEVEL 挂着版本倒计时，12-20 实帧剩 38 天），调度走 version_cycle 门控（background_template_runner.run_nte_version_shop_background）：更新日历版本号变化才跑（公告已出未开服顺延），日历不可用 42 天 CD 兜底，成功才写 version_cycle:NTE_VERSION_SHOP。与 NTE_MONTHLY（集市兑换 → 迷迭兑换，自然月）互不影响。前 6 步是同一套启动器进游戏链路（游戏已在运行则跳过启动器步骤），最后一步才是兑换。",
+    "window_dead_timeout_sec": 45,
+    "_comment_window_dead": "2026-11-04：启动器与游戏本体换窗口时 HWND 会短暂失效/最小化，OCR 恒返回空结果，旧逻辑空转到 timeout_sec=1200s（实跑 12 分钟、被 GUI 退出打断后连一条失败记录都没有）。窗口连续不可用 45s 就提前收场，走正常重试/失败取证。只判「窗口不可用」，不判被遮挡——异环可后台点击，被别的窗口挡住不影响操作。设 0 可禁用止损。",
+    "_comment_start_from_main": "2026-11-04 用户要求所有流程统一从主世界开始：异环游戏本体已在运行（HTGame.exe）时不再走启动器「开始更新/开始游戏」，直接从游戏内进商城；步骤 6「进入游戏」找不到就跳过（说明已经在游戏里）。",
+    "skip_steps_if_process": {
+      "process_name": "HTGame.exe",
+      "steps": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    "exe_path": "<ProgramFiles>\\Game\\Neverness To Everness\\NTELauncher.exe",
+    "window_title_keywords": [
+      "neverness",
+      "nte",
+      "异环"
+    ],
+    "window_process_names": [
+      "NTEGame.exe",
+      "NTELauncher.exe",
+      "HTGame.exe"
+    ],
+    "startup_wait_sec": 15,
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8,
+      1.5,
+      0.67
+    ],
+    "match_confidences": [
+      0.92,
+      0.88,
+      0.84,
+      0.8
+    ],
+    "close_process_on_finish": true,
+    "_comment_close": "2026-12-20：跑完关掉本流程自己拉起的启动器/游戏（口径同 NTE_MONTHLY；复用用户已开着的窗口时不误杀）。",
+    "steps": [
+      {
+        "name": "开始更新",
+        "action": "click_template",
+        "template": "assets/templates\\异环-开始更新.png",
+        "target_text": "开始更新",
+        "confirm_type": "none",
+        "timeout_sec": 8,
+        "clicks": 1,
+        "post_delay_sec": 2.0,
+        "optional_if_missing": true,
+        "on_fail": "fail",
+        "max_attempts": 1
+      },
+      {
+        "name": "等待开始游戏",
+        "action": "wait_template",
+        "template": "assets/templates\\异环-开始游戏.png",
+        "target_text": "开始游戏 / 进入游戏",
+        "timeout_sec": 1200,
+        "post_delay_sec": 1.0,
+        "switch_window_to_process_on_appear": "HTGame.exe",
+        "_comment": "2026-11-04：目标文字加「进入游戏」——异环更新完游戏自己起来，游戏本体登录页的按钮是「进入游戏」，启动器上的才是「开始游戏」。两个按钮任一出现即视为就绪（模板命中启动器按钮，OCR 兜底命中游戏本体按钮）。2026-12-03：补游戏自启切锚——点「开始更新」后补丁秒级应用、游戏本体自启并全屏盖住启动器，锚在启动器窗口上模板永不命中 + OCR 防护按「被遮挡 100%」拒绝识别，20min×3 盲等失败（11-30~12-03 四天同型，12-02 失败取证图即干净的游戏登录页）；等待期间探测到 HTGame.exe 即把窗口锚切到游戏窗口直接匹配。"
+      },
+      {
+        "name": "开始游戏",
+        "action": "click_template",
+        "template": "assets/templates\\异环-开始游戏.png",
+        "target_text": "开始游戏",
+        "confirm_type": "none",
+        "timeout_sec": 45,
+        "clicks": 1,
+        "post_delay_sec": 2.0,
+        "on_fail": "retry_step",
+        "max_attempts": 4,
+        "optional_if_missing": true,
+        "_comment": "2026-11-04：改成可选——游戏本体已经自己起来时启动器上没这个按钮，原来会白等 180s×4=12 分钟再失败整个流程。"
+      },
+      {
+        "name": "确定",
+        "action": "click_template",
+        "template": "assets/templates\\异环-确定.png",
+        "search_scope": "screen",
+        "confirm_type": "none",
+        "timeout_sec": 20,
+        "clicks": 1,
+        "post_delay_sec": 2.0,
+        "on_fail": "retry_step",
+        "max_attempts": 4,
+        "optional_if_missing": true,
+        "_comment": "2026-11-04：改成可选——这个「确定」弹窗在当前版本已经不出现了，找不到就跳过，别卡 45s×4。"
+      },
+      {
+        "name": "游戏启动确认",
+        "action": "wait_process",
+        "process_name": "HTGame.exe",
+        "target_text": "HTGame.exe",
+        "confirm_type": "none",
+        "timeout_sec": 180,
+        "switch_window_to_process": true,
+        "post_delay_sec": 15.0,
+        "on_fail": "retry_step",
+        "max_attempts": 1
+      },
+      {
+        "name": "进入游戏",
+        "action": "click_template",
+        "template": "assets/templates\\异环-进入游戏.png",
+        "confirm_type": "disappear",
+        "timeout_sec": 120,
+        "clicks": 1,
+        "post_delay_sec": 5.0,
+        "confirm_timeout_sec": 12,
+        "on_fail": "retry_step",
+        "max_attempts": 1,
+        "optional_if_missing": true,
+        "_comment_optional": "2026-11-04：游戏已在主世界时没有「进入游戏」按钮，跳过即可，不能把流程判死。"
+      },
+      {
+        "name": "猎人交易所全换",
+        "action": "nte_hunter_exchange",
+        "log_label": "猎人交易所",
+        "shop_entry_template": "assets/templates\\异环-商城入口.png",
+        "shop_entry_text": "商城",
+        "nav_text": "猎人交易所",
+        "nav_region_frac": [
+          0.0,
+          0.15,
+          0.18,
+          0.95
+        ],
+        "items": [
+          {
+            "name": "环石"
+          },
+          {
+            "name": "三重钥匙"
+          },
+          {
+            "name": "材料自选箱",
+            "match": "suffix"
+          }
+        ],
+        "max_buys": 40,
+        "timeout_sec": 1800,
+        "post_delay_sec": 2.0,
+        "on_fail": "fail",
+        "max_attempts": 1,
+        "_comment": "2026-12-20 用户定案：猎人交易所随版本刷新货架，清单商品**逐卡买空**——环石（3 档 库存 100/160/240）、三重钥匙（3 档 8/14/18）、所有「…材料自选箱」（match=suffix：异象追猎 / 初级角色异能 / 初级弧盘突破 / 初级异象材料自选箱）。买空的卡片从货架消失、后方卡片左移上浮，所以循环「扫货架 → 买掉最左上角目标卡 → 复核（卡片消失 或 瓦斯余额减少）」，当前屏无目标再下翻，到底即收工。卡片只按 OCR 商品名点；拉满数量只有两处无文字操作（先拖滑块、再点弹窗「∧」），每步都必须读回数量 == 「库存」剩余数才算数，否则点「+」补齐，仍不对就取消不买。点「购买」前校验弹窗商品名 + 余额，二次确认文案核对「购买 N 个【商品名】」才点「确认」。不买的：永恒的螺音 / 混沌染剂 / 各级猎人攻略 / 甲硬币 / 井屑达人 / 井小屑 等。"
       }
     ]
   },
@@ -3056,6 +3210,61 @@
         "on_fail": "retry_step",
         "max_attempts": 2,
         "_comment": "UE 客户端可能先经 SilverPalaceClient.exe 引导壳或先下热更，900s 内等 Shipping 进程；不切窗口锚（后续由模块 runner/控制器接管）。"
+      }
+    ]
+  },
+  "AUTOCLAW": {
+    "_comment": "2026-12-21 用户需求：AutoClaw（智谱 AI 桌面端，F:\\\\Program Files\\\\autoclaw\\\\AutoClaw2\\\\AutoClaw2.exe）并入薅羊毛集合，口径「每天打开 5s 关闭即可」，界面左下角那张「VIP 升级会员 / 每日签到 400 积分」卡明确不点（用户当天拍板）。实机取证（参考帧 data/artifacts/ref_autoclaw_20261221.png + 窗口枚举）：Electron 应用（FileVersion 2.8.3.627，内嵌 chromium 44.7.0），进程名 AutoClaw2.exe、实测 6 个进程；主窗类名 Chrome_WidgetWin_1、标题「AutoClaw」、实测 1936×1048 @(-8,-8)（最大化遮满屏）；用户把它收进托盘时主窗 visible=false。界面常驻锚点「新建任务」（左侧栏顶部，同屏还有 智能体/IM/插件 & Skill & 连接器/定时任务/远程控制）。流程两步：①等主界面（OCR「新建任务/定时任务/远程控制」任一命中，非 optional）②wool_open_close_app 停留 5s 后关。**close_process_on_finish/fail 固定 false**：集合收尾 _close_wool_flow 是按进程名批量清理，置 true 会把用户正在用的 AutoClaw 会话一起杀掉；真正的关闭只由 wool_open_close_app 按 pid 精确完成。**跨天/已开实例口径（用户 2026-12-21 拍板「严格每天重新打开」）**：复用今天 0 点前启动的实例判红（提示今天没重新打开），不伪造「今日已打开」；只有本轮真拉起的实例才停 5s 后关闭（同商汤小浣熊先例）。",
+    "enabled": true,
+    "window_title_keywords": [
+      "AutoClaw"
+    ],
+    "window_process_names": [
+      "AutoClaw2.exe"
+    ],
+    "reuse_existing_window": true,
+    "startup_wait_sec": 8,
+    "window_wait_sec": 90,
+    "ocr_match_mode": "smart",
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8
+    ],
+    "match_confidences": [
+      0.88,
+      0.84
+    ],
+    "close_process_on_finish": false,
+    "close_process_on_fail": false,
+    "steps": [
+      {
+        "name": "等待 AutoClaw 主界面",
+        "action": "wait_template",
+        "template": "",
+        "target_text": [
+          "新建任务",
+          "定时任务",
+          "远程控制"
+        ],
+        "enable_ocr_fallback": true,
+        "confirm_type": "none",
+        "timeout_sec": 60,
+        "post_delay_sec": 1.0,
+        "on_fail": "fail",
+        "search_interval_sec": 1.5,
+        "_comment": "Electron 冷启动 8s startup_wait + 本步 60s 双保险；主界面特征取左侧栏常驻项「新建任务/定时任务/远程控制」三候选（新建任务旁带 Ctrl N，OCR 可能并块，故给三个）。非 optional：它同时承担本流程的结束成败判定（schema 要求 wool_open_close_app 收尾前必须有非 optional 核验步）。找不到 = 界面没起来/停在崩溃页，判红并留取证，不假装「已打开」。"
+      },
+      {
+        "name": "打开即关闭",
+        "action": "wool_open_close_app",
+        "app_label": "AutoClaw",
+        "hold_sec": 5,
+        "close_timeout_sec": 20,
+        "graceful_close": true,
+        "max_process_age_sec": 600,
+        "on_fail": "fail",
+        "_comment": "内建动作 wool_open_close_app（runtime/wool_app_session.py）：停留 5s → WM_CLOSE 走正常退出 → 20s 内没退再按 pid 精确结束进程树。复用既有实例/目标 pid 是宿主祖先/pid 在本轮启动前就存在/存活超过 600s 时只记账不关闭——绝不对用户正在用的 AutoClaw 动手。"
       }
     ]
   }

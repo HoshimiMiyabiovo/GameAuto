@@ -261,6 +261,7 @@ suite_oksp_module_20261214.py
 suite_genshin_retry_short_20261218.py
 suite_task_failure_evidence_reuse_20261214.py
 suite_silver_palace_launcher_20261215.py
+suite_silver_palace_one_dragon_20261221.py
 suite_ocr_text_norm_20261215.py
 suite_nshm_marker_cwd_20261215.py
 suite_nshm_like_back_20261215.py
@@ -275,3 +276,11 @@ suite_gacha_catalog_zzz_20261219.py
 suite_ok_ww_empty_log_20261219.py
 suite_gacha_wuwa_order_20261219.py
 suite_gacha_order_all_games_20261219.py
+suite_nte_hunter_exchange_20261220.py
+!suite_nte_hunter_live_frames_20261220.py  # CUDA OCR 引擎冷启动本机 ~100s，且硬依赖 data/artifacts 未入库的 8 张实机参考图（快检查在 suite_nte_hunter_exchange_20261220 的离线快照矩阵里）
+suite_nshm_main_world_recovery_20261220.py
+suite_periodic_status_20261220.py
+suite_external_handoff_20261220.py
+suite_external_handoff_weekly_20261221.py
+suite_autoclaw_wool_20261221.py
+suite_docs_stats.py

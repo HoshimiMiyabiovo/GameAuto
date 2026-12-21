@@ -10,6 +10,10 @@
   7. 加载到主界面连续两次命中才算成功
   8. NikkiLauncher 流程定义在位，InfinityNikki 默认接线 prelaunch_flow=NikkiLauncher
      （2026-11-01 起：先进主界面跑奇想日历/晶石兑换，再交给 whimbox 一条龙）
+  9. 加载画面（2026-12-20）单帧就交棒：_enter_login 认「正在进入奇迹大陆」+「N%」
+     立刻 return loading，不再耗满 180s 登录预算、不再按 ESC
+ 10. 加载态识别不误判：登录页「点击进入游戏」、版本拼接串、低置信度块都不算加载
+ 11. 主界面等待超时的消息必须带最后加载进度（否则事后分不清卡在 64% 还是没开始）
 
 跑法：.venv\\Scripts\\python.exe artifacts\\test_nikki_launcher_20261022.py
 """
@@ -217,6 +221,91 @@ def test_wait_main():
     check("未命中时有点击推进", len(clicks) >= 2, clicks)
 
 
+def test_loading_state():
+    print("[9] 加载态识别（含误识别块）")
+    frame = [
+        {"text": "正在进入奇迹大陆，请耐心等待片刻", "confidence": 1.00, "center": (936, 841)},
+        {"text": "64%", "confidence": 1.00, "center": (1343, 906)},
+        {"text": "游戏版本:CNWindows_3.0.2.0.3017_3011", "confidence": 0.99, "center": (494, 1027)},
+    ]
+    is_loading, percent = nl._loading_state(frame)
+    check("加载文案+64% → 加载中", is_loading and percent == 64, (is_loading, percent))
+
+    # 只有百分比没有文案（加载早期文案被进度条盖住）也要认
+    is_loading, percent = nl._loading_state(
+        [{"text": "3％", "confidence": 0.92, "center": (1343, 906)}]
+    )
+    check("全角百分号单独命中", is_loading and percent == 3, (is_loading, percent))
+
+    # 误识别块：登录页按钮不能当加载；「2026%」这种拼接串不能当进度；
+    # 置信度 <0.5 的碎块不能当证据
+    for name, bad in (
+        ("登录页「点击进入游戏」", [{"text": "点击进入游戏", "confidence": 1.0, "center": (960, 900)}]),
+        ("版本拼接串 2026%", [{"text": "2026%", "confidence": 0.9, "center": (10, 10)}]),
+        ("低置信度加载文案", [{"text": "正在进入奇迹大陆", "confidence": 0.31, "center": (900, 840)}]),
+        ("空帧", []),
+    ):
+        is_loading, percent = nl._loading_state(bad)
+        check(f"不误判：{name}", not is_loading and percent is None, (is_loading, percent))
+
+
+def test_enter_login_hands_off_loading():
+    print("[10] 加载画面第一帧就交棒，不耗满登录预算")
+    ocr_calls = []
+    clicks = []
+    esc_calls = []
+    frame = [
+        {"text": "正在进入奇迹大陆", "confidence": 1.00, "center": (830, 841)},
+        {"text": "耐心等待片刻", "confidence": 1.00, "center": (1055, 841)},
+        {"text": "38%", "confidence": 1.00, "center": (1342, 907)},
+    ]
+
+    def fake_ocr(logger, hwnd, region=None):
+        ocr_calls.append(1)
+        return frame
+
+    with patch.multiple(
+        nl,
+        _window_rect=lambda hwnd: (0, 0, 1920, 1080),
+        _focus=lambda hwnd: None,
+        _window_alive=lambda hwnd: True,
+        _has_main=lambda hwnd, s, c: False,
+        _ocr=fake_ocr,
+        _click=lambda center: clicks.append(center),
+        _press_esc=lambda: esc_calls.append(1),
+    ), patch.object(nl.time, "sleep", lambda *_: None):
+        phase, msg = nl._enter_login(
+            LOGGER, 1, [1.0], [0.8], {"login_timeout_sec": 180}, None
+        )
+    check("判成 loading 交棒", phase == "loading", (phase, msg))
+    check("第一帧就返回（OCR 只调 1 次）", len(ocr_calls) == 1, len(ocr_calls))
+    check("加载画面上不点击", clicks == [], clicks)
+    check("加载画面上不按 ESC", esc_calls == [], esc_calls)
+    check("消息带进度", "38%" in msg, msg)
+
+
+def test_wait_main_timeout_reports_progress():
+    print("[11] 主界面超时消息带最后加载进度")
+    with patch.multiple(
+        nl,
+        _window_rect=lambda hwnd: (0, 0, 1920, 1080),
+        _focus=lambda hwnd: None,
+        _window_alive=lambda hwnd: True,
+        _has_main=lambda hwnd, s, c: False,
+        _instance_exit_icon=lambda hwnd, s, c: False,
+        _click=lambda center: None,
+        _ocr=lambda *a, **k: [
+            {"text": "正在进入奇迹大陆", "confidence": 1.00, "center": (830, 841)},
+            {"text": "64%", "confidence": 1.00, "center": (1343, 906)},
+        ],
+    ), patch.object(nl.time, "sleep", lambda *_: None):
+        phase, msg = nl._wait_main(
+            LOGGER, 1, [1.0], [0.8], {"loading_timeout_sec": 1}, None
+        )
+    check("超时", phase == "timeout", (phase, msg))
+    check("消息带最后进度 64%", "64%" in msg, msg)
+
+
 def test_wiring():
     print("[8] 流程与 app 配置接线")
     check(
@@ -238,6 +327,9 @@ def main():
     test_update_then_launch()
     test_login_hint()
     test_wait_main()
+    test_loading_state()
+    test_enter_login_hands_off_loading()
+    test_wait_main_timeout_reports_progress()
     test_wiring()
     print("-" * 60)
     if FAILURES:

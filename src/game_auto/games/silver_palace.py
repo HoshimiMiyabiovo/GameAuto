@@ -152,6 +152,29 @@ ACE-BASE.sys、ACE-CORE.sys*、ACE-Service64.exe、ACE-Setup64.exe）；
 纪事无可收/行录已收」。同轮 ok-sp 页面骨架统一为 `PageSkeletonTask` 管线并补编排器适配器
 （默认仍禁用/PLANNED，26 个离线测试；全量 552 项通过）。仍未做：读屏校准（E/Q/F 盲发）、
 闪光提示音模板、`战斗失败` 页自动退出（只取证不点「复苏」）、多轮副本实机验证。
+
+2026-12-20 **提权复测（客户端 1.0.0.36）**：冷启动的启动器段通过，但新版首启「正在编译着色器」
+5 分钟以上把 ok-sp 的标题页等待（300s）耗尽、同批一条龙被连带禁用——ok-sp `tasks/launcher.py`
+改为编译中暂停标题页计时 + 1800s 熔断（未改 game_auto 流程代码；修复后的编译场景未再实机复现）。
+已运行接管 23s 通过；一条龙的待办/邮箱/城市地产/进本自动战斗通过后，因输入守卫检测到外部鼠标
+左键按住而按设计让位停止，侦探行令与收尾本轮未执行。「战斗失败」页「复苏」经使用者一次性授权
+取证：点击后 ≤3s 回主世界副本入口（是否消耗道具未取证，不构成自动点击授权）。含「历练领奖
+闭环」的整链仍待一次无中断的实机复测；细节见 docs/conventions/04-game-flows/silver-palace.md。
+2026-12-21 **对照其他脚本补齐 ok-sp 功能**（ok-sp 工程，默认关闭/离线验证未实机）：一条龙配置页新增
+可选步骤 阶段计划/一键派遣/活动签到/漫游足迹礼盒/补活跃/咖啡工坊/红藤秘弈/希尔伯特旅馆；历练增强
+（分类/副本/最高难度/预算/倍率/预留/多场续战/队列/周本，旧 `Max Dungeon Runs` 链路兼容）；启动阶段
+一键登录/小月卡（LauncherTask，默认关）；邮件亮灰多状态、侦探行令周经验上限守卫；任务页新增可见
+「皇家骑术竞技赛」与触发区「自动推进剧情」「自动收集线索」；以及 5s 异常重试/连续 5 次失败暂停通知、
+诊断包 CLI（tools/export_diagnostics.py）与预览/保存截图 UID 马赛克。全部新页面未实机取证，核对清单见
+ok-sp docs/validation.md。
+2026-12-21 **一条龙启动前置补齐**：GameAuto 的 `prelaunch_flow` 只等客户端进程出现，游戏可能仍停在
+标题页/着色器编译/加载页，而 `OneDragonTask` 要求主世界开局（`_ensure_main_world` 只等 15s）。
+`module_mode` 新增 `bootstrap_task=LauncherTask` / `bootstrap_timeout=2100`：GameAuto 在一条龙前
+先让 ok-sp `LauncherTask` 接管已运行游戏（点 CLICK TO START → 等更新/编译/加载 → 确认主世界），
+前置失败直接中止并带失败取证，不再空跑一条龙。控制器会把 bootstrap 超时计入模块总等待时间；
+未配置 bootstrap 的其它 module 游戏行为不变。离线回归
+`tests/suite_silver_palace_one_dragon_20261221.py`。
+
 """
 
 from .base import GameProfile, ModuleScriptSpec
@@ -173,7 +196,8 @@ PROFILE = GameProfile(
     hint=(
         "白银之城已接入 ok-sp 工程（独立 ok-script 3.0.13 工程，module 模式默认关）："
         "启动链整条提权，需管理员运行 GameAuto；默认任务为一条龙 OneDragonTask"
-        "（待办/邮箱/清体力进本/副本自动战斗/回主世界/侦探行令，2026-12-19 提权实机整链跑通）。"
+        "（待办/邮箱/清体力进本/副本自动战斗/回主世界/侦探行令，2026-12-19 提权实机整链跑通；"
+        "2026-12-21 起配置页另有默认关闭的 阶段计划/派遣/签到/足迹礼盒/补活跃/咖啡/红藤/旅馆/历练增强 可选步骤，未实机取证）。"
     ),
     # ok-sp 没有打包 exe（独立 ok-script 工程 + 自带 .venv），路径配置是「工程根目录 +
     # python.exe」两个值，进不了 script_tools（那边是单 exe 口径）；在这里声明给路径
@@ -214,7 +238,8 @@ PROFILE = GameProfile(
         # （之前是只走启动链路的 LauncherTask；ok-sp 侧 OneDragonTask 见 tasks/one_dragon.py，
         # 具体行为/失败页边界以 ok-sp README 为准，GameAuto 只负责拉起 runner 并等退出。）
         # close_game=False：一条龙跑完停在主世界，不自动关游戏。
-        # timeout=1800s 是 controller 硬上限（启动器界面 180s + 客户端 900s + 副本 600s 余量），
+        # timeout=1800s 是主任务硬上限（启动器界面 180s + 客户端 900s + 副本 600s 余量），
+        # bootstrap_timeout=2100s 另计（标题页 300s + 着色器编译 1800s 熔断），模块总等待 3900s；
         # stall_log_sec=720s 高于启动器阶段最长静默等待，真卡死先熔断。
         # 本机 app_config.apps.SilverPalace 填 runtime_root / python_exe / script_exe
         # （机器路径不入库）；require_admin：整条启动链提权，非管理员直接失败。
@@ -222,6 +247,13 @@ PROFILE = GameProfile(
             "enabled": False,
             "runtime_name": "ok-sp",
             "task": "OneDragonTask",
+            # 2026-12-21：prelaunch_flow 只把客户端进程点起来，此时游戏常还停在
+            # 标题页/着色器编译/加载页；OneDragonTask 要求主世界开局（15s 确认）。
+            # 先跑 ok-sp 的 LauncherTask 接管已运行窗口：点 CLICK TO START、
+            # 等编译/加载、确认主世界；前置失败即中止，不空跑一条龙。
+            # 不配该键的游戏行为不变。
+            "bootstrap_task": "LauncherTask",
+            "bootstrap_timeout": 2100,
             "timeout": 1800,
             "close_game": False,
             "stall_log_sec": 720,

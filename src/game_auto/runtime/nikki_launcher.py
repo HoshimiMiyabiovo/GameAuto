@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from typing import Callable, Optional, Tuple
 
@@ -36,6 +37,12 @@ MAIN_TEMPLATE = str(TEMPLATES_DIR / "暖暖-主界面.png")
 LOGIN_HINT_TEXTS = ("点击进入游戏", "占土进入游戏", "点击进入")
 CONFIRM_TEXTS = ("确认", "同意")
 LOGIN_TEXTS = ("登录", "注册\\登录")
+# 2026-12-20 实机：账号记住登录后，点「启动游戏」直接进「正在进入奇迹大陆，请耐心等待
+# 片刻」+ 右上角「N%」进度条，**不再出现登录页**。旧逻辑把它当成「还没到登录页」，
+# 180s 登录预算整段耗在加载上，最后报「等待登录页超时」并强杀游戏（失败记录
+# #924/#931/#943），下一次又从 0% 重来。加载态现在提前交棒给 _wait_main。
+LOADING_MARKERS = ("正在进入", "奇迹大", "耐心等待", "请耐心")
+LOADING_PERCENT_RE = re.compile(r"^(\d{1,3})\s*[%％]$")
 # 副本/大世界「确认返回」弹窗特征文案（2026-11-08 截图实机指认：
 # 标题「确认返回」、正文「是否要返回书外?」、按钮「取消/确认」）。
 INSTANCE_CONFIRM_TEXTS = ("确认返回", "返回书外", "是否要返回")
@@ -528,6 +535,35 @@ def _login_region(hwnd: int):
     )
 
 
+def _loading_state(items) -> Tuple[bool, Optional[int]]:
+    """判断当帧是不是「正在进入奇迹大陆」加载画面，返回 (是否加载中, 进度百分比)。
+
+    命中口径（2026-12-20 实机取证帧）：加载文案「正在进入奇迹大陆，请耐心等待片刻」
+    与右上/中央的「N%」二者命中任一即算加载中；百分比只认整块就是 `12%` 的形状，
+    避免把「2026%」之类拼串当进度。版本行「游戏版本: CNWindows_…」只做辅助，不当
+    唯一证据——启动器/公告也可能出现同款文案。
+    """
+    hit_marker = False
+    percent = None
+    percent_conf = 0.0
+    for item in items or []:
+        text = _compact(item.get("text"))
+        if not text or _confidence(item) < 0.5:
+            continue
+        match = LOADING_PERCENT_RE.match(text)
+        if match:
+            try:
+                value = int(match.group(1))
+            except ValueError:
+                continue
+            if 0 <= value <= 100 and _confidence(item) > percent_conf:
+                percent, percent_conf = value, _confidence(item)
+            continue
+        if any(key in text for key in LOADING_MARKERS):
+            hit_marker = True
+    return (hit_marker or percent is not None), percent
+
+
 def _enter_login(logger, hwnd: int, scales, confidences, step, stop_check):
     """返回 (phase, message)，phase: main/loading/closed/stopped/timeout。"""
     timeout = int(step.get("login_timeout_sec", 180))
@@ -541,6 +577,16 @@ def _enter_login(logger, hwnd: int, scales, confidences, step, stop_check):
         if _has_main(hwnd, scales, confidences):
             return "main", "已在主界面"
         items = _ocr(logger, hwnd)
+        # 加载态先判：命中就立刻交棒，别让登录页预算（180s）继续垫在加载上，
+        # 也别在加载画面上按 ESC。给加载留的预算是 _wait_main 的 loading_timeout_sec。
+        loading, percent = _loading_state(items)
+        if loading:
+            logger.info(
+                "[暖暖] 识别到加载画面（%s），交给主界面等待（loading_timeout_sec=%ss）",
+                f"进度 {percent}%" if percent is not None else "未见百分比",
+                int(step.get("loading_timeout_sec", 240)),
+            )
+            return "loading", f"游戏加载中{f'（{percent}%）' if percent is not None else ''}"
         whole = " ".join(str(item.get("text") or "") for item in items)
         hit = _pick(items, LOGIN_HINT_TEXTS, min_conf=0.35, region=_login_region(hwnd))
         if hit:
@@ -623,6 +669,8 @@ def _wait_main(logger, hwnd: int, scales, confidences, step, stop_check):
     hits = 0
     last_ocr = 0.0
     last_exit = 0.0
+    last_percent = None
+    last_progress_log = 0.0
     while time.time() < end:
         if _stop(stop_check):
             return "stopped", "用户请求停止"
@@ -652,6 +700,19 @@ def _wait_main(logger, hwnd: int, scales, confidences, step, stop_check):
                 _click((left + width // 2, top + int(height * 0.09)))
         if time.time() - last_ocr >= 3:
             items = _ocr(logger, hwnd)
+            _, percent = _loading_state(items)
+            if percent is not None and percent != last_percent:
+                last_percent = percent
+                if time.time() - last_progress_log >= 30:
+                    # 30s 一条进度心跳：慢加载（12-20 实测 1%/4~7s）事后能一眼看出
+                    # 是「卡在 64% 被杀」还是「根本没开始加载」。
+                    last_progress_log = time.time()
+                    logger.info(
+                        "[暖暖] 加载中 %s%%（已等 %ss / 预算 %ss）",
+                        percent,
+                        int(time.time() - start),
+                        timeout,
+                    )
             hit = _pick(items, LOGIN_HINT_TEXTS, min_conf=0.35)
             if hit:
                 _click(hit[2]["center"])
@@ -683,6 +744,8 @@ def _wait_main(logger, hwnd: int, scales, confidences, step, stop_check):
                         logger.info("[暖暖] 异常弹窗「%s」已点击", hit[2].get("text"))
             last_ocr = time.time()
         time.sleep(1.0)
+    if last_percent is not None:
+        return "timeout", f"等待主界面超时（最后加载进度 {last_percent}%）"
     return "timeout", "等待主界面超时"
 
 

@@ -25,7 +25,7 @@
 - WuwaLauncher 开了 `enable_ocr_fallback=true`（OCR 找「进入游戏」兜底），
   模板分辨率与实际屏幕不符时靠它救。
 - **启动器改版本目录结构（2026-12-19 实锤）**：3.2.0.2 更新（12-18）后，安装根
-  `launcher.exe` 退化成 714KB 引导 stub（拉起新版本后自退），真启动器三件套
+  `launcher.exe` 退化成 714KB 引导 stub（拉起新版本后自退），启动器三件套（12-21 更正：版本目录的 `launcher.exe` 仍是引导 stub，真启动器本体是 `launcher_main.exe`，见下方终判条）
   `launcher.exe` + `launcher_main.exe` + `launcher_updater.exe` 移到
   `<安装根>\<版本号>\` 子目录（当前 `3.2.0.2\`），另多出 `kr_game_cache` 目录。
   `WuwaLauncher` 原先 `exe_path` 仍指根目录 stub，前置流程必超时（12-19
@@ -75,6 +75,18 @@
   `tests/suite_wuwa_launcher_cleanup_20261115.py`。**同款排查提示**：其它
   用独立目录官方启动器的游戏（暖暖 xstarter.exe 等）如有同类遮挡事故，
   照此配两个键即可。
+- **启动器目标 exe 终判：直指版本目录 `launcher_main.exe`（2026-12-21 实锤）**：
+  12-19 改的 `exe_glob: .../[0-9]*/launcher*.exe` 按 mtime 仍选中版本目录里的
+  `launcher.exe`（714KB，与安装根同一个引导 stub）。`_launch_maybe_elevated` 的
+  `Popen([exe], cwd=os.path.dirname(exe))` 把 cwd 钉在版本目录，stub 把当前目录当
+  安装根再拼一层版本号，去找 `<安装根>\3.2.0.2\3.2.0.2\launcher_main.exe`（磁盘上
+  不存在），启动器弹 Windows「找不到文件」错误框；`WuwaLauncher` 每轮 OCR 只读到
+  错误框文字、永远等不到「进入游戏」，12-20 15:19 那次卡到 15:24 被用户手动停止，
+  12-19 两次「未找到窗口」/ 一次卡满 30 分钟同源。**修法：`exe_glob` 收窄为
+  `.../Wuthering Waves/[0-9]*/launcher_main.exe`**（版本目录里真启动器本体，709KB，
+  同目录带 `.deps.json` / `.runtimeconfig.json`，可直接运行；`window_process_names`
+  已含 `launcher_main.exe`、标题关键词已含「库洛」，窗口能正常认领）。两份配置已同步
+  （2026-12-21），待实机验证。
 
 ### 鸣潮海市兑换（残振珊瑚）随版本买满（2026-12-06）
 

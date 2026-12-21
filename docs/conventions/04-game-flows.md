@@ -9,7 +9,7 @@
 | 游戏 / 主题 | 文件 | 内容 |
 |---|---|---|
 | 绝区零（ZZZ） | [zzz.md](04-game-flows/zzz.md) | 双链路、商城入口、月卡弹窗、按键 |
-| 跨游戏月商店清单 | [monthly-shops.md](04-game-flows/monthly-shops.md) | 信号残响 / 余烬兑换 / 星尘兑换 |
+| 跨游戏月商店清单 | [monthly-shops.md](04-game-flows/monthly-shops.md) | 信号残响 / 余烬兑换 / 星尘兑换 / 异环猎人交易所（随版本） |
 | 鸣潮（Wuthering Waves） | [wuwa.md](04-game-flows/wuwa.md) | 启动器更新、启动链、海市兑换 |
 | 无限暖暖（Nikki） | [nikki.md](04-game-flows/nikki.md) | 进入主界面、奇想日历、晶石/共鸣商店 |
 | 崩坏：星穹铁道 | [hsr.md](04-game-flows/hsr.md) | 进入主界面（复刻三月七，默认不启用） |
@@ -20,6 +20,7 @@
 | 终末地 | [endfield.md](04-game-flows/endfield.md) | 战争回响三档 N 天周期流程 |
 | 蓝色星原：旅谣 | [azur.md](04-game-flows/azur.md) | 启动链与日常流程 |
 | 星布谷地（Petit Planet） | [petit-planet.md](04-game-flows/petit-planet.md) | 启动链与日常流程 |
+| 因缘精灵（Nexus Anima） | [nexus-anima.md](04-game-flows/nexus-anima.md) | ok-hna module_mode 全链路、两层启动器（HYP.exe）、日报明细、管理员/前台约束 |
 | 逆水寒手游 | [nshm.md](04-game-flows/nshm.md) | 启动链、日常与回赞流程 |
 | 白银之城（Silver Palace） | [silver-palace.md](04-game-flows/silver-palace.md) | 启动链与日常流程 |
 

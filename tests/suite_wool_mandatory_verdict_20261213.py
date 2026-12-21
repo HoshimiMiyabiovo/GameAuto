@@ -2,7 +2,7 @@
 """薅羊毛全流程「强制结束成败判定」回归（2026-12-13）。
 
 覆盖六层防假成功机制：
-1. schema 强制约束：11 个 WOOL_FLOW_KEYS 必须以非 optional 的终验动作收尾；
+1. schema 强制约束：12 个 WOOL_FLOW_KEYS 必须以非 optional 的终验动作收尾；
    optional_if_missing=true、未核验点击、或仅关闭进程（缺前置领取核验，
    DOUBAOWORK 自 2026-12-17 起同样要求先有签到核验步）均在启动前报错拦截；
 2. run_flow 运行期终验守卫：即使流程跳过配置校验或步骤被跳过，结束前若未真实
@@ -103,15 +103,22 @@ def _make_valid_wool_cfg(key: str) -> dict:
             {"name": "每日签到", "action": "doubaowork_claim_daily"},
             {"name": "打开即关闭", "action": "wool_open_close_app"},
         ]
+    elif key == "AUTOCLAW":
+        # 纯开合型（用户 2026-12-21 口径「每天打开 5s 关闭即可」）：开合前必须有一条
+        # 非 optional 的界面核验（wait_template 也算领取/签到核验动作），否则被拦。
+        steps = [
+            {"name": "等待 AutoClaw 主界面", "action": "wait_template", "target_text": ["新建任务"]},
+            {"name": "打开即关闭", "action": "wool_open_close_app"},
+        ]
     else:
         raise ValueError(f"unknown wool key: {key}")
     return {"enabled": True, "window_title_keywords": [key], "steps": steps}
 
 
 def test_schema_mandatory_verdict():
-    print("[1] schema 强制结束成败判定：覆盖全部 11 个羊毛流程")
+    print("[1] schema 强制结束成败判定：覆盖全部 12 个羊毛流程")
     check("WOOL_FLOW_KEYS 与 schema 同源一致", list(schema.WOOL_FLOW_KEYS) == list(btr.WOOL_FLOW_KEYS))
-    check("共 11 个羊毛流程", len(schema.WOOL_FLOW_KEYS) == 11, schema.WOOL_FLOW_KEYS)
+    check("共 12 个羊毛流程", len(schema.WOOL_FLOW_KEYS) == 12, schema.WOOL_FLOW_KEYS)
 
     for key in schema.WOOL_FLOW_KEYS:
         cfg = _make_valid_wool_cfg(key)

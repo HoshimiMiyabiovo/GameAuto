@@ -101,6 +101,68 @@
   偶有命中日志，第二轮 0 命中）、`战斗失败` 页只识别取证不点「复苏」及人工退出方式、
   `Max Dungeon Runs > 1` 的多轮副本、GameAuto `module_mode.enabled` 仍 False（按需手开）。
 
+- 2026-12-20 **提权复测（客户端 1.0.0.36，启动器版本目录 1.2.8.2416）**，实机方式同 12-17
+  （ShellExecuteW runas 静默提权 + ok-sp headless `python -m ok run_task <task> -c config:config`）：
+  ① 轮次 A 冷启动（`AutoStartGameTask` → `LauncherTask`）：启动器段全部通过（拉安装根 stub →
+  2s 后接管启动器窗口 1296x736 → 点「开始游戏」→ 等到客户端窗口 1920x1080 → 切前台），但
+  「等待标题页」满 300s 超时，失败取证 OCR 是「正在编译着色器,请耐心等待 / 80.46%」——
+  **新版本首次启动整轮着色器编译 5 分钟以上**（约 08:17:20 窗口可见 → 08:22:40 标题页），期间既无
+  标题页文案也无主世界 HUD。预钩子失败把同批的一条龙连带禁用，游戏留在编译页。修（ok-sp
+  `tasks/launcher.py`，未改 game_auto 流程代码）：`_handle_title_screen` 新启动/已运行两个分支命中
+  `_shader_compiling()`（画面下部中央小区域只读 OCR，不新增点击）就把计时起点拉到当前、每 30s 一条
+  心跳；编译总时长超过 `SHADER_COMPILE_MAX_SEC=1800s` 才走 `_raise_enter_game_failed` 熔断。
+  新增 `ShaderCompileWaitTest` 6 个用例；用当次失败取证截图做同款 onnxocr 命中回放
+  （`正在编译着色器,请耐心等待` 0.99，框 (842,910)-(1077,929)）+ 标题页截图负例（同区域无命中）。
+  **修复后的编译场景未再实机复现**（着色器只编译一次），下次版本更新首启时验收。
+  ② 轮次 B-1 已运行接管（游戏停在标题页，手跑 `LauncherTask`）：点 CLICK TO START (961,762) →
+  23s「已确认进入主世界」。
+  ③ 轮次 B-2 一条龙（主世界起，08:33:23 → 08:37:04）：待办城中漫游领取 1 项 → 邮箱「领取全部」
+  （默认口径）→ 城市地产余额 34521 → 41744、与预览 +7223 一致、冷却 299s → 历练「实战锻炼」
+  前往 → 快速移动 → W 2 步 → F 开启历练 → 进入历练 → 副本 HUD，自动战斗（切人/右键化解）→
+  **08:37:03 输入守卫 `user_busy`「用户正按着 Left mouse button」按设计让位，一条龙停止**（守卫用
+  `GetAsyncKeyState(VK_LBUTTON)`，脚本当时只发右键化解，左键来自外部）。「等回主世界 → 侦探行令 →
+  收尾确认」本轮未执行，`daily-pending.json` 无残留；脚本停手后副本倒计时走完停在「战斗失败」页。
+  ④ 「战斗失败」页「复苏」一次实机取证（使用者问答里明确授权、仅此一次）：提权一次性脚本在
+  「前台 = 游戏窗口、无按键/鼠标按住、区域 OCR 命中」三项校验后点框中心 (959,989)@1080p 一次
+  （Pynput 20 步平滑 + 悬停 0.35s + 按住 0.15s）→ **点击后 ≤3s 回到主世界**，落点在副本入口沙漏
+  传送点旁，无确认弹窗/无可见消耗提示；**是否消耗道具未取证**（单次观察），不构成自动点击授权。
+  提权包装的坑（一次性脚本层面，不在任务代码里）：PowerShell 5.1 把无 BOM UTF-8 的 `.ps1` 按 GBK
+  解码，中文注释行末落单的高位字节会吞掉换行、把下一行代码并进注释（`$bat` 未定义 → `cmd /c ""`
+  空跑，退出码 0 且没有任何日志）——提权包装脚本一律纯 ASCII；`python -m ok run_task <不存在的
+  任务名>` 打印 `Task not found` 后进程不退出，别拿它当探针（本次残留一个提权 python，按 PID 提权
+  taskkill 清掉）；提权 cmd 的工作目录是 `System32`，在里面直接用 onnxocr 会把优化模型缓存写到
+  `System32\cache\`（管理员所有），本次已提权删除——一次性脚本先 `cd` 到工程目录。
+  **并发提示**：本轮运行期间同机另一会话正在给 ok-sp 接入「历练领奖闭环」（08:32 重生成模板、
+  08:33~08:49 改 `tasks/` 与 `OneDragonTask.json`），B-2 跑的是 08:33:21 那一刻的磁盘快照、不含领奖
+  闭环；08:37:03 的左键来自外部，无法区分是使用者还是另一会话。实机期间不要有两个会话同时占用
+  这台机器的前台。当前工作区全量离线 652 项通过（含对方新增用例），ok-sp 隐私门禁通过。
+  仍未做/未验证：修复后的编译场景实机复现、含领奖闭环的一条龙整链无中断实机复测、侦探行令 + 收尾
+  （12-19 已通过，本轮未跑到）、`Max Dungeon Runs > 1`、E/Q/F 读屏校准、GameAuto
+  `module_mode.enabled` 仍 False。另观察到一个待定缺口（未改）：`AutoStartGameTask` 在游戏进程已存在时
+  直接「跳过自动拉起」，不处理「已运行但停在标题页/加载页」——那种状态要手跑「启动游戏」任务接管；
+  GameAuto prelaunch 拉起后客户端还在加载时，module runner 的一条龙会在 15s 主世界确认处失败。
+
+- 2026-12-21 **对照其他脚本补齐功能**（ok-sp 工程，全部默认关闭/离线验证、未实机取证；细节见 ok-sp
+  `README.md` 与 `AGENTS.md` 的 2026-12-21 节）：一条龙配置页新增可选步骤——阶段计划、一键派遣、
+  活动签到、漫游足迹礼盒、补活跃（峰值咖啡回调走咖啡流程/绿色消耗品）、咖啡工坊（MIT sp-auto-coffee 识别核心）、
+  红藤秘弈（MIT silverpalace-auto 策略移植）、希尔伯特旅馆；历练增强支持 5 分类副本/最高难度/预算/倍率/预留/
+  多场续战/队列/周本重案回顾（旧 `Max Dungeon Runs` 默认配置链路保持兼容）；`LauncherTask` 新增一键登录/小月卡
+  （`启用一键登录`/`自动领取小月卡` 默认关，都关时不进入流程）；邮件「领取全部」亮灰多状态（`Verify Mail Button State`）
+  与侦探行令周经验上限守卫（`Pass Weekly Cap Guard` 默认开）；任务页新增可见项「皇家骑术竞技赛」（无入口导航，
+  需手动到赛前页）与触发区「自动推进剧情」「自动收集线索」（默认 `_enabled=False`）；基础设施补齐每步异常 5s
+  重试/连续 5 次失败暂停通知（`resilience.py`/`notify.py`）、诊断包 CLI（`tools/export_diagnostics.py`）与
+  预览/保存截图左下 UID 马赛克（`preview_privacy.py`，`config.screenshot_processor`）。所有新页面文案/坐标/模板
+  未在本工程实机校准，按 ok-sp `docs/validation.md` 校准顺序补夹具后再启用；新增离线测试与隐私门禁通过。
+
+- 2026-12-21 **一条龙启动前置（GameAuto 侧）**：GameAuto 的 `prelaunch_flow` 只等客户端进程出现，
+  游戏可能仍停在标题页/着色器编译/加载页，而 `OneDragonTask` 的 `_ensure_main_world` 只等 15s
+  （12-20 已记录该缺口）。game_auto `module_mode` 新增 `bootstrap_task: LauncherTask` /
+  `bootstrap_timeout: 2100`：controller 在一条龙前先让 ok-sp `LauncherTask` 接管已运行游戏
+  （点 CLICK TO START → 等更新/编译/加载 → 确认主世界），前置失败短路并带失败取证，不再空跑
+  一条龙；模块等待总预算 = bootstrap + 主任务。未配置 bootstrap 的 ok-ww/ok-hna 行为不变。
+  离线回归 `tests/suite_silver_palace_one_dragon_20261221.py`；**未实机跑过 bootstrap 链路**
+  （需管理员 GameAuto + 游戏停在标题页/加载页时验收）。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

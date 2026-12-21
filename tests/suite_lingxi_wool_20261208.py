@@ -59,8 +59,9 @@ def check(label, ok, detail=None):
 def test_wiring():
     print("[2] 接线锁：WOOL_FLOW_KEYS / 显示名 meta / friendly_note / 路径映射")
     check("WOOL_FLOW_KEYS 含 LINGXI", "LINGXI" in btr.WOOL_FLOW_KEYS, btr.WOOL_FLOW_KEYS)
-    check("WOOL_FLOW_KEYS 末位是 LINGXI（后接入的不打断既有顺序）",
-          btr.WOOL_FLOW_KEYS[-1] == "LINGXI", btr.WOOL_FLOW_KEYS)
+    check("WOOL_FLOW_KEYS 中 LINGXI 在 AUTOCLAW 之前（2026-12-21 AUTOCLAW 接入后让出末位，末位锁移交 autoclaw 套件）",
+          "AUTOCLAW" in btr.WOOL_FLOW_KEYS
+          and btr.WOOL_FLOW_KEYS.index("LINGXI") < btr.WOOL_FLOW_KEYS.index("AUTOCLAW"), btr.WOOL_FLOW_KEYS)
     from game_auto.ui.bridge_views.automation import AutomationView
 
     check("GUI _WOOL_FLOW_META 含 LINGXI",

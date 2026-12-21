@@ -118,9 +118,10 @@
   - **默认快回归（2026-11-16 起）**：`.venv\Scripts\python.exe -m pytest tests -q`
     跑 `GAMEAUTO_TEST_TIER=fast`，即 ci 清单减去 `LOCAL_HEAVY_SUITES`（真机 OCR /
     >30s / 依赖会被改写的本机文件）；结尾打印最慢 10 个套件耗时。
-    **耗时不要在文档里写死**：2026-11-16 实测是 99 套件 ~180s，清单现为
-    221 条（218 include + 3 exclude，2026-12-12 实测），
-    真实耗时以每轮结尾打印的排行为准。
+    **耗时不要在文档里写死**：以每轮结尾打印的最慢 10 项为准。清单条数同理——
+    套件文件数 / include / exclude 一律看
+    [项目说明文档 §16](../项目说明文档.md)（`tools/docs_stats.py` 实时统计），
+    正文不再抄具体数字。
   - 需要完整验证时显式 `GAMEAUTO_TEST_TIER=full ...`（含真机套件，可能十几分钟）；
     CI 用 `GAMEAUTO_TEST_TIER=ci ...`（跑清单全部 include）。被跳过的套件在 pytest
     结果里以 skip + 原因呈现，不计为通过。

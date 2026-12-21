@@ -19,8 +19,12 @@
   `自断经脉`、`扭蛋机`、`脱卡`、`抽奶茶券` 都能整词读出（判据用它们）。
 - **自己的个人主页**：左上标题 `个人主页`（OCR 有时带 `？` 尾巴），右上
   `热度值 2879 | 详情`（折叠态 OCR 会把两者并成 `2879详情`）；按钮 `沉浸 朋友圈
-  名片 编辑`、左侧 `闯荡江湖 / 历史荣耀 / 行侠成就`。他人主页没有
-  `名片 / 编辑 / 朋友圈 / 热度`，而是 `加为好友 / 私聊 / 打赏`。
+  名片 编辑`、左侧 `闯荡江湖 / 历史荣耀 / 行侠成就`。`名片 / 朋友圈` 两页都有，
+  自己的主页独有 `编辑 / 热度`，对方主页独有 `加为好友 / 私聊 / 打赏`。
+  **2026-12-20 补充（标题被主题装饰压字）**：主页顶部主题横幅/花饰会压住左上
+  `个人主页` 前两字，OCR 只剩 `主页`（18:20 #941 对方主页实帧，13 个文本框）。
+  标题判据两种形态都认；`主页` 不作单词裸判，仍要专属词 ≥2 并排除点赞记录弹窗
+  与 ESC 菜单（菜单右侧也有 `主页` 入口）。
 - **详情展开态**：顶部 `贡献总排名 / 贡献周排名`、`管理`，底部按钮 `记录 / 求赞`
   （实帧 记录 @ (1655,650)）。折叠态没有 `贡献总排名 / 贡献周排名 / 求赞`。
 - **点赞记录弹窗**：标题 `点赞记录`，底部 `保留近6个月的记录，记录更新可能会延迟`；
@@ -31,7 +35,9 @@
   中心 y = 时间框中心 + 1.1×时间框高（约下移 30px）。1919 宽窗口实测偏差 <8px，
   头像直径约 96px，点得中。
 - **弹窗卡片**：点头像后出现 `进入个人主页`（实帧中心 (478,467)），点它进对方主页。
-- **对方个人主页**：左上 `个人主页`，顶部 `更多 沉浸 加为好友 私聊 打赏`，
+- **对方个人主页**：左上 `个人主页`（主题装饰会压成 `主页`，见上），顶部
+  `更多 沉浸 [加为好友] 私聊 名片 打赏 朋友圈`（已加好友时没有 `加为好友`；
+  2026-12-20 18:20 实帧 `打赏朋友圈` 被并成一框、点赞按钮首字被压成 `赞1785`），
   右上 **点赞按钮与计数、详情被 OCR 并成一个框**：点赞前 `点赞82.2万详情`，
   点完变 `已赞82.2万详情`（两张实帧对比，conf 0.95~0.99）。背景大字
   `互赞恢复 / 补赞中！/ 漏私` 不含「点赞」「已赞」，不会误命中。
@@ -48,15 +54,20 @@
 
 ## 判据（全部登记在 tests/suite_page_judgement_policy.py）
 
-- `_is_esc_menu_page`：系统菜单专属词 ≥2（自断经脉 / 脱卡 / 扭蛋机 / 抽奶茶券）。
-- `_is_self_profile_page`：标题「个人主页」AND 自页专属词 ≥2（名片 / 编辑 / 朋友圈 /
-  热度），并排除点赞记录弹窗与他人主页标记（加为好友 / 私聊 / 打赏）。
+- `_is_esc_menu_page`：系统菜单专属词 ≥2（自断经脉 / 脱卡 / 扭蛋机 / 抽奶茶券），或
+  功能宫格标签 ≥6（`nshm_launcher.is_esc_menu` 同源——主世界判定靠它把菜单帧排除在外，
+  两边口径必须一致）。
+- `_is_self_profile_page`：标题「个人主页」（主题装饰压字只剩「主页」也认）AND
+  自页专属词 ≥2（名片 / 编辑 / 朋友圈 / 热度），先排除点赞记录弹窗、ESC 系统菜单
+  与他人主页任一专属词（加为好友 / 私聊 / 打赏）——对方主页同有 `名片 / 朋友圈`，
+  标题放宽后只靠 ≥2 自页词会被凑齐，故对方词命中 1 个即让路。
 - `_is_profile_detail_page`：展开态专属词 ≥2（贡献总排名 / 贡献周排名 / 记录 / 求赞），
   先排除点赞记录弹窗。
 - `_is_like_record_page`：标题「点赞记录」AND 内容证据 ≥1（保留近6个月 /
   记录更新可能会延迟 / 点赞主页为你增加）。
-- `_is_other_profile_page`：标题「个人主页」AND 他人专属词 ≥2（加为好友 / 私聊 / 打赏），
-  先排除点赞记录弹窗。「点赞 / 已赞」只作按钮状态，不单独当页面判据。
+- `_is_other_profile_page`：标题「个人主页」（压字只剩「主页」也认，2026-12-20 #941
+  实帧）AND 他人专属词 ≥2（加为好友 / 私聊 / 打赏），先排除点赞记录弹窗与 ESC
+  系统菜单（菜单右侧也有「主页」入口）。「点赞 / 已赞」只作按钮状态，不单独当页面判据。
 - `like_button_state`（非页面判据）：完整词（点赞 / 已赞 / 已点赞）优先；再按结构认
   「首字可丢」的按钮 `赞82.2万详情`、`已费`、`赞`。返回 liked / todo / ambiguous /
   unknown；ambiguous 只表示按钮在、状态不明。
@@ -68,6 +79,10 @@
   （免检测），仍读不出就如实失败并取证（再点一次可能把赞取消，不做盲目重试）。
 - 头像点一次没弹「进入个人主页」才重试，最多 `AVATAR_CLICK_ATTEMPTS=2` 次；
   弹窗出现后只点一次「进入个人主页」。
+- **起手 ESC 不是一次定生死**（2026-12-19 事故后改）：`_open_esc_menu` 最多按
+  `MENU_ESC_ATTEMPTS=5` 次、每次等 `MENU_ESC_WAIT_SEC=5s`——第 1 下可能只关掉前一条
+  流程留下的、不挡 HUD 的残留层（拍照模式/领奖浮层），第 2 下才开菜单；连续两次画面
+  完全相同（且已按 ≥2 下）即停手，不乱按进未知页面。
 - 从对方主页 **只按一次 ESC**，然后等「点赞记录」弹窗出现；没回来就失败取证，
   不连按 ESC 乱退。
 - 总预算 `timeout_sec`（默认 150s，可被步骤参数覆盖）、当日条数上限 `max_likes`
@@ -94,6 +109,8 @@ import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from .nshm_launcher import ESC_MENU_ANCHORS, ESC_MENU_MIN_ANCHORS
+
 LOG_TAG = "[逆水寒回赞]"
 FLOW_KEY = "NSHM_LIKE_BACK"
 ACTION = "nshm_like_back"
@@ -103,12 +120,18 @@ GAME_KEY = "nshm"
 MIN_CONF = 0.5
 DEFAULT_TIMEOUT_SEC = 150.0
 MAX_LIKES_DEFAULT = 20
-# 起步归位 / 收尾回主世界的 ESC 熔断：ESC 只在可返回的子页有效，画面连续两次
-# 不变就停手（04 篇「ESC 不是万能的」），不把预算空耗在未知页面上。
-ESC_RECOVER_TRIES = 4
-BACK_TO_MAIN_ESC_TRIES = 4
+# 起步归位 / 收尾回主世界的 ESC 熔断：画面连续两次不变就停手（04 篇「ESC 不是
+# 万能的」），不把预算空耗在未知页面上。与 `nshm_youli.ESC_RETRY_LIMIT` 同口径：
+# 系统菜单一个来回要两下（开 + 关），起手压着两层残留层时是 关×2 → 开 → 关 四下。
+# 归位规则本身在 `nshm_youli._recover_to_main_world`（认页再按），这里只给上限。
+ESC_RECOVER_TRIES = 5
+BACK_TO_MAIN_ESC_TRIES = 5
 ACTION_COOLDOWN_SEC = 1.2
-MENU_OPEN_WAIT_SEC = 10.0
+# 起手 ESC 开系统菜单：2026-12-19 事故（flow_failures 20261219_134717）后由「一次 + 等
+# 10s」改成「最多 5 次 + 每次 5s」。原因见 `_open_esc_menu` docstring：前一条流程只按
+# HUD 判「已回大世界」，实际还压着一层不挡 HUD 的残留层，唯一一次 ESC 被拿去关它了。
+MENU_ESC_ATTEMPTS = 5
+MENU_ESC_WAIT_SEC = 5.0
 SELF_PROFILE_WAIT_SEC = 12.0
 DETAIL_WAIT_SEC = 10.0
 RECORD_WAIT_SEC = 10.0
@@ -120,8 +143,13 @@ RETURN_RECORD_WAIT_SEC = 10.0
 
 # ── 页面判据词表（出处：十张 1919×1079 实机帧的 onnxocr v6 输出）──────────────
 PROFILE_TITLE = "个人主页"
-ESC_MENU_MARKERS = ("自断经脉", "脱卡", "扭蛋机", "抽奶茶券")
-ESC_MENU_MIN_MARKERS = 2
+# 2026-12-20 18:20 #941：主页主题装饰压住标题前两字 → OCR 只剩「主页」。标题判定
+# 容忍该退化（`_has_profile_title`），但「主页」不单独成判据。
+PROFILE_TITLE_FRAGMENT = "主页"
+# 系统菜单专属词与阈值：单一来源在 nshm_launcher（主世界判定的菜单排除同用），
+# 旧名保留给既有调用方。
+ESC_MENU_MARKERS = ESC_MENU_ANCHORS
+ESC_MENU_MIN_MARKERS = ESC_MENU_MIN_ANCHORS
 SELF_PROFILE_MARKERS = ("名片", "编辑", "朋友圈", "热度")
 SELF_PROFILE_MIN_MARKERS = 2
 OTHER_PROFILE_MARKERS = ("加为好友", "私聊", "打赏")
@@ -217,8 +245,24 @@ def _wait_page(logger, hwnd, predicate, stop_check, timeout_sec):
 
 
 def _at_main_world(results: Sequence[Dict]) -> bool:
-    """主世界判定复用 nshm_youli._is_main_world（HUD 锚点 ≥2 或底部等级行）。"""
+    """主世界判定复用 nshm_youli._is_main_world（HUD 锚点 ≥2 或底部等级行；系统菜单开着不算）。"""
     return bool(_youli()._is_main_world(results))
+
+
+def _recovery_ports() -> Dict[str, Callable]:
+    """归位状态机（`nshm_youli._recover_to_main_world`）用的本模块端口。
+
+    套件打桩的是 `lb._ocr / lb._press_escape / lb._sleep / …` 与 `lb._youli()`（换成
+    假命名空间）；状态机必须从这些入口走才吃得到桩，所以不直接用 nshm_youli 的函数。
+    """
+    return {
+        "ocr": _ocr,
+        "press_escape": _press_escape,
+        "sleep": _sleep,
+        "is_main": _at_main_world,
+        "is_menu": _is_esc_menu_page,
+        "texts": _texts,
+    }
 
 
 def _texts(results: Sequence[Dict]) -> List[str]:
@@ -240,6 +284,19 @@ def _count_markers(texts: Sequence[str], words: Sequence[str]) -> int:
     return sum(1 for w in words if any(_norm(w) in t for t in texts))
 
 
+def _has_profile_title(texts: Sequence[str]) -> bool:
+    """标题「个人主页」：正常整词，或主题装饰压字后只剩的「主页」。
+
+    2026-12-20 18:20 #941 实帧：对方主页主题横幅压住「个人主页」前两字，13 个文本框
+    只读到「主页」。单独一个「主页」不构成判页（ESC 菜单右侧入口、点赞记录页脚也有
+    这个词），调用方仍要求专属词 ≥2 并先排除点赞记录弹窗与系统菜单。
+    """
+    return any(
+        _norm(PROFILE_TITLE) in t or _norm(PROFILE_TITLE_FRAGMENT) in t
+        for t in texts
+    )
+
+
 # ── 页面判定（登记在 tests/suite_page_judgement_policy.py）──────────────────
 
 def _is_like_record_page(results: Sequence[Dict]) -> bool:
@@ -251,18 +308,28 @@ def _is_like_record_page(results: Sequence[Dict]) -> bool:
 
 
 def _is_esc_menu_page(results: Sequence[Dict]) -> bool:
-    """ESC 系统菜单：专属词 ≥2（自断经脉/脱卡/扭蛋机/抽奶茶券）。"""
-    return _count_markers(_texts(results), ESC_MENU_MARKERS) >= ESC_MENU_MIN_MARKERS
+    """ESC 系统菜单：专属词 ≥2（自断经脉/脱卡/扭蛋机/抽奶茶券），或宫格标签整词 ≥6。
+
+    `nshm_launcher.is_esc_menu` 同源：点「主页」靠它正向认出菜单，主世界判定靠它
+    把菜单帧排除在外（2026-12-20 实机：菜单开着时等级行照样读得到）。
+    """
+    from .nshm_launcher import is_esc_menu
+
+    return is_esc_menu(_texts(results))
 
 
 def _is_self_profile_page(results: Sequence[Dict]) -> bool:
-    """自己的个人主页：标题 AND 自页专属词 ≥2，先排除弹窗与他人主页。"""
-    if _is_like_record_page(results):
+    """自己的个人主页：标题「个人主页」/ 压字后的「主页」AND 自页专属词 ≥2。
+
+    先排除点赞记录弹窗、ESC 系统菜单（右侧也有「主页」入口）与他人主页专属词
+    （任一命中即让路：对方主页同有「名片 / 朋友圈」，标题放宽后不能靠 ≥2 自页词硬凑）。
+    """
+    if _is_like_record_page(results) or _is_esc_menu_page(results):
         return False
     texts = _texts(results)
-    if not any(_norm(PROFILE_TITLE) in t for t in texts):
+    if not _has_profile_title(texts):
         return False
-    if _count_markers(texts, OTHER_PROFILE_MARKERS) >= OTHER_PROFILE_MIN_MARKERS:
+    if _count_markers(texts, OTHER_PROFILE_MARKERS) >= 1:
         return False
     return _count_markers(texts, SELF_PROFILE_MARKERS) >= SELF_PROFILE_MIN_MARKERS
 
@@ -275,11 +342,14 @@ def _is_profile_detail_page(results: Sequence[Dict]) -> bool:
 
 
 def _is_other_profile_page(results: Sequence[Dict]) -> bool:
-    """他人个人主页：标题「个人主页」AND 他人专属词 ≥2（加为好友/私聊/打赏）。"""
-    if _is_like_record_page(results):
+    """他人个人主页：标题「个人主页」/ 压字后的「主页」AND 他人专属词 ≥2。
+
+    先排除点赞记录弹窗与 ESC 系统菜单（菜单右侧的「主页」入口不能当标题）。
+    """
+    if _is_like_record_page(results) or _is_esc_menu_page(results):
         return False
     texts = _texts(results)
-    if not any(_norm(PROFILE_TITLE) in t for t in texts):
+    if not _has_profile_title(texts):
         return False
     return _count_markers(texts, OTHER_PROFILE_MARKERS) >= OTHER_PROFILE_MIN_MARKERS
 
@@ -730,68 +800,103 @@ def _remaining(deadline: float, cap: float) -> float:
 
 # ── 分步流程 ──────────────────────────────────────────────────────────────────
 
+def _recover(logger, hwnd, stop_check, *, max_esc, deadline,
+             first_results: Optional[Sequence[Dict]] = None) -> Tuple[bool, str, List[Dict]]:
+    """跑 `nshm_youli._recover_to_main_world`（认页再按的归位状态机）。
+
+    状态机从 nshm_youli **模块本体**取、不走 `_youli()` 缝：它的全部 I/O（扫帧 /
+    按键 / 等待 / 判页）都由 `ports` 显式注入——套件的假 `_youli()` 命名空间里没有
+    这个函数，而走 `ports` 才能让套件对 `lb._ocr / lb._press_escape / lb._sleep / …`
+    的打桩继续生效。回赞从干净主世界起手，子页一律不放行（`accept_subpages=False`）。
+    """
+    from . import nshm_youli
+
+    return nshm_youli._recover_to_main_world(
+        logger, hwnd, stop_check,
+        accept_subpages=False, max_esc=max_esc, what="主世界",
+        deadline=deadline, budget_detail="回赞总预算已耗尽（未回到主世界）",
+        ports=_recovery_ports(), first_results=first_results,
+    )
+
+
 def _back_to_main_world(logger, hwnd, stop_check, deadline,
                         results: Optional[List[Dict]] = None) -> Tuple[bool, str, List[Dict]]:
-    """ESC 退回主世界（HUD 锚点/等级行判定），带画面不变熔断。"""
-    results = list(results) if results is not None else _ocr(logger, hwnd)
-    prev_sig = tuple(_texts(results))
-    for attempt in range(1, BACK_TO_MAIN_ESC_TRIES + 1):
-        if _stopped(stop_check):
-            return False, "用户停止", results
-        if _at_main_world(results):
-            return True, "已回大世界", results
-        if time.time() > deadline:
-            return False, "回赞总预算已耗尽（未回到主世界）", results
-        _press_escape(logger)
-        if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
-            return False, "用户停止", results
-        results = _ocr(logger, hwnd)
-        if _at_main_world(results):
-            return True, f"ESC {attempt} 次回到大世界", results
-        sig = tuple(_texts(results))
-        if sig == prev_sig and attempt >= 2:
-            return False, f"ESC {attempt} 次画面未变化（仍不在主世界）", results
-        prev_sig = sig
-    return False, f"ESC {BACK_TO_MAIN_ESC_TRIES} 次仍未回到主世界", results
+    """ESC 退回主世界（HUD 锚点/等级行判定，系统菜单关掉即到），带画面不变熔断。
+
+    归位规则在 `nshm_youli._recover_to_main_world`（认页再按：判不出先连扫、看到
+    系统菜单就关、菜单只压在主世界上所以关掉即到）。调用方已有当帧（`results`）时
+    直接拿它当第一帧，省一次 OCR。
+    """
+    return _recover(logger, hwnd, stop_check, max_esc=BACK_TO_MAIN_ESC_TRIES,
+                    deadline=deadline, first_results=results)
 
 
 def _ensure_main_world(logger, hwnd, stop_check, deadline) -> Tuple[bool, str, List[Dict]]:
-    """起点必须是主世界（04 篇统一口径）；已在则直接放行。"""
+    """起点必须是主世界（04 篇统一口径）；已在则直接放行。
+
+    归位规则在 `nshm_youli._recover_to_main_world`。起手就压着上一条流程留下的系统
+    菜单时，第一下 ESC 是「关菜单」——关掉即到主世界（2026-12-20 #950：菜单留在
+    屏上，旧实现连按 4 下开关、每次都判「仍不在主世界」）。
+    """
+    return _recover(logger, hwnd, stop_check, max_esc=ESC_RECOVER_TRIES, deadline=deadline)
+
+
+def _open_esc_menu(logger, hwnd, stop_check, deadline) -> Tuple[bool, str, List[Dict]]:
+    """主世界 → ESC 系统菜单，允许多按几下（第一下可能只是关掉残留层）。
+
+    2026-12-19 事故复盘（`flow_failures/20261219_134717_NSHM_LIKE_BACK_进入个人主页`）：
+    取证帧是**干净主世界**，菜单没出现、主页/记录也没有。根因是前一条流程（日课/战令）
+    收尾只按 HUD 判「已回大世界」（`nshm_youli._back_to_main_world` 命中 HUD 就直接返回，
+    一下 ESC 都不按；`nshm_battle_pass.back_to_main` 也只认 HUD 双帧），而拍照模式/领奖
+    浮层/说明层这类残留**不挡 HUD**——三处判据同时被骗过。于是回赞起手那**唯一一次**
+    ESC 被拿去关残留层，`MENU_OPEN_WAIT_SEC` 苦等 10s 也等不到菜单，就判失败。
+
+    现在改成：`MENU_ESC_ATTEMPTS`（5）次为上限，每次按完等 `MENU_ESC_WAIT_SEC`（5s），
+    第 1 下关残留层、第 2 下开菜单；**画面与上一次完全相同（且已按 ≥2 下）即停**——那不
+    是残留层，是 ESC 没被游戏收到（前台不是游戏窗口 / 吞键），继续按只会把自己关进未知
+    页面（04 篇「ESC 不是万能的」同口径，与 `_back_to_main_world` 的熔断一致）。
+    """
     results = _ocr(logger, hwnd)
-    if _at_main_world(results):
-        return True, "已在主世界", results
+    if _is_esc_menu_page(results):
+        return True, "系统菜单已开", results
     prev_sig = tuple(_texts(results))
-    for attempt in range(1, ESC_RECOVER_TRIES + 1):
+    for attempt in range(1, MENU_ESC_ATTEMPTS + 1):
         if _stopped(stop_check):
             return False, "用户停止", results
         if time.time() > deadline:
-            return False, "回赞总预算已耗尽（未回到主世界）", results
+            return False, "回赞总预算已耗尽（等系统菜单前）", results
+        logger.info("%s ESC 尝试打开系统菜单（第 %d 次）", LOG_TAG, attempt)
         _press_escape(logger)
         if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", results
-        results = _ocr(logger, hwnd)
-        if _at_main_world(results):
-            return True, f"ESC {attempt} 次回到主世界", results
+        ok, results = _wait_page(
+            logger, hwnd, _is_esc_menu_page, stop_check,
+            _remaining(deadline, MENU_ESC_WAIT_SEC),
+        )
+        if ok:
+            return True, f"ESC {attempt} 次打开系统菜单", results
+        if _stopped(stop_check):
+            return False, "用户停止", results
         sig = tuple(_texts(results))
         if sig == prev_sig and attempt >= 2:
-            return False, f"ESC {attempt} 次画面未变化（仍不在主世界）", results
+            return False, (
+                f"按 ESC {attempt} 次后没认出系统菜单（自断经脉/脱卡/扭蛋机/"
+                f"抽奶茶券 ≥2；连续两次画面相同，按「ESC 没被游戏收到/已在最上层仍无"
+                f"菜单」处理，停手不乱按）"
+            ), results
         prev_sig = sig
-    return False, f"ESC {ESC_RECOVER_TRIES} 次仍不在主世界", results
+    return False, (
+        f"按 ESC {MENU_ESC_ATTEMPTS} 次后仍没认出系统菜单"
+        "（自断经脉/脱卡/扭蛋机/抽奶茶券 ≥2）"
+    ), results
 
 
 def _open_self_profile(logger, hwnd, stop_check, deadline) -> Tuple[bool, str, List[Dict]]:
     """主世界 → ESC 系统菜单 → 点「主页」→ 自己的个人主页（等到详情按钮出现）。"""
-    _press_escape(logger)
-    if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
-        return False, "用户停止", []
-    ok, results = _wait_page(
-        logger, hwnd, _is_esc_menu_page, stop_check,
-        _remaining(deadline, MENU_OPEN_WAIT_SEC),
-    )
-    if _stopped(stop_check):
-        return False, "用户停止", results
+    ok, detail, results = _open_esc_menu(logger, hwnd, stop_check, deadline)
     if not ok:
-        return False, "按 ESC 后没认出系统菜单（自断经脉/脱卡/扭蛋机/抽奶茶券 ≥2）", results
+        return False, detail, results
+    logger.info("%s %s", LOG_TAG, detail)
 
     home = _find_label_item(results, HOME_TEXTS, exclude_substrings=HOME_EXCLUDE_TEXTS)
     if home is None:

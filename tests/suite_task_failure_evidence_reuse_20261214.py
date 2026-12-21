@@ -344,6 +344,11 @@ def test_nshm_daily_evidence_gaps():
         CHAIN_TIMEOUT_SEC = 30
         GAME_KEY = "nshm"
 
+        def resolve_match_params(self, scales, confidences, logger):
+            # _do_youli 在 try 之前先解析模板匹配参数（12-17 修）；桩里缺这个方法会
+            # AttributeError 直接炸穿用例，走到不了「游历子流程异常」那条分支。
+            return scales, confidences
+
         def run_youli_daily(self, *_a, **_k):
             raise RuntimeError("游历炸了")
 

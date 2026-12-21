@@ -1576,6 +1576,23 @@ class AutomationController:
         ) in ("ok-ww", "ok-hna", "ok-sp")
 
     @staticmethod
+    def _module_bootstrap(module_cfg: dict) -> Tuple[str, float]:
+        """模块主任务前的可选启动前置任务（如 ok-sp 一条龙前的 LauncherTask）。
+
+        GameAuto 的 prelaunch_flow 只保证客户端进程出现，游戏可能还停在标题页/
+        着色器编译/加载页；前置任务负责把游戏接管到主世界，避免主任务首帧空等。
+        返回 ``(task_name, timeout_sec)``；未配置时任务名为空、超时为 0。
+        """
+        task = str(module_cfg.get("bootstrap_task") or "").strip()
+        if not task:
+            return "", 0.0
+        try:
+            timeout = float(module_cfg.get("bootstrap_timeout") or 0)
+        except (TypeError, ValueError):
+            timeout = 0.0
+        return task, max(0.0, timeout)
+
+    @staticmethod
     def _is_admin_process() -> bool:
         try:
             return bool(ctypes.windll.shell32.IsUserAnAdmin())
@@ -1705,6 +1722,7 @@ class AutomationController:
             or 1800
         )
         close_game = bool(module_cfg.get("close_game", True))
+        bootstrap_task, bootstrap_timeout = self._module_bootstrap(module_cfg)
 
         if not self._ensure_game_running_for_module(config, game_display):
             return False, None
@@ -1735,12 +1753,13 @@ class AutomationController:
         self._module_session = session
         self._module_task_result = None
         self.logger.info(
-            "[%s] 模块 runner 已启动 (PID=%s, task=%s, timeout=%ss, close_game=%s)",
+            "[%s] 模块 runner 已启动 (PID=%s, task=%s, timeout=%ss, close_game=%s, bootstrap=%s)",
             self._module_display,
             session.pid,
             task_name,
             timeout,
             close_game,
+            f"{bootstrap_task}({int(bootstrap_timeout)}s)" if bootstrap_task else "无",
         )
 
         # 和旧链路一样，先切回游戏窗口，再给 runner 一点初始化时间。
@@ -1765,7 +1784,15 @@ class AutomationController:
 
         thread = threading.Thread(
             target=self._run_module_task,
-            args=(session, game_display, task_name, timeout, close_game),
+            args=(
+                session,
+                game_display,
+                task_name,
+                timeout,
+                close_game,
+                bootstrap_task,
+                bootstrap_timeout,
+            ),
             name="okww-module-task",
             daemon=True,
         )
@@ -1780,24 +1807,80 @@ class AutomationController:
         task_name: str,
         timeout: float,
         close_game: bool,
+        bootstrap_task: str = "",
+        bootstrap_timeout: float = 0.0,
     ) -> None:
+        from .okww_module_session import ModuleTaskResult
+
         started = time.time()
-        try:
-            result = session.run_task(task_name, timeout=timeout, close_game=close_game)
-        except Exception as exc:  # noqa: BLE001
-            # 2026-12-13 通用取证口径：模块任务异常也要先留证，不能只落一行日志。
-            from .evidence_guard import record_exception
-
-            record_exception(self.logger, game_display, f"模块任务 {task_name}", exc)
-            from .okww_module_session import ModuleTaskResult
-
-            result = ModuleTaskResult(
-                task=task_name,
-                success=False,
-                error=f"{type(exc).__name__}: {exc}",
-                duration=time.time() - started,
+        result = None
+        if bootstrap_task:
+            bootstrap_started = time.time()
+            bootstrap_budget = bootstrap_timeout or timeout
+            self.logger.info(
+                "[%s] 模块启动前置任务开始: %s（最多 %ss）",
+                game_display,
+                bootstrap_task,
+                int(bootstrap_budget),
             )
-            self.logger.error("[%s] 模块任务异常: %s", game_display, exc, exc_info=True)
+            try:
+                bootstrap = session.run_task(
+                    bootstrap_task, timeout=bootstrap_budget, close_game=False
+                )
+            except Exception as exc:  # noqa: BLE001
+                # 启动前置异常与主任务同口径：先留失败取证，再按失败收口。
+                from .evidence_guard import record_exception
+
+                record_exception(
+                    self.logger, game_display, f"模块启动前置任务 {bootstrap_task}", exc
+                )
+                self.logger.error(
+                    "[%s] 模块启动前置任务异常: %s", game_display, exc, exc_info=True
+                )
+                result = ModuleTaskResult(
+                    task=task_name,
+                    success=False,
+                    error=(
+                        f"启动前置任务 {bootstrap_task} 异常: "
+                        f"{type(exc).__name__}: {exc}"
+                    ),
+                    duration=time.time() - started,
+                )
+            else:
+                if not getattr(bootstrap, "success", False):
+                    result = ModuleTaskResult(
+                        task=task_name,
+                        success=False,
+                        stopped=bool(getattr(bootstrap, "stopped", False)),
+                        error=(
+                            f"启动前置任务 {bootstrap_task} 失败: "
+                            f"{getattr(bootstrap, 'error', '') or '未知原因'}"
+                        ),
+                        duration=time.time() - started,
+                    )
+                else:
+                    self.logger.info(
+                        "[%s] 模块启动前置任务完成: %s (%.1fs)，开始主任务 %s",
+                        game_display,
+                        bootstrap_task,
+                        time.time() - bootstrap_started,
+                        task_name,
+                    )
+        if result is None:
+            try:
+                result = session.run_task(task_name, timeout=timeout, close_game=close_game)
+            except Exception as exc:  # noqa: BLE001
+                # 2026-12-13 通用取证口径：模块任务异常也要先留证，不能只落一行日志。
+                from .evidence_guard import record_exception
+
+                record_exception(self.logger, game_display, f"模块任务 {task_name}", exc)
+                result = ModuleTaskResult(
+                    task=task_name,
+                    success=False,
+                    error=f"{type(exc).__name__}: {exc}",
+                    duration=time.time() - started,
+                )
+                self.logger.error("[%s] 模块任务异常: %s", game_display, exc, exc_info=True)
         self._module_task_result = result
         if result.success:
             metrics = result.persona if isinstance(result.persona, dict) else {}
@@ -1875,6 +1958,10 @@ class AutomationController:
             or 1800
         )
         close_game = bool(module_cfg.get("close_game", True))
+        bootstrap_task, bootstrap_timeout = self._module_bootstrap(module_cfg)
+        if bootstrap_task:
+            # 模块等待总预算 = 启动前置 + 主任务；否则前置还没跑完就被判超时强杀。
+            timeout += bootstrap_timeout
         start = time.time()
 
         game_name = self._configured_game_process_name(config)

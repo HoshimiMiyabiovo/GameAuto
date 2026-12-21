@@ -21,15 +21,21 @@ flow_configs.json（配置内容不参与回归断言）、不碰真实窗口/OC
 5. 主路：主世界 ESC → 主页 → 详情 → 记录 → 逐条当天记录（点头像 → 进入个人主页 →
    点赞并确认「已赞」→ ESC 一次回记录）→ 关弹窗回主世界；旧日期记录不碰；
    已赞的跳过不重点；今日无记录是空态成功；重复 ESC 多层也能回主世界；
+   **12-19 残留层**：起点是「大世界 + 一层不挡 HUD 的浮层」（拍照模式/领奖浮层那种），
+   第 1 下 ESC 只关层、第 2 下开菜单；干净主世界仍只按一次，不多按；
 6. 诚实失败：菜单/主页/详情/记录/弹窗/他人主页/点赞按钮任一识别不到、点赞后没变
    「已赞」（只点一次不重试）、ESC 一次没回记录、回不到主世界，全部如实失败并先取证；
-   用户停止不取证；
+   菜单始终开不出来时**画面不变即停手**（不按满 5 次）；用户停止不取证；
 7. 12-17 OCR 丢首字现场：整窗只剩 `赞167.6万|详情` 时——已赞的靠首字复核
    跳过、未赞的认出「点赞」点一次并确认、点完才丢字也判成功、复核仍读不出则
    一次不点如实失败（防误触取消赞）；
-8. 接线：`BUILTIN_ACTIONS` 含 `nshm_like_back`、`_STEP_ACTION_SPECS` 指向
+8. 12-20 标题压字现场（`flow_failures/20261220_182012_NSHM_LIKE_BACK_进入个人主页`）：
+   对方主页主题装饰把左上「个人主页」压成「主页」，13 个文本框仍判对方主页；
+   自己的主页标题被压字仍判自己的主页；ESC 菜单自带「主页」、他人词不足 2 个、
+   对方页只认到 1 个他人词都不串页；
+9. 接线：`BUILTIN_ACTIONS` 含 `nshm_like_back`、`_STEP_ACTION_SPECS` 指向
    `run_like_back`、控制器钩子把它排在战令之后、页面判据已登记；
-9. 真机帧回放（显式开关 `GAMEAUTO_NSHM_REAL_FRAMES=1`）：用真实 OCR 引擎跑 9 张
+10. 真机帧回放（显式开关 `GAMEAUTO_NSHM_REAL_FRAMES=1`）：用真实 OCR 引擎跑 9 张
    参考帧验证判据矩阵与记录解析，默认跳过（不付引擎冷启动成本）。
 
 跑法：.venv\\Scripts\\python.exe tests/suite_nshm_like_back_20261215.py
@@ -205,6 +211,29 @@ def other_profile_frame(liked=False, with_like=True, degraded=False):
     return items
 
 
+def other_profile_title_occluded_frame():
+    """2026-12-20 18:20 #941 实帧（「冷月」的对方主页）的 13 个 OCR 文本框。
+
+    顶部主题横幅压住左上标题「个人主页」前两字 → OCR 只读出「主页」；
+    「打赏」「朋友圈」并成一框「打赏朋友圈」；点赞按钮首字被压 → 「赞1785」+「详情」。
+    """
+    return [
+        ocr("主页", 264, 75, w=112, h=42, conf=1.00),
+        ocr("赞1785", 1623, 80, w=124, h=34, conf=1.00),
+        ocr("详情", 1760, 78, w=84, h=32, conf=1.00),
+        ocr("更多", 878, 93, w=64, h=34, conf=0.85),
+        ocr("沉浸", 1014, 93, w=64, h=34, conf=1.00),
+        ocr("私聊", 1121, 93, w=64, h=34, conf=1.00),
+        ocr("名片", 1231, 93, w=62, h=34, conf=1.00),
+        ocr("打赏朋友圈", 1395, 93, w=158, h=36, conf=0.99),
+        ocr("冷月", 236, 224, w=66, h=40, conf=0.89),
+        ocr("浅拾光", 80, 324, w=90, h=32, conf=0.93),
+        ocr("二当家", 186, 322, w=72, h=30, conf=1.00),
+        ocr("玲珑相思", 383, 320, w=106, h=32, conf=1.00),
+        ocr("闯荡江湖", 150, 765, w=196, h=56, conf=0.98),
+    ]
+
+
 # ── 1. 页面判据互斥 ──────────────────────────────────────────────────────────
 
 def test_page_predicates():
@@ -219,6 +248,7 @@ def test_page_predicates():
         "popup": popup_frame(),
         "other": other_profile_frame(False),
         "liked": other_profile_frame(True),
+        "other_title_occluded": other_profile_title_occluded_frame(),
         "unknown": [ocr("未知画面", 500, 500)],
     }
     checks = {
@@ -226,7 +256,7 @@ def test_page_predicates():
         "self": (lb._is_self_profile_page, {"self", "detail"}),
         "detail": (lb._is_profile_detail_page, {"detail"}),
         "records": (lb._is_like_record_page, {"records", "records_main", "popup"}),
-        "other": (lb._is_other_profile_page, {"other", "liked"}),
+        "other": (lb._is_other_profile_page, {"other", "liked", "other_title_occluded"}),
     }
     for page, (fn, positives) in checks.items():
         for name, frame in frames.items():
@@ -483,7 +513,8 @@ class FlowEnv:
     """回赞流程的假界面状态机：点哪个控件就切到对应下一页，OCR 返回该页帧。"""
 
     def __init__(self, *, today_count=4, already_keys=(), fails=None,
-                 records_over_self=False, click_allowed=True, like_mode="normal"):
+                 records_over_self=False, click_allowed=True, like_mode="normal",
+                 leftover_layers=0):
         self.today_count = today_count
         self.already_keys = set(already_keys)
         self.fails = dict(fails or {})
@@ -491,7 +522,10 @@ class FlowEnv:
         self.click_allowed = click_allowed
         # normal / degraded_liked / degraded_todo / degraded_verify / degraded_unreadable
         self.like_mode = like_mode
-        self.state = "main"
+        # 前一条流程留下的、**不挡 HUD** 的残留层（12-19 现场：拍照模式 / 领奖浮层）。
+        # >0 时起点同样满足「主世界」判据，但上面还压着一层，第一下 ESC 只能关掉它。
+        self.leftover_layers = int(leftover_layers)
+        self.state = "layer" if self.leftover_layers else "main"
         self.pending = None
         self.clicks = []
         self.avatar_clicks = []
@@ -527,6 +561,12 @@ class FlowEnv:
         st = self.state
         if st == "main":
             return main_world_frame()
+        if st == "layer":
+            # 大世界 + 一层不挡 HUD 的残留层：主世界判据照样成立（12-19 事故根因）
+            return main_world_frame() + [
+                ocr("拍照模式", 960, 60, w=140, h=34, conf=1.0),
+                ocr("点击空白处关闭", 960, 1010, w=220, h=30, conf=1.0),
+            ]
         if st == "menu":
             return esc_menu_frame(with_home=not self.fails.get("no_home"))
         if st == "self_profile":
@@ -614,6 +654,10 @@ class FlowEnv:
         st = self.state
         if st == "main":
             self.state = "unknown" if self.fails.get("menu_stuck") else "menu"
+        elif st == "layer":
+            # 第一下 ESC 只关掉残留层，画面落回干净大世界，菜单还得再按一下
+            self.leftover_layers -= 1
+            self.state = "layer" if self.leftover_layers > 0 else "main"
         elif st == "menu":
             self.state = "main"
         elif st == "self_profile":
@@ -768,6 +812,68 @@ def test_degraded_like_ocr():
           "丢字" in msg and "读不出" in msg, msg)
 
 
+# ── 5c. 12-19 现场：前一条流程留下不挡 HUD 的残留层 ────────────────────────────
+
+def test_leftover_layer():
+    print("[5c] 残留层：第一下 ESC 只关掉浮层、第二下才开菜单（2026-12-19 事故）")
+    env = FlowEnv(today_count=1)
+    ok, msg, failures = _run_env(env)
+    check("干净主世界仍只按一次 ESC 就开菜单（不多按）",
+          ok is True and env.escapes == ["main", "other_liked", "records"],
+          (ok, env.escapes))
+
+    env = FlowEnv(today_count=1, leftover_layers=1)
+    ok, msg, failures = _run_env(env)
+    check("起点压在残留层上：仍能开出菜单、整条回赞成功",
+          ok is True and not failures, (ok, msg, failures))
+    check("第 1 下 ESC 关残留层、第 2 下开菜单",
+          env.escapes[:2] == ["layer", "main"], env.escapes)
+    check("残留层不影响后续回赞摘要", "新回赞 1 条" in msg, msg)
+
+    env = FlowEnv(today_count=1, leftover_layers=2)
+    ok, msg, failures = _run_env(env)
+    check("两层残留也能逐层剥完再开菜单",
+          ok is True and not failures and env.escapes[:3] == ["layer", "layer", "main"],
+          (ok, msg, failures, env.escapes))
+
+
+# ── 5d. 12-20 现场：主页左上标题被主题装饰压字 ────────────────────────────────
+
+def test_title_occluded_20261220():
+    print("[5d] 2026-12-20 主页标题被主题装饰压字（#941 实帧 13 文本框）")
+    frame = other_profile_title_occluded_frame()
+    check("对方主页·标题只剩「主页」+ 私聊/打赏 → 仍判对方主页",
+          lb._is_other_profile_page(frame) is True)
+    check("对方主页·不判成自己的主页", not lb._is_self_profile_page(frame))
+    check("对方主页·不判成详情/点赞记录", not lb._is_profile_detail_page(frame)
+          and not lb._is_like_record_page(frame))
+    state, item = lb.like_button_state(frame)
+    check("对方主页·点赞首字被压（赞1785）仍认出按钮（ambiguous）",
+          state == "ambiguous" and item is not None and item["text"] == "赞1785",
+          (state, item and item["text"]))
+    own = self_profile_frame(False)
+    own[0] = ocr("主页", 264, 75, w=112, h=42, conf=1.0)
+    check("自己的主页·标题只剩「主页」+ 自页专属词 → 仍判自己的主页",
+          lb._is_self_profile_page(own) is True)
+    check("自己的主页·不判成对方主页", not lb._is_other_profile_page(own))
+    menu = esc_menu_frame()
+    check("ESC 菜单自带「主页」不判成任何个人主页",
+          not lb._is_self_profile_page(menu) and not lb._is_other_profile_page(menu))
+    check("只有「主页」+ 1 个他人词不判对方主页",
+          not lb._is_other_profile_page([
+              ocr("主页", 264, 75, w=112, h=42, conf=1.0),
+              ocr("私聊", 1121, 93, w=64, h=34, conf=1.0),
+          ]))
+    weak_other = [
+        ocr("主页", 264, 75, w=112, h=42, conf=1.0),
+        ocr("私聊", 1121, 93, w=64, h=34, conf=1.0),
+        ocr("名片", 1231, 93, w=62, h=34, conf=1.0),
+        ocr("朋友圈", 1395, 93, w=80, h=36, conf=1.0),
+    ]
+    check("对方主页·他人词只认到 1 个也不会被凑成自己的主页",
+          not lb._is_self_profile_page(weak_other))
+
+
 def test_failures():
     print("[6] 诚实失败：每条都先取证、不假成功")
     cases = [
@@ -811,7 +917,9 @@ def test_failures():
 
     env = FlowEnv(today_count=1, fails={"menu_stuck": True})
     ok, msg, failures = _run_env(env)
-    check("ESC 没开出菜单不会连按到未知页", env.escapes.count("main") == 1, env.escapes)
+    check("ESC 没开出菜单：画面不变即停手（不按满 5 次）",
+          env.escapes == ["main", "unknown"], env.escapes)
+    check("ESC 没开出菜单的失败文案仍点明系统菜单", "系统菜单" in msg, msg)
 
     env = FlowEnv(today_count=1, click_allowed=False)
     ok, msg, failures = _run_env(env)
@@ -959,6 +1067,8 @@ def main():
     test_parse_like_records()
     test_load_like_back_step()
     test_main_flow()
+    test_leftover_layer()
+    test_title_occluded_20261220()
     test_degraded_like_ocr()
     test_failures()
     test_wiring()

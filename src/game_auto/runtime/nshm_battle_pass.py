@@ -69,6 +69,9 @@ FLOW_KEY = "NSHM_BATTLE_PASS"
 
 # ── 页面 / 遮罩 ────────────────────────────────────────────────────────────
 PAGE_MAIN = "main"                  # 主世界（HUD）
+# 系统菜单：主世界里按 ESC 开出的功能宫格，压在主世界 HUD 上面。等级行照样读得到，
+# 必须与主世界分开认——它开着时 F4 被吃掉，「已回主世界」也不能算数。
+PAGE_ESC_MENU = "esc_menu"
 PAGE_PASS_TASKS = "pass_tasks"      # 战令·任务页签
 PAGE_PASS_REWARD = "pass_reward"    # 战令·琳琅奖励页签
 PAGE_PASS_OTHER = "pass_other"      # 战令页外壳在，但两个页签的特征都不占优
@@ -83,6 +86,7 @@ PASS_PAGES = (PAGE_PASS_TASKS, PAGE_PASS_REWARD, PAGE_PASS_OTHER)
 
 PAGE_LABELS = {
     PAGE_MAIN: "主世界",
+    PAGE_ESC_MENU: "主界面菜单（系统菜单）",
     PAGE_PASS_TASKS: "战令·任务页",
     PAGE_PASS_REWARD: "战令·琳琅奖励页",
     PAGE_PASS_OTHER: "战令·其它页签",
@@ -184,7 +188,10 @@ def detect_page(items: Sequence[Dict[str, Any]]) -> Tuple[str, str]:
       开在「月卡」页签，判 PAGE_PASS_OTHER——不认就重点页签，不贸然点按钮。
     - 「提示 + 确定」确认框：标题/按钮 + 正文含邮箱积压特征才认（2026-12-13 16:54
       实机 #783），不对任意提示弹窗盲点确定——那可能是在确认购买/退出。
-    - 主世界：HUD 锚点 ≥2（`nshm_launcher.detect_stage`，与登录接管同源）。
+    - 主世界：HUD 锚点 ≥2（`nshm_launcher.detect_stage`，与登录接管同源）。系统菜单
+      压在主世界 HUD 上、等级行照样读得到，所以**先排除菜单**（`nshm_launcher.is_esc_menu`：
+      专属词 自断经脉/脱卡/扭蛋机/抽奶茶券 ≥2 或宫格标签 ≥6）再判主世界——2026-12-20
+      实机 #949：菜单帧被判「未知页面」，前置检查干等 10s 判「起点不对」。
     """
     joined = "\n".join(_launcher._stage_texts(items))
     overlay = OVERLAY_NONE
@@ -211,6 +218,8 @@ def detect_page(items: Sequence[Dict[str, Any]]) -> Tuple[str, str]:
         if reward_hits > task_hits:
             return PAGE_PASS_REWARD, overlay
         return PAGE_PASS_OTHER, overlay
+    if _launcher.is_esc_menu(_launcher._stage_texts(items)):
+        return PAGE_ESC_MENU, overlay
     if _launcher.detect_stage(items) == _launcher.STAGE_MAIN:
         return PAGE_MAIN, overlay
     return PAGE_UNKNOWN, overlay
@@ -883,6 +892,31 @@ class _Run:
         return note
 
     # ── 阶段 4：ESC 回主世界 ────────────────────────────────────────────
+    def close_esc_menu(self) -> Optional[str]:
+        """关掉压在主世界上的系统菜单；返回 None = 已关（露出来的就是主世界），否则是失败原因。
+
+        系统菜单只从主世界 HUD 上打开（子页里的 ESC 是「退一层」，开不出菜单），所以
+        菜单一关、标记消失，底下必然是主世界——不必再凑 HUD 双帧（HUD 文字逐帧闪烁：
+        2026-12-20 实测同一屏连扫三帧，等级行分别读成「99 + (28)级」「(28)级」「整行
+        漏检」）。按完连扫几帧等关菜单动画落定；仍在菜单里才算这一下没关掉，最多
+        ESC_ATTEMPTS 次。
+        """
+        for presses in range(1, ESC_ATTEMPTS + 1):
+            if self.halted():
+                return ""
+            if not self.press("escape", f"关闭系统菜单，第 {presses}/{ESC_ATTEMPTS} 次"):
+                return "游戏窗口不在前台，ESC 未发出"
+            for _ in range(MAIN_CONFIRM_FRAMES + 1):
+                if not self.sleep(POLL_SEC):
+                    return ""
+                page, _overlay = self.scan()
+                if self.halted():
+                    return ""
+                if page != PAGE_ESC_MENU:
+                    self.logger.info("%s 系统菜单已关掉，露出来的是主世界", LOG_PREFIX)
+                    return None
+        return f"系统菜单关不掉（ESC ×{ESC_ATTEMPTS} 后仍读得到菜单标记）"
+
     def back_to_main(self) -> Optional[str]:
         """按 ESC 回主世界（HUD 双帧确认）；返回 None = 已回，否则是失败原因。
 
@@ -891,6 +925,10 @@ class _Run:
         世界，盲按一下就把自己关进菜单。判不出页面就只重扫，连续几帧都判不出才
         失败。每按一次都等满 MAIN_WAIT_SEC 看主世界双帧，等不到才按下一次——连发
         两下的第二下会落在刚回到的主世界上。
+
+        例外是**明确看到系统菜单**（`PAGE_ESC_MENU`）：菜单只压在主世界 HUD 上，
+        再按一下把它关掉，露出来的就是主世界（`close_esc_menu`）。2026-12-20 实机
+        #949：上一条流程把菜单留在屏上，这里既不认也不关，前置检查直接判红。
         """
         presses = 0
         shaky = 0     # 看到主世界单帧、却凑不齐双帧确认的次数
@@ -903,6 +941,8 @@ class _Run:
                 if not self.clear_overlays(overlay):
                     return f"回主世界途中{OVERLAY_LABELS.get(overlay, overlay)}关不掉"
                 continue
+            if page == PAGE_ESC_MENU:
+                return self.close_esc_menu()
             if page == PAGE_MAIN:
                 # 这一帧已经是主世界：绝不按 ESC，双帧确认不了就重扫
                 if self.wait_main(MAIN_WAIT_SEC):
@@ -937,7 +977,8 @@ class _Run:
 
 
 def _start_verdict(page: str, overlay: str) -> Optional[str]:
-    """前置检查的判据：战令页已开 → "pass"；主世界 → "main"（还要双帧确认）。
+    """前置检查的判据：战令页已开 → "pass"；主世界 → "main"（还要双帧确认）；
+    系统菜单压在主世界上 → "menu"（关掉即到，不必双帧）。
 
     「提示 + 确定」确认框挡在前面时先返回 "notice"，由调用方点「确定」清掉再重判
     起点；否则会在弹窗上干等 10s 判「既不在主世界也不是战令页」。
@@ -948,6 +989,8 @@ def _start_verdict(page: str, overlay: str) -> Optional[str]:
         return None
     if page in PASS_PAGES:
         return "pass"
+    if page == PAGE_ESC_MENU:
+        return "menu"
     if page == PAGE_MAIN:
         return "main"
     return None
@@ -960,7 +1003,14 @@ def _run_flow(run: _Run) -> Tuple[bool, str]:
         if not run.clear_overlays(OVERLAY_NOTICE):
             return run.stop_or_fail("前置检查", "「提示」确认框关不掉")
         start = run.wait_for(_start_verdict, PRECHECK_WAIT_SEC)
-    if start == "main" and not run.wait_main(PRECHECK_WAIT_SEC):
+    if start == "menu":
+        # 上一条流程没收干净，系统菜单压在主世界上：关掉即到主世界，不必再凑 HUD 双帧
+        # （2026-12-20 实机 #949：菜单帧被判「未知页面」，干等 10s 判「起点不对」）
+        reason = run.close_esc_menu()
+        if reason is not None:
+            return run.stop_or_fail("前置检查", reason)
+        start = "menu_closed"
+    elif start == "main" and not run.wait_main(PRECHECK_WAIT_SEC):
         start = None
     if run.stopped():
         return False, STOP_MSG

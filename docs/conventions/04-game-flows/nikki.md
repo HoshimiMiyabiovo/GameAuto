@@ -36,6 +36,21 @@
   消失后返回 clicked，沿用「启动器重建 HWND 重新接管 → 点启动游戏」链路；没认出「确定」
   返回 present、不点启动游戏，超时文案报清是「软件更新」还是「有新版本」。回归
   `tests/suite_nikki_update_done_20261204.py`。
+- **加载态提前交棒（2026-12-20 实机，失败记录 #924/#931/#943）**：账号记住登录后点
+  「启动游戏」直接进「正在进入奇迹大陆，请耐心等待片刻」+ 右上「N%」进度，**不再出现
+  登录页**。旧逻辑把它当「还没到登录页」，`_enter_login` 的 `login_timeout_sec`（180s）
+  整段垫在加载上，最后报「等待登录页超时」；真正给加载留的 `_wait_main`
+  （`loading_timeout_sec`）根本没轮到，随后 `_kill_processes_by_name` 把游戏强杀，
+  下一次又从 0% 重来——当天三次全死在这条链上（16:20 到 83% 后被重置回 2%、17:32 到
+  42%、18:20 到 64%）。对照 12-19 成功那次加载全程 40s（0%→25%→53%→主界面），
+  今天慢约 10 倍；同期常驻 3 个白银之城客户端（`SilverPalaceClient-Win64-Shipping`
+  08:16/13:20/17:08 起）及其 `HYP.exe` 守护，空载整机 CPU 仍 53~69%，**属嫌疑未定论**。
+  现在：`_loading_state()` 认「正在进入/奇迹大/耐心等待」或整块 `NN%`（全角 `％` 也认，
+  置信度 ≥0.5）→ `_enter_login` 立即 `return "loading"` 交棒 `_wait_main`，加载画面上
+  **不点击、不按 ESC**；`_wait_main` 每 30s 打一条「加载中 N%（已等 Xs / 预算 Ys）」
+  心跳，超时消息带「最后加载进度 N%」。预算 `loading_timeout_sec` 240→600、步骤
+  `timeout_sec` 900→1200（`flow_configs.json` 与 `flow_configs.example.json` 同步）。
+  回归 `tests/suite_nikki_launcher_20261022.py` [9][10][11]。
 - 模板来源：whimbox 2.5.6 `IconPageMainFeature` 二值化裁剪（GPL-3.0 本地自用）；
   36x30，左下角 (48,989)@1920x1080，合成背景匹配 0.99，阈值 0.8。
 - `close_process_on_finish/fail=false`：游戏要留给 whimbox；whimbox 的

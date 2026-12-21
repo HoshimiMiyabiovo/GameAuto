@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..games import iter_profiles
-from . import endfield_war_echo
+from . import endfield_war_echo, external_handoff, periodic_status
 from .automation_controller import GAME_UPDATING_SKIP
 from .skip_signals import is_updating_skip
 from .background_template_runner import (
@@ -64,6 +64,7 @@ from .background_template_runner import (
     run_hsr_monthly_background,
     run_hsr_version_shop_background,
     run_nte_monthly_background,
+    run_nte_version_shop_background,
     run_wool_background,
     run_wool_flow_background,
     run_wuwa_version_shop_background,
@@ -479,10 +480,15 @@ _EXTRA_VERSION_CYCLE_FLOWS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     # 2026-12-06 定案：鸣潮海市兑换（残振珊瑚 → 浮金波纹/铸潮波纹各买满 7）
     # 限购次数随新版本重置，与自然月无关，同样走版本周期门控。
     "WutheringWaves": (("WUWA_VERSION_SHOP", "鸣潮海市兑换"),),
+    # 2026-12-20 定案：异环猎人交易所随版本刷新货架（页头倒计时 ~42 天），环石 /
+    # 三重钥匙 / 材料自选箱逐卡买空。与 NTE_MONTHLY（集市兑换 → 迷迭兑换，自然月）
+    # 互不影响：各自标记、各自成败。
+    "NevernessToEverness": (("NTE_VERSION_SHOP", "异环猎人交易所"),),
 }
 _EXTRA_VERSION_CYCLE_RUNNERS: Dict[str, Callable[..., Tuple[bool, str]]] = {
     "HSR_VERSION_SHOP": run_hsr_version_shop_background,
     "WUWA_VERSION_SHOP": run_wuwa_version_shop_background,
+    "NTE_VERSION_SHOP": run_nte_version_shop_background,
 }
 
 # 本批次已检查过版本商店的游戏（批次开始时清空，收尾补漏不再重复触发）。
@@ -897,6 +903,104 @@ def _sweep_pending_interval_flows(
             controller.logger.info("[一条龙] 收尾补跑周期流程期间用户已请求停止，中止")
             return
         _append_interval_report(controller, app_key, report, warnings)
+
+
+# ---------------------------------------------------------------------------
+# 周期项状态巡检（2026-12-20）：交出去的活也要有人报账。
+#
+# 用户原话「如果是交由外部软件执行，应当监控进度，不能说给别人了就不管了一问三不知」。
+# 崩铁余烬兑换（HSR_MONTHLY → 三月七）、绝区零恶名狩猎（ZZZ_NOTORIOUS_HUNT → OneDragon
+# 一条龙）在调度层都是「流程已禁用，跳过」一行 info 就完了，标记不会更新、报告里也没有
+# 这一项 —— 于是过几周谁都答不出「到底做没做」。这里在批次收尾把四套门控
+# （monthly / weekly / version / interval）的标记全量读一遍，给每一项一个明确状态：
+#   已确认 / 本期未确认 / 已停用（外部负责 + 最后确认时间）/ 从无记录。
+# 只读标记、不启动客户端、不写库，任何异常都吞掉（巡检不能拖垮批次收尾）。
+# ---------------------------------------------------------------------------
+def _periodic_specs() -> List[periodic_status.PeriodicSpec]:
+    """当前接线的全部周期项（顺序即报告顺序：月 → 周 → 版本 → 间隔）。"""
+    specs: List[periodic_status.PeriodicSpec] = []
+    for _app_key, (flow_key, label) in _MONTHLY_FLOW_BY_APP.items():
+        specs.append(periodic_status.PeriodicSpec(flow_key, label, periodic_status.CYCLE_MONTHLY))
+    for _app_key, extras in _EXTRA_MONTHLY_FLOWS.items():
+        for flow_key, label in extras:
+            specs.append(periodic_status.PeriodicSpec(flow_key, label, periodic_status.CYCLE_MONTHLY))
+    for _app_key, (flow_key, label) in _WEEKLY_FLOW_BY_APP.items():
+        specs.append(periodic_status.PeriodicSpec(flow_key, label, periodic_status.CYCLE_WEEKLY))
+    for _app_key, extras in _EXTRA_VERSION_CYCLE_FLOWS.items():
+        for flow_key, label in extras:
+            specs.append(periodic_status.PeriodicSpec(flow_key, label, periodic_status.CYCLE_VERSION))
+    for _app_key, (flow_key, label, days, _choice) in _INTERVAL_FLOW_BY_APP.items():
+        specs.append(
+            periodic_status.PeriodicSpec(
+                flow_key, label, periodic_status.CYCLE_INTERVAL, interval_days=days
+            )
+        )
+    # 同一 flow_key 可能既在主映射又在附加映射里（历史遗留），去重保序
+    seen = set()
+    unique: List[periodic_status.PeriodicSpec] = []
+    for spec in specs:
+        if spec.flow_key in seen:
+            continue
+        seen.add(spec.flow_key)
+        unique.append(spec)
+    return unique
+
+
+def _report_periodic_status(
+    controller, report: List[str], warnings: List[str]
+) -> None:
+    """批次收尾打印周期项状态；超期/无记录的进 warnings 与报告。
+
+    外部脚本接管的项（崩铁余烬兑换→三月七、绝区零恶名狩猎→OneDragon）不再
+    只报「已停用/最后确认」：`external_handoff` 会直接读外部工具自己的进度文件，
+    用一个独立的 ✅/⚠️/❓ 行替换通用 handoff 行，并**每天进报告**（不只是告警时），
+    这样「交给别人了」也能随时答出「本期做没做、做到几分」。
+    """
+    try:
+        from ..storage.workflow_db import WorkflowDB
+
+        db = WorkflowDB(str(WORKFLOW_DB_PATH))
+        lines: List[str] = []
+        external_flows = set(external_handoff.flow_key_map())
+        for spec in _periodic_specs():
+            try:
+                stored = db.get_task_meta(periodic_status.meta_key(spec))
+            except Exception as exc:  # noqa: BLE001 - 单项读不到不拖垮整轮巡检
+                controller.logger.debug("[周期巡检] 读取标记失败(%s): %s", spec.flow_key, exc)
+                stored = None
+            try:
+                enabled = is_periodic_flow_enabled(spec.flow_key)
+            except Exception:  # noqa: BLE001 - 开关读不到按"启用"判，宁可多报一行
+                enabled = True
+            state = periodic_status.evaluate(spec, stored=stored, enabled=enabled)
+            if spec.flow_key in external_flows and state.status == periodic_status.STATUS_HANDOFF:
+                # 外部监控行会给出实际进度，别再用「已停用、最后确认…」占一行
+                continue
+            line = periodic_status.format_line(state)
+            lines.append(line)
+            if periodic_status.needs_attention(state):
+                controller.logger.warning("[周期巡检] %s", line)
+                warnings.append(line)
+                report.append(f"周期巡检{'':12}{line}")
+            else:
+                controller.logger.info("[周期巡检] %s", line)
+        try:
+            for progress in external_handoff.collect():
+                line = external_handoff.format_line(progress)
+                lines.append(line)
+                # 交接项每天报账：不能因为「本期正常」就把这一行吞掉
+                report.append(f"周期巡检{'':12}{line}")
+                if external_handoff.needs_attention(progress):
+                    controller.logger.warning("[周期巡检] %s", line)
+                    warnings.append(line)
+                else:
+                    controller.logger.info("[周期巡检] %s", line)
+        except Exception as exc:  # noqa: BLE001 - 外部监控坏了也不能丢通用巡检行
+            controller.logger.debug("[周期巡检] 外部交接监控跳过: %s", exc)
+        if lines:
+            controller.logger.info("[周期巡检] 共 %d 项周期流程/外部交接，状态如下：", len(lines))
+    except Exception as exc:  # noqa: BLE001 - 巡检失败绝不影响批次结果
+        controller.logger.debug("[周期巡检] 整体跳过（不影响批次结果）: %s", exc)
 
 
 @dataclass
@@ -2121,6 +2225,9 @@ def run_task_batch(
     _sweep_pending_version_cycle_flows(controller, report, warnings)
     # 收尾补跑 N 天周期流程（终末地战争回响三档）：同口径，当天没进批次也要补。
     _sweep_pending_interval_flows(controller, report, warnings)
+    # 周期项状态巡检：交出去的活（崩铁余烬→三月七、恶名狩猎→一条龙）也要报账，
+    # 否则停用之后标记永远不动，问「做没做」谁都答不出（2026-12-20 用户定案）。
+    _report_periodic_status(controller, report, warnings)
 
     # 批次结束卸载 OCR 引擎归还显存：与 ok-ww（鸣潮）/ok-ef 等独立 GPU 进程
     # 错峰，避免两个 CUDA 进程叠加撞显存墙。下次批次首次 OCR 自动重建。

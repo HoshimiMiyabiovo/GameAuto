@@ -149,6 +149,27 @@ MAIN_HUD_ANCHORS = ("跳跃", "冲刺", "上马", "承影")
 # 是「86级」「等级87可得」「小镇已满级」，没有「数字(数字)级」格式（全量互斥矩阵：
 # 青崖书/游历/小镇/侠缘/赠礼/拍照/战令/开箱结果浮层帧 0 命中）→ 作为主世界第二判据。
 MAIN_LEVEL_RE = re.compile(r"^\d+\(\d+\)级$")
+# 同一行等级行的**拆框形态**（2026-12-20 实机 #948/#949/#950）：`99`、`(28)`、`级`
+# 三段颜色不同（淡紫 / 金 / 白），压在花丛这类杂乱背景上时检测头会把它们切开，
+# 同一屏连扫三帧分别读成「99 + (28)级」「28)级（左括号丢）」「整行漏检」。只剩
+# 「(数字)级」这一截时仍认主世界——其它页面的等级写法（86级 / 等级87可得 /
+# 小镇已满级）没有括号，全部参考帧互斥矩阵 0 命中。单独的「99」「级」不认。
+MAIN_LEVEL_TAIL_RE = re.compile(r"^\(?\d+\)级$")
+# ESC 系统菜单（主世界里按 ESC 开出的功能宫格，压在主世界 HUD 上面）。它**不是**
+# 主世界：菜单开着时 F1/F4 热键与点击都会被它吃掉，流程必须先把它关掉。
+# 2026-12-20 实机：日课起手把主世界判成「不是主世界」→ ESC 把菜单打开 → 菜单
+# 帧 5 张里专属词命中 3~4 个、功能宫格标签 33~34 个，而其它全部页面宫格标签
+# 最多 2 个。专属词是正向认菜单的主力（like_back 点「主页」也用它）；宫格计数
+# 是**排除主世界**时的兜底——负向判定要的是召回，专属词偶发漏读不能让菜单帧
+# 漏成主世界。
+ESC_MENU_ANCHORS = ("自断经脉", "脱卡", "扭蛋机", "抽奶茶券")
+ESC_MENU_MIN_ANCHORS = 2
+ESC_MENU_GRID_LABELS = (
+    "角色", "装备", "背包", "设置", "任务", "副本", "外观", "武功", "庄园", "派对",
+    "剧组", "身份", "闲趣", "技能", "珍玩", "收藏", "世界", "排行", "师徒", "帮会",
+    "教程", "结义", "情缘", "主页", "传送", "宠物", "工坊", "群侠", "约战", "攻略",
+)
+ESC_MENU_GRID_MIN = 6
 # 整屏公告阅读面板的「公告」字样（标题/左侧列表多次出现，正文长句里也有）。
 # 登录页/开始页右侧栏也有「公告」，所以本判据必须排在所有具体判据之后；
 # 走到那里还带「公告」的只剩公告面板（含按钮被漏识的帧——那种按 45s 止损）。
@@ -474,14 +495,37 @@ def _stage_texts(items: Sequence[Dict[str, Any]]) -> List[str]:
 def is_main_level_line(texts: Sequence[str]) -> bool:
     """文本里是否有主世界底部等级行（如 `99(28)级`）；全角括号归一后按正则整串匹配。
 
-    只认整串「数字(数字)级」：战令页的「86级」、可选「等级87可得」、小镇「小镇已满级」
-    都不满足；被菜单半遮的 `99(28)`（丢了「级」）也不算，避免把主界面菜单判成主世界。
+    认两种写法：整串「数字(数字)级」，以及被检测头拆框后只剩的「(数字)级」
+    （`MAIN_LEVEL_TAIL_RE`，左括号可能丢）。战令页的「86级」、可选「等级87可得」、
+    小镇「小镇已满级」都不满足。丢了「级」的 `99(28)` 仍不认——登录链
+    `detect_stage` 没有系统菜单排除，靠它挡住菜单帧；游戏内流程的主世界判定另有
+    `is_esc_menu` 排除，不依赖等级行的写法。
     """
     for text in texts or []:
         s = str(text or "").replace("（", "(").replace("）", ")").strip()
-        if s and MAIN_LEVEL_RE.match(s):
+        if s and (MAIN_LEVEL_RE.match(s) or MAIN_LEVEL_TAIL_RE.match(s)):
             return True
     return False
+
+
+def esc_menu_marker_count(texts: Sequence[str]) -> int:
+    """系统菜单专属词命中个数（自断经脉 / 脱卡 / 扭蛋机 / 抽奶茶券）。"""
+    joined = "\n".join(str(t or "") for t in texts or [])
+    return sum(1 for anchor in ESC_MENU_ANCHORS if anchor in joined)
+
+
+def is_esc_menu(texts: Sequence[str]) -> bool:
+    """是否 ESC 系统菜单（压在主世界 HUD 上的功能宫格）。
+
+    专属词 ≥ `ESC_MENU_MIN_ANCHORS`，或功能宫格标签整词命中 ≥ `ESC_MENU_GRID_MIN`。
+    宫格标签按**整词**比（「任务」在战令页是页签标题、「副本」在青崖书是卡片名，
+    子串比会把别的页面算进来）；全部参考帧里非菜单页面的宫格标签最多 2 个，
+    与阈值 6 之间有余量。
+    """
+    if esc_menu_marker_count(texts) >= ESC_MENU_MIN_ANCHORS:
+        return True
+    labels = set(ESC_MENU_GRID_LABELS)
+    return sum(1 for t in texts or [] if str(t or "") in labels) >= ESC_MENU_GRID_MIN
 
 
 def parse_loading_percent(items: Sequence[Dict[str, Any]]) -> Optional[float]:

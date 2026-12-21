@@ -82,6 +82,17 @@ class Harness:
         self.failures = []
         self._orig = {}
         self._marker = marker if marker is not None else (None, "")
+        # 2026-12-20：事件做完要复核起始标记，`_locate_marker` 会被调两次
+        # （开任务卡一次、复核一次）。传 list 就按顺序返回，传 tuple 仍是固定值。
+        self._marker_seq = isinstance(self._marker, list)
+        self._marker_i = 0
+
+    def _locate(self, *args, **kwargs):
+        if self._marker_seq:
+            idx = min(self._marker_i, len(self._marker) - 1)
+            self._marker_i += 1
+            return self._marker[idx]
+        return self._marker
 
     def _ocr(self, logger, hwnd):
         if not self.frames:
@@ -104,7 +115,7 @@ class Harness:
         ny._click_screen = lambda logger, center: self.clicks.append(tuple(center)) or True
         ny._press_escape = lambda logger: self.keys.append("escape")
         ny._press_key = lambda logger, key: self.keys.append(key) or True
-        ny._locate_marker = lambda *a, **k: self._marker
+        ny._locate_marker = self._locate
         ny._record_failure = lambda logger, hwnd, stage, detail, results: self.failures.append(stage)
         return self
 
@@ -205,14 +216,17 @@ def test_dialogue_blank_prompt_stops():
 
 
 def test_dialogue_option_click():
-    print("[2b] 画面停顿后出现选项 → 点选即停")
+    print("[2b] 画面停顿后出现选项 → 点选后继续推进到事件结束")
     logger = _Logger()
     base = _items(["旁白"])
     with_option = _items(["旁白"]) + [{
         "text": "要不要听下去", "confidence": 0.9,
         "box": [1500, 500, 300, 40], "center": (int(W * 0.85), 520),
     }]
-    frames = [base, base, with_option, with_option, with_option]
+    youli = _items(YOULI_TEXTS)
+    # 2026-12-20 改正：旧实现「点到第一个选项就 return True 当事件做完」，实跑导致
+    # 游历卡没做完（看板「未做卡：游历」）。现在点完选项继续推，直到回到游历页。
+    frames = [base, base, with_option, with_option, youli]
     clicks = []
 
     def scenario(h):
@@ -221,9 +235,37 @@ def test_dialogue_option_click():
         clicks.extend(h.clicks)
         return res
     ok, detail, _res = _run(frames, scenario)
-    check("找到右侧选项", ok, detail)
-    check("选项中带「选项」语义文案", "选项" in detail, detail)
-    check("最后一次点击落在右侧选项列", bool(clicks) and clicks[-1][0] > W * 0.5, clicks[-3:])
+    check("点完选项继续推进直到回游历页", ok, detail)
+    check("收手文案写明点了几次选项", "选项 1 次" in detail, detail)
+    check("点过右侧选项，且最后一跳不是选项", bool(clicks) and clicks[-1][0] > W * 0.5,
+          clicks[-3:])
+
+
+def test_dialogue_option_keeps_clicking():
+    print("[2b2] 选项点完剧情还在 → 继续推到结算（不再点一次就收手）")
+    logger = _Logger()
+    base = _items(["旁白甲"])
+    opt1 = _items(["旁白乙"]) + [{
+        "text": "上前询问", "confidence": 0.9,
+        "box": [1500, 500, 300, 40], "center": (int(W * 0.85), 520),
+    }]
+    opt2 = _items(["旁白丙"]) + [{
+        "text": "出手", "confidence": 0.9,
+        "box": [1500, 520, 300, 40], "center": (int(W * 0.85), 540),
+    }]
+    settle = _items(BLANK_PROMPT_TEXTS)
+    frames = [base, base, opt1, opt1, opt2, opt2, settle]
+    clicks = []
+
+    def scenario(h):
+        res = ny._advance_dialogue(logger, 1, {"max_clicks": 40}, None,
+                                   RECT, __import__("time").time() + 60)
+        clicks.extend(h.clicks)
+        return res
+    ok, detail, _res = _run(frames, scenario)
+    check("两个选项都点掉、最后走到结算", ok and "结算提示" in detail, detail)
+    check("确实点了两次选项", "选项 2 次" in detail, detail)
+    check("结算阶段的点击落在空白关闭点", bool(clicks), clicks[-2:])
 
 
 def test_dialogue_max_clicks_breaker():
@@ -321,10 +363,26 @@ def test_claim_and_town():
     town = _items(TOWN_TEXTS)
     main = _items(MAIN_TEXTS)
 
+    # 2026-12-20 用户口径定案：「点一下默认到账」。
+    # 12-14 参考帧与 12-20 失败帧证明「奖励领取」是常驻按钮（点完不变也不消失），
+    # 12-19 那条「按钮还在 = 未到账」等于每天必红，已作废。
+    claimed_page = _items([t for t in YOULI_TEXTS if t != "奖励领取"])
+
     def claim(h):
         return ny._claim_youli_rewards(logger, 1, {}, None, RECT)
-    ok, detail, _res = _run([youli, youli, _items(BLANK_PROMPT_TEXTS), youli], claim)
-    check("点「奖励领取」并关浮层", ok, detail)
+    ok, detail, _res = _run([youli, youli, _items(BLANK_PROMPT_TEXTS), claimed_page], claim)
+    check("点后出现领奖浮层 → 到账（强证据）",
+          ok and "领奖浮层" in detail, detail)
+
+    ok_stuck, detail_stuck, _res_stuck = _run([youli] * 8, claim)
+    check("点完按钮还在也算到账（常驻按钮，用户口径）",
+          ok_stuck is True and "默认到账" in detail_stuck, detail_stuck)
+    check("没见到浮层时如实写「未见领奖浮层」",
+          "未见领奖浮层" in detail_stuck, detail_stuck)
+
+    ok_none, detail_none, _res_none = _run([claimed_page] * 2, claim)
+    check("没「奖励领取」时不冒充已领取",
+          ok_none is False and "没找到" in detail_none, detail_none)
 
     def switch(h):
         return ny._switch_to_town(logger, 1, {}, None, RECT)
@@ -406,7 +464,7 @@ def test_youli_visit_and_town_once():
             saved[name] = getattr(ny, name)
         setattr(ny, name, fn)
 
-    def install_youli(task_status=ny.TASK_NONE, module_page=None):
+    def install_youli(task_status=ny.TASK_NONE, module_page=None, claim_result=None):
         del calls[:]
         page = module_page or YOULI_TEXTS
         put("_ocr", lambda lg, hw: _items(page))
@@ -421,9 +479,10 @@ def test_youli_visit_and_town_once():
             calls.append("task"),
             (task_status, "游历页暂无可做任务" if task_status == ny.TASK_NONE
              else "结算提示已关闭（连点 0 次）"))[1])
+        claim_ret = claim_result or (
+            True, "游历奖励已领取（「奖励领取」按钮已消失）", [])
         put("_claim_youli_rewards", lambda *a, **k: (
-            calls.append("youli_claim"),
-            (True, "游历页未见「奖励领取」（可能今日已领）", []))[1])
+            calls.append("youli_claim"), claim_ret)[1])
         return ny.run_youli_visit(logger, 1, {}, deadline=time.time() + 60)
 
     try:
@@ -442,11 +501,24 @@ def test_youli_visit_and_town_once():
 
         ok3, detail3, status3 = install_youli(task_status=ny.TASK_FAILED)
         check("游历事件真失败 → 整趟失败", ok3 is False and status3 == ny.TASK_FAILED, detail3)
-        check("失败时不再点游历奖励", "youli_claim" not in calls, calls)
+
+        # 2026-12-19：领取这一环的三态——没按钮=空态跳过、点了没到账=失败
+        ok4, detail4, _s4 = install_youli(claim_result=(
+            False, "游历页没找到「奖励领取」（今日可能已领，无法确认）", []))
+        check("「奖励领取」没按钮是空态、不算失败",
+              ok4 is True and "没找到" in detail4, detail4)
+
+        ok5, detail5, _s5 = install_youli(claim_result=(
+            False, "领取奖励前 20s 内未回到游历页", []))
+        check("点奖前后回不到游历页 → 整趟失败",
+              ok5 is False and "未回到游历页" in detail5, detail5)
 
         ok4, detail4, _st4 = install_youli(module_page=MAIN_TEXTS)
         check("不在游历/小镇模块 → 如实失败（不盲点）",
               ok4 is False and "模块" in detail4, detail4)
+        # 这条属于「根本进不去游历」那一支：连游历事件和奖励领取都不该碰
+        # （原先挂在「点了没到账」用例下，而那一支本身就要点一次「奖励领取」，必然红）。
+        check("进不去游历时不点游历奖励", "youli_claim" not in calls, calls)
 
         # 模块恰好开在小镇页：游历路径自己切页签（不要求板上先有小镇卡）
         put("_ocr", lambda lg, hw: _items(TOWN_TEXTS + ["游历"]))
@@ -487,8 +559,26 @@ def test_youli_task_states():
                                      time.time() + 60)
         return _run(frames, scenario, marker=marker)
 
-    status, detail = run([card, settle], marker=((800, 500), "x.png"))
-    check("模板命中 + 任务卡 + 结算提示 → 做完", status == ny.TASK_DONE, (status, detail))
+    # 2026-12-20：推进完还要回游历页复核起始标记是否消失，两帧 marker：
+    # 第一次开任务卡命中，第二次复核不再命中 = 事件真做完。
+    status, detail = run([card, settle, youli],
+                         marker=[((800, 500), "x.png"), (None, "")],
+                         step={"step_timeout_sec": 0.5})
+    check("模板命中 + 任务卡 + 结算 + 标记消失 → 做完", status == ny.TASK_DONE, (status, detail))
+    check("做完文案带复核结论", "标记已消失" in detail, detail)
+
+    # 只点到选项就跑去领奖的老路子已经废了：标记还在原位 = 事件没做完，如实失败。
+    status, detail = run([card, settle, youli],
+                         marker=[((800, 500), "x.png"), ((812, 508), "x.png")],
+                         step={"step_timeout_sec": 0.5})
+    check("标记还在原位置 → 判事件没做完（TASK_FAILED）", status == ny.TASK_FAILED, (status, detail))
+    check("失败文案点明标记还在", "还在原位置" in detail, detail)
+
+    # 别的标记（离起始位置远）不算「同一个事件没做」
+    status, detail = run([card, settle, youli],
+                         marker=[((800, 500), "x.png"), ((1500, 900), "x.png")],
+                         step={"step_timeout_sec": 0.5})
+    check("远处标记不误判成同一事件", status == ny.TASK_DONE, (status, detail))
 
     status, detail = run([youli], marker=(None, ""),
                          step={"marker_point_fracs": [[0.2, 0.2]], "step_timeout_sec": 0.5})
@@ -588,6 +678,7 @@ def main():
     test_page_judgement_matrix()
     test_dialogue_blank_prompt_stops()
     test_dialogue_option_click()
+    test_dialogue_option_keeps_clicking()
     test_dialogue_max_clicks_breaker()
     test_dialogue_stall_breaker()
     test_dialogue_budget_breaker()

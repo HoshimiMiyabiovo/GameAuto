@@ -414,6 +414,45 @@
   实验），已登记 CI。运行时代码改动需重启 GUI 生效；**待实机验证**：下次灵犀主窗
   收在托盘时看日志是否出现「主窗口被收进托盘…已唤回可见」。
 
+### AutoClaw 每日打开即关闭（2026-12-21 接入薅羊毛集合）
+
+- **任务事实**：AutoClaw（智谱 AI 桌面端，Electron，
+  `F:\Program Files\autoclaw\AutoClaw2\AutoClaw2.exe`；`FileVersion 2.8.3.627`、
+  内嵌 chromium 44.7.0）。进程名 `AutoClaw2.exe`（Electron 多进程，实测 6 个），
+  主窗类名 `Chrome_WidgetWin_1`、标题 **`AutoClaw`**（英文，不带中文后缀）、
+  实测 1936×1048 @(-8,-8)；用户把它收进托盘时主窗 `visible=false`（12-21 实测
+  PID 9140 就是这种状态）。界面常驻锚点：左侧栏顶部「新建任务」（右侧带 `Ctrl N`）、
+  「智能体」「IM」「插件 & Skill & 连接器」「定时任务」「远程控制」。
+- **用户口径（2026-12-21 当天两次拍板）**：①「每天打开 5s 关闭即可」——纯开合，
+  界面左下角那张「VIP 升级会员 / 每日签到 400 积分」卡**不点**；②跨天/已在跑的实例
+  **严格按「每天重新打开」判**——复用今天 0 点前启动的实例判红，不伪造「今日已打开」。
+- **流程设计**：`WOOL_FLOW_KEYS` 追加 `AUTOCLAW`（排末位），GUI/WebUI/WoolFlow
+  自动获得；两步：①等主界面（`wait_template` OCR「新建任务 / 定时任务 / 远程控制」
+  三候选，**非 optional**）②`wool_open_close_app`（`hold_sec=5` → 发 WM_CLOSE 走正常
+  退出 → 20s 内没退再按 pid 精确结束进程树）。exe 走 `flow_exe_paths.AUTOCLAW`，
+  GUI「路径配置」页已加条目。
+- **为什么第 1 步不能省**：schema 要求以 `wool_open_close_app` 收尾的羊毛流程前面必须
+  有一条**非 optional 的核验步**（`WOOL_CLAIM_VERIFY_ACTIONS` 里 `wait_template` 算），
+  否则启动前就被拦；运行期 `run_flow` 还会核对 `wool_required_verify_indices`
+  （本流程 = `[0, 1]`）在本轮真实执行，跳过即判失败并落 `flow_failures`。
+  纯开合无核验步 = 打开失败也报绿，属假成功，套件里专门用反例锁住。
+- **关闭安全闸**：`close_process_on_finish/fail` **固定 false**——集合收尾
+  `_close_wool_flow` 是**按进程名批量**清理，置 true 会把用户正在用的 AutoClaw
+  会话一起杀掉；真正的关闭只由 `wool_open_close_app` 按 pid 完成，且四道闸生效：
+  ①复用既有实例只记账；②目标 pid 是本程序祖先（宿主）不关；③pid 在本轮启动前就
+  存在（`launched_after` 硬判据）不关；④存活超过 `max_process_age_sec`(600s) 不关。
+- **实机验证到哪一步**：①窗口/进程/标题取证：12-21 枚举 PID 9140
+  （`Chrome_WidgetWin_1` / `AutoClaw` / 1936×1048 / visible=false），参考帧
+  `data/artifacts/ref_autoclaw_20261221.png`（临时唤出主窗截一帧后原样收回托盘）；
+  ②**未实机跑过完整 `run_flow("AUTOCLAW")`**：本机现有实例是 12-20 13:29 启动的
+  跨天实例，按上面拍板的口径今天应判红「跨天未重启」，所以首跑要么先手工关掉
+  AutoClaw 再跑（看是否「已启动 → OCR 新建任务 → 停留 5s → 已正常退出」），要么
+  直接跑一轮看是否如实报红；③OCR 锚点「新建任务」的真实命中率待首跑日志确认
+  （若首跑 OCR 不认，按 `flow_failures` 取证帧再补「定时任务 / 远程控制」之外的候选
+  或裁模板，不猜坐标）。
+- **回归**：`tests/suite_autoclaw_wool_20261221.py`（双份配置结构/schema 正反例/
+  接线锁/GUI 向导页/本机路径/跨天判红/5s 停留/四道关闭闸/dispatch 透传），已登记 CI。
+
 ### 薅羊毛「只重跑没跑成的项」（2026-12-12）
 
 一个子流程挂了不该把整集合重跑一遍。口径落在 `runtime/wool_progress.py`：
@@ -433,7 +472,7 @@
   `_all_wool_subflows_skipped` / 补跑队列不会把它误判成"整批因更新没跑"）；
   全部跳过时返回 `已跳过（N 项今日已完成）`，不再用"全部禁用或未到刷新时间"那句。
 - 回归 `tests/suite_wool_rerun_failed_20261212.py`（含停止/更新跳过/跨日/损坏账本）+
-  `tests/suite_wool_mandatory_verdict_20261213.py`（11 个羊毛流程强制结束成败判定：
+  `tests/suite_wool_mandatory_verdict_20261213.py`（12 个羊毛流程强制结束成败判定：
   schema 约束 + `run_flow` 运行期终验守卫 + CodeArts/AStudio/Raccoon/DoubaoWork
   防假成功 + 账本清旧消息 + 集合停机语缀拦截）。运行时代码改动需重启 GUI 生效。
 
@@ -952,6 +991,64 @@
   （与 11-14「hsr」同一个坑）。4.0「永明的烬焰」2026-12-22 开服，
   商店那批折扣 12-21 中午前后就下架，别等版本日。回归
   `tests/suite_wuwa_version_shop_20261206.py`。
+- **第三个版本周期流程：异环猎人交易所（`NTE_VERSION_SHOP`，2026-12-20）**。货架随版本更新
+  刷新（页头「TYCOON LEVEL」横幅挂着版本倒计时，12-20 实帧剩 38 天），环石 / 三重钥匙 /
+  材料自选箱逐卡买空；口径、实现要点与踩坑见
+  [04-game-flows/monthly-shops.md](04-game-flows/monthly-shops.md) 的「异环猎人交易所」条。
+  app_key=`NevernessToEverness`（日历源是官网公告，版本号形如 1.6）。与 NTE_MONTHLY
+  （集市兑换 → 迷迭兑换，自然月）互不影响。回归
+  `tests/suite_nte_hunter_exchange_20261220.py`。
+
+### 外部脚本交接进度监控（2026-12-20 定案，12-21 落地）
+
+- **为什么**：月商店/周常交出去之后（崩铁余烬兑换→三月七、绝区零恶名狩猎→
+  OneDragon 一条龙），调度层原来只打一行「流程已禁用，跳过（由外部脚本负责）」，
+  本项目标记不更新、报告里也没有这一项，过几周谁都答不出「到底做没做」。
+  用户原话：「如果是交由外部软件执行，应当监控进度，不能说给别人了就不管了
+  一问三不知」。
+- **实现**：`runtime/external_handoff.py` 只读外部工具自己的进度文件，不启动、
+  不点击、不写任何东西；`task_batch_runner._report_periodic_status` 用它的行
+  替换通用 `handoff` 行，并且**外部行每天进报告**（不只告警时），正常完成也报账。
+- **三月七（崩铁每月商店）**：读 `<March7th>/userdata/config.yaml` 的
+  `asset_ember_special_pass` / `asset_ember_regular_pass` /
+  `asset_ember_tracks_of_destiny` / `asset_self_molding_resin` 四组
+  `_enable` + `_timestamp`。时间戳落在本月 = 本月已买，落在上月 = 本月未确认；
+  开关关闭单独报 `⏭`，不算未完成。旧版根目录 `config.yaml` 也能读。
+  月初 1-4 号未确认先不刷告警，5 号起仍未确认才进 warnings。
+- **OneDragon（绝区零恶名狩猎）**：读
+  `<OneDragon>/config/01/app_run_record/notorious_hunt.yml` 的 `left_times`
+  （每周 3 次，3-left_times=本周已完成）、`dt`（最近运行日期）、`run_status`
+  （0 未运行 / 1 成功 / 2 失败 / 3 运行中）。`dt` 不在本周 → 报「本周暂无记录」
+  并带出上次周键与进度；周口径复用 `periodic_keys.weekly_flow_week_key`
+  （周一 04:00 刷新）。周一至周四未开跑属正常窗口，周五起仍未记录才进 warnings。
+  另外读 `config/01/one_dragon/notorious_hunt.yml` 的 `loop`，`false` 时在行尾
+  提醒「下周会跳过」（这是 2026-11-01 查明的第二周起空转坑）。
+- **三个周常同样交给外部工具（2026-12-21 补）**：都在 `collect()` 里每天报账，
+  按周判（复用同一份 `weekly_flow_week_key`，周一 04:00 刷新），周五起仍未确认才告警：
+  - **崩铁货币战争周常**（`hsr_currencywars`）：三月七 `config.yaml` 的
+    `currencywars_enable` + `currencywars_timestamp`（上次完成积分奖励时间）。
+    注意游戏里货币战争是**周常积分奖励**，不是每日；时间戳落本周 = done。
+  - **崩铁历战余响周常**（`hsr_echo_of_war`，每周 3 次周本）：三月七 `config.yaml`
+    的 `echo_of_war_enable` + `echo_of_war_timestamp`（上次完成 3 次的时间）。
+    与 `asset_ember_*` 那套月度读法共用 `_read_m7_weekly` 通用 helper。
+  - **绝区零丽都周纪**（`zzz_ridu_weekly`，每周积分上限 8000）：OneDragon
+    `app_run_record/ridu_weekly.yml` 的 `dt` + `run_status`。这是「领奖」应用
+    （把本周攒的周纪积分领掉），记录里**没有积分字段**，所以只判本周有没有领过、
+    不脑补分数；本周 `run_status=1` = done，失败/运行中 = partial，上周记录 =
+    「本周暂无记录」。
+  - 三者沿用外部状态码：done ✅ / partial ⚠️ / waiting ⏳ / disabled ⏭ /
+    unknown ❓；读不到一律 unknown，不写成已完成。
+- **路径解析**：从 `app_config.json` 的 `HonkaiStarRail` → `March7th`、
+  `ZenlessZoneZero` → `OneDragonDirect` launcher 推安装根目录；也支持
+  `GAMEAUTO_MARCH7TH_ROOT` / `GAMEAUTO_ONEDRAGON_ROOT` 环境变量覆盖。
+  文件缺失、字段缺失、日期解析失败一律 `❓ unknown`，**绝不把「读不到」写成
+  「已完成」**。
+- 回归 `tests/suite_external_handoff_20261220.py`（三月七四态/开关关闭/旧配置/
+  时间戳为 0/月初不告警；OneDragon 3-2-1-0、上周记录、运行中、loop=false、
+  周一 04:00 边界、坏字段；接线端到端：done 也进报告、unknown 进 warnings）；
+  `tests/suite_external_handoff_weekly_20261221.py`（货币战争/历战余响本周完成、
+  上周 waiting、开关关闭、无记录、字段缺失；丽都周纪本周领奖/失败/运行中/上周
+  记录/坏字段/未来日期、周一 03:59 与 04:00 边界；collect 覆盖三项）。
 
 ### 异环「获得物品」浮层：不点不散，会伪造「本月已买完」 (2026-11-05)
 

@@ -6,8 +6,14 @@
 仓库原本只有 `runtime/nshm_launcher.py`（启动+登录接管到主世界），没有任何日常
 流程与模板。这条链路的口径见 `docs/conventions/04-game-flows.md` 逆水寒条目
 「日课『游历』日常」节：F1 青崖书 → 推荐区「游历」卡 → 游历页看看有没有能做的
-（有就点蓝/红任务标记 → 任务卡「前往」→ 屏幕中心连点，出现选项或「点击空白」提示
-即停）→ 「奖励领取」→ ESC 回大世界。
+（有就点蓝/红任务标记 → 任务卡「前往」→ 屏幕中心连点推进剧情，**选项点掉继续推**，
+直到出现「点击空白」结算或退回游历页 → 回游历页复核起始标记已消失）→ 「奖励领取」
+→ ESC 回大世界。
+
+**事件是剧情流，不是「点一个选项就算做完」（2026-12-20 实跑纠正）**：当天 18:15
+只点到第一个选项「出手」就跑去领挂机收益，脚本自认完成，看板复核出来
+「未做卡：游历」。现在选项只是推进手段，完成判据是结果：结算浮层已关闭 +
+起始任务标记从地图上消失（`_verify_event_finished`）。
 
 **小镇与游历各走各的路径（2026-12-16 用户口径）**：「子任务没有顺序，是看识别的，
 哪个刷出来了做哪个，刷到游历走游历路径，刷到小镇走小镇路径，免得已经刷到其中一个了
@@ -30,8 +36,9 @@
   既出现在青崖书卡片上、也出现在游历页/小镇页的左下双页签上，单词判页必然串。
   其中 `_is_module_page` 只用来判「要不要先点卡片进模块」（游历页/小镇页任一命中即
   已在模块内），不当页面证据用——两页同属一个模块，靠左下双页签互切。
-2. 三处熔断：连点有最大点击数 + 总超时；ESC 有「连续按不动就失败取证」的护栏；
-   每一步推进前查 `stop_check`，长等待可中断。
+2. 三处熔断：连点有最大点击数 + 总超时；ESC 归位走「认页再按」状态机
+   （`_recover_to_main_world`，2026-12-20）：判不出主世界先连扫几帧、看到系统菜单就关、
+   总数有上限且连续两下画面不变即停手；每一步推进前查 `stop_check`，长等待可中断。
 3. **任务标记不猜坐标**。地图上的花瓣状标记是同形多色的动态图标，位置每次刷新
    都变，盲点必错。定位走两条有出处的通道：
    - 首选 `marker_templates`：走 runner 的彩色模板匹配
@@ -136,6 +143,8 @@ TASK_CARD_GO_TEXTS = ("前往",)
 TASK_CARD_GO_MAX_LEN = 6
 TASK_CARD_GO_EXCLUDE = ("航海", "新服", "跨服")
 YOULI_CLAIM_TEXTS = ("奖励领取",)
+# 领取后按钮可能换的文案（机会性判据：实机没见过就当它不存在，主判据是「奖励领取」消失）
+YOULI_CLAIMED_TEXTS = ("已领取",)
 # 蓝档任务标记模板（2026-12-14 从实机游历页裁的蓝色菱形档位标记；灰度互相关实测
 # 本页 1.000 / 小镇页 0.404 / 青崖书 0.465，跨页不串）。步骤没配 marker_templates
 # 时走这两张，配了就只认配置的。
@@ -200,8 +209,22 @@ DEFAULT_CLICK_INTERVAL_SEC = 0.8
 DEFAULT_STEP_TIMEOUT_SEC = 20.0
 # 「连续两次点完画面文字没变」= 在等选择；累计到这个数还找不到选项就失败。
 STALL_LIMIT = 3
+# 剧情选项最多点几次（2026-12-20）：选项点完要继续推，不能像旧实现那样点一次就
+# 当事件做完；但也不能无限点——12 次已经够走完一串剧情分支，超了就是卡死。
+MAX_OPTION_CLICKS = 12
+# 事件做完复核：起始任务标记应当从地图上消失。同位置 ±这么多像素内还能匹配到，
+# 就当是**同一个标记还在**（地图上可能同时有好几个事件标记，不能只说"还匹配得到"）。
+MARKER_SAME_RADIUS_PX = 90.0
 # ESC 兜底：按这么多次仍不动就判卡死（04 篇「ESC 不是万能的」要求熔断）。
-ESC_RETRY_LIMIT = 3
+# 2026-12-20 由 3 提到 5：系统菜单一个来回要两下（开 + 关），起手若是「残留层 +
+# 读不出 HUD 的主世界」就是 关残留层 → 开菜单 → 关菜单 三下，3 下刚好不够。
+ESC_RETRY_LIMIT = 5
+# 主世界 HUD 在 OCR 里是**逐帧闪烁**的（2026-12-20 实测 #948/#949/#950 同一屏连扫
+# 三帧）：底部等级行分别读成「99 + (28)级」「(28)级」「整行漏检」，HUD 键位提示进
+# 主世界几分钟后淡成半透明更是整帧读不到。判不出主世界时先连扫这几帧，任一帧命中
+# 就认，全漏才动 ESC——在主世界上多按一下 ESC 就是开关一轮菜单。
+MAIN_SAMPLE_FRAMES = 3
+MAIN_SAMPLE_INTERVAL_SEC = 0.6
 # 打开青崖书最多按几次 F1：F1 是开关，按在已打开的看板上会把它关掉；落在
 # 「按丢一次 / 把看板关了」两种情况下都需要再按一次自愈（2026-12-14 实机）。
 QINGYASHU_OPEN_ATTEMPTS = 2
@@ -503,18 +526,36 @@ def _record_failure(logger: logging.Logger, hwnd, stage: str, detail: str,
 
 # ── 页面判定（登记在 tests/suite_page_judgement_policy.py）──────────────────
 
+def _is_esc_menu_page(results: Sequence[Dict]) -> bool:
+    """ESC 系统菜单（压在主世界 HUD 上的功能宫格）：`nshm_launcher.is_esc_menu` 同源。
+
+    专属词（自断经脉/脱卡/扭蛋机/抽奶茶券）≥2，或宫格标签整词命中 ≥6（负向判定要
+    召回：偶发漏读不能让菜单帧漏成主世界）。登记在 `tests/suite_page_judgement_policy.py`。
+    """
+    from .nshm_launcher import is_esc_menu
+
+    return is_esc_menu(_texts(results))
+
+
 def _is_main_world(results: Sequence[Dict]) -> bool:
     """主世界：HUD 锚点 ≥2（跳跃/冲刺/上马/承影）或底部等级行（99(28)级）。
 
     等级行是同源兜底（`nshm_launcher.is_main_level_line`）：HUD 键位提示淡出后
-    OCR 会整帧漏读 4 个锚点（2026-12-15 提权实跑 #821 的 10 文本帧），等级行仍
-    稳定可读；其它页面没有「数字(数字)级」格式。
+    OCR 会整帧漏读 4 个锚点（2026-12-15 提权实跑 #821 的 10 文本帧），等级行仍可读；
+    其它页面没有「数字(数字)级」格式。等级行被检测头拆框只剩「(数字)级」也认。
+
+    **系统菜单开着不算主世界**（2026-12-20 实机 #948/#949/#950）：菜单压在主世界
+    HUD 上面，等级行照样读得到（12-15 菜单帧整行 `99(28)级` conf 1.00），但 F1/F4
+    热键与点击都会被菜单吃掉——必须先按 ESC 把它关掉。旧判据靠「菜单帧会丢『级』」
+    区分，那是碰运气：三张取证帧的读法是「99 + (28)级」「(28)级」「整行漏检」。
     """
     texts = _texts(results)
+    from .nshm_launcher import is_esc_menu, is_main_level_line
+
+    if is_esc_menu(texts):
+        return False
     if _count_markers(texts, MAIN_WORLD_ANCHORS) >= 2:
         return True
-    from .nshm_launcher import is_main_level_line
-
     return is_main_level_line(texts)
 
 
@@ -573,30 +614,170 @@ def _wait_page(logger, hwnd, predicate, stop_check, timeout_sec) -> Tuple[bool, 
     return False, last
 
 
-def _ensure_main_world(logger, hwnd, stop_check) -> Tuple[bool, str, List[Dict]]:
-    """起点必须是大世界（04 篇「所有流程必须从主世界开始」）。"""
-    results = _ocr(logger, hwnd)
-    if _is_main_world(results):
-        return True, "已在主世界", results
-    # 已知子页/弹窗：ESC 有熔断——连续按不动就失败取证，不空耗预算。
-    prev_sig = tuple(_texts(results))
-    for attempt in range(1, ESC_RETRY_LIMIT + 1):
+def _recover_to_main_world(
+    logger, hwnd, stop_check,
+    *,
+    accept_subpages: bool,
+    max_esc: int,
+    what: str = "主世界",
+    deadline: Optional[float] = None,
+    budget_detail: str = "总预算已耗尽（未回到主世界）",
+    ports: Optional[Dict[str, Callable]] = None,
+    is_subpage: Optional[Callable[[Sequence[Dict]], bool]] = None,
+    first_results: Optional[Sequence[Dict]] = None,
+) -> Tuple[bool, str, List[Dict]]:
+    """ESC 归位到主世界——起点校正与收尾共用的一套「认页再按」状态机。
+
+    返回 `(ok, 说明, 最后一帧 OCR)`；`ok=False` 时说明即失败原因（「用户停止」由
+    调用方直接收口）。页面四分类：`main`（主世界）/ `menu`（系统菜单）/ `subpage`
+    （`accept_subpages` 时放行的日课/游历页）/ `other`。
+
+    为什么不能「判不出就按 ESC」（2026-12-20 实机 #948/#949/#950，一条龙三条流程
+    栽在同一屏）：人早就在主世界，只是 HUD 文字逐帧闪烁、那一帧没读出来 → 判「不是
+    主世界」→ ESC 把**系统菜单打开** → 菜单帧同样读不出主世界 → 再按 ESC 菜单关了、
+    回到主世界，还是读不出来 → 又开……「画面不变熔断」被交替画面骗过，日课/战令/
+    回赞各栽一次，最后菜单留在屏上。现在三条规则：
+
+    ① **判不出先连扫** `MAIN_SAMPLE_FRAMES` 帧：任一帧读到主世界就认，全漏才动 ESC。
+    ② **看到系统菜单就知道自己在哪**：菜单只压在主世界 HUD 上面（子页里的 ESC 是
+       「退一层」，开不出菜单），所以「ESC 开出了菜单」= 刚才那屏就是主世界顶层，
+       再按一下把菜单关掉，露出来的必然是主世界——**不必再读 HUD**（读不到也认，
+       HUD 本来就逐帧闪烁）。菜单是上一条流程留下的、起手就在屏上时同理。
+    ③ 熔断照旧：ESC 总次数 ≤ `max_esc`；连续两下画面完全相同（不在菜单来回里）
+       即停手，不在未知页面上无限连按（04 篇「ESC 不是万能的」），失败由调用方取证。
+
+    `ports` 让别的模块（`nshm_like_back`）把自己的 `_ocr/_press_escape/_sleep/...`
+    接进来——那边套件打桩的是它自己的模块级入口与 `_youli()` 假命名空间，状态机
+    必须从那些入口走才吃得到桩。缺省用本模块的函数，且在**调用时**解析（套件
+    `patch.object(模块, "_press_escape")` 才生效）。`deadline` 给了就在每次动作前
+    查总预算，耗尽返回 `budget_detail`。`first_results` 是调用方手里已有的当帧
+    （省一次 OCR）；给了就不再扫第一帧。
+    """
+    get = (ports or {}).get
+    ocr = get("ocr") or _ocr
+    press_escape = get("press_escape") or _press_escape
+    sleep = get("sleep") or _sleep
+    is_main = get("is_main") or _is_main_world
+    is_menu = get("is_menu") or _is_esc_menu_page
+    texts = get("texts") or _texts
+
+    def kind_of(res: Sequence[Dict]) -> str:
+        # 菜单优先于主世界证据：菜单压在主世界 HUD 上，等级行照样读得到
+        if is_menu(res):
+            return "menu"
+        if is_main(res):
+            return "main"
+        if is_subpage is not None and is_subpage(res):
+            return "subpage"
+        return "other"
+
+    def halted(res: List[Dict]) -> Optional[Tuple[bool, str, List[Dict]]]:
+        """用户停止 / 总预算耗尽 → 失败三元组；否则 None。"""
         if _stopped(stop_check):
+            return False, "用户停止", res
+        if deadline is not None and time.time() > deadline:
+            return False, budget_detail, res
+        return None
+
+    def resample(res: List[Dict]) -> Tuple[List[Dict], Optional[Tuple[bool, str, List[Dict]]]]:
+        """再扫一帧 → (新帧, None)；用户停止 / 预算耗尽 → (当前帧, 失败三元组)。"""
+        stuck = halted(res)
+        if stuck is not None:
+            return res, stuck
+        if not sleep(MAIN_SAMPLE_INTERVAL_SEC, stop_check):
+            return res, (False, "用户停止", res)
+        return ocr(logger, hwnd), None
+
+    subpage_detail = "已在日课/游历界面"
+    results = list(first_results) if first_results is not None else ocr(logger, hwnd)
+    kind = kind_of(results)
+    if kind == "main":
+        return True, f"已在{what}", results
+    if accept_subpages and kind == "subpage":
+        return True, subpage_detail, results
+
+    # ① 首帧判不出：连扫几帧再决定按不按 ESC（菜单是稳定页面，扫到即停）
+    for _ in range(MAIN_SAMPLE_FRAMES - 1):
+        if kind == "menu":
+            break
+        results, stuck = resample(results)
+        if stuck is not None:
+            return stuck
+        kind = kind_of(results)
+        if kind == "main":
+            return True, f"已在{what}（连扫后才读到 HUD）", results
+        if accept_subpages and kind == "subpage":
+            return True, subpage_detail, results
+
+    # ② ESC 归位
+    presses = 0
+    prev_sig: Optional[Tuple[str, ...]] = None
+    # 首帧就是菜单（上一条流程没收干净）：第一下 ESC 是「关菜单」而不是「往下退」
+    closing_menu = kind == "menu"
+    while presses < max_esc:
+        stuck = halted(results)
+        if stuck is not None:
+            return stuck
+        press_escape(logger)
+        presses += 1
+        if not sleep(_ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", results
-        _press_escape(logger)
-        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
-            return False, "用户停止", results
-        results = _ocr(logger, hwnd)
-        if _is_main_world(results):
-            return True, f"ESC {attempt} 次回到主世界", results
-        if _is_qingyashu_page(results) or _is_youli_page(results):
-            # 已经在日课/游历页：直接往下走，不用再退回主世界。
-            return True, "已在日课/游历界面", results
-        sig = tuple(_texts(results))
-        if sig == prev_sig and attempt >= 2:
-            return False, f"ESC {attempt} 次画面未变化（既不在主世界也不在可返回子页）", results
+        results = ocr(logger, hwnd)
+        kind = kind_of(results)
+        if kind == "main":
+            return True, f"ESC {presses} 次回到{what}", results
+        if accept_subpages and kind == "subpage":
+            return True, subpage_detail, results
+        if kind == "menu" and not closing_menu:
+            # ESC 开出了系统菜单 ⇒ 刚才那屏就是主世界顶层：再按一下把它关掉
+            logger.info("%s ESC 开出了系统菜单（它只压在主世界上）：再按一下关掉", LOG_TAG)
+            closing_menu = True
+            continue
+        if closing_menu:
+            # 这一下是「关菜单」。刚按完还读得到菜单：可能正处在关菜单动画里，先连扫
+            # 几帧等它落定——此刻再按一下会把刚关掉的菜单又打开；连扫后仍在菜单里，
+            # 才算这一下没关掉（ESC 被吞），回循环再按，计入熔断。
+            settle_left = MAIN_SAMPLE_FRAMES - 1
+            while is_menu(results) and settle_left > 0:
+                results, stuck = resample(results)
+                if stuck is not None:
+                    return stuck
+                settle_left -= 1
+            if is_menu(results):
+                continue
+            # 菜单已关：露出来的就是主世界。读到 HUD 按正面证据收口；读不到也认——
+            # HUD 本来就逐帧闪烁，而菜单只压在主世界 HUD 上面，底下不可能是别的页。
+            detail = f"关掉系统菜单后回到{what}（菜单只压在主世界上）"
+            while settle_left > 0 and not is_main(results) and not is_menu(results):
+                results, stuck = resample(results)
+                if stuck is not None:
+                    return stuck
+                settle_left -= 1
+            if is_menu(results):
+                # 连按成了开关（菜单又开出来）：回循环再关一次，计入熔断
+                continue
+            if is_main(results):
+                detail = f"关掉系统菜单后读到 HUD，回到{what}"
+            return True, detail, results
+        # ③ 熔断：连续两下画面完全相同，既不在主世界也不在菜单来回里 → 停手
+        sig = tuple(texts(results))
+        if sig == prev_sig and presses >= 2:
+            return False, f"ESC {presses} 次画面未变化（仍不在{what}）", results
         prev_sig = sig
-    return False, f"ESC {ESC_RETRY_LIMIT} 次仍不在主世界", results
+    return False, f"ESC {max_esc} 次仍不在{what}", results
+
+
+def _ensure_main_world(logger, hwnd, stop_check) -> Tuple[bool, str, List[Dict]]:
+    """起点必须是大世界（04 篇「所有流程必须从主世界开始」）。
+
+    已在日课/游历页也放行（不退回主世界，`_open_qingyashu` 会按当前页接着走）。
+    归位规则见 `_recover_to_main_world`。
+    """
+    return _recover_to_main_world(
+        logger, hwnd, stop_check,
+        accept_subpages=True, max_esc=ESC_RETRY_LIMIT, what="主世界",
+        is_subpage=lambda res: _is_qingyashu_page(res) or _is_youli_page(res),
+    )
 
 
 def _open_qingyashu(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, List[Dict]]:
@@ -785,8 +966,31 @@ def _marker_point_fracs(step) -> List[Tuple[float, float]]:
     return out
 
 
-def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect) -> Tuple[bool, str, List[Dict]]:
-    """点一个任务标记 → 任务卡出现「前往」（候选点通道逐点验证，绝不盲点算成功）。"""
+def _frac_center(rect, frac) -> Optional[Tuple[int, int]]:
+    """比例坐标 → 屏幕绝对坐标（与 `_click_frac` 同一套换算）。"""
+    try:
+        left, top, w, h = rect
+        return (int(left + w * float(frac[0])), int(top + h * float(frac[1])))
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _set_marker(marker_out: Optional[List], value) -> None:
+    """把这次真正用上的起始标记坐标写回调用方（只保留一条）。"""
+    if marker_out is None:
+        return
+    del marker_out[:]
+    marker_out.append(value)
+
+
+def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect,
+                    marker_out: Optional[List] = None) -> Tuple[bool, str, List[Dict]]:
+    """点一个任务标记 → 任务卡出现「前往」（候选点通道逐点验证，绝不盲点算成功）。
+
+    `marker_out`（2026-12-20）：把这次用的起始标记坐标 append 进去（模板命中就是
+    命中点、候选点通道就是那个比例点的绝对坐标）。事件做完要拿它复核「原标记还在
+    不在」——不传也不影响旧行为。
+    """
     timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
     try:
         from .foreground_flow_runner import _locate_template_in_window  # noqa: F401
@@ -799,6 +1003,11 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect) -
     if hit:
         _click_screen(logger, hit)
         tried.append(f"模板 {detail}")
+        if marker_out is not None:
+            try:
+                marker_out.append((int(hit[0]), int(hit[1])))
+            except (TypeError, ValueError, IndexError):
+                marker_out.append(None)
         if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", []
         ok, results = _wait_page(
@@ -806,6 +1015,7 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect) -
             lambda res: _task_card_go_item(res) is not None, stop_check, timeout,
         )
         if ok:
+            _set_marker(marker_out, hit)
             return True, f"任务卡已打开（{detail}）", results
         logger.info("%s 模板命中但未见任务卡「前往」，转候选点通道", LOG_TAG)
         _press_escape(logger)
@@ -826,6 +1036,7 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect) -
             lambda res: _task_card_go_item(res) is not None, stop_check, timeout,
         )
         if ok:
+            _set_marker(marker_out, _frac_center(rect, frac))
             return True, f"任务卡已打开（候选点 {frac}）", results
         _press_escape(logger)
         _sleep(_ACTION_COOLDOWN_SEC, stop_check)
@@ -840,7 +1051,21 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect) -
 
 
 def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[bool, str, List[Dict]]:
-    """屏幕中心连点推进；出现选项或「点击空白」提示即停（双终止 + 三重熔断）。"""
+    """屏幕中心连点推进事件剧情：**选项点完继续推**，直到结算提示或退回游历页。
+
+    2026-12-20 实跑纠正：旧实现在「画面停顿 + 找到第一个选项」时就 `return True`
+    当成事件完成（`run_youli_task` 因此返回 `TASK_DONE`）。可游历事件是剧情流——
+    用户给的两帧实机图证明：事件开场只有 5~6 个文本区域（「雁门关 / 匠心谁知 /
+    回顾 / 金善山 / 一句台词 / 上前询问」），第一个选项点完后面还有台词、可能还有
+    第二个选项和结算。当天 18:15 只点到「出手」一次就跑去领奖，看板复核出来
+    「未做卡：游历」——**动作做了，事件没做完**。
+
+    现在的终止条件只有两个真结论：
+    - 出现结算/领奖浮层（「点击空白*关闭界面」）→ 点空白关掉 = 事件结算完成；
+    - 点过选项之后画面回到游历页 → 事件界面已退出 = 事件结束（真做完还要靠
+      `_verify_event_finished` 复核起始标记是否消失）。
+    选项本身不再是终止条件：点掉继续循环。
+    """
     try:
         max_clicks = max(1, int(step.get("max_clicks") or DEFAULT_MAX_CLICKS))
     except (TypeError, ValueError):
@@ -860,51 +1085,61 @@ def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[b
 
     stall = 0
     clicks = 0
+    option_clicks = 0
     results: List[Dict] = []
-    for _ in range(max_clicks):
+    last_texts: Optional[List[str]] = None
+    while clicks < max_clicks:
         if _stopped(stop_check):
             return False, "用户停止", results
         if time.time() > deadline:
-            return False, f"对话推进超时（已点 {clicks} 次，总预算用尽）", results
+            return False, (
+                f"事件推进超时（连点 {clicks} 次、选项 {option_clicks} 次，总预算用尽）"
+            ), results
         results = _ocr(logger, hwnd)
         texts = _texts(results)
         if _hit(texts, BLANK_CLOSE_TEXTS):
             _click_frac(logger, rect, blank_frac)
-            logger.info("%s 出现「点击空白」提示（连点 %d 次后），点空白关闭", LOG_TAG, clicks)
-            return True, f"结算提示已关闭（连点 {clicks} 次）", results
+            logger.info(
+                "%s 出现「点击空白」提示（连点 %d 次、选项 %d 次后），点空白关闭",
+                LOG_TAG, clicks, option_clicks)
+            return True, f"结算提示已关闭（连点 {clicks} 次、选项 {option_clicks} 次）", results
+        # 点过选项之后画面退回游历页 = 事件界面已经退出（剧情走完了）
+        if option_clicks and _is_youli_page(results):
+            logger.info(
+                "%s 剧情结束已回游历页（连点 %d 次、选项 %d 次）", LOG_TAG, clicks, option_clicks)
+            return True, f"已回游历页（连点 {clicks} 次、选项 {option_clicks} 次）", results
+        stalled = last_texts is not None and texts == last_texts
+        stall = stall + 1 if stalled else 0
         if stall >= 1:
             option = _find_option(results, rect, option_words)
             if option is not None:
+                if option_clicks >= MAX_OPTION_CLICKS:
+                    return False, (
+                        f"剧情选项已点 {option_clicks} 次仍没走到结算（防无限点选项熔断）"
+                    ), results
                 _click_screen(logger, option["center"])
-                logger.info("%s 选项出现，点第一个候选：%s", LOG_TAG, option.get("text"))
-                return True, "选项已选中", results
-        _click_frac(logger, rect, (0.5, 0.5))
-        clicks += 1
-        if not _sleep(interval, stop_check):
-            return False, "用户停止", results
-        after = _ocr(logger, hwnd)
-        after_texts = _texts(after)
-        results = after
-        if _hit(after_texts, BLANK_CLOSE_TEXTS):
-            _click_frac(logger, rect, blank_frac)
-            logger.info("%s 点击后出现「点击空白」提示，点空白关闭", LOG_TAG)
-            return True, f"结算提示已关闭（连点 {clicks} 次）", results
-        if after_texts == texts:
-            stall += 1
+                option_clicks += 1
+                logger.info(
+                    "%s 剧情选项 %d：点「%s」，继续推进",
+                    LOG_TAG, option_clicks, option.get("text"))
+                last_texts = None
+                if not _sleep(interval, stop_check):
+                    return False, "用户停止", results
+                continue
             if stall >= STALL_LIMIT:
-                option = _find_option(after, rect, option_words)
-                if option is not None:
-                    _click_screen(logger, option["center"])
-                    logger.info("%s 画面停在选择态，点第一个候选：%s", LOG_TAG, option.get("text"))
-                    return True, "选项已选中（画面停顿后）", results
                 return False, (
                     f"画面连续 {stall} 次点击无变化且找不到选项，"
-                    "判定卡在对话推进（既无选项也无「点击空白」提示）"
+                    f"判定卡在事件推进（连点 {clicks} 次、选项 {option_clicks} 次，"
+                    "既无选项也无「点击空白」提示）"
                 ), results
-        else:
-            stall = 0
+        _click_frac(logger, rect, (0.5, 0.5))
+        clicks += 1
+        last_texts = texts
+        if not _sleep(interval, stop_check):
+            return False, "用户停止", results
     return False, (
-        f"连点达到最大点击数 {max_clicks} 仍未出现选项或「点击空白」提示（无界连点已熔断）"
+        f"连点达到最大点击数 {max_clicks} 仍未走到结算"
+        f"（选项 {option_clicks} 次，无界连点已熔断）"
     ), results
 
 
@@ -928,7 +1163,18 @@ def _dismiss_popups(logger, hwnd, stop_check, rounds: int = 2) -> List[Dict]:
 
 
 def _claim_youli_rewards(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, List[Dict]]:
-    """游历页右下「奖励领取」（行囊设置旁边）→ 关掉到手浮层。"""
+    """游历页右下「奖励领取」→ 点一下就算到账（2026-12-20 用户口径）。
+
+    为什么不验按钮：`奖励领取` 是**常驻按钮**——12-14 参考帧（当天还没领）与 12-20
+    失败帧（点完、且弹过领奖浮层之后）里，它和右侧收益数字 `+0.00/天`/`+4.50/天`/
+    `经验+11.4万/天` 长得一模一样，点完既不消失也不变「已领取」。拿它当到账证据
+    等于每天必红（12-19 加的那条「按钮还在 = 未到账」正是这个结果）。
+
+    用户 2026-12-20 定案：「点一下默认到账」。所以这里只保证**点到了**，并如实
+    记录证据强度：点后 2~4s 内见到「恭喜获得 / 点击空白*」浮层就写「出现领奖浮层」
+    （强证据），没见到就写「未见浮层」（按口径仍算到账，但不冒充看到了证据）。
+    找不到按钮仍是空态（今日可能已领），交给调用方当跳过。
+    """
     timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
     # 结算卡关掉后一般已回游历页；不在就 ESC 一次再判。
     results = _ocr(logger, hwnd)
@@ -943,12 +1189,25 @@ def _claim_youli_rewards(logger, hwnd, step, stop_check, rect) -> Tuple[bool, st
         # 区域限定没命中时退回整页找，但必须先确认是游历页（避免点到别处的「领取」）。
         item = _find_point(results, YOULI_CLAIM_TEXTS, rect)
     if item is None:
-        return True, "游历页未见「奖励领取」（可能今日已领）", results
+        return False, "游历页没找到「奖励领取」（今日可能已领，无法确认）", results
     logger.info("%s 点「奖励领取」@ %s", LOG_TAG, item.get("center"))
     _click_screen(logger, item["center"])
     _sleep(_ACTION_COOLDOWN_SEC, stop_check)
-    results = _dismiss_popups(logger, hwnd, stop_check)
-    return True, "游历奖励已领取", results
+
+    popup_seen = False
+    for _ in range(2):
+        results = _ocr(logger, hwnd)
+        texts = _texts(results)
+        if _hit(texts, REWARD_POPUP_TEXTS) or _hit(texts, BLANK_CLOSE_TEXTS):
+            popup_seen = True
+            results = _dismiss_popups(logger, hwnd, stop_check)
+            break
+        if _hit(texts, YOULI_CLAIMED_TEXTS):
+            return True, "游历奖励已领取（按钮变「已领取」）", results
+        _sleep(_ACTION_COOLDOWN_SEC, stop_check)
+    if popup_seen:
+        return True, "游历奖励已领取（点后出现领奖浮层，已关闭）", results
+    return True, "游历奖励已点击领取（用户口径「点一下默认到账」；当帧未见领奖浮层）", results
 
 
 def _switch_to_town(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, List[Dict]]:
@@ -1009,28 +1268,58 @@ def _claim_town_harvest(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str
 
 
 def _back_to_main_world(logger, hwnd, stop_check) -> Tuple[bool, str, List[Dict]]:
-    """ESC 退回大世界；以 HUD 锚点为准（ESC 在小镇里可能只退一层）。"""
-    results = _ocr(logger, hwnd)
-    prev_sig = tuple(_texts(results))
-    for attempt in range(1, ESC_RETRY_LIMIT + 1):
-        if _stopped(stop_check):
-            return False, "用户停止", results
-        if _is_main_world(results):
-            return True, "已回大世界", results
-        _press_escape(logger)
-        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
-            return False, "用户停止", results
-        results = _ocr(logger, hwnd)
-        if _is_main_world(results):
-            return True, f"ESC {attempt} 次回到大世界", results
-        sig = tuple(_texts(results))
-        if sig == prev_sig and attempt >= 2:
-            return False, f"ESC {attempt} 次画面未变化（仍不在大世界）", results
-        prev_sig = sig
-    return False, f"ESC {ESC_RETRY_LIMIT} 次仍未回到大世界", results
+    """ESC 退回大世界；以 HUD 锚点为准（ESC 在小镇里可能只退一层）。
+
+    子页一律不放行（退到头为止）；已在主世界立刻返回，可重复调用。
+    归位规则见 `_recover_to_main_world`。
+    """
+    return _recover_to_main_world(
+        logger, hwnd, stop_check,
+        accept_subpages=False, max_esc=ESC_RETRY_LIMIT, what="大世界",
+    )
 
 
 # ── 模块内两条路径：游历一趟（有事件就做 + 领奖励）/ 小镇领取一趟 ────────────
+
+def _verify_event_finished(
+    logger, hwnd, step, scales, confidences, stop_check, rect, marker_center,
+) -> Tuple[bool, str, List[Dict]]:
+    """事件推进之后的复核：**回到游历页 + 起始标记消失**，两条都满足才算真做完。
+
+    为什么要复核（2026-12-20）：18:15 那次事件只点了一个选项就去领挂机收益，
+    脚本自认为完成，看板复核却是「未做卡：游历」。动作做完 ≠ 事件做完，判据得落在
+    结果上——游历页上原来那个事件标记消失了，才证明这个事件被消耗掉了。
+
+    标记比对带距离：地图上可能同时挂着别的标记，只要不在起始位置 ±
+    `MARKER_SAME_RADIUS_PX` 内，就不当成"同一个事件没做"。没拿到起始坐标
+    （候选点通道之外的情况）时退化成「事件界面已退出」这一条。
+    """
+    timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
+    results = _ocr(logger, hwnd)
+    if not _is_youli_page(results):
+        _press_escape(logger)
+        _sleep(_ACTION_COOLDOWN_SEC, stop_check)
+        ok, results = _wait_page(logger, hwnd, _is_youli_page, stop_check, timeout)
+        if not ok:
+            return False, (
+                f"事件推进后 {timeout:.0f}s 内没回到游历页（剧情可能还没走完）"
+            ), results
+    if marker_center is None:
+        return True, "事件界面已退出（没拿到起始标记坐标，无法比对标记）", results
+    hit, detail = _locate_marker(logger, hwnd, step, scales, confidences)
+    if hit:
+        try:
+            dx = float(hit[0]) - float(marker_center[0])
+            dy = float(hit[1]) - float(marker_center[1])
+        except (TypeError, ValueError, IndexError):
+            dx = dy = 0.0
+        if (dx * dx + dy * dy) ** 0.5 <= MARKER_SAME_RADIUS_PX:
+            return False, (
+                f"事件标记还在原位置（{detail}；起始 {tuple(marker_center)}、"
+                f"复核 {tuple(hit)}），事件没做完"
+            ), results
+    return True, f"事件标记已消失（{detail or '模板未再命中'}）", results
+
 
 def run_youli_task(
     logger, hwnd, step, scales, confidences, stop_check, deadline,
@@ -1047,8 +1336,9 @@ def run_youli_task(
     rect = _rect(hwnd)
     if not rect:
         return TASK_FAILED, "窗口区域取不到（最小化/句柄失效）"
+    marker_out: List = []
     ok, detail, results = _open_task_card(
-        logger, hwnd, step, scales, confidences, stop_check, rect)
+        logger, hwnd, step, scales, confidences, stop_check, rect, marker_out=marker_out)
     if not ok:
         if TASK_ATTEMPT_HINT in detail:
             logger.info("%s %s（按「今天没得做」跳过）", LOG_TAG, detail)
@@ -1075,7 +1365,16 @@ def run_youli_task(
         _record_failure(logger, hwnd, "对话推进", detail, results)
         return TASK_FAILED, detail
     logger.info("%s %s", LOG_TAG, detail)
-    return TASK_DONE, detail
+
+    # 动作做完 ≠ 事件做完（2026-12-20）：回游历页复核起始标记是否消失。
+    marker_center = marker_out[0] if marker_out else None
+    ok, verify_detail, results = _verify_event_finished(
+        logger, hwnd, step, scales, confidences, stop_check, rect, marker_center)
+    if not ok:
+        _record_failure(logger, hwnd, "事件完成复核", verify_detail, results)
+        return TASK_FAILED, verify_detail
+    logger.info("%s %s", LOG_TAG, verify_detail)
+    return TASK_DONE, f"{detail}；{verify_detail}"
 
 
 def ensure_youli_page(logger, hwnd, step, stop_check) -> Tuple[bool, str]:
@@ -1139,9 +1438,12 @@ def run_youli_visit(
         return False, f"游历事件失败：{detail}", TASK_FAILED
     note = "游历事件完成" if status == TASK_DONE else "游历暂无可做任务（地图上没有可点标记）"
 
-    # 游历页右下「奖励领取」：事件做过、或挂着累积收益都点一下；没有按钮不算失败
+    # 游历页右下「奖励领取」：事件做过、或挂着累积收益都点一下。
+    # 空态（压根没按钮，今日可能已领）不算失败；**点了没到账算失败**并取证（2026-12-19）。
     ok, claim_detail, results = _claim_youli_rewards(logger, hwnd, step, stop_check,
                                                     _rect(hwnd) or (0, 0, 1, 1))
+    if not ok and claim_detail.startswith("游历页没找到"):
+        return True, f"{note}；{claim_detail}", status
     if not ok:
         _record_failure(logger, hwnd, "领取游历奖励", claim_detail, results)
         return False, claim_detail, status

@@ -163,10 +163,13 @@ flowchart TB
 
 ### 2.4 module_mode（常驻 runner）
 
-适用于 ok-ww（默认关）与 ok-hna（默认关，需管理员）：
+适用于 ok-ww（默认关）、ok-hna（默认关，需管理员）与 ok-sp（默认关，需管理员）：
 
 - `_module_mode_active(config)` 判断开关与管理员权限；
 - `okww_module_session.py` 负责启动 runner 子进程、握手、发送任务、收集事件；
+- `module_mode.bootstrap_task` / `bootstrap_timeout` 可选：主任务前先跑一个 ok-script 任务
+  （白银之城用 `LauncherTask` 把已拉起的客户端从标题页/着色器编译接管到主世界），
+  失败即短路，不空跑主任务；`_monitor_module_task` 的总预算 = bootstrap + 主任务；
 - `_run_module_task` 调用 runner 的 `run_task`，`_monitor_module_task` 轮询事件与超时；
 - `last_module_task_info` 保存 `DailyItems` 等子项快照，供批次层落库；
 - 退出时 `shutdown_module_runtime()` 显式回收常驻 runner（否则无窗口 python 会一直挂着）。
@@ -317,7 +320,7 @@ script_checklist_sync   press_key               wait_for_log
 |---|---|
 | `run_xm_background` / `run_cj_background` | XM/CJ 独立流程；`stop_after_step` 提前返回、挂机型不自动关 |
 | `run_wool_flow_background(logger, flow_keys, ...)` | 按顺序跑羊毛子流程；支持 `not_before` 时间门槛、`skip_done_today`、`stop_check` |
-| `run_wool_background(logger, ...)` | 11 个羊毛子流程集合（MINIMAX/WORKBUDDY/TRAE/QODER/TELEAGENT/CODEARTS/ASTUDIO/DUMATE/RACCOON/DOUBAOWORK/LINGXI） |
+| `run_wool_background(logger, ...)` | 12 个羊毛子流程集合（MINIMAX/WORKBUDDY/TRAE/QODER/TELEAGENT/CODEARTS/ASTUDIO/DUMATE/RACCOON/DOUBAOWORK/LINGXI/AUTOCLAW） |
 | `pending_wool_keys` | 当日未完成的羊毛项（配合 `wool_progress` 账本） |
 | `is_monthly_flow_done` / `_run_monthly_flow` | 月度门控（`monthly_flow:<KEY>`） |
 | `is_weekly_flow_done` / `run_zzz_notorious_hunt_background` | 周常门控（`weekly_flow:<KEY>`） |

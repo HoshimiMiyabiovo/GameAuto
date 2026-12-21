@@ -45,6 +45,10 @@ from ..settings.paths import BASE_DIR
 BUILTIN_ACTIONS: Tuple[str, ...] = (
     "zzz_shop_buy",
     "monthly_exchange",
+    # 异环：商城 → 猎人交易所，随版本把清单商品（环石/三重钥匙/材料自选箱）逐卡买空
+    # （数量拉满 → 购买 → 二次确认 → 获得物品；买空的卡片从货架消失）。见
+    # runtime/nte_hunter_exchange.py；通用 monthly_exchange 表达不了同名多卡 + 三段式成交
+    "nte_hunter_exchange",
     "hsr_resin_craft",
     "zzz_notorious_hunt",
     "zzz_enter_main",
@@ -148,6 +152,9 @@ WOOL_FLOW_KEYS: Tuple[str, ...] = (
     "RACCOON",
     "DOUBAOWORK",
     "LINGXI",
+    # 2026-12-21：AutoClaw（智谱 AI 桌面端，AutoClaw2.exe）——用户口径「每天打开
+    # 5s 关闭即可」，只开合不签到；跨天未重启的复用实例判红（严格每天重新打开）。
+    "AUTOCLAW",
 )
 
 # 薅羊毛「领取/签到成败核验」动作（非 optional 终验）

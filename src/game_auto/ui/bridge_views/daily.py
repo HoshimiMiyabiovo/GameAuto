@@ -404,9 +404,12 @@ class DailyView:
             self._update_sign_status("wuwa_kujiequ", "failed", str(exc))
 
     def _run_wuwa_kujiequ_adb_grab_backend(self):
-        """通过 ADB + WebView CDP 从库街区 APP 抓取 token/did 并加密入库。
+        """通过 ADB 从库街区 APP 抓取 token/did 并加密入库。
 
-        前置条件：手机已启用 USB 调试并连接电脑、库街区 APP 已登录并进入"养成计算器"。
+        库街区 4.0.0 起关闭了 WebView 调试，主路径改为 `adb backup` 提取
+        App 的 MMKV 登录数据（wuwa_kujiequ_adb.capture_kujiequ_token_from_backup，
+        失败才回退旧版 WebView CDP 方式）。
+        前置条件：手机已通过 USB 或无线调试连接并授权、库街区 APP 已登录。
         token/did 以 DPAPI 密文写入 workflow_db 的 credentials 表，角色信息写回
         app_config.json；可被 _run_wuwa_kujiequ_sign_backend / fetch_* 直接使用。
         """

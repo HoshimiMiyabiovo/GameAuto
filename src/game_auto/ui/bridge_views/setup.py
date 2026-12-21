@@ -153,8 +153,8 @@ class SetupWizardView:
         })
         # 2026-12-05 补齐：TELEAGENT/CODEARTS/ASTUDIO/DUMATE 四个羊毛流程接入时
         # 曾漏了向导页条目（当时 WOOL_FLOW_KEYS 10 个、这里只有 6 个，想改路径只能
-        # 手改 app_config.json）。当天补全这四条，之后 RACCOON/DOUBAOWORK/LINGXI
-        # 接入时同步加条目，现覆盖 WOOL_FLOW_KEYS 全部 11 个——漏接由
+        # 手改 app_config.json）。当天补全这四条，之后 RACCOON/DOUBAOWORK/LINGXI/
+        # AUTOCLAW 接入时同步加条目，现覆盖 WOOL_FLOW_KEYS 全部 12 个——漏接由
         # wool_config_contract.setup_wizard_flow_exe_checks 判红，顺序与
         # WOOL_FLOW_KEYS 对齐。
         items.append({
@@ -211,6 +211,14 @@ class SetupWizardView:
             "field": "flow_exe.LINGXI",
             "label": "灵犀AI助手 程序（薅羊毛集合）",
             "current_value": flow_overrides.get("LINGXI", ""),
+            "required": False,
+        })
+        items.append({
+            "app_key": "",
+            "display_name": "",
+            "field": "flow_exe.AUTOCLAW",
+            "label": "AutoClaw 程序（薅羊毛集合）",
+            "current_value": flow_overrides.get("AUTOCLAW", ""),
             "required": False,
         })
         for flow_key, flow_label in (

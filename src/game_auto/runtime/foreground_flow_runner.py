@@ -3058,6 +3058,12 @@ _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
     # 商店 → 兑换商店 → 目标页签 每月兑换（绝区零信号残响 / 崩铁余烬兑换共用）
     "monthly_exchange": _module_action(
         ".monthly_exchange", "buy_monthly_exchange", "每月兑换完成"),
+    # 异环：商城 → 左列猎人交易所 → 逐卡「拉满数量 → 购买 → 二次确认 → 获得物品」买空
+    # 清单商品（随版本刷新，version_cycle 门控；卡片只按 OCR 商品名点，拉满数量的两处
+    # 无文字操作——拖滑块 / 点「∧」——都必须读回数量 == 库存才算数）。见
+    # runtime/nte_hunter_exchange.py
+    "nte_hunter_exchange": _module_action(
+        ".nte_hunter_exchange", "buy_hunter_exchange", "猎人交易所兑换完成"),
     # 崩铁：背包 → 贵重物 → 自塑尘脂 → 万能合成机 → 合成到本月上限
     "hsr_resin_craft": _module_action(
         ".hsr_resin_craft", "craft_self_modeling_resin", "自塑尘脂合成完成"),

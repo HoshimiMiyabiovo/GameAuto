@@ -91,7 +91,8 @@ endfield_protocol / skendfield_sign / popup_dismiss
 - 调度器：`tests/test_suites.py` 逐个子进程运行（隔离 monkeypatch，崩溃不扩散）；
 - 清单：`tests/ci_suites.txt` 每行一个套件；`!suite_x.py  # 原因` 表示不进 CI；
 - 漂移闸门：`test_manifest_covers_all_suites` 要求所有 `suite_*.py` 都在清单里；
-- 当前实测：212 个 `suite_*.py`，清单 221 行（含排除项与注释）。
+- 条数：**不写死**——套件文件数与清单 include/exclude 条数见
+  [项目说明文档 §16](../项目说明文档.md)（`tools/docs_stats.py` 实时统计）。
 
 ### 5.2 分档（`GAMEAUTO_TEST_TIER`）
 

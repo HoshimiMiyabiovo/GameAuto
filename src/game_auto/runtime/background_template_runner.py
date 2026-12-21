@@ -7,6 +7,17 @@ from typing import Callable, List, Optional, Tuple
 from .flow_config_schema import WOOL_FLOW_KEYS as _SCHEMA_WOOL_FLOW_KEYS
 from .foreground_flow_runner import run_flow
 
+# 门控键/周期键的唯一实现在 periodic_keys（纯 stdlib，供周期项状态巡检等轻量
+# 使用方复用；2026-12-20 从本模块搬出）。这里原样再导出，外部调用点不用改。
+from .periodic_keys import (
+    VERSION_CYCLE_CD_DAYS,
+    interval_flow_meta_key,
+    monthly_flow_meta_key,
+    version_cycle_meta_key,
+    weekly_flow_meta_key,
+    weekly_flow_week_key,
+)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 
@@ -274,11 +285,6 @@ def is_periodic_flow_enabled(flow_key: str, default: bool = True) -> bool:
     return default
 
 
-def monthly_flow_meta_key(flow_key: str) -> str:
-    """每月流程的门控键（workflow.sqlite3 的 task_meta）。"""
-    return f"monthly_flow:{flow_key}"
-
-
 def is_monthly_flow_done(flow_key: str, month_key: Optional[str] = None) -> bool:
     """本月是否已成功跑过该每月流程。
 
@@ -349,24 +355,6 @@ def _run_monthly_flow(
     return False, f"❌ {msg}（下次运行重试）"
 
 
-def weekly_flow_meta_key(flow_key: str) -> str:
-    """每周流程的门控键（workflow.sqlite3 的 task_meta）。"""
-    return f"weekly_flow:{flow_key}"
-
-
-def weekly_flow_week_key(now=None) -> str:
-    """「本周」的键：ISO 周（%G-W%V），整体后移 4 小时。
-
-    绝区零是**周一 04:00** 刷新。周一 01:00 跑的时候游戏里还是上一周的数据，
-    直接按自然周记会把标记写到新的一周，真正的新一周反而被跳过。后移 4 小时
-    让 00:00-04:00 仍算上一周。ISO 周（%G-W%V）以周一为一周起点，与此一致。
-    """
-    from datetime import datetime, timedelta
-
-    stamp = (now or datetime.now()) - timedelta(hours=4)
-    return stamp.strftime("%G-W%V")
-
-
 def is_weekly_flow_done(flow_key: str, week_key: Optional[str] = None) -> bool:
     """本周是否已成功跑过该每周流程。读库失败按「没做过」处理（宁可多跑一次）。"""
     from ..storage.workflow_db import WorkflowDB
@@ -432,11 +420,6 @@ def run_zzz_notorious_hunt_background(
 # 只作降级兜底：读不到周状态时按 7 天采样——每周必有一次落在某个轮换周内，
 # 不会整轮漏，但可能拖到换批前一天（原先 14 天则隔一周才打一次，整轮漏）。
 # 标记存 interval_flow:<KEY> = 上次成功日期（YYYY-MM-DD），失败不写、下次批次重试。
-def interval_flow_meta_key(flow_key: str) -> str:
-    """N 天周期流程的门控键（workflow.sqlite3 的 task_meta）。"""
-    return f"interval_flow:{flow_key}"
-
-
 def parse_interval_flow_stored(stored) -> Optional[date]:
     """解析存储的上次成功日期（YYYY-MM-DD）；空值/坏格式返回 None。"""
     if not stored:
@@ -568,13 +551,7 @@ def run_azur_monthly_background(
 # 崩铁版本 42 天一更，常驻商店「戏言成真」页签随版本重置可兑换次数——自然月
 # 门控会漏掉"一个月两个版本更新"的场景，ISO 周门控则一天到晚重跑，都不对口径。
 # 门控键 `version_cycle:<KEY>` = "<版本号>|<YYYY-MM-DD>"（成功才写）。
-
-VERSION_CYCLE_CD_DAYS = 42   # 口径：每 42 天更新、注意 CD（日历不可用时的兜底）
-
-
-def version_cycle_meta_key(flow_key: str) -> str:
-    """版本周期流程的门控键（workflow.sqlite3 的 task_meta）。"""
-    return f"version_cycle:{flow_key}"
+# VERSION_CYCLE_CD_DAYS / version_cycle_meta_key 的实现在 periodic_keys（本模块再导出）。
 
 
 def _parse_version_cycle_meta(stored: Optional[str]) -> Tuple[str, Optional[date]]:
@@ -756,5 +733,31 @@ def run_wuwa_version_shop_background(
         "WUWA_VERSION_SHOP",
         "鸣潮海市兑换",
         app_key="WutheringWaves",
+        stop_check=stop_check,
+    )
+
+
+def run_nte_version_shop_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
+    """异环「商城 → 猎人交易所」随版本全换（2026-12-20）。
+
+    口径（用户 12-20 定案 + 8 张实机截图）：清单里的商品**逐卡买空**——环石、
+    三重钥匙的全部档位（库存 100/160/240 与 8/14/18）和所有「…材料自选箱」；
+    每张卡拉满数量 → 购买 → 二次确认 → 获得物品，买空的卡片从货架消失。
+    清单与导航在 flow_configs 的 NTE_VERSION_SHOP，实现在 runtime/nte_hunter_exchange.py。
+
+    为什么走 version_cycle：猎人交易所随版本更新刷新货架（页头「TYCOON LEVEL」
+    横幅挂着本版本倒计时，12-20 实帧剩 38 天），与自然月无关——按月门控会在
+    版本月中途漏买 / 重复启动。更新日历的异环源（官网公告）给出 1.6 这类版本号，
+    与崩铁戏言成真、鸣潮海市兑换同一套语义（开服后才跑、未开服顺延、日历不可用
+    42 天 CD 兜底、失败不写标记）。app_key 必须是注册表的 NevernessToEverness
+    ——日历映射表按 app_key 生成，传解析 key「nte」会恒得 None（hsr/wuwa 同坑）。
+    """
+    return _run_version_cycle_flow(
+        logger,
+        "NTE_VERSION_SHOP",
+        "异环猎人交易所",
+        app_key="NevernessToEverness",
         stop_check=stop_check,
     )

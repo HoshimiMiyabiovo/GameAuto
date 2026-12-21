@@ -368,7 +368,17 @@ MOMENTS_LIKE_REGION_FRAC = (0.10, 0.45, 0.62, 0.99)
 LIKE_ICON_DX_FRAC = -0.011
 LIKE_ICON_HALF_FRAC = (0.012, 0.014)
 LIKE_BRIGHT_DELTA = 10.0
-LIKE_MAX_ANCHORS = 2
+# 2026-12-19 用户口径：「点赞点了再取消也可以算完成，所以保险起见可以多点几次」。
+# 因此**不再拿亮度变化当成功阈值**：12-19 实跑 81→158、12-18 101→126 都过了 +10，
+# 却都低于同一模块 `CLAIMABLE_MIN_BRIGHT`(175) 这个「已赞」门槛——两次「已点赞」都不可信，
+# 青崖书那张「朋友圈」卡也就一直没变可领。现在的口径：
+# ①动作条里认到的帖子**逐条各点一次**（点=互动；已赞的点了就是取消，同样算互动），
+#   所以「已亮就跳过」的规则一并去掉；
+# ②点击被前台归属闸接收即记一次互动，亮度前后值只写进说明留证据，不当判据；
+# ③一次子任务至少点到 `LIKE_MIN_CLICKS` 次，不够就切下一页签继续点；
+# ④最终算不算数由青崖书那张卡验收（`_verify_card_done`），不是由点击次数说话。
+LIKE_MAX_ANCHORS = 6
+LIKE_MIN_CLICKS = 2
 # 计数文案：计数 token（纯数字，可带千分位/万/千/亿后缀或 + 号）可**连写多个**——
 # 12-15 实机 OCR 把同一行动作条的「109.7万」和评论数「5.3万」并成一个框
 # 「109.7万5.3万」（conf 0.918，框左缘仍是点赞数左缘，按左缘算的图标位照样准）。
@@ -2090,31 +2100,44 @@ def like_anchors(results: Sequence[Dict], region, limit: int = LIKE_MAX_ANCHORS)
     return anchors[:max(1, int(limit))]
 
 
-def _click_like_once(logger, hwnd, rect, stop_check) -> Tuple[bool, str]:
-    """在当前页签点一次赞：以「拇指图标区域由暗变亮」为成功判据。"""
+def _click_like_posts(logger, hwnd, rect, stop_check) -> Tuple[int, List[str]]:
+    """当前页签动作条里认到的帖子**逐条各点一次**赞，返回 (点击被接收的次数, 逐条说明)。
+
+    成功判据只有一条：点击被前台归属闸接收（`_click_frac` 返回 True）。亮度前后值只写进
+    说明留证据，**不再当阈值**——2026-12-19 用户口径「点赞点了再取消也可以算完成，
+    多点几次更保险」，所以「已亮=已赞=跳过」的旧规则一并去掉：点了等于取消赞，照样是一次互动。
+    旧口径（+10 亮度即成功）在 12-19（81→158）和 12-18（101→126）都判过「已点赞」，
+    可青崖书那张卡始终没变可领——亮度证明不了游戏记没记账，真凭据是 `_verify_card_done`。
+    """
     results, image, region = _scan(logger, hwnd)
     if region is None:
-        return False, "点赞前截不到窗口"
+        return 0, ["点赞前截不到窗口"]
     boxes = like_anchors(results, region)
     if not boxes:
-        return False, "动作条里没找到点赞计数（页面可能未加载完）"
-    for box in boxes:
+        return 0, ["动作条里没找到点赞计数（页面可能未加载完）"]
+    clicks = 0
+    details: List[str] = []
+    for idx, box in enumerate(boxes, 1):
+        if _stopped(stop_check):
+            details.append("用户停止")
+            break
         pt = like_point(box)
         before = _mean_brightness(image, like_sample_box(pt), region)
-        if before is None:
-            return False, "点赞图标区取不到像素"
-        if before >= CLAIMABLE_MIN_BRIGHT:
-            # 图标已经很亮 = 这条已经点过赞，交给下一条候选
-            continue
         if not _click_frac(logger, rect, pt):
-            return False, "点赞点击失败（前台归属闸拒绝/坐标异常）"
+            details.append(f"第{idx}条点击失败（前台归属闸拒绝/坐标异常）")
+            continue
+        clicks += 1
         if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
-            return False, "用户停止"
+            details.append("用户停止")
+            break
         _results2, image2, region2 = _scan(logger, hwnd)
         after = _mean_brightness(image2, like_sample_box(pt), region2)
-        if after is not None and after - before >= LIKE_BRIGHT_DELTA:
-            return True, f"已点赞（亮度 {before:.0f}→{after:.0f}）"
-    return False, "候选帖子都已是点赞态或点不亮"
+        if before is not None and after is not None:
+            tag = "变亮" if after - before >= LIKE_BRIGHT_DELTA else "未见变化"
+            details.append(f"第{idx}条已点击 {before:.0f}→{after:.0f}（{tag}）")
+        else:
+            details.append(f"第{idx}条已点击（取不到亮度）")
+    return clicks, details
 
 
 def _do_moments(logger, hwnd, step, rect, stop_check) -> Tuple[bool, str]:
@@ -2152,10 +2175,13 @@ def _do_moments(logger, hwnd, step, rect, stop_check) -> Tuple[bool, str]:
         return False, "点「朋友圈」卡后没认出朋友圈页（猜你喜欢/全服/本服/同城）"
 
     detail = ""
+    seen: List[str] = []
+    total_clicks = 0
     for tab in MOMENTS_TAB_TEXTS:
         if _stopped(stop_check):
             return False, "用户停止"
         if time.time() > deadline:
+            seen.append(f"{tab}页超预算未点")
             break
         item = y._find_point(results, (tab,), rect)
         if item is not None:
@@ -2163,15 +2189,23 @@ def _do_moments(logger, hwnd, step, rect, stop_check) -> Tuple[bool, str]:
             y._click_screen(logger, item["center"])
             if not _sleep(ACTION_COOLDOWN_SEC, stop_check):
                 return False, "用户停止"
-        like_ok, like_detail = _click_like_once(logger, hwnd, rect, stop_check)
-        if like_ok:
-            # 收尾：ESC 退回青崖书看板，交给看板继续领取
-            _press_escape(logger)
-            _sleep(ACTION_COOLDOWN_SEC, stop_check)
-            return True, f"{tab}页点赞成功：{like_detail}"
-        detail = f"{tab}页未点亮：{like_detail}"
-        logger.info("%s %s", LOG_TAG, detail)
-    return False, detail or "两个页签都没点亮"
+            results = _scan(logger, hwnd)[0] or results
+        clicks, tab_details = _click_like_posts(logger, hwnd, rect, stop_check)
+        total_clicks += clicks
+        if clicks:
+            seen.append(f"{tab}页点赞 {clicks} 次（{'，'.join(tab_details)}）")
+        else:
+            seen.append(f"{tab}页没点上（{'，'.join(tab_details)}）")
+        logger.info("%s %s页点赞 %d 次：%s", LOG_TAG, tab, clicks, "，".join(tab_details))
+        if total_clicks >= LIKE_MIN_CLICKS:
+            break
+    # 无论点成几次都 ESC 回看板：报错文案要落到青崖书那张卡上，不留在朋友圈页
+    _press_escape(logger)
+    _sleep(ACTION_COOLDOWN_SEC, stop_check)
+    detail = "；".join(seen) or "两个页签都没点上"
+    if total_clicks >= LIKE_MIN_CLICKS:
+        return True, f"点赞点击 {total_clicks} 次（{detail}）"
+    return False, f"点赞只点成 {total_clicks}/{LIKE_MIN_CLICKS} 次（{detail}）"
 
 
 def _pick_gift(logger, hwnd, rect, region, before_names: Sequence[str],
@@ -3834,6 +3868,14 @@ def run_daily_board(
         parts.append("收尾读不到看板")
     elif unclaimed:
         parts.append("未做卡：" + "、".join(unclaimed))
+    # 子任务自报「完成」但卡片仍是亮卡 = 游戏没记账（2026-12-19 实跑：朋友圈亮度 81→158、
+    # 游历点了「奖励领取」，两张卡却一直是亮的，日课点停在 60）。这里只把矛盾点明，
+    # **不动 ok/subtasks_ok**（终审仍是 unclaimed 那一条，判失败的口径不变）。
+    if unclaimed:
+        miscredited = [label for label in ("朋友圈", "游历")
+                       if label in unclaimed and any(f"{label}完成" in n for n in notes)]
+        if miscredited:
+            parts.append("自报完成但卡片未记账：" + "、".join(miscredited))
 
     incomplete_reasons: List[str] = []
     if unverified:

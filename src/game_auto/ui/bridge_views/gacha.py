@@ -807,10 +807,11 @@ class GachaView:
 
     @Slot()
     def runWuwaKujiequAdbGrab(self):
-        """通过 ADB + WebView CDP 从手机端库街区 APP 抓取 token/did。
+        """通过 ADB 从手机端库街区 APP 抓取 token/did。
 
-        参考：https://wave.999758.xyz/pages/advance/token.html
-        前置条件：手机已启用 USB 调试并连接电脑、库街区 APP 已进入"养成计算器"。
+        库街区 4.0.0+ 走 `adb backup` 提取 MMKV 登录数据（主路径），旧版才回退
+        WebView CDP。参考：https://github.com/mxyooR/Kuro_login
+        前置条件：手机已通过 USB 或无线调试连接并授权、库街区 APP 已登录。
         """
         threading.Thread(target=self._run_wuwa_kujiequ_adb_grab_backend, daemon=True).start()
 

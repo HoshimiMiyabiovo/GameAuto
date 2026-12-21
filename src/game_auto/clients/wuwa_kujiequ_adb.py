@@ -1,23 +1,29 @@
-"""通过 ADB + WebView CDP 协议从库街区 APP 抓取 Token / Did。
+"""通过 ADB 从库街区 APP 抓取登录 Token / Did。
 
-参考教程：https://wave.999758.xyz/pages/advance/token.html
+两条路径（按优先级）：
 
-流程：
-1. 通过 adb devices 检查已连接的安卓设备
-2. adb shell cat /proc/net/unix 找到 com.kurogame.kjq 进程对应的
+【主路径】adb backup 提取（库街区 4.0.0+ 唯一可用方式）
+2026-12 库街区 4.0.0 起关闭了 WebView 的 setWebContentsDebuggingEnabled，
+`/proc/net/unix` 里不再出现 `webview_devtools_remote_*` socket，CDP 抓取失效。
+而 App 的 targetSdk 仍是 30，`adb backup` 仍可导出其私有数据（无需 root），
+登录态保存在 `apps/com.kurogame.kjq/f/mmkv/user_data`（MMKV 存储）里：
+该文件内嵌多个历史 JWT，按 payload 的 `created`（毫秒时间戳）取最新那个即可。
+参考：https://github.com/mxyooR/Kuro_login （方法三：从应用备份中提取 Token）
+
+【回退路径】WebView CDP 抓取（仅对旧版 App / 仍开着 WebView 调试的版本有效）
+1. adb shell cat /proc/net/unix 找到 com.kurogame.kjq 进程对应的
    `@webview_devtools_remote_<pid>` 抽象 unix socket
-3. adb forward tcp:<port> localabstract:webview_devtools_remote_<pid>
-   将调试 socket 转发到本地端口
-4. 访问 http://localhost:<port>/json 拿可调试页面列表
-5. 选中"养成计算器"页面，建立 WebSocket 连接到其 webSocketDebuggerUrl
-6. 通过 CDP Runtime.evaluate 执行 JS，读取 localStorage 里的
+2. adb forward tcp:<port> localabstract:webview_devtools_remote_<pid>
+3. 访问 http://localhost:<port>/json 拿可调试页面列表，选中"养成计算器"页面
+4. 通过 CDP Runtime.evaluate 执行 JS，读取 localStorage 里的
    `mc-growth-simulator-user-info` 与 `mc-growth-simulator-role-info`
-7. 解析出 token / did / userId / roleId / roleName
+5. 解析出 token / did / userId / roleId / roleName
 """
 
 from __future__ import annotations
 
 import base64
+import io
 import json
 import logging
 import os
@@ -26,8 +32,12 @@ import shutil
 import socket
 import struct
 import subprocess
+import tarfile
+import tempfile
 import urllib.error
 import urllib.request
+import uuid
+import zlib
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -41,6 +51,11 @@ CDP_FORWARD_PORT = 9222
 ADB_TIMEOUT = 10.0
 CDP_HTTP_TIMEOUT = 5.0
 CDP_WS_TIMEOUT = 15.0
+
+# adb backup 提取相关
+BACKUP_MMKV_USER_DATA = "apps/com.kurogame.kjq/f/mmkv/user_data"
+ADB_BACKUP_TIMEOUT = 300.0
+JWT_RE = re.compile(rb"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 
 
 class KujiequAdbError(RuntimeError):
@@ -442,6 +457,251 @@ def _parse_capture(payload: Dict[str, Any]) -> KujiequAdbCapture:
     )
 
 
+# ── 主路径：adb backup 提取（4.0.0+）────────────────────────────────
+
+
+class _ZlibStream:
+    """把 zlib 压缩字节流包装成文件对象，供 tarfile 流式读取。
+
+    用流式解压而不是一次性 zlib.decompress，避免 400MB+ 备份全量驻留内存。
+    """
+
+    _CHUNK = 1 << 20
+
+    def __init__(self, data: bytes):
+        self._data = data
+        self._pos = 0
+        self._decomp = zlib.decompressobj()
+        self._buf = bytearray()
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            while self._pos < len(self._data):
+                chunk = self._data[self._pos:self._pos + self._CHUNK]
+                self._pos += len(chunk)
+                self._buf += self._decomp.decompress(chunk)
+            self._buf += self._decomp.flush()
+            out = bytes(self._buf)
+            self._buf.clear()
+            return out
+        while len(self._buf) < size and self._pos < len(self._data):
+            chunk = self._data[self._pos:self._pos + self._CHUNK]
+            self._pos += len(chunk)
+            self._buf += self._decomp.decompress(chunk)
+        out = bytes(self._buf[:size])
+        del self._buf[:size]
+        return out
+
+
+def _extract_mmkv_user_data(backup_path: str) -> bytes:
+    """解析 Android Backup (.ab) 并返回 apps/com.kurogame.kjq/f/mmkv/user_data 内容。"""
+    with open(backup_path, "rb") as fh:
+        raw = fh.read()
+    parts = raw.split(b"\n", 4)
+    if len(parts) < 5 or not parts[0].startswith(b"ANDROID BACKUP"):
+        raise KujiequAdbError("备份文件不是有效的 Android Backup（.ab）格式")
+    compressed = parts[2].decode(errors="replace").strip()
+    encryption = parts[3].decode(errors="replace").strip()
+    if encryption != "none":
+        raise KujiequAdbError(f"备份已加密（{encryption}），无法解析")
+    body = parts[4]
+    stream = _ZlibStream(body) if compressed == "1" else io.BytesIO(body)
+    try:
+        with tarfile.open(fileobj=stream, mode="r|") as tar:
+            for member in tar:
+                if member.name == BACKUP_MMKV_USER_DATA and member.isfile():
+                    fh = tar.extractfile(member)
+                    return fh.read() if fh else b""
+    except tarfile.TarError as exc:
+        raise KujiequAdbError(f"备份内容解包失败（可能不完整）: {exc}") from exc
+    raise KujiequAdbError(
+        f"备份包里找不到 {BACKUP_MMKV_USER_DATA}，请确认库街区 App 已登录后重试"
+    )
+
+
+def _decode_jwt_payload(jwt_bytes: bytes) -> Dict[str, Any]:
+    """解码 JWT 的 payload 段（不校验签名，仅用于按 created 挑最新）。"""
+    parts = jwt_bytes.split(b".")
+    if len(parts) < 2:
+        return {}
+    pad = b"=" * (-len(parts[1]) % 4)
+    try:
+        data = json.loads(base64.urlsafe_b64decode(parts[1] + pad))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def pick_newest_kujiequ_token(user_data: bytes) -> Tuple[str, str]:
+    """从 MMKV user_data 里挑出最新的库街区登录 token。
+
+    文件里会并存多个历史 JWT（App 每次登录/续签追加一个），
+    按 payload.created（毫秒时间戳）取最大的即当前有效 token。
+
+    Returns:
+        (token, user_id)
+    """
+    candidates: List[Tuple[int, bytes, Dict[str, Any]]] = []
+    seen = set()
+    for match in JWT_RE.finditer(user_data):
+        jwt = match.group(0)
+        if jwt in seen:
+            continue
+        seen.add(jwt)
+        payload = _decode_jwt_payload(jwt)
+        created = payload.get("created")
+        if not isinstance(created, (int, float)):
+            continue
+        candidates.append((int(created), jwt, payload))
+    if not candidates:
+        raise KujiequAdbError(
+            "user_data 里没有找到库街区 token（JWT），请确认库街区 App 已登录"
+        )
+    candidates.sort(key=lambda item: item[0])
+    created, jwt, payload = candidates[-1]
+    token = jwt.decode("ascii")
+    user_id = str(payload.get("userId") or "").strip()
+    LOGGER.info(
+        "[库街区ADB] 提取到最新 token: len=%d created=%s userId=%s 候选=%d",
+        len(token), created, user_id, len(candidates),
+    )
+    return token, user_id
+
+
+def capture_kujiequ_token_from_backup(
+    adb_path: Optional[str] = None,
+    serial: Optional[str] = None,
+    progress_cb=None,
+) -> KujiequAdbCapture:
+    """通过 `adb backup` 从库街区 App 的 MMKV 数据里提取 token（4.0.0+ 主路径）。
+
+    流程：
+    1. `adb backup -noapk -noshared -f <tmp>.ab com.kurogame.kjq`
+       （App targetSdk=30，无需 root；手机上可能弹确认框，不弹则会自动继续）
+    2. 解包 .ab → apps/com.kurogame.kjq/f/mmkv/user_data
+    3. 取 MMKV 里 created 最新的 JWT 作为 token
+    4. 用 token 调官方角色接口校验并补全 user_id / role_id / role_name
+    5. `finally` 里删除临时备份与服务端数据（含 token，绝不留存）
+
+    did（设备标识）不是 token 的一部分：沿用数据库里已有的 did，没有则生成
+    新的 uuid4（与 login_with_code 的做法一致）。
+    """
+
+    def _notify(msg: str) -> None:
+        LOGGER.info("[库街区ADB] %s", msg)
+        if progress_cb:
+            try:
+                progress_cb(msg)
+            except Exception as exc:
+                LOGGER.debug("[库街区ADB] 进度回调失败: %s", exc)
+
+    if adb_path is None:
+        adb_path = find_adb()
+    _notify(f"adb 路径: {adb_path}")
+
+    if serial is None:
+        serials = list_devices(adb_path)
+        if not serials:
+            raise KujiequAdbError(
+                "未检测到 ADB 设备，请确认手机已通过 USB 或无线调试连接并授权此电脑"
+            )
+        serial = serials[0]
+        if len(serials) > 1:
+            _notify(f"检测到多台设备，使用第一台: {serial}")
+    _notify(f"使用设备: {serial}")
+
+    tmp_dir = tempfile.mkdtemp(prefix="kjq_backup_")
+    backup_path = os.path.join(tmp_dir, "kjq.ab")
+    try:
+        args = ["-s", serial] if serial else []
+        args += ["backup", "-noapk", "-noshared", "-f", backup_path, KUJIEQU_PACKAGE]
+        _notify("正在备份库街区 App 数据（约 1-2 分钟，手机可能弹确认框）...")
+        try:
+            result = subprocess.run(
+                [adb_path] + args,
+                capture_output=True,
+                text=True,
+                timeout=ADB_BACKUP_TIMEOUT,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise KujiequAdbError("adb backup 超时（手机可能停在备份确认弹窗）") from exc
+
+        if not os.path.exists(backup_path) or os.path.getsize(backup_path) == 0:
+            err = (result.stderr or result.stdout or "").strip()
+            raise KujiequAdbError(f"adb backup 未生成备份文件: {err[:200]}")
+
+        size_mb = os.path.getsize(backup_path) / (1024 * 1024)
+        _notify(f"备份完成（{size_mb:.0f} MB），正在解析登录态...")
+        user_data = _extract_mmkv_user_data(backup_path)
+        token, user_id = pick_newest_kujiequ_token(user_data)
+    finally:
+        # 备份文件里有 token，无论成败都要删干净
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    did = ""
+    try:
+        from ..services import credential_store
+
+        did = credential_store.get_secret(credential_store.WUWA_CATEGORY, "did") or ""
+    except Exception as exc:
+        LOGGER.debug("[库街区ADB] 读取已有 did 失败: %s", exc)
+    if not did:
+        did = uuid.uuid4().hex
+
+    role_id = ""
+    role_name = ""
+    _notify("已提取 token，正在校验并补全角色信息...")
+    try:
+        roles = wuwa_kujiequ.list_roles_by_token(token, is_web=False)
+        if roles:
+            role_id = str(roles[0].get("role_id") or "")
+            role_name = str(roles[0].get("role_name") or "")
+            user_id = str(roles[0].get("user_id") or "") or user_id
+    except Exception as exc:
+        # token 校验失败也先返回，让上层决定是否使用（常见原因是 App 登录已失效）
+        LOGGER.warning("[库街区ADB] token 校验/角色信息补全失败: %s", exc)
+
+    capture = KujiequAdbCapture(
+        token=token,
+        did=did,
+        user_id=user_id,
+        role_id=role_id,
+        role_name=role_name,
+    )
+    _notify(
+        f"抓取成功: userId={capture.user_id} roleId={capture.role_id} "
+        f"roleName={capture.role_name}"
+    )
+    return capture
+
+
+def capture_kujiequ_token_auto(
+    adb_path: Optional[str] = None,
+    serial: Optional[str] = None,
+    port: int = CDP_FORWARD_PORT,
+    progress_cb=None,
+) -> KujiequAdbCapture:
+    """抓取统一入口：优先 adb backup（4.0.0+），失败再回退 WebView CDP。"""
+    backup_err: Optional[Exception] = None
+    try:
+        return capture_kujiequ_token_from_backup(
+            adb_path=adb_path, serial=serial, progress_cb=progress_cb,
+        )
+    except Exception as exc:
+        backup_err = exc
+        LOGGER.warning("[库街区ADB] adb backup 方式失败: %s，尝试回退 CDP", exc)
+    try:
+        return capture_kujiequ_token(
+            adb_path=adb_path, serial=serial, port=port, progress_cb=progress_cb,
+        )
+    except Exception as exc:
+        raise KujiequAdbError(
+            f"备份提取失败（{backup_err}）；CDP 回退也失败（{exc}）"
+        ) from exc
+
+
 def capture_kujiequ_token(
     adb_path: Optional[str] = None,
     serial: Optional[str] = None,
@@ -587,13 +847,13 @@ def grab_and_persist(
     port: int = CDP_FORWARD_PORT,
     progress_cb=None,
 ) -> Tuple[KujiequAdbCapture, "wuwa_kujiequ.WuwaKujiequProfile"]:
-    """一步式：抓取 + 加密入库 + 返回可直接用于签到的 profile。
+    """一步式：抓取（优先 adb backup，回退 CDP）+ 加密入库 + 返回可直接用于签到的 profile。
 
     Returns:
         (capture, profile) — capture 是原始抓取结果，profile 是构造好的
         clients.wuwa_kujiequ.WuwaKujiequProfile 对象，可直接传给 perform_sign / fetch_*
     """
-    capture = capture_kujiequ_token(
+    capture = capture_kujiequ_token_auto(
         adb_path=adb_path, serial=serial, port=port, progress_cb=progress_cb,
     )
     apply_capture_to_store(capture)
