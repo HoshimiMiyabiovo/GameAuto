@@ -337,6 +337,8 @@ def test_controller_launch_and_ingame_fallbacks():
 def test_nshm_daily_evidence_gaps():
     print("[4] 逆水寒日课漏取证分支：游历子流程异常 / 小镇找不到卡")
     from game_auto.runtime import nshm_daily as nd
+    from game_auto.runtime import nshm_daily_board as nd_board
+    from game_auto.runtime import nshm_daily_common as nd_common
 
     stages = []
 
@@ -355,15 +357,16 @@ def test_nshm_daily_evidence_gaps():
         def _record_failure(self, logger, hwnd, stage, detail, results):
             stages.append(stage)
 
-    with mock.patch.object(nd, "_youli", lambda: FakeYouli()), \
-            mock.patch.object(nd, "_scan", return_value=([], None, None)):
+    with mock.patch.object(nd_common, "_youli", lambda: FakeYouli()), \
+            mock.patch.object(nd_common, "_scan", return_value=([], None, None)):
         ok, detail = nd._do_youli(LOG, 555, {}, None)
     check("游历子流程异常不抛出", ok is False and "游历子流程异常" in detail, detail)
     check("游历子流程异常先取证", "游历子流程异常" in stages, stages)
 
     stages.clear()
-    with mock.patch.object(nd, "_youli", lambda: FakeYouli()), \
-            mock.patch.object(nd, "read_board", return_value={"cards": [], "results": []}):
+    with mock.patch.object(nd_common, "_youli", lambda: FakeYouli()), \
+            mock.patch.object(nd_board, "read_board",
+                              return_value={"cards": [], "results": []}):
         ok2, detail2 = nd._do_town(LOG, 555, {}, (0, 0, 100, 100), None)
     check("小镇找不到卡如实失败", ok2 is False and "小镇" in detail2, detail2)
     check("小镇早期失败也先取证", stages == ["小镇"], stages)

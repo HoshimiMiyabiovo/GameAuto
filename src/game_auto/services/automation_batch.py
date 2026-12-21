@@ -41,6 +41,9 @@ class QueueItem:
     display_name: str
     script_label: str
     state: str = "待执行"
+    # 原始脚本选择（如 ok-ww / March7th）：script_label 是给人看的显示名，
+    # Agent 暂停后恢复/快照重排要用原始值，不能拿显示名回填 script_choice。
+    script_choice: str = ""
 
     @property
     def task_name(self) -> str:
@@ -51,6 +54,7 @@ class QueueItem:
             "app_key": self.app_key,
             "display_name": self.display_name,
             "script_label": self.script_label,
+            "script_choice": self.script_choice,
             "task_name": self.task_name,
             "state": self.state,
         }
@@ -130,6 +134,7 @@ def build_queue_items(target_apps: List[Target], deferred_keys: set) -> List[Que
             display_name=get_app_display_name(app_key),
             script_label=get_script_display_name(app_key, script_choice),
             state="已排队（更新）" if app_key in deferred_keys else "待执行",
+            script_choice=str(script_choice or ""),
         ))
     return items
 

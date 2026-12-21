@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.request import Request, urlopen
 
 from ..services.file_ownership import ensure_owner_full_control
+from ..services.safe_log import safe_debug
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -97,8 +98,9 @@ def _decode_body(raw: bytes, encoding: str = "") -> bytes:
             except ImportError:
                 return raw
             return brotli.decompress(raw)
-    except Exception:  # noqa: BLE001 - 解压失败按原文解码，由上层 JSON 解析报错
-        pass
+    except Exception as exc:  # noqa: BLE001 - 解压失败按原文解码，由上层 JSON 解析报错
+        # 上层 JSON 报错只能看出"不是 JSON"，看不出是解压失败；这里补一条 debug 留痕
+        safe_debug(LOGGER, "[图鉴] 响应体解压失败，按原文解码（encoding=%s）: %s", encoding or "-", exc)
     return raw
 
 

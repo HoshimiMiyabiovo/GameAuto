@@ -33,6 +33,45 @@ from .yaml_adapter import YamlConfigAdapter
 ACCOUNT_SUBDIR = "01"
 PLAN_TARGET_SEP = "|"
 NO_PLAN_SUMMARY = "未配置计划（不会刷本）"
+ONEDRAGON_APP_KEY_PREFIX = "onedragon_app:"
+ONEDRAGON_GROUP_FILE = "_group.yml"
+
+# OneDragon 一条龙任务（_group.yml 的 app_list）中文名：从它自己的
+# src/zzz_od/application/*_const.py 的 APP_ID/APP_NAME 抄录（2026-12-21）。
+# 未录入的 app_id 直接显示原 id，不猜。
+ONEDRAGON_APP_LABELS: Dict[str, str] = {
+    "redemption_code": "兑换码",
+    "email": "邮件",
+    "random_play": "录像店营业",
+    "daily_signin": "每日抽签",
+    "coffee": "咖啡店",
+    "charge_plan": "体力刷本",
+    "engagement_reward": "活跃度奖励",
+    "city_fund": "丽都城募",
+    "ridu_weekly": "丽都周纪（领奖励）",
+    "suibian_temple": "随便观",
+    "notorious_hunt": "恶名狩猎",
+    "withered_domain": "枯萎之都",
+    "drive_disc_dismantle": "驱动盘分解",
+    "lost_void": "迷失之地",
+    "notify": "通知",
+    "world_patrol": "锄大地",
+    "life_on_line": "真拿命验收",
+    "shiyu_defense": "式舆防卫战",
+    "intel_board": "情报板",
+}
+
+
+def _onedragon_group_items(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """取 _group.yml 的 app_list（保持配置里的顺序）；缺失返回空表。"""
+    group = data.get("group")
+    if not isinstance(group, dict):
+        return []
+    items = group.get("app_list")
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict) and item.get("app_id")]
+
 
 
 def _plan_target_value(plan: Dict[str, Any]) -> str:
@@ -133,6 +172,9 @@ class ZzzOneDragonConfigAdapter(YamlConfigAdapter):
         team = root / "config" / ACCOUNT_SUBDIR / "team.yml"
         if team.is_file():
             files["team"] = team
+        group_file = root / "config" / ACCOUNT_SUBDIR / "one_dragon" / ONEDRAGON_GROUP_FILE
+        if group_file.is_file():
+            files["group"] = group_file
         return files
 
     def _compendium_path(self) -> Path:
@@ -265,10 +307,21 @@ class ZzzOneDragonConfigAdapter(YamlConfigAdapter):
         )
 
     def _fields(self, data: Dict[str, Any]) -> List[FieldSpec]:
-        fields: List[FieldSpec] = [
+        fields: List[FieldSpec] = []
+        # 一条龙任务开关（config/01/one_dragon/_group.yml 的 app_list[*].enabled）
+        for item in _onedragon_group_items(data):
+            app_id = str(item.get("app_id"))
+            fields.append(FieldSpec(
+                f"{ONEDRAGON_APP_KEY_PREFIX}{app_id}",
+                f"一条龙「{ONEDRAGON_APP_LABELS.get(app_id, app_id)}」",
+                "bool", "group", ("app_list",),
+                help="OneDragon 一条龙要跑的应用开关（_group.yml app_list.enabled）",
+                group="onedragon",
+            ))
+        fields.append(
             FieldSpec("use_coupon", "使用快捷手册卡券", "bool", "charge", ("use_coupon",),
                       help="有卡券时优先消耗"),
-        ]
+        )
         charge = data.get("charge") or {}
         plans = charge.get("plan_list") if isinstance(charge, dict) else None
         if not plans:
@@ -317,6 +370,12 @@ class ZzzOneDragonConfigAdapter(YamlConfigAdapter):
         return fields
 
     def _read_value(self, data: Dict[str, Any], spec: FieldSpec) -> Any:
+        if spec.key.startswith(ONEDRAGON_APP_KEY_PREFIX):
+            app_id = spec.key[len(ONEDRAGON_APP_KEY_PREFIX):]
+            for item in _onedragon_group_items(data):
+                if str(item.get("app_id")) == app_id:
+                    return bool(item.get("enabled"))
+            raise KeyError(app_id)
         if spec.key == "plan_summary":
             plans = (data.get("charge") or {}).get("plan_list") or []
             parts: List[str] = []
@@ -344,6 +403,13 @@ class ZzzOneDragonConfigAdapter(YamlConfigAdapter):
 
     def _apply(self, data: Dict[str, Any], spec: FieldSpec, value: Any) -> None:
         """plan_target 是复合字段：拆回 OneDragon 的四个计划身份键。"""
+        if spec.key.startswith(ONEDRAGON_APP_KEY_PREFIX):
+            app_id = spec.key[len(ONEDRAGON_APP_KEY_PREFIX):]
+            for item in _onedragon_group_items(data):
+                if str(item.get("app_id")) == app_id:
+                    item["enabled"] = bool(value)
+                    return
+            raise KeyError(app_id)
         if spec.key == "plan_target":
             category, mission_type, mission_name = _split_plan_target(str(value))
             if not category:

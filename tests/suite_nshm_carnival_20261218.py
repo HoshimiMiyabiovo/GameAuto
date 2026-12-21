@@ -40,6 +40,16 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 from game_auto.runtime import nshm_daily as nd  # noqa: E402
+from game_auto.runtime import (  # noqa: E402
+    nshm_daily_board as nd_board,
+    nshm_daily_carnival as nd_carnival,
+    nshm_daily_common as nd_common,
+)
+
+_OWNERS = {
+    "_youli": nd_common, "_scan": nd_common, "read_board": nd_board,
+    "carnival_button": nd_carnival,
+}
 
 FAILURES = []
 LOG = logging.getLogger("nshm_carnival_test")
@@ -147,8 +157,8 @@ def _fake_youli(**overrides):
 def test_page_judgement():
     print("[1] 风云狂欢礼面板判据")
     fake, _calls = _fake_youli()
-    orig = nd._youli
-    nd._youli = lambda: fake
+    orig = nd_common._youli
+    nd_common._youli = lambda: fake
     try:
         check("面板判 True", nd._is_carnival_page(panel_frame()) is True)
         check("按钮变「领取」后仍判 True（升级礼包标记消失也不塌）",
@@ -162,7 +172,7 @@ def test_page_judgement():
         check("角标「5/1」不参与判页",
               nd._is_carnival_page([_frac(0.903, 0.943, "5/1")]) is False)
     finally:
-        nd._youli = orig
+        nd_common._youli = orig
 
 
 # ── 2. 角标 ───────────────────────────────────────────────────────────────
@@ -212,29 +222,29 @@ def test_entry_point():
 def test_button_state():
     print("[4] 按钮状态机")
     check("「升级礼包」→ upgrade",
-          nd.carnival_button(panel_frame(button="升级礼包"), REGION)[0] == "upgrade")
+          nd_carnival.carnival_button(panel_frame(button="升级礼包"), REGION)[0] == "upgrade")
     check("「升级礼包」的状态带点击点（点在按钮上）",
-          nd.carnival_button(panel_frame(button="升级礼包"), REGION)[1] is not None
-          and abs(nd.carnival_button(panel_frame(button="升级礼包"), REGION)[1][0] - 0.784) < 0.01)
+          nd_carnival.carnival_button(panel_frame(button="升级礼包"), REGION)[1] is not None
+          and abs(nd_carnival.carnival_button(panel_frame(button="升级礼包"), REGION)[1][0] - 0.784) < 0.01)
     check("「领取」→ claim",
-          nd.carnival_button(panel_frame(button="领取"), REGION)[0] == "claim")
+          nd_carnival.carnival_button(panel_frame(button="领取"), REGION)[0] == "claim")
     check("「已领取」→ done（不能被当成还能领）",
-          nd.carnival_button(panel_frame(button="已领取"), REGION)[0] == "done")
+          nd_carnival.carnival_button(panel_frame(button="已领取"), REGION)[0] == "done")
     check("「已结束」→ done",
-          nd.carnival_button(panel_frame(button="已结束"), REGION)[0] == "done")
+          nd_carnival.carnival_button(panel_frame(button="已结束"), REGION)[0] == "done")
     check("「周六05：00开放领取」→ locked（不能把里面的「领取」当按钮）",
-          nd.carnival_button([_frac(0.80, 0.72, "周六05：00开放领取", 220, 34)], REGION)[0]
+          nd_carnival.carnival_button([_frac(0.80, 0.72, "周六05：00开放领取", 220, 34)], REGION)[0]
           == "locked")
     check("「按钮暂不可用」→ locked",
-          nd.carnival_button([_frac(0.84, 0.66, "按钮暂不可用", 160, 34)], REGION)[0]
+          nd_carnival.carnival_button([_frac(0.84, 0.66, "按钮暂不可用", 160, 34)], REGION)[0]
           == "locked")
     check("这块区域没字 → unknown",
-          nd.carnival_button([_frac(0.50, 0.16, "本周已获得升级次数5 / 5")], REGION)
+          nd_carnival.carnival_button([_frac(0.50, 0.16, "本周已获得升级次数5 / 5")], REGION)
           == ("unknown", None))
     check("面板中段的奖励名不会被当按钮",
-          nd.carnival_button([_frac(0.16, 0.68, "概率获得以下奖励"),
+          nd_carnival.carnival_button([_frac(0.16, 0.68, "概率获得以下奖励"),
                               _frac(0.30, 0.70, "升级石")], REGION)[0] == "unknown",
-          nd.carnival_button([_frac(0.16, 0.68, "概率获得以下奖励"),
+          nd_carnival.carnival_button([_frac(0.16, 0.68, "概率获得以下奖励"),
                               _frac(0.30, 0.70, "升级石")], REGION))
 
 
@@ -255,8 +265,9 @@ def _install_carnival_harness(*, upgrades=5, claims=1, claims_cap_two=False,
           "partial_pending": False, "upgrade_locked": False}
 
     def put(name, fn):
-        saved[name] = getattr(nd, name)
-        setattr(nd, name, fn)
+        mod = _OWNERS[name]
+        saved[name] = (mod, getattr(mod, name))
+        setattr(mod, name, fn)
 
     def partial_frame():
         # 2026-12-17 11:46:59 #872 实机帧（升级动画结束后的淡入帧）：正文 9 框齐全，
@@ -390,8 +401,8 @@ def _install_carnival_harness(*, upgrades=5, claims=1, claims_cap_two=False,
     fake._dismiss_popups = fake_dismiss
 
     def restore():
-        for name, fn in saved.items():
-            setattr(nd, name, fn)
+        for name, (mod, fn) in saved.items():
+            setattr(mod, name, fn)
 
     return st, calls, entry_pt, restore
 
@@ -561,12 +572,12 @@ def test_flow_disabled_and_exception():
     check("跳过时一下都不点", calls["click_frac"] == [], calls["click_frac"])
 
     st2, calls2, _pt2, restore2 = _install_carnival_harness()
-    saved = nd.carnival_button
+    saved = nd_carnival.carnival_button
 
     def boom(*_a, **_k):
         raise RuntimeError("模拟按钮状态解析炸了")
 
-    nd.carnival_button = boom
+    nd_carnival.carnival_button = boom
     try:
         raised = None
         try:
@@ -575,7 +586,7 @@ def test_flow_disabled_and_exception():
             raised = exc
             ok2, msg2, _gained2 = True, "", True
     finally:
-        nd.carnival_button = saved
+        nd_carnival.carnival_button = saved
         restore2()
     check("子流程异常不抛出 _do_carnival_gift", raised is None, raised)
     check("异常转成失败文案", ok2 is False and "风云狂欢礼子流程异常" in msg2, msg2)
@@ -590,21 +601,25 @@ def test_wiring():
     print("[9] 接线")
     runtime_dir = PROJECT_ROOT / "src" / "game_auto" / "runtime"
     daily_src = (runtime_dir / "nshm_daily.py").read_text(encoding="utf-8")
-    check("看板有风云狂欢礼入口函数", "def _do_carnival_gift(" in daily_src)
-    check("风云狂欢礼排在看板打开之后、五卡轮转之前",
-          0 <= daily_src.find("_do_carnival_gift(\n") < daily_src.find("action, slot = plan_next_action"))
+    carnival_src = (runtime_dir / "nshm_daily_carnival.py").read_text(encoding="utf-8")
+    check("看板有风云狂欢礼入口函数", "def _do_carnival_gift(" in carnival_src)
+    check("看板编排调用风云狂欢礼（打开看板之后、五卡轮转之前）",
+          0 <= daily_src.find("carnival._do_carnival_gift(")
+          < daily_src.find("board_mod.plan_next_action("))
     check("风云狂欢礼失败不阻断五卡（只记摘要）",
           "风云狂欢礼{'完成' if carnival_ok else '失败'}" in daily_src)
     check("收益口径含风云狂欢礼", "carnival_gained" in daily_src)
-    check("判据函数已定义", "def _is_carnival_page(" in daily_src)
-    check("按钮状态机已定义", "def carnival_button(" in daily_src)
-    check("角标解析已定义", "def carnival_badge(" in daily_src)
-    check("入口点已定义", "def carnival_entry_point(" in daily_src)
-    check("取证仍走统一入口", "record_flow_failure" not in daily_src)
+    check("判据函数已定义", "def _is_carnival_page(" in carnival_src)
+    check("按钮状态机已定义", "def carnival_button(" in carnival_src)
+    check("角标解析已定义", "def carnival_badge(" in carnival_src)
+    check("入口点已定义", "def carnival_entry_point(" in carnival_src)
+    check("取证仍走统一入口",
+          "record_flow_failure" not in daily_src
+          and "record_flow_failure" not in carnival_src)
 
     import suite_page_judgement_policy as policy
     check("风云狂欢礼判页已登记",
-          ("nshm_daily.py", "_is_carnival_page") in policy.REGISTRY)
+          ("nshm_daily_carnival.py", "_is_carnival_page") in policy.REGISTRY)
 
     import json
     example = json.loads((PROJECT_ROOT / "flow_configs.example.json").read_text(encoding="utf-8"))

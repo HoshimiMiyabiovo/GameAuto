@@ -37,6 +37,7 @@ from ..settings import (
 )
 from ..settings.discovery import remember_process_snapshot
 from ..services.logging_setup import OwnedTimedRotatingFileHandler
+from ..services.safe_log import safe_debug
 from ..services.utils import clear_keyboard_buffer, get_saved_script_choice
 
 
@@ -53,6 +54,12 @@ WRAPPER_PROCESS_NAMES = {
 # 游戏更新中跳过哨兵：等待游戏进程时检测到官方启动器在更新（如异环），
 # 不等超时直接结束本轮。task_batch_runner 认这个字符串记为 skipped（不失败、不重试）。
 GAME_UPDATING_SKIP = "游戏更新中，跳过"
+
+# 蓝色星原（ok-ap）「上限已满」弹窗守卫总开关（2026-12-21，见 runtime/ap_popup_guard）。
+# ok-ap 的 claim_home 是白名单式识别，微粒存满时的确认框它不认识 → 空等 20s 超时 →
+# 整轮一键日常中止（12-20/12-21 四轮实测）。上游 #41/#359 未修，只能这边点掉。
+# 关掉只需把它置 False（守卫完全不挂载，行为回到 12-21 之前）。
+AP_POPUP_GUARD_ENABLED = True
 
 # 脚本早退快速失败：pyappify 系脚本（ok-ap/ok-ww/ok-ef/ok-nte）的包装器
 # 进程活着不代表引擎活着——引擎（pythonw）在 import 阶段就退时（参数被内部
@@ -387,6 +394,10 @@ class AutomationController:
         # 绝不能写 stop_current_task——那是"用户停止整批"的语义，写了会让
         # task_batch_runner 把当前任务算作 stopped 并静默 break 掉后续所有游戏。
         self.watchdog_aborted_task = False
+        # Agent「跳过当前任务」标志（2026-12-21）：与看门狗同层，只让当前任务
+        # 的等待/流程安全点退出；批次层消费后把本任务记 skipped 并继续后面的任务。
+        # 与 stop_current_task 分开，避免被当成整批停止。
+        self.skip_current_task = False
         # ok-ww 模块化 runner（阶段 1：DailyTask）。保持 None 时走旧的可执行文件链路。
         self._module_session = None
         self._module_task_thread = None
@@ -402,6 +413,11 @@ class AutomationController:
         # （2026-12-03 #629 事故：卡等待主界面 89 分钟空转到超时）。
         # 测试桩 __new__ 绕过构造时，读取侧一律 getattr 防御。
         self.active_bettergi_monitor = None
+        # 蓝色星原「上限已满」确认弹窗守卫（2026-12-21，见 runtime/ap_popup_guard）：
+        # ok-ap 的 claim_home 不认这个弹窗 → 空等 20s 超时 → 整轮一键日常中止。
+        # 监控阶段挂载（_start_ap_popup_guard），execute_task 的 finally 摘掉。
+        # 测试桩 __new__ 绕过构造时，读取侧一律 getattr 防御。
+        self._ap_popup_guard = None
         # 本次任务「游戏正常退出」时解析到的那份脚本报告（_monitor_game 写入、
         # _settle_task_result 读出并清空）。只为省一次重复读日志——收尾文案与
         # 未完成明细直接用这份解析结果。测试桩 __new__ 绕过构造时，读取侧
@@ -435,6 +451,7 @@ class AutomationController:
         return bool(
             getattr(self, "stop_current_task", False)
             or getattr(self, "watchdog_aborted_task", False)
+            or getattr(self, "skip_current_task", False)
         )
 
     def _init_logger(self):
@@ -2128,6 +2145,38 @@ class AutomationController:
         self.logger.warning('未检测到目标窗口或进程 (等待超时: %s秒)', timeout)
         return False, None
 
+    def _start_ap_popup_guard(self, app_name: str, game_snapshot) -> None:
+        """蓝色星原一键日常期间挂「上限已满」确认弹窗守卫。
+
+        只在监控阶段挂载（游戏进程已经起来，窗口才存在）；失败只记日志——守卫是
+        锦上添花，绝不能因为它把任务搞挂。停止走 `_stop_ap_popup_guard`（execute_task
+        的 finally 必调），另外守卫线程在游戏进程消失后也会自己退出。
+        """
+        if not AP_POPUP_GUARD_ENABLED or app_name != "AzurPromilia":
+            return
+        if getattr(self, "_ap_popup_guard", None) is not None:
+            return
+        try:
+            from .ap_popup_guard import ApPopupGuard
+
+            guard = ApPopupGuard(self.logger)
+            game_pid = int(getattr(game_snapshot, "pid", 0) or 0)
+            if guard.start(game_pid=game_pid):
+                self._ap_popup_guard = guard
+        except Exception:  # noqa: BLE001 - 守卫挂载失败不影响任务本身
+            self.logger.warning("[AP守卫] 挂载失败（任务继续，弹窗不再兜底）", exc_info=True)
+
+    def _stop_ap_popup_guard(self) -> None:
+        """摘掉「上限已满」守卫（幂等；没挂过就是空操作）。"""
+        guard = getattr(self, "_ap_popup_guard", None)
+        self._ap_popup_guard = None
+        if guard is None:
+            return
+        try:
+            guard.stop()
+        except Exception:  # noqa: BLE001 - 卸载异常不影响收尾
+            self.logger.warning("[AP守卫] 卸载异常（已忽略）", exc_info=True)
+
     def _monitor_game(
         self,
         app_name: str,
@@ -2218,6 +2267,10 @@ class AutomationController:
             self.logger.info(
                 '[脚本日志监控] 开始监控 %s 报错日志: %s (关键字: %s)', watcher.name, watcher.log_dir, '、'.join(watcher.error_keywords)
             )
+
+        # 蓝色星原：收菜「上限已满」确认弹窗由守卫点掉（ok-ap 自己不认这个框，
+        # 空等 20s 就会整轮中止）。其它游戏 no-op。
+        self._start_ap_popup_guard(app_name, game_snapshot)
 
         while time.time() - start_time < monitor_timeout:
             if self._task_abort_requested():
@@ -2446,11 +2499,8 @@ class AutomationController:
                 },
             )
         except Exception as exc:
-            try:
-                self.logger.debug('[%s] 监控取证截图异常（已忽略）: %s', game_display, exc)
-            except Exception:
-                # 取证自身失败不能影响强杀主流程，静默兜底
-                pass
+            # 取证自身失败不能影响强杀主流程（logger 自身抛错也由 safe_debug 兜住）
+            safe_debug(self.logger, '[%s] 监控取证截图异常（已忽略）: %s', game_display, exc)
 
     def _record_launch_failure_evidence(self, app_name: str, message: str) -> None:
         """启动后接管失败时趁窗口还在取证（OCR 全量 + 截图）。永不抛异常。
@@ -2505,11 +2555,8 @@ class AutomationController:
                 },
             )
         except Exception as exc:
-            try:
-                self.logger.debug('[启动接管取证] 异常（已忽略）: %s', exc)
-            except Exception:
-                # 取证旁路自身失败时再写日志可能递归，静默兜底
-                pass
+            # 取证旁路自身失败时再写日志可能递归，由 safe_debug 静默兜底
+            safe_debug(self.logger, '[启动接管取证] 异常（已忽略）: %s', exc)
 
     def _ensure_ingame_failure_evidence(
         self,
@@ -2551,11 +2598,8 @@ class AutomationController:
                 extra={"kind": "ingame_flow_fallback"},
             )
         except Exception as exc:
-            try:
-                self.logger.debug('[游戏内失败取证兜底] 异常（已忽略）: %s', exc)
-            except Exception:
-                # 取证旁路自身失败时再写日志可能递归，静默兜底
-                pass
+            # 取证旁路自身失败时再写日志可能递归，由 safe_debug 静默兜底
+            safe_debug(self.logger, '[游戏内失败取证兜底] 异常（已忽略）: %s', exc)
 
     def _record_flow_exception_evidence(self, app_name: str, step: str, exc: Exception) -> None:
         """启动后流程异常时趁窗口还在取证（全屏截图 + OCR），永不抛异常。
@@ -2580,11 +2624,8 @@ class AutomationController:
                 extra={"kind": "flow_exception"},
             )
         except Exception as evidence_exc:
-            try:
-                self.logger.debug('[流程异常取证] 失败（已忽略）: %s', evidence_exc)
-            except Exception:
-                # 取证旁路自身失败时再写日志可能递归，静默兜底
-                pass
+            # 取证旁路自身失败时再写日志可能递归，由 safe_debug 静默兜底
+            safe_debug(self.logger, '[流程异常取证] 失败（已忽略）: %s', evidence_exc)
 
     def _kill_related_processes(
         self,
@@ -3600,6 +3641,8 @@ class AutomationController:
             return False, f"执行异常: {str(e)}", 0
 
         finally:
+            # 先摘「上限已满」弹窗守卫：它在后台轮询截图/OCR，任务结束必须停
+            self._stop_ap_popup_guard()
             # 先清 BetterGI 监控挂载再停看门狗：任务线程到此为止，
             # 残留引用可能被下一个任务/重试轮次误读（重试会重新挂载）
             self.active_bettergi_monitor = None

@@ -230,6 +230,32 @@ MAIN_SAMPLE_INTERVAL_SEC = 0.6
 QINGYASHU_OPEN_ATTEMPTS = 2
 _ACTION_COOLDOWN_SEC = 1.2
 
+# ── 副本 / 独立场景退出（2026-12-21 实机 #95x）───────────────────────────────
+# 用户口径：「看到右上角地图那里有一个退出没？点那里能离开。这不是大世界，这是一个
+# 副本里」。实机帧里角色停在「菠萝农场」副本，HUD（跳跃空格 / 冲刺左Shift / 等级行）
+# 与大世界**同形**，F1 在该场景不响应（同帧 F4 战令打得开）——旧实现当成主世界连按两次
+# F1 白等 40s，整块日课判红。
+#
+# 退出按钮 = 小地图左侧那枚「⇥」（方框 + 右箭头），紧挨着信封（邮件）图标。比例按
+# 2026-12-21 取证帧（1920x1080 窗口）实测：图标簇 x 1526~1647 / y 190~244，
+# 中心 (1586, 217) → 窗内比例 (0.8260, 0.2009)；邮件图标中心 (0.8818, 0.2111) 作旁证。
+# 改了版式就在 flow_configs 的步骤里写 `subscene_exit_point_frac` 覆盖，别硬改这里。
+EXIT_SUBSCENE_POINT_FRAC = (0.8260, 0.2009)
+# 退出后等场景切换落定的秒数（传送/黑屏过渡期间按 F1 会被吞）。
+SUBSCENE_EXIT_SETTLE_SEC = 8.0
+# 退出/离开的确认框按钮词（**只认右半边**，绝不点左边「取消」——按口径主动留下 = 白跑）。
+SUBSCENE_CONFIRM_TEXTS = ("确定", "确认", "离开")
+SUBSCENE_CONFIRM_EXCLUDE = ("取消", "否", "暂不", "留下", "留下吧")
+# 确认按钮只在这个区域里找：对话框按钮行（避开正文里的「确定离开吗？」这种长句）。
+SUBSCENE_CONFIRM_REGION_FRAC = (0.30, 0.25, 1.0, 0.85)
+SUBSCENE_CONFIRM_MAX_LEN = 6
+# 点了「退出」之后画面到底有没有换场景：比对点击前后两帧的文本集合，对称差 ≥ 这么多条
+# 才算换了（副本那一屏的「我的农场1…5 / 菠萝农场·种植入门 / 点击前往」一退就全没了）。
+# 为什么要这一步：副本屏与大世界屏在 OCR 上**同形**（HUD 锚点一样），「退出点下去了」
+# 与「人真的出来了」必须分开——画面没变化就不补按 F1，别拿第三次 F1 去赌，也别把
+# 「点了退出」写成「已经离开」。
+SCENE_CHANGE_MIN_TOKENS = 2
+
 
 # ── 基础工具 ────────────────────────────────────────────────────────────────
 
@@ -780,6 +806,105 @@ def _ensure_main_world(logger, hwnd, stop_check) -> Tuple[bool, str, List[Dict]]
     )
 
 
+def _subscene_exit_point(step) -> Tuple[float, float]:
+    """退出的比例坐标：步骤里的 `subscene_exit_point_frac` 优先，否则用实测默认值。"""
+    entry = step.get("subscene_exit_point_frac") if isinstance(step, dict) else None
+    if isinstance(entry, (list, tuple)) and len(entry) == 2:
+        try:
+            return (float(entry[0]), float(entry[1]))
+        except (TypeError, ValueError):
+            pass
+    return EXIT_SUBSCENE_POINT_FRAC
+
+
+def _subscene_confirm_item(results: Sequence[Dict], rect) -> Optional[Dict]:
+    """退出确认框里的「确定」按钮（返回 OCR 项）。
+
+    三条约束，缺一不可：①整串 ≤`SUBSCENE_CONFIRM_MAX_LEN` 字（对话框正文
+    「确定要离开副本吗？」是长句，不能当按钮点）；②含确定/确认/离开；③不含
+    取消/否/留下——按口径「取消 = 主动留下」，点了就等于白跑一趟。
+    多个命中取**最右**：中文对话框的肯定按钮永远在右边。
+    """
+    best: Optional[Dict] = None
+    best_x = -1.0
+    for r in results or []:
+        try:
+            conf = float(r.get("confidence") or 0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < MIN_CONF:
+            continue
+        t = _norm(str(r.get("text") or ""))
+        if not t or len(t) > SUBSCENE_CONFIRM_MAX_LEN:
+            continue
+        if not any(w in t for w in SUBSCENE_CONFIRM_TEXTS):
+            continue
+        if any(x in t for x in SUBSCENE_CONFIRM_EXCLUDE):
+            continue
+        center = r.get("center")
+        if not center or not _in_region(center, rect, SUBSCENE_CONFIRM_REGION_FRAC):
+            continue
+        try:
+            x = float(center[0])
+        except (TypeError, ValueError):
+            continue
+        if x > best_x:
+            best, best_x = r, x
+    return best
+
+
+def _scene_changed(before: Sequence[Dict], after: Sequence[Dict]) -> bool:
+    """两帧之间的场景是否换了：文本集合的对称差 ≥ `SCENE_CHANGE_MIN_TOKENS`。
+
+    副本屏与大世界屏在 HUD 上是同形的，只能靠**这一屏独有的字**（副本名、农场卡片、
+    「点击前往」这类）是否消失来判断。「退出的点击发出去了」和「人出来了」是两件事
+    （06 篇），这条就是用来分开它们的最小证据。
+    """
+    a = set(_texts(before))
+    b = set(_texts(after))
+    if not a and not b:
+        return False
+    return len(a ^ b) >= SCENE_CHANGE_MIN_TOKENS
+
+
+def _click_subscene_exit(
+    logger, hwnd, step, stop_check, rect, before_frame: Sequence[Dict] = (),
+) -> Tuple[bool, bool, str, List[Dict]]:
+    """点右上角小地图旁的「退出」离开副本 / 独立场景。
+
+    返回 `(点击是否发出, 画面是否真的换了, 说明, 最后一帧)`。
+
+    **触发条件由调用方保证**（见 `_open_qingyashu`）：HUD 读起来像主世界、F1 却打不开
+    青崖书。点击发出 ≠ 已经离开：`changed` 由 `before_frame` 与点击后的帧比对得出
+    （`_scene_changed`），调用方**只有 changed 为真才补按 F1**——画面没动的第三次 F1
+    是瞎按，也是 12-14「F1 是开关、不许连按」那条铁律要挡的东西。
+
+    退出可能弹「确定离开？」确认框：只点右半边的「确定」，绝不点「取消」。
+    """
+    if not rect:
+        return False, False, "窗口区域取不到（最小化/句柄失效），点不了退出", []
+    pt = _subscene_exit_point(step)
+    logger.info("%s 疑似在副本/独立场景（HUD 同形但 F1 打不开青崖书）："
+                "点右上角小地图旁的「退出」@ 比例 %s", LOG_TAG,
+                (round(pt[0], 4), round(pt[1], 4)))
+    if not _click_frac(logger, rect, pt):
+        return False, False, "点右上角「退出」被前台归属闸拒绝（游戏不在前台？）", []
+    if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+        return False, False, "用户停止", []
+    results = _ocr(logger, hwnd)
+    detail = f"已点右上角「退出」（小地图旁，比例 {round(pt[0], 4)}/{round(pt[1], 4)}）"
+    confirm = _subscene_confirm_item(results, rect)
+    if confirm is not None:
+        logger.info("%s 退出确认框：点「%s」@ %s", LOG_TAG,
+                    str(confirm.get("text") or ""), confirm.get("center"))
+        if _click_screen(logger, confirm["center"]):
+            detail += f"并点了确认框「{str(confirm.get('text') or '').strip()}」"
+            if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+                return False, False, "用户停止", results
+            results = _ocr(logger, hwnd)
+    return True, _scene_changed(before_frame, results), detail, results
+
+
 def _open_qingyashu(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, List[Dict]]:
     """F1 打开青崖书；也支持用 `qingyashu_entry_point_frac` 直接点 HUD 图标。
 
@@ -790,6 +915,19 @@ def _open_qingyashu(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, Li
     ①已在看板/游历页直接放行，不碰键盘；②按一次没命中且画面回主世界（F1 被吞，
     或把开着的看板关了）就再按一次，最多 `QINGYASHU_OPEN_ATTEMPTS` 次；
     ③过渡/未知页面期间不连按——连按第二下会把刚渲染出来的看板关掉。
+
+    2026-12-21 补**副本/独立场景自愈**：实机帧里角色停在「菠萝农场」副本，HUD 与
+    大世界同形（`_ensure_main_world` 放行），但青崖书在这个场景里**打不开**（F1 不吃，
+    同帧 F4 战令打得开）——旧实现两次 20s 白等、整块日课判红
+    （`flow_failures/20261221_134237_NSHM_DAILY_打开青崖书`）。用户口径：点右上角
+    小地图旁那个「退出」就能离开。现在的次序是**先把老路径走完**：
+    两次 F1 都打不开、且画面始终是主世界 HUD，才认定「人在副本里」→ 点右上角退出 →
+    等回到主世界 → 补一次 F1。**退出点击放在自愈之后**（不是两次 F1 之间）是有意的：
+    大世界那条「F1 被吞/把看板关了 → 重按一次」的既有路径完全不变，右上角那一枚图标
+    在大世界里点下去会是什么（自动寻路？）没有实机依据，不能拿它去赌正常路径。
+    补按还多一道闸：**点了退出后这一屏必须真的换了字**（`_scene_changed`）才按第三下
+    F1——副本屏与大世界屏在 OCR 上同形，画面没动就补按等于违反「F1 不许连按」。
+    退出后仍打不开就如实失败，说明里带上「已点退出」，别让复盘以为没试过。
     """
     timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
     results = _ocr(logger, hwnd)
@@ -799,23 +937,27 @@ def _open_qingyashu(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, Li
         return True, "已在游历页（青崖书被跳过）", results
     entry = step.get("qingyashu_entry_point_frac")
     use_entry = isinstance(entry, (list, tuple)) and len(entry) == 2 and bool(rect)
+
+    def _open_once(tag: str, wait_sec: float) -> Tuple[bool, List[Dict]]:
+        """按一次 F1（或点入口图标）再等到青崖书；`tag` 只进日志。"""
+        if use_entry:
+            _click_frac(logger, rect, (float(entry[0]), float(entry[1])))
+            logger.info("%s 点日课入口图标 @ 比例 %s（%s）", LOG_TAG, tuple(entry), tag)
+        else:
+            _press_key(logger, "f1")
+            logger.info("%s 按 F1 打开日课（%s）", LOG_TAG, tag)
+        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+            return False, results
+        return _wait_page(logger, hwnd, _is_qingyashu_page, stop_check, wait_sec)
+
     last_detail = ""
     for attempt in range(1, QINGYASHU_OPEN_ATTEMPTS + 1):
         if attempt > 1 and not _is_main_world(results):
             # 上一轮没打开又不在主世界：可能还在开页动画/停在别的页面，
             # 再按一次只会把画面按乱，把当前帧交回上层如实判定。
             break
-        if use_entry:
-            _click_frac(logger, rect, (float(entry[0]), float(entry[1])))
-            logger.info("%s 点日课入口图标 @ 比例 %s（第 %d 次）", LOG_TAG, tuple(entry), attempt)
-        else:
-            _press_key(logger, "f1")
-            logger.info("%s 按 F1 打开日课（第 %d/%d 次）", LOG_TAG, attempt,
-                        QINGYASHU_OPEN_ATTEMPTS)
-        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
-            return False, "用户停止", results
         wait_sec = timeout if attempt == 1 else max(2.0, timeout * 0.5)
-        ok, results = _wait_page(logger, hwnd, _is_qingyashu_page, stop_check, wait_sec)
+        ok, results = _open_once(f"第 {attempt}/{QINGYASHU_OPEN_ATTEMPTS} 次", wait_sec)
         if ok:
             return True, "青崖书已打开", results
         if _is_youli_page(results):
@@ -824,7 +966,33 @@ def _open_qingyashu(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, Li
                        "（标题「青崖书」+「活力/推荐/日课点进度」）")
         if attempt < QINGYASHU_OPEN_ATTEMPTS:
             logger.info("%s %s，当前回主世界，重按一次 F1 自愈", LOG_TAG, last_detail)
-    return False, last_detail or f"{timeout:.0f}s 内未见到青崖书", results
+
+    # 老路径走完仍打不开、画面还一直是主世界 HUD → 多半人在副本/独立场景里。
+    # 按用户口径点右上角小地图旁的「退出」离开，回到主世界后补最后一次 F1。
+    if not _is_main_world(results):
+        return False, last_detail or f"{timeout:.0f}s 内未见到青崖书", results
+    exit_ok, exit_changed, exit_detail, exit_frame = _click_subscene_exit(
+        logger, hwnd, step, stop_check, rect, before_frame=results)
+    last_detail = f"{last_detail}；{exit_detail}"
+    if not exit_ok:
+        return False, last_detail, results
+    if exit_frame:
+        results = exit_frame
+    settled, results = _wait_page(logger, hwnd, _is_main_world, stop_check,
+                                  SUBSCENE_EXIT_SETTLE_SEC)
+    if not settled:
+        return False, f"{last_detail}；退出后 {SUBSCENE_EXIT_SETTLE_SEC:.0f}s 内没回到主世界", results
+    if not exit_changed:
+        # 点下去了但这一屏一个字都没换：多半本来就不在副本里（或退出点被 UI 吃掉）。
+        # 这时补按 F1 就是瞎按，也可能把刚打开的什么面板按乱——如实收口。
+        return False, f"{last_detail}；点了退出但画面没有变化（可能本来就不在副本里）", results
+    logger.info("%s %s → 画面已换场景且回到主世界，补按一次 F1", LOG_TAG, exit_detail)
+    ok, results = _open_once("退出副本后补按", max(2.0, timeout * 0.5))
+    if ok:
+        return True, "青崖书已打开（退出副本后）", results
+    if _is_youli_page(results):
+        return True, "已在游历页（青崖书被跳过）", results
+    return False, f"{last_detail}；退出副本后仍未见青崖书", results
 
 
 def _open_youli_page(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, List[Dict]]:

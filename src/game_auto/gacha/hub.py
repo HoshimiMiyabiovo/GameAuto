@@ -21,6 +21,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from ..services.safe_log import safe_debug
 from .record_order import parse_record_time, sort_records
 
 LOGGER = logging.getLogger("GameAutomation")
@@ -977,8 +978,13 @@ def _azur_pool_category(pool_id: str, pool_name: str = "") -> str:
                 kind = _AZUR_CATEGORY_KIND.get(str(pool.get("category") or ""))
                 if kind:
                     return kind
-        except Exception:  # noqa: BLE001 - 映射表问题不该让抽卡页报错
-            pass
+        except Exception as exc:  # noqa: BLE001 - 映射表问题不该让抽卡页报错
+            # 回退按池名猜是兜底可以，但映射表坏了要留痕，否则整池静默归类错了都不知道
+            safe_debug(
+                LOGGER,
+                "[抽卡] 蓝原池分类映射读取失败，按池名兜底（pool_id=%s）: %s",
+                key, exc,
+            )
     # 兜底：灵子池的显示名里带「灵子」（新池未及更新映射时的最后一道判断）
     if "灵子" in str(pool_name or ""):
         return "weapon"

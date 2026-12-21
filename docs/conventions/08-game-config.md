@@ -1,10 +1,63 @@
-# 第三方脚本刷本配置与 flow_configs
+# 第三方脚本一条龙配置与 flow_configs
 
 > 由 AGENTS.md 拆分；改动相关代码前先读本篇。
 
+## 一条龙配置页收口（2026-12-21）
+
+- 用户口径：「不是有一条龙配置页面吗？统一扔到那里，月商店配置也扔过去。主页只留开启结束什么的」。
+- **页面**：`ui/qml/views/StaminaConfigView.qml`，侧栏菜单由「脚本刷本配置」改名
+  **「一条龙配置」**（`Main.qml` 的 `stamina_config` 项；key / bridge 槽不变）。页面两个页签：
+  - 「游戏一条龙配置」= 游戏选择器 + 一张游戏卡：字段按 `FieldSpec.group` 分组渲染
+    （`onedragon` = 一条龙任务/跑完关游戏，`stamina` = 刷本/体力）；
+  - 「随日常自动执行（月商店 / 周常）」= `PeriodicFlowSwitchesCard`（启用 + 跑完关游戏），
+    **2026-12-12 放在自动化主页的那张卡已从 `AutomationView.qml` 搬到本页**（主页只留启用勾、
+    顺序、启动方式、运行选项）。
+- **`FieldSpec` 新增**：`group`（默认 `stamina`）与 `default`（读不到路径时的回显默认值，
+  如 `module_mode.close_game` 缺省=代码默认 True）；`to_dict()` 带 `group`。
+- **`file=APP_CONFIG_FILE`（`__app_config__`）伪文件**：适配器字段可落在 `app_config.json`
+  （只用于 `apps.<app_key>.module_mode.close_game`）；读取注入 `self.app_config` 快照，
+  写入走 `settings.manager.update_config` 锁内读改写（**禁止**把 app_config 当普通文件备份落盘，
+  01-workflow 约定）；只写 app 字段时 `write()` 的 `backups` 为空。
+- **一条龙字段（group=onedragon）**：
+  - 原神 BetterGI：`TaskDefinitions` **全量**任务 → `TaskEnabledList`（原只露体力相关 4 个）；
+    `CompletionAction` 5 项下拉（无/关闭游戏/关闭软件/关闭游戏和软件/关机）。
+  - 绝区零 OneDragon：`config/01/one_dragon/_group.yml` 的 `app_list[*].enabled` →
+    `onedragon_app:<app_id>`（中文名表 `ONEDRAGON_APP_LABELS` 抄自它自己的 `*_const.py`，未录入显示原 id）；
+    文件缺失时不加字段不报错。
+  - 崩铁 March7th：`ONEDRAGON_TOGGLES` 白名单（每日实训/材料/奖励/邮件/派遣/助战/无名勋礼/兑换码/
+    活动/货币战争/差分宇宙/模拟宇宙/深渊/余烬兑换…）；新版配置在 `<根>/userdata/config.yaml`，
+    `_resolve_files` 优先 userdata 再退根目录（副本名单在安装根的 assets 下，不能按 config 目录找）。
+  - 终末地 ok-ef：`DailyTask.json` 任务分组列表成员开关（`ef_task:<分组>:<任务名>`，如
+    其他任务/奖励任务/帝江号任务/农牧任务/战斗任务-演算；「刷体力」仍是 `enable_stamina`）
+    + `Exit After Task`。
+  - 鸣潮 ok-ww：`module_mode.close_game`（app_config 字段，缺省 True）+ `Use Echo Box`
+    + `Additional Tasks` 列表；`Exit After Task` 在模块模式下不生效，不暴露。
+  - 异环 ok-nte：`Exit After Task`（DailyTask.json）+ `daily_claim` 的 邮件/活跃度奖励/环期任务奖励
+    （文件不存在时不生成 daily 相关字段）。
+  - 无限暖暖 whimbox：`OneDragonDefaultSteps.*`（值为字符串 `true/false`，适配器转换 bool，
+    description 保留；标签用 description）+ `auto_close_game` 多选列表。
+  - 蓝色星原 ok-ap：`家园每日 / 每日收菜 / 一键家园订单 / 更新背包库存`（「委托每日」仍是
+    `enable_commission`）。
+  - 因缘精灵 ok-hna：`module_mode.close_game`（app_config 字段）+ `DailyActivityTask.日常后执行领取福利`
+    + `WelfareTask` 的 领取战令奖励 / 领取邮件附件（文件不存在时不生成）。
+  - 白银之城 ok-sp（2026-12-21 补）：`module_mode.runtime_root/configs/OneDragonTask.json` 的 14 个一条龙步骤开关
+    （`Run Mall Monthly` / `Run Todo Daily` / `Claim Mail` / `Run Estate` / `Run Stamina` / `Run Detective Pass` /
+    `Run Roam Gifts` / `Run Sign In` / `Run Estate Dispatch` / `Run Stage Plan` / `Run Active Boost` /
+    `Run Coffee Workshop` / `Run Vine Gambit` / `启用希尔伯特旅馆`，key 为 `od_<json键>`，缺键按 ok-sp
+    `ONEDRAGON_DEFAULT_CONFIG` 默认值回显）+ `module_mode.close_game`（app_config 字段，缺省 False）；
+    历练（刷本）字段 `Training Category / Training Dungeon / Training Difficulty / Training Multiplier /
+    Training Max Runs / Training Stamina Budget / Training Reserve Stamina / Training Queue / Fight In Dungeon`。
+    路径同 ok-hna 走 `module_mode.runtime_root`，缺失直接报错；进程守卫含 `SilverPalaceClient-Win64-Shipping.exe`。
+    注册表 9 个 → 10 个适配器（页面游戏按钮 10 个）。
+- **回归**：`tests/suite_onedragon_config_page_20261221.py`（适配器临时副本读写 + app_config
+  伪字段（假 `update_config` 截获）+ QML 离屏页签/分组标题/周期卡接线），已登记
+  `tests/ci_suites.txt`；旧周期套件 `suite_periodic_flow_switches_20261212` /
+  `suite_periodic_close_switch_20261213` 的宿主锚点改到 `StaminaConfigView.qml` 并断言主页不再挂卡；
+  `suite_stamina_view_perf_20261031` 的 stub bridge 补了三个周期流程槽。
+
 ## 第三方脚本体力刷本配置（2026-10-28 第一期）
 
-- **页面**：`ui/qml/views/StaminaConfigView.qml`，Main.qml 侧栏「脚本刷本配置」→
+- **页面**：`ui/qml/views/StaminaConfigView.qml`（2026-12-21 起菜单名「一条龙配置」），
   `stamina_config`（已加入 `UiBridge.switchView` 白名单）；bridge 槽
   `getStaminaConfigs()` / `saveStaminaConfig(game_key, json)` /
   `openStaminaConfigFile(game_key)`。
@@ -241,7 +294,7 @@
 ### 刷本配置页性能与编辑草稿（2026-10-31）
 
 - `ui/qml/views/StaminaConfigView.qml` 的卡片容器必须是 **ListView**，且 model
-  只绑定 `root.visibleConfigs`（当前游戏一张卡）；上方游戏按钮（现 9 个）切换。
+  只绑定 `root.visibleConfigs`（当前游戏一张卡）；上方游戏按钮（现 10 个）切换。
   不能退回 `Flickable + ColumnLayout + Repeater` 一次铺 7 张卡：离屏实测首帧
   约 2.3 秒（创建 1.38s），改单卡 ListView 后约 0.22 秒（创建 0.2s）。
 - ListView delegate 必须 `reuseItems: false`：每张卡有自己的 `fieldModel`/dirty
@@ -277,6 +330,29 @@
   非法枚举 / 越界 int / 运行中拒绝 / 缺 runtime_root 报错 / 注册表 9 个）；
   同时更新 `suite_stamina_configs_phase2_20261029` 与
   `suite_stamina_view_perf_20261031` 里写死的 7 适配器/7 按钮断言。
+
+## 刷本配置第四期（白银之城 ok-sp，2026-12-21）
+
+- **适配器**：`services/stamina_configs/ok_sp.py`（`game_key=silver_palace`，`app_key=SilverPalace`），
+  注册表从 9 个扩到 10 个（`suite_stamina_configs_phase2_20261029` /
+  `suite_stamina_configs_okap_okhna_20261205` / `suite_stamina_view_perf_20261031`
+  里的写死计数同步改成 10 适配器 / 10 游戏按钮）。
+- **路径**：`<module_mode.runtime_root>/configs/OneDragonTask.json`；不走 `script_root()`
+  （apps.SilverPalace 的 launcher 是游戏启动器 stub 不是脚本），runtime_root 缺失时直接报错
+  （页面显错误卡），不猜路径。
+- **字段**：一条龙步骤开关（`ONEDRAGON_SWITCHES`，抄自 ok-sp `tasks/one_dragon.py` 的
+  `ONEDRAGON_DEFAULT_CONFIG`）与 `module_mode.close_game`（缺省 False：ok-sp 档案一条龙跑完停在主世界）
+  归 `onedragon` 组；历练字段归 `stamina` 组，分类/副本下拉常量抄自 ok-sp
+  `tasks/training_dungeons.py`（5 分类 21 副本），难度（`auto` 或 1-6）/倍率（`single`/`double`/`auto`）
+  对齐 `tasks/training_plan.py`；`Training Select Difficulty` / `Training Max Unlocked Tier` /
+  `Max Dungeon Runs`（旧链路）不暴露（需坐标或与增强字段重叠）。
+- **进程守卫**：`SilverPalaceClient-Win64-Shipping.exe`（ok-sp 实际跑在自身
+  `.venv` 的 python 里，无法按进程名识别脚本本体，运行中写入主要靠游戏进程）。
+- **回归**：`tests/suite_onedragon_config_page_20261221.py` 的 [8b] 段（路径解析 / 14 个开关 /
+  历练字段 / 缺键默认回显 / 写入与未触碰键保持 / 非法下拉与越界与未知字段拒绝 /
+  `module_close_game` 假 update_config 截获与零文件备份 / 缺 runtime_root 报错 / 运行中拒绝），
+  该套件共 102 项 ALL PASS。
+
 
 ## flow_configs 加载期 schema 校验（2026-12-12）
 

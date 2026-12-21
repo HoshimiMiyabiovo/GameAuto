@@ -31,6 +31,7 @@ from .flow_config_schema import (
 )
 from .skip_signals import is_updating_skip
 from ..settings.paths import BASE_DIR, CACHE_DIR, ensure_flow_config_path
+from ..services.safe_log import safe_debug
 from ..services.task_heartbeat_watchdog import beat_thread_heartbeat
 from ..services.file_ownership import ensure_owner_full_control
 
@@ -4691,10 +4692,8 @@ def _capture_wool_success_evidence(logger, flow_key: str, hwnd, spec, cfg=None) 
             shown,
         )
     except Exception as exc:  # noqa: BLE001 - 旁路取证，失败只记 debug
-        try:
-            logger.debug("[%s] 成功取证异常（忽略）: %s", flow_key, exc)
-        except Exception:  # noqa: BLE001 - logger 自身异常时静默
-            pass
+        # 旁路取证：logger 自身抛异常时由 safe_debug 静默兜底，不能再逃逸
+        safe_debug(logger, "[%s] 成功取证异常（忽略）: %s", flow_key, exc)
 
 
 def _flow_log_panel_frac(cfg: Any):
@@ -4752,10 +4751,8 @@ def _capture_log_panel_progress(
                 flow_key, spec.no, panel.get("reason") or "empty",
             )
     except Exception as exc:  # noqa: BLE001 - 旁路取证，失败只记 debug
-        try:
-            logger.debug("[%s] 日志面板取证异常（忽略）: %s", flow_key, exc)
-        except Exception:
-            pass
+        # 旁路取证：logger 自身抛异常时由 safe_debug 静默兜底，不能再逃逸
+        safe_debug(logger, "[%s] 日志面板取证异常（忽略）: %s", flow_key, exc)
 
 
 def run_flow(

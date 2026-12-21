@@ -35,6 +35,30 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 from game_auto.runtime import nshm_daily as nd  # noqa: E402
+from game_auto.runtime import (  # noqa: E402
+    nshm_daily_board as nd_board,
+    nshm_daily_carnival as nd_carnival,
+    nshm_daily_common as nd_common,
+    nshm_daily_favor as nd_favor,
+    nshm_daily_moments as nd_moments,
+    nshm_daily_photo as nd_photo,
+    nshm_daily_progress as nd_progress,
+    nshm_daily_town as nd_town,
+    nshm_daily_weekly_activity as nd_weekly_activity,
+    nshm_daily_weekly_box as nd_weekly_box,
+    nshm_daily_youli as nd_youli,
+)
+
+_OWNERS = {
+    "_youli": nd_common, "_scan": nd_common, "_click_frac": nd_common,
+    "_sleep": nd_common, "_press_escape": nd_common,
+    "read_board": nd_board, "_ensure_board": nd_board, "_claim_one": nd_board,
+    "_refresh_card": nd_board, "_claim_progress_100": nd_progress,
+    "_do_weekly_box": nd_weekly_box, "_do_carnival_gift": nd_carnival,
+    "_do_weekly_activity": nd_weekly_activity, "_do_youli": nd_youli,
+    "_do_town": nd_town, "_do_moments": nd_moments, "_do_favor": nd_favor,
+    "_do_photo": nd_photo,
+}
 
 FAILURES = []
 LOG = logging.getLogger("nshm_claim_verify_test")
@@ -128,8 +152,9 @@ def _install(*, boards, claim_result=None, frames=None, claimable_forever=False,
     queue = list(boards)
 
     def put(name, fn):
-        saved[name] = getattr(nd, name)
-        setattr(nd, name, fn)
+        mod = _OWNERS[name]
+        saved[name] = (mod, getattr(mod, name))
+        setattr(mod, name, fn)
 
     put("_youli", lambda: fake)
 
@@ -180,7 +205,7 @@ def _install(*, boards, claim_result=None, frames=None, claimable_forever=False,
 
         put("_claim_one", fake_claim)
     else:
-        real_claim = nd._claim_one
+        real_claim = nd_board._claim_one
 
         def counting_claim(logger, hwnd, rect, card, stop_check):
             state["claims"] += 1
@@ -189,8 +214,8 @@ def _install(*, boards, claim_result=None, frames=None, claimable_forever=False,
         put("_claim_one", counting_claim)
 
     def restore():
-        for name, fn in saved.items():
-            setattr(nd, name, fn)
+        for name, (mod, fn) in saved.items():
+            setattr(mod, name, fn)
 
     return fake, state, restore
 

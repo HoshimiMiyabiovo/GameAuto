@@ -164,9 +164,15 @@ def test_find_row_missing_terminates():
 
 
 class LeafHarness:
-    def __init__(self, tab_hit):
+    def __init__(self, tab_hit, subtab_hits=None):
         self.tab_hit = tab_hit
+        self.subtab_hits = subtab_hits if subtab_hits is not None else {
+            "本日任务": {"text": "本日任务", "center": (440, 329), "confidence": 0.9},
+            "本周任务": {"text": "本周任务", "center": (440, 420), "confidence": 0.9},
+            "本期任务": {"text": "本期任务", "center": (436, 507), "confidence": 0.9},
+        }
         self.clicks = []
+        self.ocr_regions = []
         self.saved = {}
 
     def install(self):
@@ -186,12 +192,16 @@ class LeafHarness:
         )
 
         def fake_ocr(logger, texts, hwnd, frac_region=None, min_conf=0.5, exclude=()):
+            self.ocr_regions.append((tuple(texts), frac_region))
             if tuple(texts) == tuple(bd.LEAF_TAB_TEXTS):
                 return self.tab_hit
             if tuple(texts) == ("任务总览",):
                 return {"text": "任务总览", "center": (700, 850), "confidence": 0.9}
             if tuple(texts) == ("全部领取",):
                 return {"text": "全部领取", "center": (1360, 860), "confidence": 0.9}
+            for tab_label, tab_texts, _ in bd.LEAF_SUBTABS:
+                if tuple(texts) == tuple(tab_texts):
+                    return self.subtab_hits.get(tab_label)
             return None
 
         bd._ocr_best_match = fake_ocr
@@ -235,6 +245,101 @@ def test_leaf_fallback():
         h.restore()
     check("返回 True", ok is True, ok)
     check("走了比例兜底", ("ratio", bd.LEAF_TAB_FALLBACK) in h.clicks, h.clicks)
+
+
+def test_leaf_subtabs_ocr_and_claim():
+    print("[5.1] 叶脉联结任务总览依次切换本日/本周/本期并各点一次全部领取")
+    h = LeafHarness({"text": "叶脉联结", "center": (208, 596), "confidence": 0.7})
+    h.install()
+    try:
+        ok = bd._claim_leaf_vein_rewards(bd.logging.getLogger("test"), 12345)
+    finally:
+        h.restore()
+    check("返回 True", ok is True, ok)
+    sub_clicks = [c for c in h.clicks if c in (
+        ("click", (440, 329)),
+        ("click", (440, 420)),
+        ("click", (436, 507)),
+    )]
+    check(
+        "按本日→本周→本期顺序点击子页签",
+        sub_clicks == [
+            ("click", (440, 329)),
+            ("click", (440, 420)),
+            ("click", (436, 507)),
+        ],
+        h.clicks,
+    )
+    claim_clicks = [c for c in h.clicks if c == ("click", (1360, 860))]
+    check("全部领取共点击 3 次", len(claim_clicks) == 3, h.clicks)
+    expected_seq = [
+        ("click", (440, 329)), ("click", (1360, 860)),
+        ("click", (440, 420)), ("click", (1360, 860)),
+        ("click", (436, 507)), ("click", (1360, 860)),
+    ]
+    sub_and_claim = [
+        c for c in h.clicks
+        if c in set(expected_seq)
+    ]
+    check("子页签与全部领取严格交替", sub_and_claim == expected_seq, sub_and_claim)
+    for tab_label, tab_texts, _ in bd.LEAF_SUBTABS:
+        regions = [reg for texts, reg in h.ocr_regions if texts == tuple(tab_texts)]
+        check(
+            f"{tab_label} OCR 限定子页签区域",
+            regions == [bd.LEAF_SUBTAB_REGION],
+            regions,
+        )
+
+
+def test_leaf_subtabs_fallback():
+    print("[5.2] 叶脉联结子页签 OCR 漏识时按实测比例兜底")
+    h = LeafHarness(
+        {"text": "叶脉联结", "center": (208, 596), "confidence": 0.7},
+        subtab_hits={},
+    )
+    h.install()
+    try:
+        ok = bd._claim_leaf_vein_rewards(bd.logging.getLogger("test"), 12345)
+    finally:
+        h.restore()
+    check("返回 True", ok is True, ok)
+    ratio_clicks = [c for c in h.clicks if c[0] == "ratio"]
+    check(
+        "三个子页签均走比例兜底",
+        ratio_clicks == [
+            ("ratio", bd.LEAF_DAILY_TAB_FALLBACK),
+            ("ratio", bd.LEAF_WEEKLY_TAB_FALLBACK),
+            ("ratio", bd.LEAF_PERIOD_TAB_FALLBACK),
+        ],
+        ratio_clicks,
+    )
+    claim_clicks = [c for c in h.clicks if c == ("click", (1360, 860))]
+    check("全部领取仍点击 3 次", len(claim_clicks) == 3, h.clicks)
+
+
+def test_leaf_subtabs_stop_check():
+    print("[5.3] 叶脉联结子页签循环响应 stop_check")
+    h = LeafHarness({"text": "叶脉联结", "center": (208, 596), "confidence": 0.7})
+    h.install()
+    claim_count = {"n": 0}
+    orig_click = bd._pyautogui_click_guarded
+
+    def stop_after_first_claim(x, y, *a, **k):
+        orig_click(x, y, *a, **k)
+        if (x, y) == (1360, 860):
+            claim_count["n"] += 1
+
+    bd._pyautogui_click_guarded = stop_after_first_claim
+    try:
+        ok = bd._claim_leaf_vein_rewards(
+            bd.logging.getLogger("test"),
+            12345,
+            stop_check=lambda: claim_count["n"] >= 1,
+        )
+    finally:
+        h.restore()
+    check("中途停止返回 False", ok is False, ok)
+    check("只领完 1 个子页签即停止", claim_count["n"] == 1, claim_count)
 
 
 class ClubHarness:
@@ -414,6 +519,9 @@ def main():
     test_find_row_missing_terminates()
     test_leaf_ocr_hit()
     test_leaf_fallback()
+    test_leaf_subtabs_ocr_and_claim()
+    test_leaf_subtabs_fallback()
+    test_leaf_subtabs_stop_check()
     test_club_no_claim_button()
     test_club_claim_button_failed()
     test_memory_ocr_fallback()

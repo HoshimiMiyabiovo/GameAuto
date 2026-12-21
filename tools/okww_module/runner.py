@@ -561,12 +561,14 @@ class ModuleRunner:
                 import persona  # type: ignore[import-not-found]
 
                 payload["persona"] = persona.task_metrics(task)
-            except Exception:
-                pass
+            except ImportError:
+                pass  # persona 是 ok-ww 的可选模块，未安装就没有这项附加指标
+            except Exception as exc:  # noqa: BLE001 - 附加指标失败不能让状态查询报错
+                logger.debug("status: persona.task_metrics failed: %s", exc)
             try:
                 payload["task_info"] = _json_safe(task.info)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - task.info 结构不确定，序列化失败留空
+                logger.debug("status: _json_safe(task.info) failed: %s", exc)
         return payload
 
     def list_tasks(self) -> Dict[str, Any]:
@@ -649,8 +651,8 @@ class ModuleRunner:
                     from ok import Logger  # type: ignore[import-not-found]
 
                     Logger.get_logger("ok").info("DailyTask:open_daily")
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 边界标记只提高解析精度，写不进不能阻断任务
+                    logger.debug("write DailyTask:open_daily boundary marker failed: %s", exc)
 
             def on_notification(
                 message,
@@ -698,8 +700,8 @@ class ModuleRunner:
                     logger.info("run_task stop requested: %s", task.name)
                     try:
                         self.ok.task_executor.stop_current_task()
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001 - 失败要留痕，否则不知道停止命令是否生效
+                        logger.warning("stop_current_task failed (stop requested): %s", exc)
                     break
                 if self._stall_reason:
                     logger.info("run_task stall stop: %s", self._stall_reason)
@@ -717,8 +719,8 @@ class ModuleRunner:
                     logger.error("run_task timeout: %s", task.name)
                     try:
                         self.ok.task_executor.stop_current_task()
-                    except Exception:
-                        pass
+                    except Exception as exc:  # noqa: BLE001 - 失败要留痕，否则不知道超时止损是否生效
+                        logger.warning("stop_current_task failed (timeout): %s", exc)
                     raise TimeoutError(f"task timeout after {timeout:.0f}s: {task.name}")
                 time.sleep(0.5)
 
@@ -808,8 +810,8 @@ class ModuleRunner:
                     from ok.core.events import communicate  # type: ignore[import-not-found]
 
                     communicate.notification.disconnect(callback)
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 清理路径失败只记 debug，不能盖住任务结果
+                    logger.debug("notification.disconnect failed: %s", exc)
             self._current_task = None
             self._task_started_at = 0.0
             self._run_lock.release()
@@ -862,13 +864,14 @@ class ModuleRunner:
                     thread = getattr(self.ok.task_executor, "thread", None)
                     if thread is not None and thread.is_alive():
                         thread.join(timeout=10)
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 收尾 join 失败留痕，便于排查退出卡死
+                    logger.warning("task_executor thread join failed: %s", exc)
             self._write_ready(ok=ok, state="stopped" if ok else "error")
             if self._log_handle is not None:
                 try:
                     self._log_handle.flush()
-                except Exception:
+                except Exception:  # noqa: BLE001 - 日志句柄自身失败，不能再写日志
+                    # 句柄可能已关闭/损坏；此时日志设施本身不可用，静默退出
                     pass
 
 

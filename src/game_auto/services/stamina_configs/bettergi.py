@@ -16,8 +16,10 @@ from .base import FieldSpec, JsonConfigAdapter, script_root
 
 LOGGER = logging.getLogger("GameAutomation.StaminaConfig")
 
-# 与体力/刷本直接相关的一条龙任务
-STAMINA_TASKS = ("每日地脉花", "自动地脉花", "自动秘境", "自动幽境危战")
+# 一条龙任务现在按 TaskDefinitions 全量暴露（2026-12-21：原只露体力相关的 4 个），
+# 任务名来自配置自身的 TaskDefinitions，不写死名单（BetterGI 版本更新增删任务时
+# 本适配器自动跟随）；CompletionAction 是它的一条龙完成后操作。
+COMPLETION_OPTIONS = ("无", "关闭游戏", "关闭软件", "关闭游戏和软件", "关机")
 
 
 class BetterGIConfigAdapter(JsonConfigAdapter):
@@ -86,20 +88,28 @@ class BetterGIConfigAdapter(JsonConfigAdapter):
         definitions = onedragon.get("TaskDefinitions") or {}
         fields: List[FieldSpec] = []
         if isinstance(definitions, dict):
-            for task_name in STAMINA_TASKS:
-                for uid, name in definitions.items():
-                    if str(name) == task_name:
-                        fields.append(
-                            FieldSpec(
-                                key=f"task:{uid}",
-                                label=f"启用「{task_name}」",
-                                kind="bool",
-                                file="onedragon",
-                                path=("TaskEnabledList", str(uid)),
-                                help="BetterGI 一条龙任务开关",
-                            )
-                        )
-                        break
+            # 一条龙任务开关：TaskDefinitions 里每个任务一行（原只露体力相关 4 项）
+            for uid, name in definitions.items():
+                fields.append(
+                    FieldSpec(
+                        key=f"task:{uid}",
+                        label=f"一条龙「{name}」",
+                        kind="bool",
+                        file="onedragon",
+                        path=("TaskEnabledList", str(uid)),
+                        help="BetterGI 一条龙任务开关（TaskEnabledList）",
+                        group="onedragon",
+                    )
+                )
+        fields.append(
+            FieldSpec(
+                "completion_action", "一条龙完成后操作", "str", "onedragon",
+                ("CompletionAction",),
+                allow_empty=False, options=COMPLETION_OPTIONS,
+                help="一条龙跑完后的动作：无 / 关闭游戏 / 关闭软件 / 关闭游戏和软件 / 关机",
+                group="onedragon",
+            )
+        )
         fields += [
             FieldSpec(
                 "domain_name", "秘境名称", "str", "onedragon", ("DomainName",),

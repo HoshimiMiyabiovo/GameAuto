@@ -191,6 +191,9 @@ class UiBridge(
         # 下次手动点"开始"。2026-11-04 19:37 用户停止后 19:38 更新补跑又自己
         # 启动原神，19:43 批次重试再启动一次，用户以为"关不掉"。
         self._auto_run_paused = False
+        # Agent 暂停：标记哪一代批次被暂停中止（_run_automation_backend 收尾按
+        # 代际号匹配后跳过邮件/关机；初值 None 表示本批正常收尾）。
+        self._post_run_suppressed_generation: Optional[int] = None
         threading.Thread(target=self._prefetch_update_calendar, daemon=True).start()
 
         # ── 第三方脚本版本静默检查：启动 5s 后跑一次（TTL 内不联网）──
@@ -941,6 +944,22 @@ class UiBridge(
                 nxt = self._pending_scheduled.pop(0)
                 logger.info("[定时任务] 上轮结束，执行排队的定时任务: %s", nxt.get("name"))
                 self._fire_scheduled_task(nxt)
+            return
+        if kind == "agent_run_requested":
+            # Agent 网关（HTTP 线程）发起的启动请求：由主线程调 startAutomation，
+            # 复用运行中排队/自动补跑暂停复位等全部既有语义。
+            apps = payload.get("apps") or []
+            try:
+                apps_json = json.dumps(apps, ensure_ascii=False)
+            except Exception as exc:
+                logger.warning("[Agent] 运行请求序列化失败: %s", exc)
+                return
+            self.startAutomation(
+                apps_json, False, False, bool(payload.get("force_rerun", False))
+            )
+            return
+        if kind == "agent_stop_requested":
+            self.stopAutomation()
             return
         if kind == "toast":
             self._request_toast(

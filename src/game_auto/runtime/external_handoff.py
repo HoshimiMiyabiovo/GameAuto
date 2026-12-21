@@ -31,13 +31,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from ..services.safe_log import safe_debug
 from .periodic_keys import weekly_flow_week_key
+
+LOGGER = logging.getLogger("GameAutomation")
 
 # 外部进度状态（与 periodic_status 的状态码刻意分开：这里描述的是外部工具，
 # 不是本项目的门控标记）
@@ -140,8 +144,13 @@ def _app_config(app_key: str) -> Dict:
         cfg = get_app_config(app_key)
         if cfg:
             return cfg
-    except Exception:  # noqa: BLE001 - 巡检不依赖 GUI 运行时
-        pass
+    except Exception as exc:  # noqa: BLE001 - 巡检不依赖 GUI 运行时
+        # 回退直读 JSON 前留痕：否则配置读坏会被静默当成"没配这个应用"
+        safe_debug(
+            LOGGER,
+            "[交接巡检] get_app_config 失败，回退直读 app_config.json（app=%s）: %s",
+            app_key, exc,
+        )
     try:
         from ..settings.paths import APP_CONFIG_PATH
 
@@ -149,7 +158,12 @@ def _app_config(app_key: str) -> Dict:
         apps = data.get("apps") if isinstance(data, dict) else None
         cfg = (apps or {}).get(app_key)
         return cfg if isinstance(cfg, dict) else {}
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - 配置文件缺失/损坏按无配置处理
+        safe_debug(
+            LOGGER,
+            "[交接巡检] 直读 app_config.json 失败，按无配置处理（app=%s）: %s",
+            app_key, exc,
+        )
         return {}
 
 

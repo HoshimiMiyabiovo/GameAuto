@@ -41,6 +41,16 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 from game_auto.runtime import nshm_daily as nd  # noqa: E402
+from game_auto.runtime import (  # noqa: E402
+    nshm_daily_board as nd_board,
+    nshm_daily_carnival as nd_carnival,
+    nshm_daily_common as nd_common,
+)
+
+_OWNERS = {
+    "_youli": nd_common, "_scan": nd_common, "read_board": nd_board,
+    "is_claim_tail_window": nd_carnival,
+}
 
 FAILURES = []
 LOG = logging.getLogger("nshm_carnival_confirm_test")
@@ -225,8 +235,9 @@ def _install_harness(*, count_before=3, count_after=3, total=5, tail=False,
           "claim_clicks": 0, "ok_clicks": 0, "cancel_clicks": 0}
 
     def put(name, fn):
-        saved[name] = getattr(nd, name)
-        setattr(nd, name, fn)
+        mod = _OWNERS[name]
+        saved[name] = (mod, getattr(mod, name))
+        setattr(mod, name, fn)
 
     def frame():
         if not st["on_panel"]:
@@ -293,8 +304,8 @@ def _install_harness(*, count_before=3, count_after=3, total=5, tail=False,
     fake._press_escape = fake_escape
 
     def restore():
-        for name, fn in saved.items():
-            setattr(nd, name, fn)
+        for name, (mod, fn) in saved.items():
+            setattr(mod, name, fn)
 
     return st, calls, restore
 
@@ -375,7 +386,7 @@ def test_flow_unreadable_count():
     fake_panel = [f for f in panel_frame(3, 5) if "本周已获得升级次数" not in f["text"]]
     st, calls, restore = _install_harness()
     try:
-        nd._scan = lambda logger, hwnd: (
+        nd_common._scan = lambda logger, hwnd: (
             (board_frame() if not st["on_panel"] else fake_panel), None, REGION)
         ok, detail, gained = _run()
     finally:

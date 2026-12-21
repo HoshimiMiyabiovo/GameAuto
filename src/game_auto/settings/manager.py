@@ -38,6 +38,7 @@ from .defaults import (
 )
 from .paths import APP_CONFIG_PATH
 from ..services.file_ownership import ensure_owner_full_control
+from ..agent.protocol import DEFAULT_AGENT_CONFIG
 
 try:
     from ..services.secure_store import is_encrypted, resolve as _sec_resolve, try_protect
@@ -187,6 +188,8 @@ def _default_config() -> Dict:
         "qbittorrent": copy.deepcopy(DEFAULT_QBITTORRENT),
         "script_tools": copy.deepcopy(DEFAULT_SCRIPT_TOOLS),
         "game_shot": copy.deepcopy(DEFAULT_GAME_SHOT),
+        # Agent 本地控制面默认关闭（agent.enabled=false），开启后需重启 GUI
+        "agent": copy.deepcopy(DEFAULT_AGENT_CONFIG),
         "log": {"dir": "data/logs", "file": "auto_runner.log", "backup_count": 0},
         "popup_dismiss": {
             "enabled": True,

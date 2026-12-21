@@ -179,6 +179,7 @@ python tools\typecheck_gate.py --check
 | `tools/bench_ocr_engines.py` | OCR 引擎基准 |
 | `tools/fetch_wiki_snapshot.py` | wiki 快照抓取（串行、失败即停） |
 | `tools/azur_capture_elevated.py` | 蓝色星原提权抓包子进程 |
+| `tools/kill_silver_palace_admin.py` | 自动 UAC 提权强杀卡死的白银之城进程（`--dry-run` 只列出） |
 | `tools/migrate_data_layout_20261029.py` | 一次性数据目录迁移 |
 
 日志与证据位置：

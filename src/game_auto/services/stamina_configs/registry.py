@@ -3,6 +3,7 @@
 第一期（JSON）：原神 BetterGI / 鸣潮 ok-ww / 终末地 ok-ef / 异环 ok-nte / 暖暖 whimbox。
 第二期（YAML，ruamel round-trip 保注释）：崩铁 March7th / 绝区零 OneDragon。
 第三期：蓝色星原 ok-ap（委托每日）/ 因缘精灵 ok-hna（日常活跃精力作战）。
+第四期：白银之城 ok-sp（一条龙 OneDragonTask + 历练刷本配置）。
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from .ok_ap import OkApConfigAdapter
 from .ok_ef import OkEfConfigAdapter
 from .ok_hna import OkHnaConfigAdapter
 from .ok_nte import OkNteConfigAdapter
+from .ok_sp import OkSpConfigAdapter
 from .ok_ww import OkWwConfigAdapter
 from .whimbox import WhimboxConfigAdapter
 from .zzz_one_dragon import ZzzOneDragonConfigAdapter
@@ -35,6 +37,7 @@ ADAPTER_CLASSES = (
     ZzzOneDragonConfigAdapter,
     OkApConfigAdapter,
     OkHnaConfigAdapter,
+    OkSpConfigAdapter,
 )
 
 

@@ -17,7 +17,8 @@ HusCard {
     id: root
     padding: 14
 
-    // [{flow_key, label, cycle, game, enabled, close_on_finish}]
+    // [{flow_key, label, cycle, game, enabled, close_on_finish,
+    //   status_icon, status_text, status_kind}]
     // 来自 bridge.getPeriodicFlows()
     property var flows: []
     property bool running: false      // 一条龙运行中禁止改动
@@ -33,6 +34,28 @@ HusCard {
 
     function fsPx(base) {
         return Math.max(12, Math.round(base * root.uiScale))
+    }
+
+    // 进度行文案：「✅ 本月 4/4 已完成（12-01 08:42）」这类。
+    // 判定在 Python 侧（periodic_status / external_handoff），这里只拼图标与文字；
+    // 老数据没有 status 字段时不显示（不占位、不显示「undefined」）。
+    function statusTextFor(row) {
+        if (!row)
+            return ""
+        var icon = row.status_icon === undefined ? "" : String(row.status_icon)
+        var text = row.status_text === undefined ? "" : String(row.status_text)
+        if (text === "")
+            return ""
+        return icon === "" ? text : icon + " " + text
+    }
+
+    // status_kind → 颜色：ok 绿 / warn 琥珀 / muted 次要文字
+    function statusColor(kind) {
+        if (kind === "ok")
+            return "#2f7d4a"
+        if (kind === "warn")
+            return "#b8860b"
+        return Theme.textSecondary
     }
 
     function _collectPayload() {
@@ -119,51 +142,71 @@ HusCard {
             id: rep
             model: root.flows
 
-            RowLayout {
-                id: rowDelegate
+            // 每行 = 开关行 + 进度行（2026-12-21）。进度行显示本周期到底做没做
+            // （status_icon/status_text 来自 bridge.getPeriodicFlows，判定在
+            // periodic_status / external_handoff 里，界面只负责显示与配色）。
+            ColumnLayout {
+                id: rowBox
                 required property var modelData
                 Layout.fillWidth: true
-                spacing: 10
+                spacing: 2
 
-                HusCheckBox {
-                    objectName: "periodicSwitch_" + rowDelegate.modelData.flow_key
+                RowLayout {
+                    id: rowDelegate
                     Layout.fillWidth: true
-                    elide: Text.ElideRight
-                    text: "[" + rowDelegate.modelData.cycle + "] " + rowDelegate.modelData.label + "（" + rowDelegate.modelData.game + "）"
-                    checked: rowDelegate.modelData.enabled
-                    enabled: !root.running
-                    onClicked: {
-                        // QVariantList 元素值语义：必须整体重建数组（同 setSwitch）
-                        var next = []
-                        for (var i = 0; i < root.flows.length; i++) {
-                            var row = root.flows[i]
-                            if (row.flow_key === rowDelegate.modelData.flow_key) {
-                                row.enabled = checked
+                    spacing: 10
+
+                    HusCheckBox {
+                        objectName: "periodicSwitch_" + rowBox.modelData.flow_key
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        text: "[" + rowBox.modelData.cycle + "] " + rowBox.modelData.label + "（" + rowBox.modelData.game + "）"
+                        checked: rowBox.modelData.enabled
+                        enabled: !root.running
+                        onClicked: {
+                            // QVariantList 元素值语义：必须整体重建数组（同 setSwitch）
+                            var next = []
+                            for (var i = 0; i < root.flows.length; i++) {
+                                var row = root.flows[i]
+                                if (row.flow_key === rowBox.modelData.flow_key) {
+                                    row.enabled = checked
+                                }
+                                next.push(row)
                             }
-                            next.push(row)
+                            root.flows = next
+                            root.switchesChanged(root._collectPayload())
                         }
-                        root.flows = next
-                        root.switchesChanged(root._collectPayload())
+                    }
+
+                    HusCheckBox {
+                        objectName: "periodicCloseSwitch_" + rowBox.modelData.flow_key
+                        text: "跑完关游戏"
+                        checked: rowBox.modelData.close_on_finish === true
+                        enabled: !root.running
+                        onClicked: {
+                            var next = []
+                            for (var i = 0; i < root.flows.length; i++) {
+                                var row = root.flows[i]
+                                if (row.flow_key === rowBox.modelData.flow_key) {
+                                    row.close_on_finish = checked
+                                }
+                                next.push(row)
+                            }
+                            root.flows = next
+                            root.closeSwitchesChanged(root._collectClosePayload())
+                        }
                     }
                 }
 
-                HusCheckBox {
-                    objectName: "periodicCloseSwitch_" + rowDelegate.modelData.flow_key
-                    text: "跑完关游戏"
-                    checked: rowDelegate.modelData.close_on_finish === true
-                    enabled: !root.running
-                    onClicked: {
-                        var next = []
-                        for (var i = 0; i < root.flows.length; i++) {
-                            var row = root.flows[i]
-                            if (row.flow_key === rowDelegate.modelData.flow_key) {
-                                row.close_on_finish = checked
-                            }
-                            next.push(row)
-                        }
-                        root.flows = next
-                        root.closeSwitchesChanged(root._collectClosePayload())
-                    }
+                HusText {
+                    objectName: "periodicStatus_" + rowBox.modelData.flow_key
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 28      // 与上面的勾选框文字对齐
+                    visible: root.statusTextFor(rowBox.modelData) !== ""
+                    text: root.statusTextFor(rowBox.modelData)
+                    color: root.statusColor(rowBox.modelData.status_kind)
+                    font.pixelSize: root.fsPx(11)
+                    wrapMode: Text.Wrap
                 }
             }
         }

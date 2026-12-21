@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -35,6 +36,11 @@ LOGGER = logging.getLogger("GameAutomation.StaminaConfigs")
 class ConfigError(Exception):
     """配置不存在、格式错误、校验失败或运行中拒绝写入。"""
 
+
+# 伪文件名：FieldSpec.file 写它表示该字段落在 app_config.json（如 module_mode.close_game）。
+# 不能把 APP_CONFIG_PATH 当普通文件读写——app_config 的所有读改写必须走 settings.manager
+# 锁内入口（update_config），否则会与 GUI/后台线程的写者互相整文档覆盖（01-workflow 约定）。
+APP_CONFIG_FILE = "__app_config__"
 
 def app_section(app_config: Dict[str, Any], app_key: str) -> Dict[str, Any]:
     apps = app_config.get("apps") if isinstance(app_config, dict) else {}
@@ -75,6 +81,12 @@ class FieldSpec:
     option_labels: Tuple[str, ...] = ()
     depends_on: Optional[Tuple[str, Tuple[str, ...]]] = None
     readonly: bool = False
+    # 界面分组：onedragon = 一条龙任务/跑完关游戏，stamina（默认）= 刷本与体力配置。
+    # 配置页按它插分组标题，字段顺序保持适配器给的原样（先一条龙后刷本）。
+    group: str = "stamina"
+    # 路径读不到时回给界面的默认值（如 app_config 缺省键 = 代码默认值 开）。
+    # None = 沿用旧行为（读不到显示空）；注意 bool 字段读到 None 在界面显示为关。
+    default: Any = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -82,6 +94,7 @@ class FieldSpec:
             "label": self.label,
             "kind": self.kind,
             "file": self.file,
+            "group": self.group,
             "help": self.help,
             "min": self.min_value,
             "max": self.max_value,
@@ -294,15 +307,26 @@ class JsonConfigAdapter:
         """默认按 path 读取；特殊字段由子类覆盖。"""
         return _get_path(data[spec.file], spec.path)
 
-    def read(self) -> Dict[str, Any]:
+    def _load_data(self) -> Dict[str, Any]:
+        """读取全部落点文件，并把 app_config 快照以 APP_CONFIG_FILE 键注入。
+
+        注入的是 self.app_config 的深拷贝：`_fields(data)` / `_read_value` 按
+        `data[spec.file]` 统一取值，不想为 app_config 字段另开一套读取接口。
+        """
         data = self._read_files()
+        data[APP_CONFIG_FILE] = copy.deepcopy(self.app_config) if isinstance(self.app_config, dict) else {}
+        return data
+
+    def read(self) -> Dict[str, Any]:
+        data = self._load_data()
         specs = self._fields(data)
         values: Dict[str, Any] = {}
         for spec in specs:
             try:
                 values[spec.key] = self._read_value(data, spec)
             except Exception:
-                values[spec.key] = None
+                # 缺键/类型不符：回落到字段声明的默认值（None = 旧行为显示空）
+                values[spec.key] = spec.default
         return {
             "game_key": self.game_key,
             "display_name": self.display_name,
@@ -318,15 +342,20 @@ class JsonConfigAdapter:
         reason = self.running_reason()
         if reason:
             raise ConfigError(reason)
-        data = self._read_files()
+        data = self._load_data()
         specs = {spec.key: spec for spec in self._fields(data)}
         unknown = [key for key in values if key not in specs]
         if unknown:
             raise ConfigError("不支持的字段: " + ", ".join(unknown))
         changed: Dict[str, int] = {}
+        app_changes: List[Tuple[FieldSpec, Any]] = []
         for key, raw in values.items():
             spec = specs[key]
             value = _coerce(spec, raw)
+            if spec.file == APP_CONFIG_FILE:
+                # app_config.json 不在这里落盘：攒起来走 manager.update_config 锁内写
+                app_changes.append((spec, value))
+                continue
             try:
                 self._apply(data, spec, value)
             except (KeyError, IndexError, TypeError, ValueError) as exc:
@@ -337,6 +366,20 @@ class JsonConfigAdapter:
             path = self._files[file_key]
             backups.append(self._backup(path))
             self._write_file(path, data[file_key])
+        if app_changes:
+            from ...settings import manager as cfg_manager
+
+            def _mut(root_cfg: Dict[str, Any]) -> None:
+                scratch = {APP_CONFIG_FILE: root_cfg}
+                for spec, value in app_changes:
+                    try:
+                        self._apply(scratch, spec, value)
+                    except (KeyError, IndexError, TypeError, ValueError) as exc:
+                        # 抛 ConfigError 会被 update_config 传播：本次整份不落盘
+                        raise ConfigError(f"{spec.label} 写入失败: {exc}") from exc
+
+            cfg_manager.update_config(_mut)
+            changed[APP_CONFIG_FILE] = len(app_changes)
         message = f"已保存 {sum(changed.values())} 项"
         LOGGER.info("[刷本配置] %s %s，备份: %s", self.display_name, message, backups)
         return {"ok": True, "message": message, "backups": backups}

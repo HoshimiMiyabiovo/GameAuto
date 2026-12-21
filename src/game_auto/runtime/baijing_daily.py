@@ -46,6 +46,7 @@ from .baijing_tasklist import (
 )
 from .baijing_task_handlers import (
     _claim_leaf_vein_rewards,
+    _claim_weekly_rewards,
     _handle_friend_medal_task,
     _handle_lab_harvest_task,
     _handle_memory_exp_task,
@@ -53,6 +54,7 @@ from .baijing_task_handlers import (
     _handle_tea_break_task,
 )
 from .baijing_echo import claim_club_daily_reward
+from .baijing_free_pull import run_baijing_free_pull
 from .baijing_flow import (
     _baijing_today_key,
     _focus_game_window,
@@ -713,6 +715,14 @@ def run_baijing_daily_vision_flow(
     # 3) 列表内领取（日常 tab：扫描 + 前往类任务 + 一键/逐个领取）
     summary = process_task_list(logger, hwnd, stop_check=stop_check)
 
+    # 3.4) 周常一键领取（日常 tab 底下紧接周常；奖励与日常 tab 不互通）
+    weekly_claimed = False
+    if not _stopped(stop_check):
+        weekly_claimed = _claim_weekly_rewards(logger, hwnd, stop_check=stop_check)
+        if not weekly_claimed:
+            logger.warning("[白荆回廊·日常] 周常一键领取未完成（不影响日常结果记录）")
+            _record_step_failure(logger, hwnd, "周常一键领取", "未进入周常页或领取失败")
+
     # 3.5) 叶脉联结领取（日常完毕后：任务总览 → 全部领取；奖励与日常 tab 不互通）
     leaf_ok = False
     if not _stopped(stop_check):
@@ -768,6 +778,23 @@ def run_baijing_daily_vision_flow(
         extra=gift,
     )
 
+    # 6) 精神深潜「海域同游」每日首次免费单抽（主界面底栏「精神深潜」→ 卡池列表
+    #    滚到最底部 → 选中最底下「记忆烙痕」→ 双证据确认「海域同游」且免费 →
+    #    点「潜航一次」→ SKIP → 确认 → 返回主界面）。失败证据已在模块内带当帧 OCR 落库。
+    free_pull = {"status": "skipped", "pulled": False, "detail": "未执行"}
+    if not _stopped(stop_check):
+        free_pull = run_baijing_free_pull(logger, hwnd, stop_check=stop_check)
+    else:
+        free_pull["detail"] = "用户停止"
+    _record_baijing_task(
+        logger,
+        "daily_free_pull",
+        "精神深潜免费单抽",
+        free_pull["status"],
+        free_pull["detail"],
+        extra=free_pull,
+    )
+
     if _stopped(stop_check):
         _record_baijing_task(logger, "daily", "日常任务", "skipped", "用户停止")
         return False
@@ -779,9 +806,11 @@ def run_baijing_daily_vision_flow(
         "summary": summary_view,
         "states": states,
         "returned_main": back_ok,
+        "weekly_claimed": weekly_claimed,
         "leaf_vein_claimed": leaf_ok,
         "club_daily": club,
         "free_gift_pack": gift,
+        "free_pull": free_pull,
         "engine": "vision",
     }
     msg = (
@@ -830,14 +859,17 @@ def run_baijing_daily_vision_flow(
             },
         )
     logger.info(
-        '[白荆回廊·日常] 视觉版日常流程完成: %s 活跃度 %s/%s（领满线 %s） 叶脉联结领取=%s 免费礼包=%s(%s) 回主界面=%s',
+        '[白荆回廊·日常] 视觉版日常流程完成: %s 活跃度 %s/%s（领满线 %s） 周常领取=%s 叶脉联结领取=%s 免费礼包=%s(%s) 免费单抽=%s(%s) 回主界面=%s',
         message,
         summary['activity_earned'],
         summary['activity_max'],
         DAILY_ACTIVITY_TARGET,
+        weekly_claimed,
         leaf_ok,
         gift['status'],
         gift['detail'],
+        free_pull['status'],
+        free_pull['detail'],
         back_ok,
     )
     return True
@@ -977,11 +1009,19 @@ from .baijing_task_handlers import (  # noqa: F401
     LAB_DIALOG_HINT as LAB_DIALOG_HINT,
     LAB_DIALOG_MARKERS as LAB_DIALOG_MARKERS,
     LEAF_CLAIM_ALL_BTN as LEAF_CLAIM_ALL_BTN,
+    LEAF_DAILY_TAB_FALLBACK as LEAF_DAILY_TAB_FALLBACK,
+    LEAF_DAILY_TAB_TEXTS as LEAF_DAILY_TAB_TEXTS,
     LEAF_OVERVIEW_BTN as LEAF_OVERVIEW_BTN,
     LEAF_PAGE_MARKERS as LEAF_PAGE_MARKERS,
+    LEAF_PERIOD_TAB_FALLBACK as LEAF_PERIOD_TAB_FALLBACK,
+    LEAF_PERIOD_TAB_TEXTS as LEAF_PERIOD_TAB_TEXTS,
+    LEAF_SUBTABS as LEAF_SUBTABS,
+    LEAF_SUBTAB_REGION as LEAF_SUBTAB_REGION,
     LEAF_TAB_FALLBACK as LEAF_TAB_FALLBACK,
     LEAF_TAB_REGION as LEAF_TAB_REGION,
     LEAF_TAB_TEXTS as LEAF_TAB_TEXTS,
+    LEAF_WEEKLY_TAB_FALLBACK as LEAF_WEEKLY_TAB_FALLBACK,
+    LEAF_WEEKLY_TAB_TEXTS as LEAF_WEEKLY_TAB_TEXTS,
     MEMORY_BREAKTHROUGH_CANCEL as MEMORY_BREAKTHROUGH_CANCEL,
     MEMORY_BREAKTHROUGH_CONFIRM as MEMORY_BREAKTHROUGH_CONFIRM,
     MEMORY_BREAKTHROUGH_CONFIRM_SAMPLE as MEMORY_BREAKTHROUGH_CONFIRM_SAMPLE,
@@ -1018,8 +1058,15 @@ from .baijing_task_handlers import (  # noqa: F401
     TEA_SELECT_TIMEOUT_SEC as TEA_SELECT_TIMEOUT_SEC,
     TEA_SUMMARY_CLICK as TEA_SUMMARY_CLICK,
     TEA_TOPIC_MARKERS as TEA_TOPIC_MARKERS,
+    WEEKLY_CLAIM_ALL_REGION as WEEKLY_CLAIM_ALL_REGION,
+    WEEKLY_CLAIM_MAX_ROUNDS as WEEKLY_CLAIM_MAX_ROUNDS,
+    WEEKLY_PAGE_MARKER as WEEKLY_PAGE_MARKER,
+    WEEKLY_TAB_FALLBACK as WEEKLY_TAB_FALLBACK,
+    WEEKLY_TAB_REGION as WEEKLY_TAB_REGION,
+    WEEKLY_TAB_TEXTS as WEEKLY_TAB_TEXTS,
     _back_to_memory_list as _back_to_memory_list,
     _capture_stage_battle_dialog as _capture_stage_battle_dialog,
+    _claim_weekly_rewards as _claim_weekly_rewards,
     _click_quick_battle_entry as _click_quick_battle_entry,
     _close_lab_dialog as _close_lab_dialog,
     _confirm_action_power_use as _confirm_action_power_use,
@@ -1033,7 +1080,9 @@ from .baijing_task_handlers import (  # noqa: F401
     _invite_hit_usable as _invite_hit_usable,
     _is_breakthrough_dialog as _is_breakthrough_dialog,
     _nudge_into_tea_scene as _nudge_into_tea_scene,
+    _on_weekly_tab as _on_weekly_tab,
     _retry_tea_entry_after_focus as _retry_tea_entry_after_focus,
+    _wait_weekly_tab as _wait_weekly_tab,
 )
 
 from .baijing_echo import (  # noqa: F401

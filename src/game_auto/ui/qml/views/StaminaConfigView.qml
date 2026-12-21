@@ -20,6 +20,11 @@ Item {
 
     property real fs: Math.max(0.8, Math.min(1.25, width / 1400))
     property var configs: []
+    // 周期门控流程（月商店/周常/版本）开关：2026-12-21 从自动化主页迁来，
+    // 统一在「一条龙配置」页改；主页只留开启/顺序/启动方式/运行选项。
+    property var periodicFlows: []
+    // 页签：0 = 游戏一条龙配置；1 = 随日常自动执行（月商店/周常）
+    property int pageTab: 0
     property bool loading: false
     property bool saving: false
     property string statusText: ""
@@ -89,7 +94,37 @@ Item {
             configs = []
             statusText = "读取失败: " + e
         }
+        loadPeriodicFlows()
         loading = false
+    }
+
+    function loadPeriodicFlows() {
+        var rows = []
+        try {
+            rows = JSON.parse(bridge.getPeriodicFlows() || "[]")
+        } catch (e) {
+            rows = []
+        }
+        periodicFlows = Array.isArray(rows) ? rows : []
+    }
+
+    // 周期流程开关切换后同步本地 flows（QVariantList 值语义：整体重建再赋回），
+    // 保证连点两次仍是正确状态；落盘由父级接线的 bridge 槽完成。
+    function applyPeriodicPayload(payload) {
+        var items = []
+        try { items = JSON.parse(payload || "[]") } catch (e) { items = [] }
+        var next = []
+        for (var i = 0; i < periodicFlows.length; i++) {
+            var row = periodicFlows[i]
+            for (var j = 0; j < items.length; j++) {
+                if (items[j].flow_key === row.flow_key) {
+                    if (items[j].enabled !== undefined) row.enabled = items[j].enabled
+                    if (items[j].close_on_finish !== undefined) row.close_on_finish = items[j].close_on_finish
+                }
+            }
+            next.push(row)
+        }
+        periodicFlows = next
     }
 
     function saveGame(card, fieldModel) {
@@ -160,13 +195,13 @@ Item {
                 Layout.fillWidth: true
                 spacing: 2
                 HusText {
-                    text: "脚本刷本配置"
+                    text: "一条龙配置"
                     font.pixelSize: Math.max(22, Math.round(20 * root.fs))
                     font.bold: true
                     color: root.cTitle
                 }
                 HusText {
-                    text: "支持原神 / 崩铁 / 绝区零 / 鸣潮 / 终末地 / 异环 / 暖暖 / 蓝色星原 / 因缘精灵。保存前自动备份，脚本或游戏运行中禁止写入；绝区零 OneDragon 仅支持单账户（固定 config/01）。脚本内改过配置请点「刷新」同步。"
+                    text: "一条龙配置与月商店/周常开关都在这页。「游戏一条龙配置」：各脚本一条龙任务开关、跑完关游戏、刷本/体力参数（支持原神 / 崩铁 / 绝区零 / 鸣潮 / 终末地 / 异环 / 暖暖 / 蓝色星原 / 因缘精灵）；「随日常自动执行」：月商店/周常/版本流程的启用与跑完关游戏。保存前自动备份，脚本或游戏运行中禁止写入；绝区零 OneDragon 仅支持单账户（固定 config/01）。脚本内改过配置请点「刷新」同步。"
                     font.pixelSize: Math.max(14, Math.round(13 * root.fs))
                     color: "#52525b"
                     wrapMode: Text.Wrap
@@ -190,6 +225,33 @@ Item {
             wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
+
+        // ── 页签：游戏一条龙配置 / 随日常自动执行（月商店·周常）──
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            HusButton {
+                objectName: "staminaTabGames"
+                text: "游戏一条龙配置"
+                type: root.pageTab === 0 ? HusButton.Type_Primary : HusButton.Type_Outlined
+                enabled: !root.saving
+                onClicked: root.pageTab = 0
+            }
+            HusButton {
+                objectName: "staminaTabPeriodic"
+                text: "随日常自动执行（月商店 / 周常）"
+                type: root.pageTab === 1 ? HusButton.Type_Primary : HusButton.Type_Outlined
+                enabled: !root.saving
+                onClicked: root.pageTab = 1
+            }
+            Item { Layout.fillWidth: true }
+        }
+
+        ColumnLayout {
+            visible: root.pageTab === 0
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 12
 
         RowLayout {
             Layout.fillWidth: true
@@ -269,6 +331,7 @@ Item {
                             Component.onCompleted: {
                                 var fs = (gameCard.gameData && gameCard.gameData.fields) || []
                                 var vals = (gameCard.gameData && gameCard.gameData.values) || {}
+                                var lastGroup = ""
                                 for (var i = 0; i < fs.length; i++) {
                                     var f = fs[i]
                                     var v = vals[f.key]
@@ -286,10 +349,34 @@ Item {
                                     var options = (f.options || []).map(function (value, idx) {
                                         return { value: value, label: optLabels[idx] || value }
                                     })
+                                    // 分组标题行（kind=header）：一条龙任务在前、刷本/体力在后，
+                                    // 标题只是展示行（不可改，不参与 dirty/保存）
+                                    var groupName = String(f.group || "stamina")
+                                    if (groupName !== lastGroup) {
+                                        lastGroup = groupName
+                                        fieldModel.append({
+                                            fieldKey: "__section_" + groupName,
+                                            label: groupName === "onedragon" ? "一条龙任务" : "刷本 / 体力配置",
+                                            kind: "header",
+                                            group: groupName,
+                                            help: groupName === "onedragon"
+                                                  ? "脚本的一条龙任务开关与跑完关游戏"
+                                                  : "刷本与体力相关参数",
+                                            optionsJson: "[]",
+                                            dependsKey: "",
+                                            dependsValuesJson: "[]",
+                                            allowEmpty: false,
+                                            valueText: "",
+                                            boolValue: false,
+                                            readonly: true,
+                                            dirty: false
+                                        })
+                                    }
                                     fieldModel.append({
                                         fieldKey: f.key,
                                         label: f.label,
                                         kind: f.kind,
+                                        group: groupName,
                                         help: f.help || "",
                                         optionsJson: JSON.stringify(options),
                                         dependsKey: (f.depends_on && f.depends_on.key) || "",
@@ -394,18 +481,22 @@ Item {
                                         property bool allowEmpty: model.allowEmpty !== false
                                         property string dependsKey: model.dependsKey || ""
                                         property var dependsValues: JSON.parse(model.dependsValuesJson || "[]")
+                                        readonly property bool isHeader: model.kind === "header"
                                         readonly property bool isBool: model.kind === "bool"
                                         readonly property bool isOn: model.boolValue === true
                                         readonly property bool isDirty: model.dirty === true
                                         Layout.fillWidth: true
-                                        Layout.fillHeight: true
+                                        Layout.fillHeight: !isHeader
+                                        Layout.columnSpan: isHeader ? Math.max(1, fieldsGrid.columns) : 1
                                         Layout.minimumWidth: Math.round(280 * root.fs)
-                                        implicitHeight: cellLayout.implicitHeight + 22
+                                        implicitHeight: isHeader ? (cellLayout.implicitHeight + 6)
+                                                                  : (cellLayout.implicitHeight + 22)
                                         radius: 10
-                                        color: isBool && isOn ? root.cTileOn : root.cTile
+                                        color: isHeader ? "transparent" : (isBool && isOn ? root.cTileOn : root.cTile)
                                         border.color: isDirty ? Theme.warning : root.cBorder
-                                        border.width: 1
-                                        visible: gameCard.visibilityVersion >= 0 && dependencyMet()
+                                        border.width: isHeader ? 0 : 1
+                                        visible: isHeader ? true
+                                                           : (gameCard.visibilityVersion >= 0 && dependencyMet())
 
                                         function dependencyMet() {
                                             if (!dependsKey) return true
@@ -435,7 +526,7 @@ Item {
                                             height: 20
                                             radius: 2
                                             color: Theme.accent
-                                            visible: fieldCell.isBool && fieldCell.isOn
+                                            visible: fieldCell.isBool && fieldCell.isOn && !fieldCell.isHeader
                                         }
 
                                         ColumnLayout {
@@ -444,8 +535,18 @@ Item {
                                             anchors.margins: 11
                                             spacing: 4
 
+                                            // 分组标题行（一条龙任务 / 刷本 / 体力配置）
+                                            HusText {
+                                                visible: fieldCell.isHeader
+                                                text: model.label || ""
+                                                font.pixelSize: Math.max(15, Math.round(14 * root.fs))
+                                                font.bold: true
+                                                color: root.cTitle
+                                                Layout.fillWidth: true
+                                            }
+
                                             RowLayout {
-                                                visible: model.kind === "bool"
+                                                visible: model.kind === "bool" && !fieldCell.isHeader
                                                 Layout.fillWidth: true
                                                 Layout.alignment: Qt.AlignVCenter
                                                 spacing: 8
@@ -485,7 +586,7 @@ Item {
                                             }
 
                                             ColumnLayout {
-                                                visible: model.kind !== "bool"
+                                                visible: model.kind !== "bool" && !fieldCell.isHeader
                                                 Layout.fillWidth: true
                                                 spacing: 3
 
@@ -624,6 +725,31 @@ Item {
                                 }
                             }
                         }
+            }
+        }
+        }
+
+        // ── 随日常自动执行（周期门控流程开关；2026-12-21 从自动化主页迁来）──
+        ScrollView {
+            visible: root.pageTab === 1
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: availableWidth
+
+            PeriodicFlowSwitchesCard {
+                width: parent.width
+                uiScale: root.fs
+                running: bridge.isRunning
+                flows: root.periodicFlows
+                onSwitchesChanged: function(payload) {
+                    root.applyPeriodicPayload(payload)
+                    bridge.savePeriodicSwitches(payload)
+                }
+                onCloseSwitchesChanged: function(payload) {
+                    root.applyPeriodicPayload(payload)
+                    bridge.savePeriodicCloseSwitches(payload)
+                }
             }
         }
     }

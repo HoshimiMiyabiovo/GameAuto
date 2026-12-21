@@ -40,6 +40,31 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 from game_auto.runtime import nshm_daily as nd  # noqa: E402
+from game_auto.runtime import (  # noqa: E402
+    nshm_daily_board as nd_board,
+    nshm_daily_carnival as nd_carnival,
+    nshm_daily_common as nd_common,
+    nshm_daily_favor as nd_favor,
+    nshm_daily_moments as nd_moments,
+    nshm_daily_photo as nd_photo,
+    nshm_daily_progress as nd_progress,
+    nshm_daily_town as nd_town,
+    nshm_daily_weekly_activity as nd_weekly_activity,
+    nshm_daily_weekly_box as nd_weekly_box,
+    nshm_daily_youli as nd_youli,
+)
+
+_OWNERS = {
+    "_youli": nd_common, "_scan": nd_common, "_click_frac": nd_common,
+    "_sleep": nd_common, "_press_escape": nd_common,
+    "read_board": nd_board, "_ensure_board": nd_board, "_claim_one": nd_board,
+    "_refresh_card": nd_board, "_claim_progress_100": nd_progress,
+    "_do_weekly_box": nd_weekly_box, "_do_carnival_gift": nd_carnival,
+    "_do_weekly_activity": nd_weekly_activity, "_do_youli": nd_youli,
+    "_do_town": nd_town, "_do_moments": nd_moments, "_do_favor": nd_favor,
+    "_do_photo": nd_photo,
+    "weekly_activity_claim_points": nd_weekly_activity,
+}
 
 FAILURES = []
 LOG = logging.getLogger("nshm_weekly_activity_test")
@@ -134,8 +159,9 @@ def _install_activity_harness(*, bubbles=("100",), popup=False, bubble_stuck=Fal
           "label_missing_left": int(label_missing_scans)}
 
     def put(name, fn):
-        saved[name] = getattr(nd, name)
-        setattr(nd, name, fn)
+        mod = _OWNERS[name]
+        saved[name] = (mod, getattr(mod, name))
+        setattr(mod, name, fn)
 
     def frame():
         if collapsed:
@@ -195,8 +221,8 @@ def _install_activity_harness(*, bubbles=("100",), popup=False, bubble_stuck=Fal
     put("_youli", lambda: fake)
 
     def restore():
-        for name, fn in saved.items():
-            setattr(nd, name, fn)
+        for name, (mod, fn) in saved.items():
+            setattr(mod, name, fn)
 
     return st, calls, restore
 
@@ -206,7 +232,7 @@ def _install_activity_harness(*, bubbles=("100",), popup=False, bubble_stuck=Fal
 def test_claim_points():
     print("[1] 可领点判定（实帧 OCR 坐标）")
     claimable = board_frame(("100",))
-    pts = nd.weekly_activity_claim_points(claimable, REGION)
+    pts = nd_weekly_activity.weekly_activity_claim_points(claimable, REGION)
     check("可领帧认出 1 个节点", len(pts) == 1, pts)
     if pts:
         px, py = pts[0]
@@ -216,15 +242,15 @@ def test_claim_points():
         check("点击点在气泡下方、节点数字上方", 882 / 1079 < py < 1022 / 1079, py)
     claimed = board_frame(()) + [ocr("领", 727, 947, 28, 26, conf=1.0)]
     check("已领帧（气泡消失、只剩半边『领』）→ 没有可领点",
-          nd.weekly_activity_claim_points(claimed, REGION) == [],
-          nd.weekly_activity_claim_points(claimed, REGION))
+          nd_weekly_activity.weekly_activity_claim_points(claimed, REGION) == [],
+          nd_weekly_activity.weekly_activity_claim_points(claimed, REGION))
     multi = board_frame(("100", "300", "500"))
-    mpts = nd.weekly_activity_claim_points(multi, REGION)
+    mpts = nd_weekly_activity.weekly_activity_claim_points(multi, REGION)
     check("多节点按 x 从左到右",
           len(mpts) == 3 and mpts[0][0] < mpts[1][0] < mpts[2][0], mpts)
     half = [ocr("可领", 723, 882, 60, 35, conf=0.9)]
     check("OCR 只读出半边『可领』也认",
-          len(nd.weekly_activity_claim_points(half, REGION)) == 1, half)
+          len(nd_weekly_activity.weekly_activity_claim_points(half, REGION)) == 1, half)
     outside = [
         ocr("可领取", int(0.20 * 1919), 882, 102, 35),
         ocr("可领取", int(0.78 * 1919), 882, 102, 35),
@@ -234,10 +260,10 @@ def test_claim_points():
         ocr("可领取", 723, int(0.50 * 1079), 102, 35),
     ]
     check("区域外/低置信度/已领取/正文描述都不算可领",
-          nd.weekly_activity_claim_points(outside, REGION) == [],
-          nd.weekly_activity_claim_points(outside, REGION))
-    check("region=None → 空", nd.weekly_activity_claim_points(claimable, None) == [])
-    clamp = nd.weekly_activity_claim_points(
+          nd_weekly_activity.weekly_activity_claim_points(outside, REGION) == [],
+          nd_weekly_activity.weekly_activity_claim_points(outside, REGION))
+    check("region=None → 空", nd_weekly_activity.weekly_activity_claim_points(claimable, None) == [])
+    clamp = nd_weekly_activity.weekly_activity_claim_points(
         [ocr("可领取", 723, int(0.99 * 1079), 102, 35)], REGION)
     check("y 不溢出窗口", bool(clamp) and clamp[0][1] <= 0.995, clamp)
 
@@ -410,12 +436,12 @@ def test_flow_disabled_and_exception():
     check("跳过时一下都不点", calls["click_frac"] == [], calls["click_frac"])
 
     st, calls, restore = _install_activity_harness(bubbles=("100",))
-    saved_fn = nd.weekly_activity_claim_points
+    saved_fn = nd_weekly_activity.weekly_activity_claim_points
 
     def boom(*_a, **_k):
         raise RuntimeError("模拟可领点解析炸了")
 
-    nd.weekly_activity_claim_points = boom
+    nd_weekly_activity.weekly_activity_claim_points = boom
     try:
         raised = None
         try:
@@ -424,7 +450,7 @@ def test_flow_disabled_and_exception():
             raised = exc
             ok2, msg2, gained2 = True, "", True
     finally:
-        nd.weekly_activity_claim_points = saved_fn
+        nd_weekly_activity.weekly_activity_claim_points = saved_fn
         restore()
     check("子流程异常不抛出 _do_weekly_activity", raised is None, raised)
     check("异常转成失败文案", ok2 is False and gained2 is False
@@ -449,8 +475,9 @@ def _install_board_harness(*, titles=("竞技", "", "", "", ""), claim_ok=False,
     }
 
     def put(name, fn):
-        saved[name] = getattr(nd, name)
-        setattr(nd, name, fn)
+        mod = _OWNERS[name]
+        saved[name] = (mod, getattr(mod, name))
+        setattr(mod, name, fn)
 
     put("_youli", lambda: fake)
     put("_ensure_board", lambda logger, hwnd, step, stop_check: (
@@ -481,8 +508,8 @@ def _install_board_harness(*, titles=("竞技", "", "", "", ""), claim_ok=False,
             order.append("weekly_activity"), weekly_result)[1])
 
     def restore():
-        for name, fn in saved.items():
-            setattr(nd, name, fn)
+        for name, (mod, fn) in saved.items():
+            setattr(mod, name, fn)
 
     return order, calls, restore
 
@@ -570,7 +597,7 @@ def test_real_frames():
                 "box": (min(xs), min(ys), max(xs), max(ys)),
                 "center": ((min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2),
             })
-        return nd.weekly_activity_claim_points(raw, (0, 0, image.width, image.height))
+        return nd_weekly_activity.weekly_activity_claim_points(raw, (0, 0, image.width, image.height))
 
     pts = points_for(claimable_name)
     check("真实帧·可领帧认出 1 个可领节点", len(pts) == 1, pts)

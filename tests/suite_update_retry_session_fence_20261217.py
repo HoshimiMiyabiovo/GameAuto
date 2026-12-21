@@ -195,7 +195,7 @@ def test_static():
     print("[8] 静态：执行侧接线 + 不变量写进文档")
     sch = (PROJECT_ROOT / "src/game_auto/ui/bridge_views/scheduler.py").read_text(encoding="utf-8")
     qsrc = (PROJECT_ROOT / "src/game_auto/services/update_retry_queue.py").read_text(encoding="utf-8")
-    doc = (PROJECT_ROOT / "docs/conventions/07-operations.md").read_text(encoding="utf-8")
+    doc = (PROJECT_ROOT / "docs/conventions/07-operations/scheduling.md").read_text(encoding="utf-8")
     check("scheduler 有会话起点常量", "RETRY_SESSION_STARTED_AT = datetime.now(CN_TZ)" in sch)
     check("scheduler 调用了围栏", sch.count("_fence_retry_session(") >= 4, sch.count("_fence_retry_session("))
     check("_check_update_retries 消费围栏结果", "items, fenced = self._fence_retry_session(items)" in sch)

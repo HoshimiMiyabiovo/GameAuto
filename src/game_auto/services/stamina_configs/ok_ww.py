@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .base import FieldSpec, JsonConfigAdapter, script_root
+from .base import APP_CONFIG_FILE, FieldSpec, JsonConfigAdapter, script_root
 
 
 class OkWwConfigAdapter(JsonConfigAdapter):
@@ -26,7 +26,30 @@ class OkWwConfigAdapter(JsonConfigAdapter):
         }
 
     def _fields(self, data: Dict[str, Any]) -> List[FieldSpec]:
-        return [
+        fields: List[FieldSpec] = [
+            # 模块模式（headless runner）的「跑完关游戏」：app_config 里 module_mode.close_game，
+            # 缺省即代码默认值 True（controller 读 get("close_game", True)），所以 default=True。
+            FieldSpec(
+                "module_close_game", "跑完关游戏（模块模式）", "bool", APP_CONFIG_FILE,
+                ("apps", self.app_key, "module_mode", "close_game"),
+                help="ok-ww 模块 runner 跑完一条龙后是否关闭游戏（app_config module_mode.close_game，缺省开）",
+                group="onedragon", default=True,
+            ),
+            FieldSpec(
+                "use_echo_box", "一条龙「无音区用共鸣箱」", "bool", "daily",
+                ("Use Echo Box for Daily Echo",),
+                help="DailyTask.json 的同名开关（无音区每日回声用共鸣箱）",
+                group="onedragon",
+            ),
+            FieldSpec(
+                "additional_tasks", "一条龙附加任务（逗号分隔）", "list", "daily",
+                ("Additional Tasks to Run After Daily Task",),
+                help="每日任务跑完再跑的附加任务名（ok-ww 任务表里的英文名）；留空=不附加",
+                options=("Check Weekly Garden", "Merge Echo If discarded > 1000"),
+                group="onedragon",
+            ),
+        ]
+        fields += [
             FieldSpec(
                 "which_to_farm", "每日刷什么", "str", "daily", ("Which to Farm",),
                 help="ok-ww DailyTask 的三种每日目标；切换后只显示相关参数",
@@ -70,3 +93,4 @@ class OkWwConfigAdapter(JsonConfigAdapter):
                 help="勾选后每日任务会额外刷梦魇巢穴（每日回响）",
             ),
         ]
+        return fields

@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Tuple
 
 from .base import FieldSpec, JsonConfigAdapter, script_root
 
+ONEDRAGON_STEP_KEY_PREFIX = "od_step:"
+
 
 class WhimboxConfigAdapter(JsonConfigAdapter):
     game_key = "nikki"
@@ -69,7 +71,31 @@ class WhimboxConfigAdapter(JsonConfigAdapter):
                 options=options,
             )
 
-        return [
+        steps = (data.get("config") or {}).get("OneDragonDefaultSteps")
+        fields: List[FieldSpec] = []
+        if isinstance(steps, dict):
+            # 一条龙默认步骤开关：标签用配置里的 description（改版新增步骤自动跟随）
+            for step_key, meta in steps.items():
+                desc = ""
+                if isinstance(meta, dict):
+                    desc = str(meta.get("description") or "").strip()
+                fields.append(FieldSpec(
+                    f"{ONEDRAGON_STEP_KEY_PREFIX}{step_key}",
+                    f"一条龙「{desc or step_key}」",
+                    "bool", "config", ("OneDragonDefaultSteps", step_key, "value"),
+                    help="whimbox 一条龙默认步骤开关（OneDragonDefaultSteps，值为字符串 true/false）",
+                    group="onedragon",
+                ))
+        od = (data.get("config") or {}).get("OneDragon") or {}
+        if isinstance(od.get("auto_close_game"), dict):
+            fields.append(FieldSpec(
+                "auto_close_game", "一条龙结束后关闭（可多选）", "list", "config",
+                ("OneDragon", "auto_close_game", "value"),
+                help="可选：关闭游戏 / 关闭奇想盒 / 电脑（逗号分隔，留空=不关）",
+                options=("关闭游戏", "关闭奇想盒", "电脑"),
+                group="onedragon",
+            ))
+        fields += [
             spec("energy_cost", "消耗体力的幻境",
                  help_text="一条龙优先消耗体力的幻境",
                  option_key="energy_cost"),
@@ -87,3 +113,21 @@ class WhimboxConfigAdapter(JsonConfigAdapter):
                  help_text="逗号分隔，可多选",
                  option_key="realm_target"),
         ]
+        return fields
+
+    def _read_value(self, data: Dict[str, Any], spec: FieldSpec) -> Any:
+        if spec.key.startswith(ONEDRAGON_STEP_KEY_PREFIX):
+            step_key = spec.key[len(ONEDRAGON_STEP_KEY_PREFIX):]
+            raw = data[spec.file]["OneDragonDefaultSteps"][step_key]["value"]
+            return str(raw).strip().lower() == "true"
+        return super()._read_value(data, spec)
+
+    def _apply(self, data: Dict[str, Any], spec: FieldSpec, value: Any) -> None:
+        if spec.key.startswith(ONEDRAGON_STEP_KEY_PREFIX):
+            step_key = spec.key[len(ONEDRAGON_STEP_KEY_PREFIX):]
+            node = data[spec.file]["OneDragonDefaultSteps"][step_key]
+            if not isinstance(node, dict):
+                raise TypeError(f"{step_key} 不是对象")
+            node["value"] = "true" if value else "false"
+            return
+        super()._apply(data, spec, value)

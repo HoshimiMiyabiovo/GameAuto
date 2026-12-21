@@ -37,6 +37,7 @@ from ..settings.paths import (
     is_test_process,  # noqa: F401  - 对外仍从本模块导入（既有调用/套件）
 )
 from ..services.file_ownership import ensure_owner_full_control
+from ..services.safe_log import safe_debug, safe_warning
 from .flow_config_schema import (
     WOOL_CLAIM_VERIFY_ACTIONS,
     WOOL_FLOW_KEYS,
@@ -354,11 +355,7 @@ def latest_failure_evidence(
             since_ts=since_ts, game_key=game_key, flow_key=flow_key
         )
     except Exception as exc:  # noqa: BLE001 - 取证旁路查询失败不能影响主流程
-        try:
-            if logger is not None:
-                logger.debug("[诊断] 查询同轮失败取证异常: %s", exc)
-        except Exception:
-            pass
+        safe_debug(logger, "[诊断] 查询同轮失败取证异常: %s", exc)
         return None
 
 
@@ -463,16 +460,11 @@ def record_failure(
             # 桩数据不进生产库（目标路径被套件改成 tmp 时放行——那是合法用法）。测试若想断言"取证有没有被调用"，请自行 patch
             # 本函数（tests 里的既成惯例：mock.patch.object(模块, "_record_failure")），
             # 不要靠写生产表来判断。
-            try:
-                if logger is not None:
-                    logger.debug(
-                        "[失败记录] 测试进程跳过取证（不写生产库）: %s/%s %s",
-                        flow_key, step, str(error)[:80],
-                    )
-            except Exception:  # noqa: BLE001 - 日志设施自身失败
-                # 这只是一条"测试进程跳过取证"的提示日志；logger 自身抛异常时
-                # 再记录只会再次触发同一异常（递归），必须静默。
-                pass
+            safe_debug(
+                logger,
+                "[失败记录] 测试进程跳过取证（不写生产库）: %s/%s %s",
+                flow_key, step, str(error)[:80],
+            )
             return None
         reuse = dict(reuse_evidence or {})
         reuse_img = str(reuse.get("image_path") or "").strip()
@@ -545,29 +537,20 @@ def record_failure(
 
         row_id = WorkflowDB(str(WORKFLOW_DB_PATH)).record_flow_failure(record)
         # 日志上报是锦上添花：即便 logger 本身炸了也不能把已写库的 id 吞掉
-        try:
-            if logger is not None:
-                raw_hint = f" 原图={image_name}" if ocr_image_name else ""
-                logger.warning(
-                    '[失败记录] #%s %s/%s: %s 截图=%s%s（artifacts/flow_failures/）',
-                    row_id,
-                    flow_key,
-                    step,
-                    str(error)[:120],
-                    image_field or '无',
-                    raw_hint,
-                )
-        except Exception:
-            # 失败取证自身的日志写入失败不能再写日志，避免递归
-            pass
+        raw_hint = f" 原图={image_name}" if ocr_image_name else ""
+        safe_warning(
+            logger,
+            '[失败记录] #%s %s/%s: %s 截图=%s%s（artifacts/flow_failures/）',
+            row_id,
+            flow_key,
+            step,
+            str(error)[:120],
+            image_field or '无',
+            raw_hint,
+        )
         return row_id
     except Exception as exc:
-        try:
-            if logger is not None:
-                logger.debug('[失败记录] 记录失败（已忽略）: %s', exc)
-        except Exception:
-            # logger 本身抛异常时绝不能再记录，避免递归
-            pass
+        safe_debug(logger, '[失败记录] 记录失败（已忽略）: %s', exc)
         return None
 
 

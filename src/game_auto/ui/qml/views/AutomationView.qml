@@ -18,7 +18,6 @@ Item {
     property bool emailAfterFinish: false     // 一条龙：完成后发送每日进度邮件
     property bool forceRerun: false           // 强制重跑：跳过"今日已完成"检查
     property var schedTasks: []               // 定时启动任务列表（bridge.scheduledTasksJson）
-    property var periodicFlows: []            // 周期门控流程开关（bridge.getPeriodicFlows，2026-12-12）
     property int enabledCount: 0              // 已勾选任务数（状态卡进度条用）
     property int totalCount: 0                // 任务总数
 
@@ -208,7 +207,6 @@ Item {
             root.emailAfterFinish = !!prefs.email
             root.shutdownAfterFinish = !!prefs.shutdown
         } catch(e) {}
-        try { root.periodicFlows = JSON.parse(bridge.getPeriodicFlows() || "[]") } catch(e) { root.periodicFlows = [] }
         try { root.schedTasks = JSON.parse(bridge.getScheduledTasks() || "[]") } catch(e) { root.schedTasks = [] }
         // 定时启动的小时/分钟下拉：默认选中当前时间，不用手填
         try {
@@ -664,18 +662,9 @@ Item {
                         }
                     }
 
-                    // ── 随日常自动执行（周期门控流程开关，2026-12-12）─────────────
-                    PeriodicFlowSwitchesCard {
-                        Layout.fillWidth: true
-                        visible: root.periodicFlows.length > 0
-                        uiScale: root.fs
-                        running: bridge.isRunning
-                        flows: root.periodicFlows
-                        onSwitchesChanged: (payload) => bridge.savePeriodicSwitches(payload)
-                        // 「跑完关游戏」（2026-12-13）：把 flow_configs 的
-                        // close_process_on_finish/close_process_on_fail 摆到界面上
-                        onCloseSwitchesChanged: (payload) => bridge.savePeriodicCloseSwitches(payload)
-                    }
+                    // ── 随日常自动执行（周期门控流程开关）已迁到「一条龙配置」页（2026-12-21）──
+                    // 主页面只留开启/顺序/启动方式/运行选项；月商店、一条龙任务开关与跑完关游戏
+                    // 统一在「一条龙配置」页改。
 
                     // ── 定时启动 / 本轮顺序 / 工具箱（选项卡，按内容高度收缩，剩余高度给日志）──
                     HusCard {

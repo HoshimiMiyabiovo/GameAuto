@@ -125,6 +125,7 @@ suite_settings_snapshot_20261212.py
 suite_shop_no_blind_buy_20261108.py
 suite_sign_credential_acquisition_20261118.py
 suite_sign_resilience_20261121.py
+suite_onedragon_config_page_20261221.py
 suite_stamina_configs_phase2_20261029.py
 suite_stamina_view_perf_20261031.py
 suite_starrail_activity_20261024.py
@@ -283,4 +284,9 @@ suite_periodic_status_20261220.py
 suite_external_handoff_20261220.py
 suite_external_handoff_weekly_20261221.py
 suite_autoclaw_wool_20261221.py
+suite_safe_log_20261221.py
 suite_docs_stats.py
+suite_agent_gateway_20261221.py
+suite_nshm_subscene_exit_20261221.py
+suite_baijing_weekly_claim_20261221.py
+suite_baijing_free_pull_20261221.py

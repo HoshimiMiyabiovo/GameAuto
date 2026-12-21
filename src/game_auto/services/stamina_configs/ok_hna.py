@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .base import ConfigError, FieldSpec, JsonConfigAdapter, app_section
+from .base import APP_CONFIG_FILE, ConfigError, FieldSpec, JsonConfigAdapter, app_section
 
 # 与 ok-hna tasks/daily.py 的 SHOP_TASK_TITLES 对齐（2026-12-05 实盘读取）。
 MATERIAL_OPTIONS = (
@@ -40,10 +40,40 @@ class OkHnaConfigAdapter(JsonConfigAdapter):
             raise ConfigError(
                 "app_config.json 中 apps.NexusAnima.module_mode.runtime_root 未配置"
             )
-        return {"daily": Path(str(root_value)) / "configs" / "DailyActivityTask.json"}
+        configs = Path(str(root_value)) / "configs"
+        files = {"daily": configs / "DailyActivityTask.json"}
+        welfare = configs / "WelfareTask.json"
+        if welfare.is_file():
+            files["welfare"] = welfare
+        return files
 
     def _fields(self, data: Dict[str, Any]) -> List[FieldSpec]:
-        return [
+        fields: List[FieldSpec] = [
+            # 模块 runner 的「跑完关游戏」：app_config module_mode.close_game（缺省开）
+            FieldSpec(
+                "module_close_game", "跑完关游戏（模块模式）", "bool", APP_CONFIG_FILE,
+                ("apps", self.app_key, "module_mode", "close_game"),
+                help="ok-hna 模块 runner 跑完一条龙后是否关闭游戏（module_mode.close_game，缺省开）",
+                group="onedragon", default=True,
+            ),
+        ]
+        daily = data.get("daily") or {}
+        if "日常后执行领取福利" in daily:
+            fields.append(FieldSpec(
+                "welfare_after_daily", "一条龙「日常后执行领取福利」", "bool", "daily",
+                ("日常后执行领取福利",),
+                help="DailyActivityTask 跑完后接着跑福利领取（WelfareTask）", group="onedragon",
+            ))
+        if "welfare" in self._files:
+            welfare = data.get("welfare") or {}
+            for key in ("领取战令奖励", "领取邮件附件"):
+                if key in welfare:
+                    fields.append(FieldSpec(
+                        "welfare_" + ("battle_pass" if key == "领取战令奖励" else "mail"),
+                        f"一条龙「{key}」", "bool", "welfare", (key,),
+                        help="ok-hna WelfareTask 的领取开关", group="onedragon",
+                    ))
+        fields += [
             FieldSpec(
                 "enable_stamina_battle", "启用「消耗精力作战」", "bool", "daily",
                 ("消耗精力作战",),
@@ -81,3 +111,4 @@ class OkHnaConfigAdapter(JsonConfigAdapter):
                 help="点「开始对决」后等待结算的最长秒数",
             ),
         ]
+        return fields

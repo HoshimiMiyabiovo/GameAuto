@@ -55,6 +55,33 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 from game_auto.runtime import nshm_daily as nd  # noqa: E402
+from game_auto.runtime import (  # noqa: E402
+    nshm_daily_board as nd_board,
+    nshm_daily_carnival as nd_carnival,
+    nshm_daily_common as nd_common,
+    nshm_daily_favor as nd_favor,
+    nshm_daily_moments as nd_moments,
+    nshm_daily_photo as nd_photo,
+    nshm_daily_progress as nd_progress,
+    nshm_daily_town as nd_town,
+    nshm_daily_weekly_activity as nd_weekly_activity,
+    nshm_daily_weekly_box as nd_weekly_box,
+    nshm_daily_youli as nd_youli,
+)
+
+# 拆分后各符号归属模块（mock 必须 patch 归属模块，patch nshm_daily 不生效）
+_PATCH_OWNERS = {
+    "_youli": nd_common, "_scan": nd_common, "_click_frac": nd_common,
+    "_sleep": nd_common, "_press_escape": nd_common,
+    "read_board": nd_board, "_ensure_board": nd_board, "_claim_one": nd_board,
+    "_refresh_card": nd_board,
+    "_claim_progress_100": nd_progress,
+    "_do_weekly_box": nd_weekly_box, "_do_carnival_gift": nd_carnival,
+    "_do_weekly_activity": nd_weekly_activity,
+    "_do_youli": nd_youli, "_do_town": nd_town, "_do_moments": nd_moments,
+    "_do_favor": nd_favor, "_pick_gift": nd_favor,
+    "_do_photo": nd_photo, "_close_photo_result": nd_photo,
+}
 
 FAILURES = []
 LOG = logging.getLogger("nshm_daily_test")
@@ -170,11 +197,13 @@ def _install_harness(boards, *, youli=None, claim_ok=True, youli_ok=True,
     saved = {}
 
     def take(name):
-        saved[name] = getattr(nd, name)
+        mod = _PATCH_OWNERS[name]
+        saved[name] = (mod, getattr(mod, name))
 
     def put(name, fn):
-        take(name)
-        setattr(nd, name, fn)
+        mod = _PATCH_OWNERS[name]
+        saved[name] = (mod, getattr(mod, name))
+        setattr(mod, name, fn)
 
     put("_youli", lambda: fake_youli)
     put("_ensure_board", lambda logger, hwnd, step, stop_check: (
@@ -238,8 +267,8 @@ def _install_harness(boards, *, youli=None, claim_ok=True, youli_ok=True,
              weekly_activity_gained))[1])
 
     def restore():
-        for name, fn in saved.items():
-            setattr(nd, name, fn)
+        for name, (mod, fn) in saved.items():
+            setattr(mod, name, fn)
 
     return order, youli_calls, restore
 
@@ -489,7 +518,7 @@ def test_progress_100():
 def test_claim_progress_100_verified():
     print("[5b] 100 进度节点：没领奖浮层不算领到（2026-12-15 收口改严）")
     fake, _calls = _fake_youli()
-    orig = (nd._youli, nd._scan, nd._click_frac, nd._sleep)
+    orig = (nd_common._youli, nd_common._scan, nd_common._click_frac, nd_common._sleep)
     node = [ocr("日课点进度", 200, 905), ocr("100", 910, 1021), ocr("当前", 245, 1021)]
     seq = {"i": 0, "clicks": 0}
     frames = [node, node]
@@ -499,21 +528,21 @@ def test_claim_progress_100_verified():
         seq["i"] += 1
         return items, None, REGION
 
-    nd._youli = lambda: fake
-    nd._scan = fake_scan
-    nd._click_frac = lambda logger, rect, pt: (
+    nd_common._youli = lambda: fake
+    nd_common._scan = fake_scan
+    nd_common._click_frac = lambda logger, rect, pt: (
         seq.__setitem__("clicks", seq["clicks"] + 1) or True)
-    nd._sleep = lambda seconds, stop_check=None: True
+    nd_common._sleep = lambda seconds, stop_check=None: True
     try:
         ok, msg = nd._claim_progress_100(LOG, 777, REGION, None)
     finally:
-        nd._youli, nd._scan, nd._click_frac, nd._sleep = orig
+        nd_common._youli, nd_common._scan, nd_common._click_frac, nd_common._sleep = orig
     check("点了 100 节点但没浮层 → 不算领到", ok is False, msg)
     check("失败文案点明未见领奖浮层", "未见领奖浮层" in msg, msg)
     check("确实点过一次 100 节点", seq["clicks"] == 1, seq["clicks"])
 
     fake2, _calls2 = _fake_youli()
-    orig2 = (nd._youli, nd._scan, nd._click_frac, nd._sleep)
+    orig2 = (nd_common._youli, nd_common._scan, nd_common._click_frac, nd_common._sleep)
     seq2 = {"i": 0, "clicks": 0}
     frames2 = [node, [ocr("恭喜获得", 960, 300, 200, 40),
                       ocr("点击空白处关闭界面", 960, 950, 260, 36)]]
@@ -523,15 +552,15 @@ def test_claim_progress_100_verified():
         seq2["i"] += 1
         return items, None, REGION
 
-    nd._youli = lambda: fake2
-    nd._scan = fake_scan2
-    nd._click_frac = lambda logger, rect, pt: (
+    nd_common._youli = lambda: fake2
+    nd_common._scan = fake_scan2
+    nd_common._click_frac = lambda logger, rect, pt: (
         seq2.__setitem__("clicks", seq2["clicks"] + 1) or True)
-    nd._sleep = lambda seconds, stop_check=None: True
+    nd_common._sleep = lambda seconds, stop_check=None: True
     try:
         ok2, msg2 = nd._claim_progress_100(LOG, 777, REGION, None)
     finally:
-        nd._youli, nd._scan, nd._click_frac, nd._sleep = orig2
+        nd_common._youli, nd_common._scan, nd_common._click_frac, nd_common._sleep = orig2
     check("出现领奖浮层 → 领到", ok2 is True and "已领取" in msg2, msg2)
 
 
@@ -540,8 +569,8 @@ def test_claim_progress_100_verified():
 def test_moments_page():
     print("[6] 朋友圈页判据")
     fake, _ = _fake_youli()
-    orig = nd._youli
-    nd._youli = lambda: fake
+    orig = nd_common._youli
+    nd_common._youli = lambda: fake
     try:
         page = [ocr("猜你喜欢", 700, 60), ocr("全服", 900, 60), ocr("本服", 1050, 60),
                 ocr("按热度", 1700, 120)]
@@ -554,7 +583,7 @@ def test_moments_page():
         check("单靠「人数/服务」等近似词也不判 True",
               nd._is_moments_page([ocr("全服排行", 900, 60), ocr("50", 700, 300)]) is False)
     finally:
-        nd._youli = orig
+        nd_common._youli = orig
 
 
 # ── 7. 点赞点 ─────────────────────────────────────────────────────────────
@@ -610,8 +639,8 @@ def test_like_points():
 def test_favor_pages():
     print("[7b] 好感度三层页面判据")
     fake, _calls = _fake_youli()
-    orig = nd._youli
-    nd._youli = lambda: fake
+    orig = nd_common._youli
+    nd_common._youli = lambda: fake
     try:
         xiaoyuan = [ocr("侠缘", 80, 200), ocr("江湖友人", 80, 330),
                     ocr("异世友人", 80, 460), ocr("萍踪", 80, 520),
@@ -639,18 +668,18 @@ def test_favor_pages():
         check("侠缘页不判成赠礼面板", nd._is_gift_page(xiaoyuan) is False)
         check("侠缘页不判成阿初页", nd._is_favor_page(xiaoyuan) is False)
     finally:
-        nd._youli = orig
+        nd_common._youli = orig
 
 
 def test_gift_geometry():
     print("[7c] 礼物格与赠礼次数")
     fake, _calls = _fake_youli()
-    orig = nd._youli
-    nd._youli = lambda: fake
+    orig = nd_common._youli
+    nd_common._youli = lambda: fake
     try:
         _check_gift_geometry_inner()
     finally:
-        nd._youli = orig
+        nd_common._youli = orig
 
 
 def _check_gift_geometry_inner():
@@ -698,8 +727,9 @@ def _install_favor_harness(*, contact_found=True, after_count="49/50"):
     saved = {}
 
     def put(name, fn):
-        saved[name] = getattr(nd, name)
-        setattr(nd, name, fn)
+        mod = _PATCH_OWNERS[name]
+        saved[name] = (mod, getattr(mod, name))
+        setattr(mod, name, fn)
 
     put("_youli", lambda: fake)
     put("read_board", lambda logger, hwnd: _board(["好感度", "", "", "", ""],
@@ -725,8 +755,8 @@ def _install_favor_harness(*, contact_found=True, after_count="49/50"):
     fake._find_point = fake_find_point
 
     def restore():
-        for name, fn in saved.items():
-            setattr(nd, name, fn)
+        for name, (mod, fn) in saved.items():
+            setattr(mod, name, fn)
 
     return fake, calls, restore
 
@@ -786,12 +816,12 @@ def test_favor_evidence():
 
     # 2) 子流程抛异常：不能在 _do_favor 里冲出去（否则看板的 100 进度与回大世界一起丢）
     fake2, calls2, restore2 = _install_favor_harness()
-    saved_pick = nd._pick_gift
+    saved_pick = nd_favor._pick_gift
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("模拟选礼物阶段炸了")
 
-    nd._pick_gift = boom
+    nd_favor._pick_gift = boom
     try:
         raised = None
         try:
@@ -800,7 +830,7 @@ def test_favor_evidence():
             raised = exc
             ok2, msg2 = True, ""
     finally:
-        nd._pick_gift = saved_pick
+        nd_favor._pick_gift = saved_pick
         restore2()
     check("子流程异常不抛出 _do_favor", raised is None, raised)
     check("异常转成失败文案", ok2 is False and "好感度子流程异常" in msg2, msg2)
@@ -827,8 +857,8 @@ def _photo_frame(kind):
 def test_photo_pages():
     print("[7f] 拍照子任务页面判据")
     fake, _calls = _fake_youli()
-    orig = nd._youli
-    nd._youli = lambda: fake
+    orig = nd_common._youli
+    nd_common._youli = lambda: fake
     try:
         photo = _photo_frame("photo")
         result = _photo_frame("result")
@@ -850,7 +880,7 @@ def test_photo_pages():
               nd._is_photo_page([ocr("模板", 90, 230), ocr("滤镜", 90, 320),
                                  ocr("画面", 90, 590)]) is False)
     finally:
-        nd._youli = orig
+        nd_common._youli = orig
 
 
 def _install_photo_harness(*, enter_works=True, shutter_works=True, close_works=True,
@@ -865,8 +895,9 @@ def _install_photo_harness(*, enter_works=True, shutter_works=True, close_works=
     state = {"cur": "board"}
 
     def put(name, fn):
-        saved[name] = getattr(nd, name)
-        setattr(nd, name, fn)
+        mod = _PATCH_OWNERS[name]
+        saved[name] = (mod, getattr(mod, name))
+        setattr(mod, name, fn)
 
     put("_youli", lambda: fake)
     titles = ["拍照", "", "", "", ""] if card_present else ["", "", "", "", ""]
@@ -916,8 +947,8 @@ def _install_photo_harness(*, enter_works=True, shutter_works=True, close_works=
     fake._press_escape = fake_press_escape
 
     def restore():
-        for name, fn in saved.items():
-            setattr(nd, name, fn)
+        for name, (mod, fn) in saved.items():
+            setattr(mod, name, fn)
 
     return fake, calls, state, restore
 
@@ -1031,12 +1062,12 @@ def test_photo_flow():
 
     # 6) 子流程异常不冲出 _do_photo（与好感度同口径）
     fake6, calls6, state6, restore6 = _install_photo_harness()
-    saved_close = nd._close_photo_result
+    saved_close = nd_photo._close_photo_result
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("模拟关海报阶段炸了")
 
-    nd._close_photo_result = boom
+    nd_photo._close_photo_result = boom
     try:
         raised = None
         try:
@@ -1045,7 +1076,7 @@ def test_photo_flow():
             raised = exc
             ok6, msg6 = True, ""
     finally:
-        nd._close_photo_result = saved_close
+        nd_photo._close_photo_result = saved_close
         restore6()
     check("子流程异常不抛出 _do_photo", raised is None, raised)
     check("异常转成失败文案", ok6 is False and "拍照子流程异常" in msg6, msg6)
@@ -1320,13 +1351,16 @@ def test_wiring():
     check("看板入口被调用", "run_daily_board" in ctl_src)
 
     daily_src = (runtime_dir / "nshm_daily.py").read_text(encoding="utf-8")
+    board_src = (runtime_dir / "nshm_daily_board.py").read_text(encoding="utf-8")
+    town_src = (runtime_dir / "nshm_daily_town.py").read_text(encoding="utf-8")
     check("看板有小镇分支", 'if action == "town"' in daily_src)
-    check("小镇卡进模块由 _do_town 承担", "def _do_town(" in daily_src)
+    check("小镇卡进模块由 _do_town 承担",
+          "def _do_town(" in town_src and "nshm_daily_town" in daily_src)
     check("子任务没有固定先后（决策里按卡位次挑，不按子任务类型排序）",
-          "SUBTASK_CARDS" in daily_src and "SUBTASK_CARD_ORDER" not in daily_src,
+          "SUBTASK_CARDS" in board_src and "SUBTASK_CARD_ORDER" not in board_src,
           "SUBTASK_CARD_ORDER 已废弃")
     check("小镇卡只走小镇路径（claim_town_once）",
-          "claim_town_once(" in daily_src)
+          "claim_town_once(" in town_src)
     youli_src = (runtime_dir / "nshm_youli.py").read_text(encoding="utf-8")
     check("游历一趟的入口是 run_youli_visit（只管游历）",
           "def run_youli_visit(" in youli_src)
@@ -1364,19 +1398,29 @@ def test_wiring():
               and steps[0].get("favor_contact") == "阿初", sorted(steps[0]))
         check("看板步有拍照预算", steps[0].get("photo_timeout_sec") == 90, sorted(steps[0]))
 
+    photo_src = (runtime_dir / "nshm_daily_photo.py").read_text(encoding="utf-8")
+    activity_src = (runtime_dir / "nshm_daily_weekly_activity.py").read_text(encoding="utf-8")
     check("看板有拍照分支", 'if action == "photo"' in daily_src)
-    check("拍照卡由 _do_photo 承担", "def _do_photo(" in daily_src)
-    check("看板有周活跃奖励入口", "def _do_weekly_activity(" in daily_src)
+    check("拍照卡由 _do_photo 承担",
+          "def _do_photo(" in photo_src and "nshm_daily_photo" in daily_src)
+    check("看板有周活跃奖励入口",
+          "def _do_weekly_activity(" in activity_src
+          and "nshm_daily_weekly_activity" in daily_src)
     check("拍照失败走统一取证（_record_failure 转发）",
-          "拍照子流程异常" in daily_src and "def fail(" in daily_src)
+          "拍照子流程异常" in photo_src and "def fail(" in photo_src)
     import suite_page_judgement_policy as policy
-    check("朋友圈判页已登记", ("nshm_daily.py", "_is_moments_page") in policy.REGISTRY)
-    check("侠缘页判据已登记", ("nshm_daily.py", "_is_xiaoyuan_page") in policy.REGISTRY)
-    check("阿初页判据已登记", ("nshm_daily.py", "_is_favor_page") in policy.REGISTRY)
-    check("赠礼面板判据已登记", ("nshm_daily.py", "_is_gift_page") in policy.REGISTRY)
-    check("拍照模式判据已登记", ("nshm_daily.py", "_is_photo_page") in policy.REGISTRY)
+    check("朋友圈判页已登记",
+          ("nshm_daily_moments.py", "_is_moments_page") in policy.REGISTRY)
+    check("侠缘页判据已登记",
+          ("nshm_daily_favor.py", "_is_xiaoyuan_page") in policy.REGISTRY)
+    check("阿初页判据已登记",
+          ("nshm_daily_favor.py", "_is_favor_page") in policy.REGISTRY)
+    check("赠礼面板判据已登记",
+          ("nshm_daily_favor.py", "_is_gift_page") in policy.REGISTRY)
+    check("拍照模式判据已登记",
+          ("nshm_daily_photo.py", "_is_photo_page") in policy.REGISTRY)
     check("拍照结果海报判据已登记",
-          ("nshm_daily.py", "_is_photo_result_page") in policy.REGISTRY)
+          ("nshm_daily_photo.py", "_is_photo_result_page") in policy.REGISTRY)
     check("游历四页判据仍登记",
           ("nshm_youli.py", "_is_qingyashu_page") in policy.REGISTRY)
 

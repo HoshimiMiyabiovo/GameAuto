@@ -48,6 +48,16 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 from game_auto.runtime import nshm_daily as nd  # noqa: E402
+from game_auto.runtime import (  # noqa: E402
+    nshm_daily_board as nd_board,
+    nshm_daily_common as nd_common,
+    nshm_daily_weekly_box as nd_weekly_box,
+)
+
+_OWNERS = {
+    "_youli": nd_common, "_scan": nd_common, "read_board": nd_board,
+    "box_entry_point": nd_weekly_box,
+}
 
 FAILURES = []
 LOG = logging.getLogger("nshm_weekly_box_test")
@@ -217,8 +227,8 @@ def _fake_youli(**overrides):
 def test_page_judgement():
     print("[1] 风云宝箱面板 / 开箱结果浮层判据")
     fake, _calls = _fake_youli()
-    orig = nd._youli
-    nd._youli = lambda: fake
+    orig = nd_common._youli
+    nd_common._youli = lambda: fake
     try:
         check("面板判 True", nd._is_box_page(panel_frame()) is True)
         check("开箱浮层判 True", nd._is_box_result_page(overlay_frame()) is True)
@@ -240,30 +250,30 @@ def test_page_judgement():
               nd._is_box_result_page([_frac(0.896, 0.643, "五次"),
                                       _frac(0.896, 0.612, "开启")]) is False)
     finally:
-        nd._youli = orig
+        nd_common._youli = orig
 
 
 # ── 2. 入口 ───────────────────────────────────────────────────────────────
 
 def test_entry_point():
     print("[2] 入口（标签 → 左侧箱子）")
-    pt = nd.box_entry_point(board_frame(), REGION)
+    pt = nd_weekly_box.box_entry_point(board_frame(), REGION)
     check("认到标签时落在标签正下方 0.177×窗高",
           abs(pt[0] - 0.167) < 0.01 and abs(pt[1] - (0.152 + 0.177)) < 0.01, pt)
     check("箱子与标签确实不是同一个点（点标签打不开面板）",
           abs(pt[1] - 0.152) > 0.1, pt)
-    fallback = nd.box_entry_point([], REGION)
+    fallback = nd_weekly_box.box_entry_point([], REGION)
     check("认不到标签退回实测比例", fallback == nd.BOX_ENTRY_POINT_FRAC, fallback)
     check("兜底比例在左侧（x<0.3、y 0.2~0.45）",
           fallback[0] < 0.3 and 0.2 < fallback[1] < 0.45, fallback)
     check("下方「本周风云宝箱与风云礼袋」不被当入口（纵向带外）",
-          nd.box_entry_point([_frac(0.169, 0.431, "本周风云宝箱与风云礼袋")], REGION)
+          nd_weekly_box.box_entry_point([_frac(0.169, 0.431, "本周风云宝箱与风云礼袋")], REGION)
           == nd.BOX_ENTRY_POINT_FRAC)
     check("右侧「风云狂欢礼」标签不算风云宝箱入口（横向带外）",
-          nd.box_entry_point([_frac(0.882, 0.152, "本周风云宝箱")], REGION)
+          nd_weekly_box.box_entry_point([_frac(0.882, 0.152, "本周风云宝箱")], REGION)
           == nd.BOX_ENTRY_POINT_FRAC)
     check("纵向不会溢出窗口",
-          nd.box_entry_point([_frac(0.167, 0.95, "本周风云宝箱")], REGION)[1] <= 0.995)
+          nd_weekly_box.box_entry_point([_frac(0.167, 0.95, "本周风云宝箱")], REGION)[1] <= 0.995)
 
 
 # ── 3. 读数 ───────────────────────────────────────────────────────────────
@@ -360,8 +370,9 @@ def _install_flow_harness(*, owned=15, times=0, entry_opens=True, entry_unknown=
     }
 
     def put(name, fn):
-        saved[name] = getattr(nd, name)
-        setattr(nd, name, fn)
+        mod = _OWNERS[name]
+        saved[name] = (mod, getattr(mod, name))
+        setattr(mod, name, fn)
 
     def frame():
         if st["unknown"]:
@@ -474,8 +485,8 @@ def _install_flow_harness(*, owned=15, times=0, entry_opens=True, entry_unknown=
         st.__setitem__("popup", False))[0]
 
     def restore():
-        for name, fn in saved.items():
-            setattr(nd, name, fn)
+        for name, (mod, fn) in saved.items():
+            setattr(mod, name, fn)
 
     return st, calls, restore
 
@@ -617,12 +628,12 @@ def test_flow_disabled_and_exception():
     check("跳过时一下都不点", calls["click_frac"] == [], calls["click_frac"])
 
     st2, calls2, restore2 = _install_flow_harness()
-    saved = nd.box_entry_point
+    saved = nd_weekly_box.box_entry_point
 
     def boom(*_a, **_k):
         raise RuntimeError("模拟入口解析炸了")
 
-    nd.box_entry_point = boom
+    nd_weekly_box.box_entry_point = boom
     try:
         raised = None
         try:
@@ -631,7 +642,7 @@ def test_flow_disabled_and_exception():
             raised = exc
             ok2, msg2, _gained2 = True, "", True
     finally:
-        nd.box_entry_point = saved
+        nd_weekly_box.box_entry_point = saved
         restore2()
     check("子流程异常不抛出 _do_weekly_box", raised is None, raised)
     check("异常转成失败文案", ok2 is False and "风云宝箱子流程异常" in msg2, msg2)
@@ -646,25 +657,28 @@ def test_wiring():
     print("[9] 接线")
     runtime_dir = PROJECT_ROOT / "src" / "game_auto" / "runtime"
     daily_src = (runtime_dir / "nshm_daily.py").read_text(encoding="utf-8")
-    check("看板有风云宝箱入口函数", "def _do_weekly_box(" in daily_src)
+    box_src = (runtime_dir / "nshm_daily_weekly_box.py").read_text(encoding="utf-8")
+    check("看板有风云宝箱入口函数", "def _do_weekly_box(" in box_src)
     check("风云宝箱排在风云狂欢礼之前、五卡轮转之前",
-          0 <= daily_src.find("box_ok, box_detail, box_gained = _do_weekly_box(")
+          0 <= daily_src.find("box_ok, box_detail, box_gained = weekly_box._do_weekly_box(")
           < daily_src.find(
-              "carnival_ok, carnival_detail, carnival_gained = _do_carnival_gift(")
-          < daily_src.find("action, slot = plan_next_action("))
+              "carnival_ok, carnival_detail, carnival_gained = carnival._do_carnival_gift(")
+          < daily_src.find("board_mod.plan_next_action("))
     check("风云宝箱失败不阻断五卡（只记摘要）",
           "风云宝箱{'完成' if box_ok else '失败'}" in daily_src)
     check("收益口径含风云宝箱", "box_gained" in daily_src)
-    check("未知界面 ESC 兜底已定义", "def _escape_recover(" in daily_src)
-    check("判据函数已定义", "def _is_box_page(" in daily_src
-          and "def _is_box_result_page(" in daily_src)
-    check("取证仍走统一入口", "record_flow_failure" not in daily_src)
+    check("未知界面 ESC 兜底已定义", "def _escape_recover(" in box_src)
+    check("判据函数已定义", "def _is_box_page(" in box_src
+          and "def _is_box_result_page(" in box_src)
+    check("取证仍走统一入口",
+          "record_flow_failure" not in daily_src
+          and "record_flow_failure" not in box_src)
 
     import suite_page_judgement_policy as policy
     check("风云宝箱面板判页已登记",
-          ("nshm_daily.py", "_is_box_page") in policy.REGISTRY)
+          ("nshm_daily_weekly_box.py", "_is_box_page") in policy.REGISTRY)
     check("开箱结果浮层判页已登记",
-          ("nshm_daily.py", "_is_box_result_page") in policy.REGISTRY)
+          ("nshm_daily_weekly_box.py", "_is_box_result_page") in policy.REGISTRY)
 
     import json
     example = json.loads((PROJECT_ROOT / "flow_configs.example.json").read_text(encoding="utf-8"))

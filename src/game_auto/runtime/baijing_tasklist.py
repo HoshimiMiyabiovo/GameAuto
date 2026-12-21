@@ -515,7 +515,10 @@ def _ensure_daily_tab(logger: logging.Logger, hwnd, stop_check=None) -> bool:
     """确保任务面板停在「日常」页：看「累计活跃度」在不在，不在则点左侧「日常」tab。"""
     if _stopped(stop_check):
         return False
-    if _ocr_best_match(logger, ("累计活跃度",), hwnd, min_conf=0.55):
+    # 排除「累计活跃度·周」（归一化后为「累计活跃度周」），防停在周常页时误判成日常页
+    if _ocr_best_match(
+        logger, ("累计活跃度",), hwnd, min_conf=0.55, exclude=("累计活跃度周",)
+    ):
         return True
     tab = _ocr_best_match(
         logger, ("日常",), hwnd, frac_region=TAB_COLUMN_REGION, min_conf=0.5, exclude=("周常",)
@@ -532,7 +535,9 @@ def _ensure_daily_tab(logger: logging.Logger, hwnd, stop_check=None) -> bool:
         hwnd = _ensure_window(logger, hwnd)
         if not hwnd:
             return False
-        if _ocr_best_match(logger, ("累计活跃度",), hwnd, min_conf=0.55):
+        if _ocr_best_match(
+            logger, ("累计活跃度",), hwnd, min_conf=0.55, exclude=("累计活跃度周",)
+        ):
             return True
     return False
 

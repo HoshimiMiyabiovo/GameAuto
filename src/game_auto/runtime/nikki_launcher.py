@@ -16,6 +16,7 @@ import re
 import time
 from typing import Callable, Optional, Tuple
 
+from ..services.safe_log import safe_debug
 from ..settings.paths import TEMPLATES_DIR
 from .window_ops import (
     click_screen_center as _click,
@@ -799,8 +800,9 @@ def enter_main_interface(
                     message = "游戏窗口未出现：启动器仍显示「软件更新」自更新完成弹窗"
                 elif _update_prompt_state(items)[0] is not None:
                     message = "游戏窗口未出现：启动器仍显示「有新版本」更新弹窗"
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - 诊断分支失败不能盖过「未找到窗口」本因
+                # 更新弹窗诊断失败时仍走通用文案，但把原因写进 debug，避免丢掉线索
+                safe_debug(logger, "[暖暖] 未找到窗口后识别更新弹窗失败（忽略）: %s", exc)
             _record_failure(
                 logger,
                 str(step.get("name") or "进入无限暖暖主界面"),

@@ -19,6 +19,7 @@ from ..settings import MIN_RUN_TIME, get_app_display_name, get_script_display_na
 from ..settings import manager as cm
 from ..runtime.automation_controller import AutomationController
 from ..runtime.process_supervisor import ProcessSupervisor
+from ..services.safe_log import safe_warning
 from ..services.utils import format_duration
 from ..storage.workflow_db import WorkflowDB
 from ..clients.mihoyo_sign import (
@@ -720,12 +721,8 @@ class FletGameAutoApp(FletAutomationMixin):
             elif view_key == "daily":
                 self._apply_mihoyo_sign_config_to_controls()
         except Exception as exc:  # noqa: BLE001 - 刷新失败不应阻塞 UI 切换
-            try:
-                self.controller.logger.warning(
-                    "[UI] 视图 %s 刷新配置失败：%s", view_key, exc)
-            except Exception:
-                # 日志记录本身失败，不能再写日志
-                pass
+            # 日志记录本身失败也不能再写日志（safe_warning 吞掉 logger 自身异常）
+            safe_warning(self.controller.logger, "[UI] 视图 %s 刷新配置失败：%s", view_key, exc)
 
     def _on_view_nav_click(self, e):
         self._switch_view(str(e.control.data))

@@ -40,6 +40,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..services.file_ownership import ensure_owner_full_control
+from ..services.safe_log import safe_debug
 
 # 放大倍数上限：面板通常 600~1000px 宽，×3 后 ~3000px；再大既慢又容易爆内存
 DEFAULT_SCALE = 3.0
@@ -83,11 +84,12 @@ def _region_from_frac(frac, rect) -> Optional[Tuple[int, int, int, int]]:
         return None
     try:
         from .flow_vision import _step_ocr_region
-
+    except ImportError:
+        # 兜底：flow_vision 不可用（测试桩/单独 import）时按同一公式手算
+        _step_ocr_region = None
+    if _step_ocr_region is not None:
+        # 只兜 ImportError：_step_ocr_region 自身的 bug 不能被静默回退到第二份公式
         return _step_ocr_region(frac, rect)
-    except Exception:
-        pass
-    # 兜底：flow_vision 不可用（测试桩/单独 import）时按同一公式手算
     try:
         fx0, fy0, fx1, fy1 = (float(v) for v in frac)
     except (TypeError, ValueError):
@@ -295,9 +297,5 @@ def capture_log_panel(
         return out
     except Exception as exc:  # noqa: BLE001 - 旁路取证，任何异常都只降级
         out["reason"] = f"exception: {exc}"[:200]
-        try:
-            if logger is not None:
-                logger.debug("[日志面板取证] 异常（已忽略）: %s", exc)
-        except Exception:
-            pass
+        safe_debug(logger, "[日志面板取证] 异常（已忽略）: %s", exc)
         return out

@@ -58,6 +58,20 @@ class _Bridge(QObject):
     def openStaminaConfigFile(self, game_key):
         return ""
 
+    # 2026-12-21 页面新增「随日常自动执行」页签：配置页会读周期流程开关，
+    # 桩补齐三个桥接槽，避免 QML 调不存在的函数刷 TypeError。
+    @Slot(result=str)
+    def getPeriodicFlows(self):
+        return "[]"
+
+    @Slot(str)
+    def savePeriodicSwitches(self, switches_json):
+        pass
+
+    @Slot(str)
+    def savePeriodicCloseSwitches(self, switches_json):
+        pass
+
 
 def test_source():
     print("[1] QML 结构")
@@ -103,7 +117,7 @@ Window {
         selector = obj.findChild(QObject, "staminaGameSelector")
         check("根节点存在", root is not None)
         check("卡片 ListView 存在", card_list is not None)
-        check("9 个游戏按钮存在", selector is not None and selector.property("count") == 9,
+        check("10 个游戏按钮存在", selector is not None and selector.property("count") == 10,
               selector.property("count") if selector is not None else None)
         if card_list is not None:
             check("只渲染当前 1 张卡", card_list.property("count") == 1,

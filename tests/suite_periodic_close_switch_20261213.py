@@ -302,10 +302,13 @@ def test_wiring_anchors():
     check("mixin 提供 getPeriodicFlows",
           hasattr(automation_mixin.AutomationView, "getPeriodicFlows"))
 
-    qml = (PROJECT_ROOT / "src" / "game_auto" / "ui" / "qml" / "views" /
-           "AutomationView.qml").read_text(encoding="utf-8")
+    # 2026-12-21：周期流程卡从自动化主页迁到「一条龙配置」页（StaminaConfigView）
+    views_dir = PROJECT_ROOT / "src" / "game_auto" / "ui" / "qml" / "views"
+    qml = (views_dir / "StaminaConfigView.qml").read_text(encoding="utf-8")
+    auto_qml = (views_dir / "AutomationView.qml").read_text(encoding="utf-8")
     check("QML 接 savePeriodicCloseSwitches", "bridge.savePeriodicCloseSwitches(" in qml)
     check("QML 接 onCloseSwitchesChanged", "onCloseSwitchesChanged" in qml)
+    check("自动化主页不再接周期关闭开关", "savePeriodicCloseSwitches" not in auto_qml)
 
     card = (PROJECT_ROOT / "src" / "game_auto" / "ui" / "qml" / "components" /
             "PeriodicFlowSwitchesCard.qml").read_text(encoding="utf-8")

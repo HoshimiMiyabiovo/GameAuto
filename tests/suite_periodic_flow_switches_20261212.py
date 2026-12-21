@@ -332,18 +332,23 @@ def test_wiring_anchors():
           "is_periodic_flow_enabled(flow_key)" in inspect.getsource(tbr._run_pending_version_cycle_flow))
     check("周期层用统一开关",
           "is_periodic_flow_enabled(flow_key)" in inspect.getsource(tbr._run_pending_interval_flow))
-    qml = (PROJECT_ROOT / "src" / "game_auto" / "ui" / "qml" / "views" / "AutomationView.qml").read_text(encoding="utf-8")
+    # 2026-12-21：卡片从自动化主页迁到「一条龙配置」页（StaminaConfigView），
+    # 主页只留开启/顺序/启动方式/运行选项；接线锚点跟着新宿主走。
+    views_dir = PROJECT_ROOT / "src" / "game_auto" / "ui" / "qml" / "views"
+    qml = (views_dir / "StaminaConfigView.qml").read_text(encoding="utf-8")
+    auto_qml = (views_dir / "AutomationView.qml").read_text(encoding="utf-8")
     check("QML 调 getPeriodicFlows", "bridge.getPeriodicFlows()" in qml)
     check("QML 调 savePeriodicSwitches", "bridge.savePeriodicSwitches(" in qml)
+    check("自动化主页不再挂周期流程卡", "PeriodicFlowSwitchesCard" not in auto_qml)
     card = (PROJECT_ROOT / "src" / "game_auto" / "ui" / "qml" / "components" /
             "PeriodicFlowSwitchesCard.qml").read_text(encoding="utf-8")
     check("卡片含开关 objectName 锚点", "periodicSwitch_" in card)
     check("卡片含 renderedCount/setSwitch 可测面",
           "renderedCount" in card and "function setSwitch" in card)
-    # 宿主版式：缺 fillWidth 卡片会退回内容隐式宽（比右栏其它卡窄一截、说明不换行），
+    # 宿主版式：卡片必须铺满滚动区宽（缺宽度会退回内容隐式宽、说明不换行）；
     # 缺 padding 会让标题与末行开关贴死卡片边框；行文本不省略会在窄窗口压出卡片。
     host_block = qml.split("PeriodicFlowSwitchesCard {", 1)[1].split("}", 1)[0]
-    check("宿主给卡片 Layout.fillWidth", "Layout.fillWidth: true" in host_block, host_block[:120])
+    check("宿主给卡片铺满宽度", "width: parent.width" in host_block, host_block[:120])
     check("卡片自带内边距", "padding: 14" in card)
     check("开关行右省略防溢出", "elide: Text.ElideRight" in card)
 

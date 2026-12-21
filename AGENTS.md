@@ -11,8 +11,8 @@
 | [03-ui-qml.md](docs/conventions/03-ui-qml.md) | QML 视图回收、PyHuskarUI 避坑、@Slot 返回值、桥接 | 改 UI/QML/bridge |
 | [04-game-flows.md](docs/conventions/04-game-flows.md) | 各游戏进入主界面、日常/月度流程、页面判定铁律；按游戏拆在 `04-game-flows/`（zzz/wuwa/nikki/hsr/genshin/baijing/yihuan/endfield/azur/petit-planet/nshm/silver-palace/nexus-anima + gacha/monthly-shops） | 改流程或模板点击 |
 | [05-daily-progress.md](docs/conventions/05-daily-progress.md) | 每日进度口径、API 回填、日志复核、签到双写 | 改进度/日报/统计 |
-| [06-robustness.md](docs/conventions/06-robustness.md) | 长等待可中断、OCR 铁律、fail-safe、finally 收尾、失败诊断 | 改执行链路 |
-| [07-operations.md](docs/conventions/07-operations.md) | 定时任务补跑、更新日历、薅羊毛、月度合成/周常 | 改调度与后台任务 |
+| [06-robustness.md](docs/conventions/06-robustness.md) | 长等待可中断、OCR 铁律、fail-safe、finally 收尾、失败诊断；按主题拆在 `06-robustness/`（stability / ocr-and-templates / window-and-input / logging-and-guards / failure-diagnosis） | 改执行链路 |
+| [07-operations.md](docs/conventions/07-operations.md) | 定时任务补跑、更新日历、薅羊毛、月度合成/周常；按主题拆在 `07-operations/`（wool-sites / wool-troubleshooting / scheduling / monthly-and-shops） | 改调度与后台任务 |
 | [08-game-config.md](docs/conventions/08-game-config.md) | 第三方脚本刷本配置、flow_configs 本地/示例拆分 | 改刷本配置 |
 
 ## 游戏档案（插件式）

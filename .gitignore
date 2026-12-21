@@ -78,6 +78,8 @@ desktop.ini
 .trae/
 .claude/
 .workbuddy/
+# DuMate 本地工具状态目录（会话产物，不入库，2026-12-22 批次提交前兜底）
+.dumate/
 
 # Tesseract OCR binaries (bundled separately)
 tools/tesseract/
@@ -141,3 +143,8 @@ storage/cache/
 /case_*/
 # 一次性探针脚本产物（OCR/模板取样等临时文件，不入库）
 /data/tmp/
+
+# 一次性 OCR/取样截图输出目录（排查临时产物，不入库，2026-12-22 批次提交前兜底）
+/output/
+# 白银之城 ok-sp 运行时状态目录（类比 /data/okww/ /data/okhna/，不入库）
+/data/oksp/

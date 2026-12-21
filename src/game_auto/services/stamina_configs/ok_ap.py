@@ -54,7 +54,25 @@ class OkApConfigAdapter(JsonConfigAdapter):
         }
 
     def _fields(self, data: Dict[str, Any]) -> List[FieldSpec]:
-        return [
+        fields: List[FieldSpec] = [
+            FieldSpec(
+                "home_daily", "一条龙「家园每日」", "bool", "daily", ("家园每日",),
+                help="ok-ap DailyTask.json 的家园每日任务开关", group="onedragon",
+            ),
+            FieldSpec(
+                "daily_harvest", "一条龙「每日收菜」", "bool", "daily", ("每日收菜",),
+                help="ok-ap DailyTask.json 的每日收菜开关", group="onedragon",
+            ),
+            FieldSpec(
+                "home_orders", "一条龙「一键家园订单」", "bool", "daily", ("一键家园订单",),
+                help="ok-ap DailyTask.json 的一键家园订单开关", group="onedragon",
+            ),
+            FieldSpec(
+                "update_inventory", "一条龙「更新背包库存」", "bool", "daily", ("更新背包库存",),
+                help="ok-ap DailyTask.json 的更新背包库存开关", group="onedragon",
+            ),
+        ]
+        fields += [
             FieldSpec(
                 "enable_commission", "启用「委托每日」", "bool", "daily",
                 ("委托每日",),
@@ -73,3 +91,4 @@ class OkApConfigAdapter(JsonConfigAdapter):
                 help="关闭时由 ok-ap 自己打；开启后交给游戏内自动战斗并领取奖励",
             ),
         ]
+        return fields

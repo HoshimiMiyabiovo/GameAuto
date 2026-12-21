@@ -55,6 +55,7 @@ from .baijing_scene import (
     _on_memory_detail_page,
 )
 from .baijing_tasklist import (
+    CLAIM_ALL_TEXTS,
     _ensure_task_list_open,
     _find_row_button,
     _return_to_task_panel,
@@ -334,6 +335,19 @@ STAGE_BATTLE_TASKS = (
 
 
 
+# ── 周常一键领取（2026-12-21 截图实测 @1919x1079） ──
+# 日常 tab 底下紧接「周常」tab（实测 (205,490) → (0.107,0.454)，conf=1.00）。
+# 页面唯一特征是「累计活跃度·周」（归一化后「累计活跃度周」，conf=1.00）；
+# 判定必须只走正向子串，不能借 _ocr_best_match——它的反向子串规则会让日常页的
+# 「累计活跃度」误命中「累计活跃度周」。底栏「一键领取」实测 (1717,842) → (0.895,0.780)。
+WEEKLY_TAB_TEXTS = ("周常",)
+WEEKLY_TAB_REGION = (0.0, 0.20, 0.16, 0.72)
+WEEKLY_TAB_FALLBACK = (0.107, 0.454)
+WEEKLY_PAGE_MARKER = "累计活跃度周"
+WEEKLY_CLAIM_ALL_REGION = (0.72, 0.72, 0.98, 0.88)
+WEEKLY_CLAIM_MAX_ROUNDS = 2
+
+
 # ── 叶脉联结领取（2026-10-18 截图实测） ──
 # 日常完毕后：点左侧「叶脉联结」tab →「任务总览」→「全部领取」。
 # 叶脉联结页含本日/本周/本期任务（如「日常任务累计活跃度达到100」），
@@ -356,6 +370,27 @@ LEAF_TAB_REGION = (0.0, 0.20, 0.16, 0.72)
 
 
 LEAF_TAB_FALLBACK = (0.10, 0.55)     # 实测 tab 中心 (208,596)@1919x1079 → (0.108,0.553)
+
+
+# 叶脉联结「任务总览」内左侧子页签（2026-12-21 1919x1079 截图实测）。
+# 主 tab 列右界 ≈ 0.167，右侧任务行文案左界 ≈ 0.30（行内含「周常任务」「本周」「本期」），
+# 故搜索区严格卡在 (0.16, 0.24, 0.30, 0.56) 避免误点左侧主 tab 或右侧任务说明。
+LEAF_SUBTAB_REGION = (0.16, 0.24, 0.30, 0.56)
+
+LEAF_DAILY_TAB_TEXTS = ("本日任务",)
+LEAF_DAILY_TAB_FALLBACK = (0.229, 0.305)
+
+LEAF_WEEKLY_TAB_TEXTS = ("本周任务",)
+LEAF_WEEKLY_TAB_FALLBACK = (0.229, 0.389)
+
+LEAF_PERIOD_TAB_TEXTS = ("本期任务",)
+LEAF_PERIOD_TAB_FALLBACK = (0.227, 0.470)
+
+LEAF_SUBTABS = (
+    ("本日任务", LEAF_DAILY_TAB_TEXTS, LEAF_DAILY_TAB_FALLBACK),
+    ("本周任务", LEAF_WEEKLY_TAB_TEXTS, LEAF_WEEKLY_TAB_FALLBACK),
+    ("本期任务", LEAF_PERIOD_TAB_TEXTS, LEAF_PERIOD_TAB_FALLBACK),
+)
 
 
 
@@ -1483,6 +1518,119 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
 
 
 
+def _on_weekly_tab(logger: logging.Logger, hwnd) -> bool:
+    """确认当前任务面板停在「周常」页（只做正向子串，防日常页「累计活跃度」误命中）。"""
+    results = ocr_window_content(logger, hwnd=hwnd)
+    if not results:
+        return False
+    for r in results:
+        try:
+            conf = float(r.get("confidence") or 0.0)
+        except Exception:
+            conf = 0.0
+        if conf < 0.55:
+            continue
+        tnorm = _normalize_text(str(r.get("text") or ""))
+        if WEEKLY_PAGE_MARKER in tnorm:
+            logger.info(
+                "[白荆回廊·日常] 确认已在「周常」页（%r conf=%.2f）",
+                r.get("text"),
+                conf,
+            )
+            return True
+    return False
+
+
+def _wait_weekly_tab(
+    logger: logging.Logger, hwnd, timeout: float = 8.0, stop_check=None
+) -> bool:
+    """轮询等待进入任务面板「周常」页。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _stopped(stop_check):
+            return False
+        hwnd = _ensure_window(logger, hwnd)
+        if not hwnd:
+            return False
+        if _on_weekly_tab(logger, hwnd):
+            return True
+        time.sleep(1.0)
+    return False
+
+
+def _claim_weekly_rewards(logger: logging.Logger, hwnd, stop_check=None) -> bool:
+    """周常页一键领取：切左侧「周常」tab → 确认进入周常页 → 点「一键领取」→ 关奖励弹窗。
+
+    2026-12-21 截图实测：日常底下的「周常」tab 有独立的「累计活跃度·周」与任务列表，
+    奖励与日常 tab 不互通。只在确认进入周常页且 OCR 命中底栏「一键领取」时点击
+    （不做无文字比例盲点，避免无奖励时误点）。返回 True 表示已完成检查/领取，
+    False 表示未进入周常页或被中断。
+    """
+    if _stopped(stop_check):
+        return False
+    hwnd = _ensure_window(logger, hwnd)
+    if not hwnd:
+        return False
+    if not _ensure_task_list_open(logger, hwnd, stop_check=stop_check):
+        logger.warning("[白荆回廊·日常] 周常领取前无法确认任务面板在屏，跳过周常领取")
+        return False
+    entered = _on_weekly_tab(logger, hwnd)
+    if not entered:
+        tab = _ocr_best_match(
+            logger, WEEKLY_TAB_TEXTS, hwnd, frac_region=WEEKLY_TAB_REGION, min_conf=0.45
+        )
+        if tab:
+            _pyautogui_click_guarded(*tab["center"])
+            logger.info("[白荆回廊·日常] 点击「周常」tab @ %s", tab["center"])
+            entered = _wait_weekly_tab(
+                logger, hwnd, timeout=8.0, stop_check=stop_check
+            )
+        else:
+            logger.warning("[白荆回廊·日常] OCR 未找到「周常」tab，尝试比例兜底")
+    if not entered:
+        _click_ratio(logger, hwnd, WEEKLY_TAB_FALLBACK, "「周常」tab（比例兜底）")
+        entered = _wait_weekly_tab(
+            logger, hwnd, timeout=8.0, stop_check=stop_check
+        )
+    if not entered:
+        logger.warning("[白荆回廊·日常] 未进入周常页，跳过周常领取")
+        return False
+    time.sleep(0.8)
+    clicked = 0
+    for rnd in range(1, WEEKLY_CLAIM_MAX_ROUNDS + 1):
+        if _stopped(stop_check):
+            return False
+        hwnd = _ensure_window(logger, hwnd)
+        if not hwnd:
+            return False
+        hit = _ocr_best_match(
+            logger,
+            CLAIM_ALL_TEXTS,
+            hwnd,
+            frac_region=WEEKLY_CLAIM_ALL_REGION,
+            min_conf=0.55,
+            exclude=("已领取",),
+        )
+        if not hit:
+            if rnd == 1:
+                logger.info("[白荆回廊·日常] 周常页未见「一键领取」按钮，当前无可领奖励")
+            break
+        _pyautogui_click_guarded(*hit["center"])
+        clicked += 1
+        logger.info(
+            "[白荆回廊·日常] 周常第 %s 次点击「一键领取」@ %s", rnd, hit["center"]
+        )
+        time.sleep(1.5)
+        for _ in range(2):
+            if _stopped(stop_check):
+                break
+            if not _dismiss_overlay(logger, hwnd):
+                break
+            time.sleep(0.8)
+    logger.info("[白荆回廊·日常] 周常领取步骤完成（一键领取x%s）", clicked)
+    return True
+
+
 def _claim_leaf_vein_rewards(logger: logging.Logger, hwnd, stop_check=None) -> bool:
     """叶脉联结页领取：点左侧 tab → 任务总览 → 全部领取 → 关奖励弹窗。
 
@@ -1534,22 +1682,40 @@ def _claim_leaf_vein_rewards(logger: logging.Logger, hwnd, stop_check=None) -> b
     else:
         _click_ratio(logger, hwnd, LEAF_OVERVIEW_BTN, "「任务总览」（比例兜底）")
     time.sleep(1.5)
-    # 4) 全部领取（OCR 优先，比例兜底）
-    hit = _ocr_best_match(logger, ("全部领取",), hwnd, min_conf=0.55)
-    if hit:
-        _pyautogui_click_guarded(*hit["center"])
-        logger.info('[白荆回廊·日常] 点击「全部领取」@ %s', hit['center'])
-    else:
-        _click_ratio(logger, hwnd, LEAF_CLAIM_ALL_BTN, "「全部领取」（比例兜底）")
-    time.sleep(2.0)
-    # 5) 领取后可能出奖励弹窗，关掉（最多两轮）
-    for _ in range(2):
+    # 4) 依次切换「本日任务 / 本周任务 / 本期任务」三个子页签，分别点「全部领取」并关弹窗。
+    #    2026-12-21 用户反馈：此前只领当前默认子页签（多为本日任务），本周与本期奖励
+    #    不会一起领；全部走一次也能兼容游戏记住上次子页签的情况。
+    for tab_label, tab_texts, tab_fallback in LEAF_SUBTABS:
         if _stopped(stop_check):
-            break
-        if not _dismiss_overlay(logger, hwnd):
-            break
+            return False
+        sub = _ocr_best_match(
+            logger, tab_texts, hwnd, frac_region=LEAF_SUBTAB_REGION, min_conf=0.45
+        )
+        if sub:
+            _pyautogui_click_guarded(*sub["center"])
+            logger.info("[白荆回廊·日常] 切换「%s」子页签 @ %s", tab_label, sub["center"])
+        else:
+            _click_ratio(
+                logger, hwnd, tab_fallback, f"「{tab_label}」子页签（比例兜底）"
+            )
         time.sleep(0.8)
-    logger.info("[白荆回廊·日常] 叶脉联结领取步骤完成")
+        hit = _ocr_best_match(logger, ("全部领取",), hwnd, min_conf=0.55)
+        if hit:
+            _pyautogui_click_guarded(*hit["center"])
+            logger.info("[白荆回廊·日常] 「%s」点击「全部领取」@ %s", tab_label, hit["center"])
+        else:
+            _click_ratio(
+                logger, hwnd, LEAF_CLAIM_ALL_BTN, f"「{tab_label}」全部领取（比例兜底）"
+            )
+        time.sleep(1.5)
+        # 5) 领取后可能出奖励弹窗，先关掉再切下一个子页签（最多两轮）
+        for _ in range(2):
+            if _stopped(stop_check):
+                break
+            if not _dismiss_overlay(logger, hwnd):
+                break
+            time.sleep(0.8)
+    logger.info("[白荆回廊·日常] 叶脉联结领取步骤完成（本日/本周/本期）")
     return True
 
 

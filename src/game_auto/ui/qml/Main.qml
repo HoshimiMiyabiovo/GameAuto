@@ -198,7 +198,7 @@ HusWindow {
 
                     initModel: [
                         { key: "automation",      label: "自动化运行",     iconSource: HusIcon.PlayCircleOutlined },
-                        { key: "stamina_config",  label: "脚本刷本配置",   iconSource: HusIcon.SettingOutlined },
+                        { key: "stamina_config",  label: "一条龙配置",     iconSource: HusIcon.SettingOutlined },
                         { key: "tool_manager",    label: "脚本管理",       iconSource: HusIcon.AppstoreOutlined },
                         { key: "disk_manager",    label: "磁盘管理",       iconSource: HusIcon.HddOutlined },
                         { key: "wool",             label: "薅羊毛集合",     iconSource: HusIcon.WalletOutlined },

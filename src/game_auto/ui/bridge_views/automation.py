@@ -56,7 +56,7 @@ class _BridgeBatchObserver:
                 {
                     "app_key": it.app_key,
                     "display_name": it.task_name,
-                    "script_choice": it.script_label,
+                    "script_choice": it.script_choice or it.script_label,
                     "state": "pending",
                 }
                 for it in items
@@ -373,17 +373,38 @@ class AutomationView:
     def getPeriodicFlows(self) -> str:
         """返回全部周期门控流程及当前开关状态。
 
-        JSON 数组：[{"flow_key","label","cycle","game","enabled","close_on_finish"}]；
+        JSON 数组：[{"flow_key","label","cycle","game","enabled","close_on_finish",
+        "status_icon","status_text","status_kind"}]；
         enabled 语义与调度层一致（app_config 显式开关 → flow_configs.enabled 回落）。
         close_on_finish（2026-12-13）回显该流程的 close_process_on_finish，给 GUI
         「跑完关游戏」开关用；读不到按 False——与 run_flow 里 `cfg.get(
         "close_process_on_finish", False)` 的代码默认值保持一致，别在界面上显示成
         「会关」而实际不关。
+        status_*（2026-12-21）：本周期到底做没做。用户问到「这个月买了没 / 这周
+        打了没」时，此前只能在运行日志里翻批次收尾那几行；这里复用批次巡检的
+        同一套判定（`periodic_status` 读 task_meta 标记 + `external_handoff` 读
+        外部工具自己的进度文件），交接出去的项（崩铁余烬→三月七、恶名狩猎→
+        OneDragon）用外部实际进度顶替「已停用」。status_kind 只负责配色：ok /
+        warn / muted，判定口径不在界面侧重复实现。
         """
         try:
-            from ...runtime.task_batch_runner import iter_periodic_flows
+            from ...runtime.task_batch_runner import iter_periodic_flows, periodic_specs_for_ui
             from ...runtime.background_template_runner import is_periodic_flow_enabled
             from ...runtime.foreground_flow_runner import _load_flow_config
+            from ...runtime import external_handoff, periodic_status
+
+            specs = {}
+            try:
+                specs = {spec.flow_key: spec for spec in periodic_specs_for_ui()}
+            except Exception as exc:  # noqa: BLE001 - 周期清单读不到就只回显开关
+                logger.debug("[Bridge] 读取周期项清单失败: %s", exc)
+            # 外部交接项：一次读完，避免逐行重复解析 YAML
+            external_map = external_handoff.flow_key_map()
+            external_progress = {}
+            try:
+                external_progress = {p.key: p for p in external_handoff.collect()}
+            except Exception as exc:  # noqa: BLE001 - 外部文件千奇百怪，界面不能白屏
+                logger.debug("[Bridge] 读取外部交接进度失败: %s", exc)
 
             rows = []
             for row in iter_periodic_flows():
@@ -393,15 +414,64 @@ class AutomationView:
                 except Exception as exc:  # noqa: BLE001 - 见上：逐条降级
                     logger.debug("[Bridge] 读取流程 %s 关闭开关失败: %s", row["flow_key"], exc)
                     flow_cfg = {}
+                enabled = is_periodic_flow_enabled(row["flow_key"])
+                icon, text, kind = self._periodic_status_cells(
+                    row["flow_key"], specs, external_map, external_progress, enabled
+                )
                 rows.append({
                     **row,
-                    "enabled": is_periodic_flow_enabled(row["flow_key"]),
+                    "enabled": enabled,
                     "close_on_finish": bool(flow_cfg.get("close_process_on_finish", False)),
+                    "status_icon": icon,
+                    "status_text": text,
+                    "status_kind": kind,
                 })
             return json.dumps(rows, ensure_ascii=False)
         except Exception as exc:
             logger.warning("[Bridge] 读取周期流程列表失败: %s", exc)
             return "[]"
+
+    @staticmethod
+    def _periodic_status_cells(flow_key, specs, external_map, external_progress, enabled):
+        """单条周期流程的进度单元格 (icon, text, kind)。
+
+        判定与批次巡检完全同源：交接出去的项只在「通用判定 == 已停用」时才被
+        外部进度顶替——外部文件读不到时仍回落到「已停用 + 最后确认时间」，
+        不会把 unknown 伪装成已完成。
+        """
+        from ...runtime import external_handoff, periodic_status
+
+        periodic_icons = {"done": "✅", "overdue": "⚠️", "handoff": "⏭", "never": "❓"}
+        external_icons = {
+            "done": "✅", "partial": "⚠️", "waiting": "⏳",
+            "disabled": "⏭", "unknown": "❓",
+        }
+        spec = specs.get(flow_key)
+        if spec is None:
+            return "", "", "muted"
+        try:
+            from ...settings.paths import WORKFLOW_DB_PATH
+            from ...storage.workflow_db import WorkflowDB
+
+            stored = WorkflowDB(str(WORKFLOW_DB_PATH)).get_task_meta(periodic_status.meta_key(spec))
+        except Exception as exc:  # noqa: BLE001 - 标记读不到按「从无记录」报，不猜
+            logger.debug("[Bridge] 读取周期标记失败(%s): %s", flow_key, exc)
+            stored = None
+        state = periodic_status.evaluate(spec, stored=stored, enabled=enabled)
+        if flow_key in external_map and state.status == periodic_status.STATUS_HANDOFF:
+            progress = external_progress.get(external_map[flow_key])
+            if progress is not None:
+                kind = {
+                    external_handoff.STATUS_DONE: "ok",
+                    external_handoff.STATUS_WAITING: "muted",
+                    external_handoff.STATUS_DISABLED: "muted",
+                }.get(progress.status, "warn")
+                return external_icons.get(progress.status, "•"), progress.detail, kind
+        kind = {
+            periodic_status.STATUS_DONE: "ok",
+            periodic_status.STATUS_HANDOFF: "muted",
+        }.get(state.status, "warn")
+        return periodic_icons.get(state.status, "•"), state.detail, kind
 
     @Slot(str)
     def savePeriodicSwitches(self, switches_json: str):
@@ -762,6 +832,7 @@ class AutomationView:
         result: Optional[BatchOutcome] = None
         run_error: Optional[Exception] = None
         scheduled_shutdown = False
+        batch_generation = getattr(self, "_run_generation", 0)
         try:
             controller = self._get_controller()
             self.emit_event("status", title="正在运行", body="自动化任务已启动", tone=TONE_RUNNING)
@@ -796,16 +867,30 @@ class AutomationView:
             for warning in warnings:
                 self.emit_event("log", message=f"[警告] {warning}")
 
-            # 邮件/关机统一延迟到"当天所有批次 + 定时任务 + 更新补跑"结束后
-            # 各执行一次：按批次各自发会重复发日报，共享开关也会被后续批次覆盖。
-            # 状态机在 services/post_run.py；这里只接处置结果。
-            plan: FinalizePlan = self._post_run().begin(
-                email_on_finish=email_on_finish,
-                shutdown_on_finish=shutdown_on_finish,
-                report=report,
-                warnings=warnings,
+            # Agent 暂停（agent.host.pause）走用户停止链路中止本批，但暂停不是收工：
+            # 抑制本批的邮件/关机收尾（按代际号匹配，避免误伤 wool 等其他后台流程
+            # 留下的旧标记），恢复时新批次会正常收尾。
+            suppressed_generation = getattr(self, "_post_run_suppressed_generation", None)
+            suppress_post_run = (
+                suppressed_generation is not None and suppressed_generation == batch_generation
             )
-            scheduled_shutdown = plan.shutdown_scheduled
+            if suppress_post_run:
+                self._post_run_suppressed_generation = None
+            if suppress_post_run:
+                logger.info("[暂停] 批次已中止并保留待恢复队列，跳过邮件/关机收尾")
+                plan = FinalizePlan()
+                scheduled_shutdown = False
+            else:
+                # 邮件/关机统一延迟到"当天所有批次 + 定时任务 + 更新补跑"结束后
+                # 各执行一次：按批次各自发会重复发日报，共享开关也会被后续批次覆盖。
+                # 状态机在 services/post_run.py；这里只接处置结果。
+                plan = self._post_run().begin(
+                    email_on_finish=email_on_finish,
+                    shutdown_on_finish=shutdown_on_finish,
+                    report=report,
+                    warnings=warnings,
+                )
+                scheduled_shutdown = plan.shutdown_scheduled
 
             # 一条龙结束后主动刷新每日进度，让 DailyView 立即看到今日记录
             try:

@@ -34,6 +34,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
+from ..services.safe_log import safe_warning
 from .azur_promilia_kcp import GachaRecord, KcpReassembler, collect_records
 
 LOGGER = logging.getLogger("GameAutomation")
@@ -223,6 +224,7 @@ class _PyDivertBackend:
         handle = self._handle
         if handle is None:
             return
+        send_failed_logged = False
         while not self._stop.is_set():
             try:
                 packet = handle.recv()
@@ -235,8 +237,16 @@ class _PyDivertBackend:
             finally:
                 try:
                     handle.send(packet)
-                except Exception:
-                    pass  # 回注失败（句柄已关）时不必再放大错误
+                except Exception as exc:
+                    # 正常停止时句柄已关，回注失败属预期；运行中回注失败只记首条，
+                    # 避免每包刷屏，也避免静默吞掉「驱动/句柄坏了」的线索。
+                    if not self._stop.is_set() and not send_failed_logged:
+                        send_failed_logged = True
+                        safe_warning(
+                            LOGGER,
+                            "[蓝原抓包] 报文回注失败（后续同类不再记；请检查 WinDivert 句柄/驱动）: %s",
+                            exc,
+                        )
             try:
                 # 队列满说明消费端跟不上，丢包比无限堆内存安全
                 self._queue.put_nowait(payload)

@@ -174,6 +174,22 @@ def _launch_qml_ui(dep_report=None) -> None:
     _webui_starter.timeout.connect(_start_webui_background)
     _webui_starter.start(5000)
 
+    # ── Agent 本地控制面：仅当 app_config.json 的 agent.enabled=true 时启动 ──
+    # 默认关闭；网关只绑 127.0.0.1 并要求 Bearer token，见 agent/server.py。
+    def _start_agent_background():
+        try:
+            from game_auto.agent.server import start_agent_gateway
+            info = start_agent_gateway(bridge)
+            if info:
+                ui_logger.info("[Agent] 本地 Agent 控制面已启动 http://127.0.0.1:%s", info.get("port"))
+        except Exception as exc:
+            ui_logger.warning("[Agent] 后台启动异常: %s", exc)
+
+    _agent_starter = QTimer()
+    _agent_starter.setSingleShot(True)
+    _agent_starter.timeout.connect(_start_agent_background)
+    _agent_starter.start(6000)
+
     # 将 UILogHandler 挂到 GameAutomation logger，后端日志自动转发到 QML
     game_logger = logging.getLogger("GameAutomation")
     ui_log_handler = UILogHandler()
@@ -238,6 +254,12 @@ def _launch_qml_ui(dep_report=None) -> None:
             watchdog.stop()
         except Exception as exc:
             ui_logger.debug("[退出] 停止看门狗失败: %s", exc)
+        try:
+            from ..agent.server import stop_agent_gateway
+            stop_agent_gateway()
+            ui_logger.info("[退出] 已停止 Agent 网关")
+        except Exception as exc:
+            ui_logger.debug("[退出] 停止 Agent 网关失败: %s", exc)
         try:
             if bridge._controller is not None:
                 bridge._controller.stop_current_task = True

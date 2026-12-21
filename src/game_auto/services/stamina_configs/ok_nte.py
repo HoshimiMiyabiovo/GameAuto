@@ -21,19 +21,40 @@ class OkNteConfigAdapter(JsonConfigAdapter):
 
     def _resolve_files(self) -> Dict[str, Path]:
         root = script_root(self.app_config, self.app_key)
-        return {
-            "routine": root
-            / "data"
-            / "apps"
-            / "ok-nte"
-            / "working"
-            / "configs"
-            / "DailyRoutineTaskConfigs.json"
-        }
+        configs = root / "data" / "apps" / "ok-nte" / "working" / "configs"
+        files = {"routine": configs / "DailyRoutineTaskConfigs.json"}
+        daily = configs / "DailyTask.json"
+        if daily.is_file():
+            files["daily"] = daily
+        return files
 
     def _fields(self, data: Dict[str, Any]) -> List[FieldSpec]:
         prefix = ("daily_anomaly",)
-        return [
+        fields: List[FieldSpec] = []
+        if "daily" in self._files:
+            # 一条龙（DailyTask）的总开关/领取开关：默认值取脚本当前配置，不存在的键不生成
+            daily = data.get("daily") or {}
+            if "Exit After Task" in daily:
+                fields.append(FieldSpec(
+                    "exit_after_task", "跑完关游戏（Exit After Task）", "bool", "daily",
+                    ("Exit After Task",),
+                    help="ok-nte 一条龙结束后退出游戏/脚本", group="onedragon",
+                ))
+            claim = (data.get("routine") or {}).get("daily_claim")
+            if isinstance(claim, dict):
+                for key, label in (
+                    ("邮件", "领取邮件"),
+                    ("活跃度奖励", "领取活跃度奖励"),
+                    ("环期任务奖励", "领取环期任务奖励"),
+                ):
+                    if key in claim:
+                        fields.append(FieldSpec(
+                            "daily_claim_" + {"邮件": "mail", "活跃度奖励": "activity",
+                                             "环期任务奖励": "period"}[key],
+                            f"一条龙「{label}」", "bool", "routine", ("daily_claim", key),
+                            help="ok-nte 一条龙 DailyClaimTask 的领取开关", group="onedragon",
+                        ))
+        fields += [
             FieldSpec(
                 "stamina_cost", "目标消耗体力", "int", "routine",
                 prefix + ("目标消耗体力",), min_value=0, max_value=999,
@@ -65,3 +86,4 @@ class OkNteConfigAdapter(JsonConfigAdapter):
                 options=tuple(str(i) for i in range(1, 7)),
             ),
         ]
+        return fields

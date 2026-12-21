@@ -110,6 +110,7 @@
 | `runtime/process_supervisor.py` | 187 | 进程快照/查杀/进程树 |
 | `runtime/window_detector.py` | 16 | 窗口检测薄封装 |
 | `runtime/window_ops.py` | 135 | 窗口矩形/点击/OCR/遮挡复核统一实现 |
+| `runtime/ap_popup_guard.py` | 354 | 蓝色星原「上限已满」弹窗守卫（守护线程 + OCR 三件套判据，点确认后复查） |
 | `runtime/ui_coords.py` | 45 | 基准坐标 → 窗口坐标 |
 | `runtime/click_sequence.py` | 587 | 点击序列录制/回放 |
 | `runtime/background_template_runner.py` | 458 | 月度/周常/版本周期/羊毛后台包装 |
@@ -223,7 +224,7 @@
 | 文件 | 行数 | 职责 |
 |---|---|---|
 | `base.py` | 298 | 适配器基类、`FieldSpec`、备份/原子替换 |
-| `registry.py` | 67 | 适配器注册与清单 |
+| `registry.py` | 82 | 适配器注册与清单 |
 | `yaml_adapter.py` | 49 | YAML round-trip 基类 |
 | `bettergi.py` | 138 | 原神 BetterGI |
 | `ok_ww.py` | 64 | 鸣潮 ok-ww |
@@ -234,6 +235,7 @@
 | `zzz_one_dragon.py` | 332 | 绝区零 OneDragon（YAML） |
 | `ok_ap.py` | 65 | 蓝色星原 ok-ap |
 | `ok_hna.py` | 74 | 因缘精灵 ok-hna |
+| `ok_sp.py` | 160 | 白银之城 ok-sp（一条龙 + 历练） |
 
 ## 9. `ui/` 界面
 
@@ -306,6 +308,7 @@
 | `bench_ocr_engines.py` | OCR 引擎基准 |
 | `fetch_wiki_snapshot.py` | wiki 快照抓取 |
 | `azur_capture_elevated.py` | 蓝色星原提权抓包 |
+| `kill_silver_palace_admin.py` | 提权强杀卡死的白银之城（启动器/监控/客户端） |
 | `migrate_data_layout_20261029.py` | 数据目录迁移（一次性） |
 
 ### `scripts/`

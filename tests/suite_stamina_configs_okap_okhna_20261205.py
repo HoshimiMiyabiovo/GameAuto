@@ -216,7 +216,7 @@ def test_ok_hna(tmp: Path):
 def test_registry():
     print("[3] 注册表")
     keys = {cls.game_key for cls in ADAPTER_CLASSES}
-    check("注册表含 9 个适配器", len(ADAPTER_CLASSES) == 9, str(keys))
+    check("注册表含 10 个适配器", len(ADAPTER_CLASSES) == 10, str(keys))
     check("注册 azur_promilia", "azur_promilia" in keys)
     check("注册 nexus_anima", "nexus_anima" in keys)
 

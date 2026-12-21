@@ -2903,7 +2903,11 @@
         "favor_contact": "阿初",
         "photo_timeout_sec": 90,
         "refresh_unknown_cards": true,
-        "_comment": "refresh_unknown_cards=true 表示不认识的卡（竞技/副本/探索/身份/创意工坊…）会点右上角刷新换任务，判据是「这张卡的卡名变了」；换不掉就记进摘要不再空点。max_rounds 是看板轮次上限（每轮只做一个动作：领一张 / 跑一个子任务 / 刷一次），刷不认识的卡成功一次也只算一轮——12-15 实机单卡连刷 9 次才出好感度，所以给 30 轮（单卡连续刷新上限由步骤参数 refresh_max_per_slot 或模块默认 REFRESH_MAX_PER_SLOT=15 控制）。favor_contact 是好感度子任务里点哪个联系人（默认阿初）；favor_timeout_sec 是这条子任务的预算；photo_timeout_sec 是拍照子任务（回车/点空白/ESC 整条链）的预算。",
+        "subscene_exit_point_frac": [
+          0.826,
+          0.2009
+        ],
+        "_comment": "refresh_unknown_cards=true 表示不认识的卡（竞技/副本/探索/身份/创意工坊…）会点右上角刷新换任务，判据是「这张卡的卡名变了」；换不掉就记进摘要不再空点。max_rounds 是看板轮次上限（每轮只做一个动作：领一张 / 跑一个子任务 / 刷一次），刷不认识的卡成功一次也只算一轮——12-15 实机单卡连刷 9 次才出好感度，所以给 30 轮（单卡连续刷新上限由步骤参数 refresh_max_per_slot 或模块默认 REFRESH_MAX_PER_SLOT=15 控制）。favor_contact 是好感度子任务里点哪个联系人（默认阿初）；favor_timeout_sec 是这条子任务的预算；photo_timeout_sec 是拍照子任务（回车/点空白/ESC 整条链）的预算。subscene_exit_point_frac 是「角色在副本/独立场景里（HUD 与大世界同形但 F1 打不开青崖书）」时点右上角小地图旁的「退出」的比例坐标，默认 0.826/0.2009（1920x1080 实测）；只有两次 F1 都打不开且画面仍是主世界 HUD 才会用到，退出后画面真的换了字才补按一次 F1（2026-12-21 菠萝农场副本事故）。版式改了改这一处即可。",
         "youli": {
           "timeout_sec": 300,
           "step_timeout_sec": 20,

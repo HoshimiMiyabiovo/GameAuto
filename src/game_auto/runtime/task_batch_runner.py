@@ -946,6 +946,16 @@ def _periodic_specs() -> List[periodic_status.PeriodicSpec]:
     return unique
 
 
+def periodic_specs_for_ui() -> List[periodic_status.PeriodicSpec]:
+    """GUI 用的周期项清单（2026-12-21）。
+
+    与批次巡检**同一份定义**（`_periodic_specs()`）：界面上显示的周期与报告里
+    巡检的周期必须是同一批，否则会出现「报告里有、界面没有」的假象。这里只做
+    公开别名，不复制映射表。
+    """
+    return _periodic_specs()
+
+
 def _report_periodic_status(
     controller, report: List[str], warnings: List[str]
 ) -> None:
@@ -1870,6 +1880,9 @@ def _run_single_task(
     # 模块模式下写它、从不清理，残留值会让后面每个任务把上一个游戏的子项写到
     # 自己的 game_key 下（2026-12-07 实锤：因缘精灵 6 条子项复制到 6 个游戏）。
     controller.last_module_task_info = {}
+    # 跳过标志只对"正在执行的任务"生效：进入新任务先清残留，避免上一个任务
+    # 收尾期间/批次间隙收到的跳过请求误伤本任务。
+    controller.skip_current_task = False
     effective_script_choice = script_choice or get_saved_script_choice(app_key)
     _maintenance_result = _maintenance_skip_result(
         controller, app_key, script_choice, effective_script_choice)
@@ -1900,6 +1913,40 @@ def _run_single_task(
     )
     if _execution.abort_result is not None:
         return _execution.abort_result
+    if getattr(controller, "skip_current_task", False):
+        # Agent 跳过当前任务：任务体已经被 _task_abort_requested 中止到安全点，
+        # 这里不走事后判定/失败取证，只落一条 skipped 记录并让批次继续下一个任务。
+        controller.skip_current_task = False
+        controller.watchdog_aborted_task = False
+        _skip_duration = max(int(getattr(_execution, "duration", 0) or 0), 0)
+        _skip_msg = "已跳过当前任务（Agent 请求）"
+        controller.logger.info("[%s] %s，继续执行后续任务", display_name, _skip_msg)
+        _persist_task_outcome(
+            controller,
+            app_key=app_key,
+            script_name=script_name,
+            display_name=display_name,
+            state="skipped",
+            message=_skip_msg,
+            duration=_skip_duration,
+            ok_script_attempt=None,
+            started_at=_task_started_at,
+        )
+        return TaskAppResult(
+            app_key=app_key,
+            script_choice=script_choice,
+            effective_script_choice=effective_script_choice,
+            display_name=display_name,
+            script_name=script_name,
+            label=label,
+            success=False,
+            message=_skip_msg,
+            duration=_skip_duration,
+            time_str=format_duration(_skip_duration),
+            state="skipped",
+            report_lines=[f"{label:20} ⏭️ {_skip_msg}"],
+            should_stop_batch=False,
+        )
     success, message, duration = _execution.success, _execution.message, _execution.duration
     ok_script_attempt = _execution.ok_script_attempt
     bettergi_summary = _execution.bettergi_summary
@@ -2038,6 +2085,8 @@ def run_task_batch(
     controller.stop_current_task = False
     # 任务级看门狗标志也要清：上一批次若在止损后异常退出，不能带进新批次。
     controller.watchdog_aborted_task = False
+    # Agent 跳过标志同理：跨批残留会把新批次第一个任务误判成 skipped。
+    controller.skip_current_task = False
 
     # 新批次开始：本批次已检查过月商店的游戏清空（收尾补漏要用）。
     _MONTHLY_CHECKED.clear()

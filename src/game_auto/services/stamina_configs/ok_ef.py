@@ -18,6 +18,25 @@ LOGGER = logging.getLogger("GameAutomation.StaminaConfig")
 
 STAMINA_TASK_NAME = "刷体力"
 
+# ok-ef DailyTask.json 的任务分组里可开关的常见子任务（2026-12-21 实盘核对）。
+# 每组是「列表成员开关」：勾选=把任务名写进该组列表，取消=从列表移除。
+# 「刷体力」已有独立的 enable_stamina 字段，这里不重复。
+ONEDRAGON_TASKS = (
+    ("帝江号任务", "送礼", "帝江号"),
+    ("帝江号任务", "帝江号收菜", "帝江号"),
+    ("其他任务", "收邮件", "其他"),
+    ("其他任务", "转交运送委托", "其他"),
+    ("其他任务", "地区建设", "其他"),
+    ("其他任务", "造装备", "其他"),
+    ("其他任务", "收信用", "其他"),
+    ("其他任务", "买信用商店", "其他"),
+    ("战斗任务", "演算", "战斗"),
+    ("奖励任务", "活动奖励", "奖励"),
+    ("奖励任务", "日常奖励", "奖励"),
+    ("农牧任务", "农牧相关", "农牧"),
+)
+ONEDRAGON_TASK_KEY_PREFIX = "ef_task:"
+
 
 class OkEfConfigAdapter(JsonConfigAdapter):
     game_key = "endfield"
@@ -56,7 +75,23 @@ class OkEfConfigAdapter(JsonConfigAdapter):
         )
 
     def _fields(self, data: Dict[str, Any]) -> List[FieldSpec]:
-        return [
+        fields: List[FieldSpec] = [
+            FieldSpec(
+                "exit_after_task", "跑完关游戏（Exit After Task）", "bool", "daily",
+                ("Exit After Task",),
+                help="ok-ef 一条龙结束后退出游戏/脚本（DailyTask.json 的 Exit After Task）",
+                group="onedragon",
+            ),
+        ]
+        for group_name, task_name, short in ONEDRAGON_TASKS:
+            fields.append(FieldSpec(
+                f"{ONEDRAGON_TASK_KEY_PREFIX}{group_name}:{task_name}",
+                f"一条龙「{task_name}」",
+                "bool", "daily", (group_name,),
+                help=f"ok-ef DailyTask 的「{group_name}」列表成员开关（{short}类）",
+                group="onedragon",
+            ))
+        fields += [
             FieldSpec(
                 "enable_stamina", "启用「刷体力」任务", "bool", "daily",
                 ("战斗任务",), help="对应 DailyTask.json 战斗任务列表里的「刷体力」",
@@ -87,11 +122,16 @@ class OkEfConfigAdapter(JsonConfigAdapter):
                 options=("不换队伍", "1", "2", "3", "4", "5"),
             ),
         ]
+        return fields
 
     def _read_value(self, data: Dict[str, Any], spec: FieldSpec) -> Any:
         if spec.key == "enable_stamina":
             tasks = (data.get("daily") or {}).get("战斗任务") or []
             return STAMINA_TASK_NAME in [str(x) for x in tasks]
+        if spec.key.startswith(ONEDRAGON_TASK_KEY_PREFIX):
+            _, group_name, task_name = spec.key.split(":", 2)
+            tasks = (data.get("daily") or {}).get(group_name) or []
+            return task_name in [str(x) for x in tasks]
         return super()._read_value(data, spec)
 
     def _apply(self, data: Dict[str, Any], spec: FieldSpec, value: Any) -> None:
@@ -105,5 +145,17 @@ class OkEfConfigAdapter(JsonConfigAdapter):
             tasks[:] = [x for x in tasks if str(x) != STAMINA_TASK_NAME]
             if value:
                 tasks.append(STAMINA_TASK_NAME)
+            return
+        if spec.key.startswith(ONEDRAGON_TASK_KEY_PREFIX):
+            _, group_name, task_name = spec.key.split(":", 2)
+            daily = data.get("daily")
+            if not isinstance(daily, dict):
+                raise KeyError("DailyTask.json 根节点不是对象")
+            tasks = daily.setdefault(group_name, [])
+            if not isinstance(tasks, list):
+                raise TypeError(f"{group_name} 不是列表")
+            tasks[:] = [x for x in tasks if str(x) != task_name]
+            if value:
+                tasks.append(task_name)
             return
         super()._apply(data, spec, value)
