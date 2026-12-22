@@ -23,6 +23,9 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 import game_auto.runtime.nikki_calendar as nc  # noqa: E402
+import game_auto.runtime.nikki_common as ncommon  # noqa: E402
+import game_auto.runtime.nikki_crystal_exchange as nce  # noqa: E402
+import game_auto.runtime.nikki_resonance_shop as nrs  # noqa: E402
 
 FAILURES = []
 SHARED_ITEMS = ("启示水晶", "共鸣水晶", "无敌碎星闪粉")
@@ -48,15 +51,15 @@ def page(*names):
 def test_disjoint_fingerprints():
     print("[1] 两组指纹互斥，且不含两页共有的同名商品")
     check("SERENE / SURGE 无交集",
-          not (set(nc.SERENE_MARKERS) & set(nc.SURGE_MARKERS)),
-          (nc.SERENE_MARKERS, nc.SURGE_MARKERS))
+          not (set(nrs.SERENE_MARKERS) & set(nrs.SURGE_MARKERS)),
+          (nrs.SERENE_MARKERS, nrs.SURGE_MARKERS))
     for shared in SHARED_ITEMS:
         check(f"共有商品「{shared}」不在任何指纹里",
-              shared not in nc.SERENE_MARKERS and shared not in nc.SURGE_MARKERS)
-    check("静谧页含万象星实/棱镜", "万象星实" in nc.SERENE_MARKERS
-          and "虹彩棱镜" in nc.SERENE_MARKERS)
-    check("澎湃页含日光果/花露", "日光果" in nc.SURGE_MARKERS
-          and "缓速花露" in nc.SURGE_MARKERS)
+              shared not in nrs.SERENE_MARKERS and shared not in nrs.SURGE_MARKERS)
+    check("静谧页含万象星实/棱镜", "万象星实" in nrs.SERENE_MARKERS
+          and "虹彩棱镜" in nrs.SERENE_MARKERS)
+    check("澎湃页含日光果/花露", "日光果" in nrs.SURGE_MARKERS
+          and "缓速花露" in nrs.SURGE_MARKERS)
 
 
 def test_guard():
@@ -69,24 +72,24 @@ def test_guard():
                        "万象星实×1250", "璨光棱镜", "噗灵x2000", "本月限购 5/5")
     mixed = serene_page + surge_page[-3:]
 
-    check("澎湃页 → guard False", nc._serene_page_guard(surge_page) is False)
-    check("澎湃页指纹命中", bool(nc._page_fingerprint(surge_page)[1]),
-          nc._page_fingerprint(surge_page))
-    check("静谧页 → guard True", nc._serene_page_guard(serene_page) is True)
-    check("静谧页指纹命中", bool(nc._page_fingerprint(serene_page)[0]),
-          nc._page_fingerprint(serene_page))
+    check("澎湃页 → guard False", nrs._serene_page_guard(surge_page) is False)
+    check("澎湃页指纹命中", bool(nrs._page_fingerprint(surge_page)[1]),
+          nrs._page_fingerprint(surge_page))
+    check("静谧页 → guard True", nrs._serene_page_guard(serene_page) is True)
+    check("静谧页指纹命中", bool(nrs._page_fingerprint(serene_page)[0]),
+          nrs._page_fingerprint(serene_page))
     check("切页中间帧（两页商品都在）→ 保守判 False",
-          nc._serene_page_guard(mixed) is False)
-    check("空 OCR → False", nc._serene_page_guard([]) is False)
+          nrs._serene_page_guard(mixed) is False)
+    check("空 OCR → False", nrs._serene_page_guard([]) is False)
     check("只有同名水晶 → False（同名不能当指纹）",
-          nc._serene_page_guard(page(*SHARED_ITEMS)) is False)
+          nrs._serene_page_guard(page(*SHARED_ITEMS)) is False)
     check("低置信度商品不算命中",
-          nc._serene_page_guard([row("万象星实", conf=0.2)]) is False)
+          nrs._serene_page_guard([row("万象星实", conf=0.2)]) is False)
 
 
 def test_wiring():
     print("[3] 正式流程接线：切页校验 + 购买前二次复核")
-    src = Path(nc.__file__).read_text(encoding="utf-8")
+    src = Path(nrs.__file__).read_text(encoding="utf-8")
     tree = ast.parse(src)
 
     def body(name):
@@ -117,8 +120,8 @@ def test_probe_reuses_constants():
         return
     p = probe.read_text(encoding="utf-8")
     check("探针导入 nikki_calendar 并取 SERENE/SURGE_MARKERS",
-          "SERENE_MARKERS = nc.SERENE_MARKERS" in p
-          and "SURGE_MARKERS = nc.SURGE_MARKERS" in p)
+          "SERENE_MARKERS = nrs.SERENE_MARKERS" in p
+          and "SURGE_MARKERS = nrs.SURGE_MARKERS" in p)
     check("ensure_serene_tab 走双向判定",
           "serene, surge = fingerprint(after)" in p and "if surge:" in p)
     check("默认不购买（BUY_ENABLED=False）", "BUY_ENABLED = False" in p)
@@ -133,7 +136,7 @@ def test_probe_reuses_constants():
 
 def test_entry_wiring():
     print("[5] 正式流程入口：上拖 + 点文字上方图标（11-06 实机）")
-    src = Path(nc.__file__).read_text(encoding="utf-8")
+    src = Path(nrs.__file__).read_text(encoding="utf-8")
     tree = ast.parse(src)
 
     def body(name):
@@ -147,8 +150,8 @@ def test_entry_wiring():
     check("_find_resonance_entry 改用上拖、不再用滚轮",
           "_drag_menu_up(logger, hwnd, rect)" in find and "_scroll_at(" not in find)
     check("上拖常量是窗口比例三元组",
-          len(nc.SHOP_MENU_DRAG) == 3
-          and all(0 < v < 1 for v in nc.SHOP_MENU_DRAG), nc.SHOP_MENU_DRAG)
+          len(nrs.SHOP_MENU_DRAG) == 3
+          and all(0 < v < 1 for v in nrs.SHOP_MENU_DRAG), nrs.SHOP_MENU_DRAG)
     check("上拖只发一个大位移 moveTo（不分小步）",
           "pyautogui.moveTo(x, y1)" in drag
           and "range(30" not in drag and "steps" not in drag)
@@ -162,17 +165,17 @@ def test_entry_wiring():
     # 上移到图标圆区反而点不进去；晶石兑换保留图标偏移（图标在上、文字在下）。
     entry = {"text": "共鸣商店", "center": (202, 915),
              "box": (160, 903, 244, 927)}
-    p1080 = nc._resonance_entry_point(entry, (0, 0, 1920, 1080))
-    p4k = nc._resonance_entry_point(
+    p1080 = nrs._resonance_entry_point(entry, (0, 0, 1920, 1080))
+    p4k = nrs._resonance_entry_point(
         {"text": "共鸣商店", "center": (404, 1830), "box": (320, 1806, 488, 1854)},
         (0, 0, 3840, 2160))
     check("1080p 共鸣商店入口 = 文字中心 (202,915)", p1080 == (202, 915), p1080)
     check("4K 共鸣商店入口 = 文字中心 (404,1830)", p4k == (404, 1830), p4k)
     check("共鸣商店不再用晶石兑换的图标偏移",
-          p1080 != nc._exchange_entry_point(entry, (0, 0, 1920, 1080)))
+          p1080 != nce._exchange_entry_point(entry, (0, 0, 1920, 1080)))
     check("晶石兑换保留图标偏移（框高 24 → 上移约 26px）",
-          abs(nc._exchange_entry_point(entry, (0, 0, 1920, 1080))[1] - 889) <= 3,
-          nc._exchange_entry_point(entry, (0, 0, 1920, 1080)))
+          abs(nce._exchange_entry_point(entry, (0, 0, 1920, 1080))[1] - 889) <= 3,
+          nce._exchange_entry_point(entry, (0, 0, 1920, 1080)))
 
 
 def main():

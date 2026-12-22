@@ -29,11 +29,12 @@ NAME_RE = re.compile(r"(_is_.*page|_is_main_world|.*_visible|_on_.*page)$")
 # 登记表：函数 → 判定证据（必须能独立解释"为什么不会误判"）
 REGISTRY = {
     ("nikki_calendar.py", "_is_calendar_page"): "主世界 HUD ≥2 直接排除；标题兜底只作辅助；矩阵覆盖",
-    ("nikki_calendar.py", "_is_main_world"): "主世界 HUD 专属标记 ≥2",
+    # 2026-12-22 暖暖三段拆分：主世界判定下沉 nikki_common，晶石兑换/共鸣商店各自成文件
+    ("nikki_common.py", "_is_main_world"): "主世界 HUD 专属标记 ≥2",
     ("nikki_calendar.py", "_is_stage_page"): "巅峰赛速报（专属弹窗）或搭配赛专属标记 ≥2",
-    ("nikki_calendar.py", "_is_exchange_page"): "「晶石兑换」标题 AND 「本月限购」双证据",
-    ("nikki_calendar.py", "_is_shop_page"): "商城 AND 购物车两个标记",
-    ("nikki_calendar.py", "_is_resonance_page"): "两个共鸣页签标记",
+    ("nikki_crystal_exchange.py", "_is_exchange_page"): "「晶石兑换」标题 AND 「本月限购」双证据",
+    ("nikki_resonance_shop.py", "_is_shop_page"): "商城 AND 购物车两个标记",
+    ("nikki_resonance_shop.py", "_is_resonance_page"): "两个共鸣页签标记",
     ("hsr_resin_craft.py", "_bag_visible"): "模板优先；OCR 只认左上角标题区（避开 ESC 菜单的背包按钮）",
     ("genshin_launcher.py", "_agreement_visible"): "协议专属长标题，或「同意」+「拒绝」双短按钮",
     ("baijing_scene.py", "_on_memory_detail_page"): "强化烙痕模板优先；OCR 限定按钮区域",
@@ -101,7 +102,7 @@ REGISTRY = {
     ("nshm_youli.py", "_is_qingyashu_page"): "标题「青崖书」AND 内容标记 ≥1（活力/推荐/日课点进度/本周风云宝箱）；「风云令」不作标题证据",
     ("nshm_youli.py", "_is_youli_page"): "『游历』字样 AND 专属标记 ≥2（行囊设置/奖励领取/游历收益/风雅宋/离线交互），并先排除青崖书（该页推荐卡上同样写着「游历」且同屏有「领取」）",
     ("nshm_youli.py", "_is_town_page"): "专属标记 ≥2（总览/拜访好友/可招募/小镇生产效率/居民心事/集珍），并先排除游历页；词表刻意不含「小镇」（游历页左下也有同名页签）",
-    ("nshm_youli.py", "_is_module_page"): "模块入口判据：游历页或小镇页任一命中即「已在模块内」（两页靠左下双页签互切，同一模块）；本身不单独当页面证据用，只用来决定「要不要先点卡片进模块」",
+    ("nshm_youli.py", "_is_module_page"): "模块入口判据：游历页或小镇页任一命中即「已在模块内」（两页靠左下双页签互切，同一模块）；本身不单独当页面证据用，只用来决定「要不要先点卡片进模块」。2026-12-22 #984 起入口另有一条与页面无关的证据：左下双页签条（`_on_module_tabs`：区域限定 (0,0.70)-(0.30,1) + 竖排两字几何 + 短文本闸，两簇都命中）——页内按钮会随场景加载/浮层遮挡消失，页签条不会；它同样只当入口闸，不当页面证据（14 张实机帧矩阵见 tests/suite_nshm_module_tabs_20261222.py）",
     # 2026-12-16 逆水寒手游 日课看板（runtime/nshm_daily.py）：朋友圈子任务要判页，
     # 但「朋友圈」三个字长在青崖书推荐卡上，**不能**当判据（单词裸判会把看板认成
     # 朋友圈页）；改认朋友圈页独有的页签/排序词，≥2 条才判。
@@ -201,7 +202,7 @@ def test_no_single_keyword_without_guard():
     # 其他证据。这里只拦「单个普通词直接 return」的写法，专属词走登记表说明。
     allowed = {
         ("nikki_calendar.py", "_is_stage_page"),      # 巅峰赛速报是专属弹窗标题
-        ("nikki_calendar.py", "_is_exchange_page"),   # 两个单关键词 AND
+        ("nikki_crystal_exchange.py", "_is_exchange_page"),   # 两个单关键词 AND
         ("nikki_calendar.py", "_is_calendar_page"),   # 单标题 + 主世界排除 + 正文兜底
         ("hsr_resin_craft.py", "detail_visible"),     # 商品名 + 获得途径/消耗品双证据
     }

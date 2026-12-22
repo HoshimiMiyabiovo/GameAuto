@@ -81,6 +81,11 @@ BUILTIN_ACTIONS: Tuple[str, ...] = (
     "nshm_like_back",
     "press_key",
     "wait_for_log",
+    # 通用「等界面忙态消失」前置闸（2026-12-22）：版本更新日客户端进游戏后还要下
+    # 游戏内资源包（鸣潮 4.0 更新日「正在下载 1.28G/6.12G」没等完就进主世界就绪，
+    # 一次下载撞 4 轮留 8 张取证图 #998/#999/#1001/#1003）。窗口 OCR 看到 target_text
+    # 就轮询等它消失，平时第一轮即过。见 foreground_flow_runner._act_wait_text_absent
+    "wait_text_absent",
 )
 
 # 走 run_flow 主循环 if/elif 链的动作（不走 _dispatch_step_action）
@@ -131,7 +136,8 @@ SEARCH_SCOPES: Tuple[str, ...] = ("window", "screen")
 LOG_VERIFY_SOURCES: Tuple[str, ...] = ("MINIMAX", "TRAE", "WORKBUDDY")
 
 # 必须要有一个定位入口（模板 或 目标文字）的动作：两者都空 = 永远匹配不上
-LOCATOR_REQUIRED_ACTIONS: Tuple[str, ...] = ("click_template", "wait_template")
+# （wait_text_absent 的 target_text 是「等它消失」的判据本体，2026-12-22）
+LOCATOR_REQUIRED_ACTIONS: Tuple[str, ...] = ("click_template", "wait_template", "wait_text_absent")
 
 # 需要 process_name 的动作
 PROCESS_REQUIRED_ACTIONS: Tuple[str, ...] = ("wait_process",)

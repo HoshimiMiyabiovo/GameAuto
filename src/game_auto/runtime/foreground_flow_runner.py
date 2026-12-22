@@ -1132,6 +1132,97 @@ def _follow_process_window(
     return hwnd, proc.pid
 
 
+# 鸣潮官方启动器「启动器版本更新」模态框（2026-12-22 实锤）：与 launcher_main.exe
+# 同 PID 的独立顶层窗（类名 krupdatereminderdlg），只有「退出 / 更新」两个按钮。
+# 11-18 的 exact 修复只让步骤1 不点标题，但弹窗出现后没有任何步骤点它的「更新」
+# 按钮——步骤1 隔着弹窗命中主窗按钮图并 confirm=none 默认成功，步骤2 起每 5s
+# OCR 只扫到 20~29 个文本区域，永远等不到「进入游戏」，白等 3600s（12-22 卡
+# 30 分钟后由人工提权点掉才解开）。在定位循环每轮先扫同 PID 模态框，命中即
+# exact 点「更新」并等弹窗消失，再由既有的 _refresh_flow_window /
+# _recover_flow_window 接管自更新后重建的启动器窗口。
+_WUWA_LAUNCHER_MODAL_CLASS = "krupdatereminderdlg"
+_WUWA_LAUNCHER_MODAL_TITLE = "启动器版本更新"
+
+
+def _window_class(hwnd: int) -> str:
+    try:
+        return (win32gui.GetClassName(hwnd) or "").strip().lower()
+    except Exception:
+        return ""
+
+
+def _find_wuwa_launcher_update_modal(pid: Optional[int]) -> Optional[int]:
+    """返回鸣潮启动器版本更新模态框的 HWND；无弹窗返回 None。"""
+    if not pid:
+        return None
+    found: List[int] = []
+
+    def callback(hwnd, _):
+        if win32gui.IsWindowVisible(hwnd) and _window_pid(hwnd) == pid:
+            cls = _window_class(hwnd)
+            title = _window_title(hwnd)
+            if _WUWA_LAUNCHER_MODAL_CLASS in cls or _WUWA_LAUNCHER_MODAL_TITLE in title:
+                found.append(hwnd)
+        return True
+
+    try:
+        win32gui.EnumWindows(callback, None)
+    except Exception as exc:
+        _LOGGER.debug("枚举启动器更新弹窗失败: %s", exc)
+        return None
+    return found[0] if found else None
+
+
+def _handle_wuwa_launcher_update_modal(
+    logger: logging.Logger,
+    pid: Optional[int],
+    flow_key: str,
+    *,
+    stop_check: Optional[Callable[[], bool]] = None,
+    wait_sec: float = 30.0,
+) -> bool:
+    """处理鸣潮启动器版本更新模态框：exact 点「更新」并等弹窗消失。
+
+    返回 True 表示本轮确实检测到弹窗（无论是否点成功）；False 表示无弹窗，
+    调用方继续原步骤。OCR 必须用 exact：标题「启动器版本更新」也含「更新」，
+    legacy 子串会先点标题（2026-11-18 #431 实锤）。
+    """
+    modal = _find_wuwa_launcher_update_modal(pid)
+    if not modal:
+        return False
+    hit = _ocr_locate_labeled_in_window(
+        logger, modal, ["更新"], min_confidence=0.7, match_mode="exact"
+    )
+    if not hit:
+        logger.warning(
+            "[%s] 检测到启动器版本更新弹窗 HWND=%s，但 OCR 未找到「更新」按钮（exact），不盲点",
+            flow_key, modal,
+        )
+        return True
+    _matched, center = hit
+    if not _click_window_local(modal, center[0], center[1], clicks=1, background=False):
+        logger.warning(
+            "[%s] 启动器版本更新弹窗「更新」点击被防护闸拦下 HWND=%s，等待下轮重试",
+            flow_key, modal,
+        )
+        return True
+    logger.info(
+        "[%s] 检测到启动器版本更新弹窗，已点击「更新」@ %s，等待启动器自更新重启",
+        flow_key, center,
+    )
+    deadline = time.time() + max(0.0, wait_sec)
+    while time.time() < deadline:
+        if _stop_requested(stop_check):
+            return True
+        _heartbeat_beat()
+        if not _find_wuwa_launcher_update_modal(pid):
+            logger.info("[%s] 启动器版本更新弹窗已关闭，继续等待原步骤", flow_key)
+            return True
+        time.sleep(0.5)
+    logger.warning("[%s] 启动器版本更新弹窗 %ss 后仍存在，继续下轮处理", flow_key, wait_sec)
+    return True
+
+
 # 置顶租约：SetWindowPos(TOPMOST) 后不立刻取消——OCR/点击发生在之后
 # 0.5~1s 内，取消太早会被遮挡窗口重新盖住（2026-12-01 NTE_MONTHLY：启动器
 # 被遮挡 100% 时 OCR 防护一直拒绝，流程空转 20 分钟/次）。等待循环每轮调用
@@ -1816,6 +1907,25 @@ def _same_process_window(hwnd_a: int, hwnd_b: int) -> bool:
         return False
 
 
+def _same_app_or_overlay_window(other_hwnd: int, target_hwnd: int) -> bool:
+    """同 PID 或目标进程的嵌入式 WebView/SDK 子进程窗口（如鸣潮公告弹窗）。"""
+    if _same_process_window(other_hwnd, target_hwnd):
+        return True
+    try:
+        _, target_pid = win32process.GetWindowThreadProcessId(target_hwnd)
+        _, other_pid = win32process.GetWindowThreadProcessId(other_hwnd)
+    except Exception:
+        return False
+    if not target_pid or not other_pid:
+        return False
+    try:
+        from .ocr_click_tester import is_owned_overlay_pid
+
+        return is_owned_overlay_pid(target_pid, other_pid)
+    except Exception:
+        return False
+
+
 def _foreground_click_block_reason(hwnd: int, sx: int, sy: int) -> str:
     """前台点击前的硬闸：目标不在前台、或点击点属于别的窗口 → 拒绝点击。
 
@@ -1824,20 +1934,21 @@ def _foreground_click_block_reason(hwnd: int, sx: int, sy: int) -> str:
     「遮挡 100% 拒绝识别」，但点击路径没有同等护栏；这里补上，宁可让步骤
     失败并留下明确日志，也绝不把点击送到无关程序。
 
-    目标进程自己的模态弹窗/子窗（前台句柄或坐标归属同 PID）放行，避免把
-    「窗口内弹窗」误判成外来遮挡。
+    目标进程自己的模态弹窗/子窗（前台句柄或坐标归属同 PID），以及经父子链+
+    白名单核实的嵌入式 WebView/SDK 子进程（如鸣潮公告 KRWebClient/KRWebRender）
+    放行，避免把「窗口内弹窗」误判成外来遮挡。
     """
     try:
         fg = win32gui.GetForegroundWindow()
     except Exception:
         fg = 0
-    if fg and fg != hwnd and not _same_process_window(fg, hwnd):
+    if fg and fg != hwnd and not _same_app_or_overlay_window(fg, hwnd):
         return (
             f"目标窗口不在前台（前台 HWND={fg} 标题={_window_title(fg)!r}，"
             f"目标 HWND={hwnd} 标题={_window_title(hwnd)!r}）"
         )
     owner = _click_spot_owner(hwnd, sx, sy)
-    if owner and owner != hwnd and not _same_process_window(owner, hwnd):
+    if owner and owner != hwnd and not _same_app_or_overlay_window(owner, hwnd):
         return (
             f"点击坐标 ({sx}, {sy}) 属于其他窗口（HWND={owner} "
             f"标题={_window_title(owner)!r}，目标 HWND={hwnd}）"
@@ -3039,6 +3150,94 @@ def _act_wait_for_log(ctx: _StepActionContext) -> _StepActionResult:
     return False, str(msg or ""), ctx.hwnd, ctx.pid
 
 
+def _act_wait_text_absent(ctx: _StepActionContext) -> _StepActionResult:
+    """等窗口 OCR 里的目标文字消失——版本更新日「游戏内资源下载」前置闸（2026-12-22）。
+
+    背景（12-22 鸣潮 4.0 更新日实录，flow_failures #998/#999/#1001/#1003，12-08
+    #717/#724 同型）：启动器更新完、「进入游戏」点完之后，客户端还要在游戏内再下
+    6.12G 资源包（主界面左下角「正在下载： 1.28G/6.12G」进度条 + 公告弹窗盖屏）。
+    旧流程直接进「主世界就绪（ESC 唤出终端）」，ESC 全被公告页吃掉、12 轮全空判
+    失败——一次下载被批次撞 4 轮，留 8 张取证图。修法：在主世界就绪前插一个静默
+    等待步，窗口 OCR 看到 target_text 就轮询等它消失再放行；平时下载条不存在，
+    连续两轮不见即过，零开销。
+
+    与 wait_template「等出现 / 等不到 optional 跳过」语义相反：这里等的是**消失**，
+    且窗口不可用（已关闭 / 最小化 -32000 占位 rect）绝不当「已消失」放行——下载
+    没下完就进主世界就绪只会复刻上面的 8 张图。
+
+    配置（除 target_text 外全部可选）：
+    - `target_text`：等待消失的文字（legacy 前缀/子串匹配，走 `_ocr_locate_in_window`，
+      整窗扫描不裁区域——公告正文若恰好含目标词会等到超时判失败，宁可空等不误放行）。
+    - `absent_confirm_rounds`：连续多少轮「没看到」才算真消失（默认 2，防 OCR 单次
+      抖动把「还在下」误判成「下完了」）。
+    - `done_texts`：可选，出现任一即算完成（如更新完成弹出的按钮文案），与「消失」
+      二选一；只配 done_texts 时等不到就超时失败，不按「没看到」放行。
+    - `poll_interval_sec`：轮询间隔（默认 15s）；`progress_log_sec`：进度日志间隔
+      （默认 300s，长等待不能静默）。
+    - `timeout_sec`：总上限（默认 600）。超时判真失败——下载卡死是真故障，该留取证。
+    长等待循环每轮 `beat_thread_heartbeat()`（11-05 教训：600s 无心跳被任务看门狗
+    当卡死强杀，prelaunch 3600s 等模板同坑；新增长等待循环时也调这里）。
+    """
+    step = ctx.step
+    absent_texts = _normalize_target_text_candidates(step.get("target_text"))
+    done_texts = _normalize_target_text_candidates(step.get("done_texts"))
+    if not absent_texts and not done_texts:
+        return False, "wait_text_absent 没有配置 target_text/done_texts，没有等待判据", ctx.hwnd, ctx.pid
+    timeout_sec = float(step.get("timeout_sec", 600))
+    poll_sec = max(1.0, float(step.get("poll_interval_sec", 15)))
+    confirm_rounds = max(1, int(step.get("absent_confirm_rounds", 2)))
+    progress_log_sec = max(poll_sec, float(step.get("progress_log_sec", 300)))
+    started_ts = time.time()
+    deadline = started_ts + timeout_sec
+    next_progress_ts = started_ts + progress_log_sec
+    absent_streak = 0
+    polls = 0
+    ctx.logger.info(
+        '[%s] 步骤%s「%s」等界面忙态结束: %s（至多 %ds，每 %ds 查一次，连续 %d 轮不见才算消失）',
+        ctx.flow_key, ctx.step_no, ctx.name,
+        absent_texts or done_texts, int(timeout_sec), int(poll_sec), confirm_rounds,
+    )
+    while True:
+        beat_thread_heartbeat()
+        if _stop_requested(ctx.stop_check):
+            return False, "用户已请求停止", ctx.hwnd, ctx.pid
+        rect = _window_rect(ctx.hwnd)
+        if not rect or rect[0] <= -30000:
+            # 最小化（-32000 占位）/ 已关闭时 OCR 必然空手而归，那不是「下载完了」，
+            # 不能当消失放行，直接如实失败（上层重跑时会重新 focus/还原窗口）。
+            return False, "游戏窗口不可用（已关闭或最小化），无法确认下载状态", ctx.hwnd, ctx.pid
+        polls += 1
+        if done_texts and _ocr_locate_in_window(ctx.logger, ctx.hwnd, done_texts) is not None:
+            ctx.logger.info('[%s] 步骤%s完成标志出现: %s', ctx.flow_key, ctx.step_no, done_texts)
+            return True, f"界面就绪（完成标志 {done_texts}）", ctx.hwnd, ctx.pid
+        if absent_texts:
+            absent_hit = _ocr_locate_in_window(ctx.logger, ctx.hwnd, absent_texts) is not None
+            if absent_hit:
+                absent_streak = 0
+            else:
+                absent_streak += 1
+                if absent_streak >= confirm_rounds:
+                    ctx.logger.info(
+                        '[%s] 步骤%s「%s」界面已就绪: %s 连续 %d 轮未出现（等了 %ds，共查 %d 轮）',
+                        ctx.flow_key, ctx.step_no, ctx.name, absent_texts, absent_streak,
+                        int(time.time() - started_ts), polls,
+                    )
+                    return True, f"界面就绪（{absent_texts} 已消失）", ctx.hwnd, ctx.pid
+        # 只配 done_texts 时没有「消失」判据，等不到就一路轮询到超时，绝不提前放行。
+        if time.time() >= deadline:
+            return False, (
+                f"等待超时({int(time.time() - started_ts)}s)：{absent_texts or done_texts} "
+                f"仍未达成（查 {polls} 轮）"
+            ), ctx.hwnd, ctx.pid
+        if time.time() >= next_progress_ts:
+            ctx.logger.info(
+                '[%s] 步骤%s仍在等 %s 消失（已等 %ds）', ctx.flow_key, ctx.step_no,
+                absent_texts, int(time.time() - started_ts),
+            )
+            next_progress_ts += progress_log_sec
+        time.sleep(poll_sec)
+
+
 # ── 注册表本体 ────────────────────────────────────────────────────────────
 
 def _module_action(module: str, function: str, label: str, **extra) -> _StepActionSpec:
@@ -3152,6 +3351,12 @@ _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
     "press_key": _custom_action(_act_press_key),
     # 以应用自己的日志为准的等待/核验步（含 optional_if_missing 跳过语义）
     "wait_for_log": _custom_action(_act_wait_for_log, "日志核验通过"),
+    # 通用「等界面忙态消失」前置闸（2026-12-22 鸣潮 4.0 更新日）：版本更新日客户端
+    # 进游戏后还要下游戏内资源包，主世界就绪步 ESC 全空判失败、一次下载撞 4 轮留
+    # 8 张取证图（#998/#999/#1001/#1003）。窗口 OCR 看到 target_text 就静默轮询等
+    # 它消失（连续 absent_confirm_rounds 轮不见才算），平时第一轮即过零开销；
+    # 超时判真失败。见 _act_wait_text_absent
+    "wait_text_absent": _custom_action(_act_wait_text_absent, "等待界面就绪"),
 }
 
 
@@ -4019,6 +4224,59 @@ def _dismiss_external_popups(
     return handled
 
 
+def _overlay_guard_detected(
+    logger: logging.Logger,
+    flow_key: str,
+    hwnd: int,
+    guard: Dict,
+    texts: List[str],
+    require: int,
+    band,
+    scales,
+    confidences,
+) -> Tuple[bool, List[str]]:
+    """判断遮罩是否仍在场：支持 OCR 特征 texts 与纯图标模板 detect_template。
+
+    2026-12-22 鸣潮公告弹窗（#998/#999/#1001/#1003）：游戏本体弹窗的标题/页签
+    文字经常不被 OCR 框出（或被 WGC 窗口捕获排除），但右上角 ✕ 图标在屏幕
+    区域稳定可识别。detect_template 只做区域限定的低开销匹配，关闭后同样靠
+    它复核是否真的消失。
+    """
+    hits: List[str] = []
+    if texts:
+        try:
+            if band:
+                hits = _overlay_signature_hits(logger, hwnd, texts, band=band)
+            else:
+                hits = _overlay_signature_hits(logger, hwnd, texts)
+        except Exception as exc:  # noqa: BLE001 - OCR 探测失败按未命中继续看模板
+            logger.debug('[%s] 遮罩特征扫描失败: %s', flow_key, exc)
+            hits = []
+        if len(hits) >= require:
+            return True, hits
+    detect_template = str(guard.get("detect_template") or "").strip()
+    if detect_template:
+        path = _resolve_overlay_template(detect_template)
+        if not path:
+            logger.warning('[%s] 遮罩兜底：检测模板不存在 %r', flow_key, detect_template)
+        else:
+            try:
+                center = _locate_template_in_window(
+                    hwnd,
+                    path,
+                    guard.get("detect_scales") or scales,
+                    guard.get("detect_confidences") or confidences,
+                    use_color=bool(guard.get("detect_use_color", False)),
+                    local_region=guard.get("detect_region"),
+                )
+            except Exception as exc:  # noqa: BLE001 - 模板探测失败按未命中处理
+                logger.debug('[%s] 遮罩检测模板扫描失败: %s', flow_key, exc)
+                center = None
+            if center:
+                return True, [f"template:{os.path.basename(path)}"]
+    return False, hits
+
+
 def _dismiss_flow_overlay(
     logger: logging.Logger,
     flow_key: str,
@@ -4031,13 +4289,15 @@ def _dismiss_flow_overlay(
 ) -> bool:
     """识别并尝试关闭流程级「全屏遮罩/活动弹窗」，返回是否确认关掉。
 
-    只在流程配了 overlay_guard 时生效；每次识别命中算一次 max_dismiss 预算，
-    避免某个关不掉的遮罩把每个步骤都拖一次完整 action + settle 的时间。
+    只在流程/步骤配了 overlay_guard 时生效；支持 OCR 特征（texts/require）与
+    纯图标检测模板（detect_template/detect_region）。每次识别命中算一次
+    max_dismiss 预算，避免某个关不掉的遮罩把每个步骤都拖一次完整 action + settle。
     """
     if not isinstance(guard, dict):
         return False
     texts = _normalize_target_text_candidates(guard.get("texts"))
-    if not texts:
+    detect_template = str(guard.get("detect_template") or "").strip()
+    if not texts and not detect_template:
         return False
     try:
         require = max(1, int(guard.get("require", 1) or 1))
@@ -4056,15 +4316,10 @@ def _dismiss_flow_overlay(
     actions = guard.get("actions") or [{"type": "key", "key": "escape"}]
     band = guard.get("band")
 
-    try:
-        if band:
-            hits = _overlay_signature_hits(logger, hwnd, texts, band=band)
-        else:
-            hits = _overlay_signature_hits(logger, hwnd, texts)
-    except Exception as exc:  # noqa: BLE001 - 遮罩探测失败按"没有遮罩"处理
-        logger.debug('[%s] 遮罩特征扫描失败: %s', flow_key, exc)
-        return False
-    if len(hits) < require:
+    detected, hits = _overlay_guard_detected(
+        logger, flow_key, hwnd, guard, texts, require, band, scales, confidences
+    )
+    if not detected:
         return False
 
     # 只在"真的识别到遮罩"时计预算：否则 7 个步骤各扫一次就把 max_dismiss 耗光，
@@ -4081,14 +4336,10 @@ def _dismiss_flow_overlay(
             logger.warning('[%s] 遮罩关闭动作异常: %s', flow_key, exc)
         if not _sleep_interruptible(settle, stop_check):
             return False
-        try:
-            if band:
-                remain = _overlay_signature_hits(logger, hwnd, texts, band=band)
-            else:
-                remain = _overlay_signature_hits(logger, hwnd, texts)
-        except Exception:  # noqa: BLE001
-            remain = []
-        if len(remain) < require:
+        still_present, remain = _overlay_guard_detected(
+            logger, flow_key, hwnd, guard, texts, require, band, scales, confidences
+        )
+        if not still_present:
             logger.info(
                 '[%s] 全屏遮罩已关闭（剩余特征 %s），继续执行当前步骤', flow_key, remain
             )
@@ -4317,6 +4568,14 @@ def _locate_step_target(
                         logger.warning('[%s] 目标进程已出现，但未找到可见窗口: %s PID=%s', flow_key, spec.process_name, proc.pid)
                 break
         else:
+            # 鸣潮启动器版本更新模态框守卫（配置级开关，仅 WuwaLauncher /
+            # WUWA_VERSION_SHOP 启用）：弹窗与启动器同 PID，会吞掉后续点击并
+            # 让「进入游戏」永远等不到。每轮先点掉弹窗的「更新」，再继续本步
+            # 窗口刷新与定位；无弹窗时只是一次毫秒级顶层窗枚举。
+            if cfg.get("handle_launcher_update_modal"):
+                _handle_wuwa_launcher_update_modal(
+                    logger, pid, flow_key, stop_check=stop_check
+                )
             # 等待期间目标进程自启（2026-12-03）：NTE_MONTHLY 点完
             # 「开始更新」后游戏本体自启并全屏盖住启动器，继续锚在被
             # 盖住的启动器上只会模板永不命中 + OCR 全盲拒绝识别，

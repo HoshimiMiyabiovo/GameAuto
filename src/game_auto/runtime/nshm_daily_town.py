@@ -58,12 +58,20 @@ def _do_town(logger, hwnd, step, rect, stop_check) -> Tuple[bool, str]:
         page_timeout = max(8.0, float(module_step.get("step_timeout_sec") or 20.0))
     except (TypeError, ValueError):
         page_timeout = 20.0
-    ok, _results = y._wait_page(logger, hwnd, y._is_module_page, stop_check, page_timeout)
+    # 入口判据 = 页内标记 或 左下双页签条（`_is_module_open`）。2026-12-22 #984：页内
+    # 按钮（总览/可招募/集珍…）在场景加载/浮层遮挡时会先后消失，只看它们会把明明
+    # 开着的小镇页判成「模块没打开」，白等 20s 后 ESC 退出并中断整轮日课。
+    ok, _results = y._wait_page(
+        logger, hwnd, lambda r: y._is_module_open(r, rect), stop_check, page_timeout, what="小镇模块",
+    )
     if not ok:
         # 点卡片没打开模块（可能把任务点开了/没反应）：ESC 回看板，如实报失败。
         common._press_escape(logger)
         common._sleep(ACTION_COOLDOWN_SEC, stop_check)
-        detail = "点「小镇」卡后没认出游历/小镇页（模块没打开）"
+        detail = (
+            f"点「小镇」卡后 {page_timeout:.0f}s 内没认出游历/小镇页"
+            f"（当帧：{y.page_label(_results)}）"
+        )
         y._record_failure(logger, hwnd, "小镇", detail, common._scan(logger, hwnd)[0])
         return False, detail
 

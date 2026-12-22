@@ -103,6 +103,9 @@ def _rows(engine, path):
 
 def main():
     from game_auto.runtime import nikki_calendar as nc
+    from game_auto.runtime import nikki_common as ncommon
+    from game_auto.runtime import nikki_crystal_exchange as nce
+    from game_auto.runtime import nikki_resonance_shop as nrs
     from game_auto.runtime import ocr_click_tester as oc
 
     # 2026-11-07 引擎换成 onnxocr PP-OCRv6（老 RapidOCR v3~v5 已下线），
@@ -115,15 +118,15 @@ def main():
 
     checks = {
         "calendar": lambda rows: nc._is_calendar_page(rows),
-        "main_world": lambda rows: nc._is_main_world(rows),
+        "main_world": lambda rows: ncommon._is_main_world(rows),
         "stage": lambda rows: nc._is_stage_page(rows),
-        "exchange": lambda rows: nc._is_exchange_page(rows),
-        "shop": lambda rows: nc._is_shop_page(rows),
-        "resonance": lambda rows: nc._is_resonance_page(rows),
-        "hub": lambda rows: bool(nc._pick(rows, nc.CROWN_HUB_MARKERS, min_conf=0.5)),
-        "claim_modal": lambda rows: bool(nc._pick(rows, (nc.STAGE_CLAIM_MODAL,), 0.5)),
-        "claim": lambda rows: bool(nc._pick(rows, nc.CLAIM_TEXTS, 0.5)),
-        "continue": lambda rows: bool(nc._pick(rows, nc.CONTINUE_TEXTS, 0.5)),
+        "exchange": lambda rows: nce._is_exchange_page(rows),
+        "shop": lambda rows: nrs._is_shop_page(rows),
+        "resonance": lambda rows: nrs._is_resonance_page(rows),
+        "hub": lambda rows: bool(ncommon._pick(rows, nc.CROWN_HUB_MARKERS, min_conf=0.5)),
+        "claim_modal": lambda rows: bool(ncommon._pick(rows, (nc.STAGE_CLAIM_MODAL,), 0.5)),
+        "claim": lambda rows: bool(ncommon._pick(rows, nc.CLAIM_TEXTS, 0.5)),
+        "continue": lambda rows: bool(ncommon._pick(rows, ncommon.CONTINUE_TEXTS, 0.5)),
     }
 
     for tag, path in PAGES.items():
@@ -141,11 +144,11 @@ def main():
     check("主世界不判成奇想日历", not nc._is_calendar_page(rows_main))
     rows_ex = _rows(engine, PAGES["exchange"])
     check("晶石兑换页不判成搭配赛页", not nc._is_stage_page(rows_ex))
-    check("晶石兑换页不判成共鸣商店", not nc._is_resonance_page(rows_ex))
+    check("晶石兑换页不判成共鸣商店", not nrs._is_resonance_page(rows_ex))
     rows_serene = _rows(engine, PAGES["serene"])
-    check("共鸣商店不判成晶石兑换页", not nc._is_exchange_page(rows_serene))
+    check("共鸣商店不判成晶石兑换页", not nce._is_exchange_page(rows_serene))
     rows_cal = _rows(engine, PAGES["calendar"])
-    check("奇想日历页不判成主世界", not nc._is_main_world(rows_cal))
+    check("奇想日历页不判成主世界", not ncommon._is_main_world(rows_cal))
 
     print("-" * 60)
     if FAILURES:

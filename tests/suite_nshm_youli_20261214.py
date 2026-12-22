@@ -593,6 +593,58 @@ def test_youli_task_states():
     check("事件推进失败（连点超限）仍算失败", status == ny.TASK_FAILED, (status, detail))
 
 
+def test_event_popup_after_settle_20261222():
+    print("[4d3] 结算后又弹「恭喜获得 / 点击空白处关闭界面」领奖浮层（2026-12-22 #985）")
+    logger = _Logger()
+    card = _items(["任务卡", "前往"])
+    settle = _items(SETTLE_TEXTS)
+    popup = _items(BLANK_PROMPT_TEXTS)   # 恭喜获得 + 点击空白处关闭界面
+    youli = _items(YOULI_TEXTS)
+
+    # 12-22 现场：`_advance_dialogue` 点掉第一层「点击空白」结算后，游戏又弹了一层
+    # 领奖浮层（真帧 3 个文本：恭喜获得 / 3 / 点击空白处关闭界面）。浮层不点掉就一直
+    # 在屏上——老代码只认「游历页」，干等 20s 判「没回到游历页」，浮层还把后面的
+    # 回看板/战令/回赞一起卡死（#987/#988/#989）。这里做个状态桩：浮层帧只会被
+    # 「点空白」关掉（ESC 关不掉），关掉之后才是游历页。
+    st = {"i": 0, "seen_popup": False, "dismissed": False, "clicks": []}
+
+    def fake_ocr(lg, hw):
+        i = st["i"]
+        st["i"] += 1
+        if i == 0:
+            return list(card)
+        if i == 1:
+            return list(settle)
+        if st["dismissed"]:
+            return list(youli)
+        st["seen_popup"] = True
+        return list(popup)
+
+    def fake_click(lg, center):
+        st["clicks"].append(tuple(center))
+        cx, cy = center
+        if st["seen_popup"] \
+                and abs(cx - W * ny.DEFAULT_BLANK_POINT_FRAC[0]) <= 2 \
+                and abs(cy - H * ny.DEFAULT_BLANK_POINT_FRAC[1]) <= 2:
+            st["dismissed"] = True
+        return True
+
+    h = Harness([], marker=[((800, 500), "x.png"), (None, "")]).patch()
+    ny._ocr = fake_ocr
+    ny._click_screen = fake_click
+    try:
+        status, detail = ny.run_youli_task(
+            logger, 1, {"step_timeout_sec": 3.0}, None, None, None, time.time() + 60)
+    finally:
+        h.unpatch()
+    check("浮层点空白关掉后回到游历页、标记已消失 → 做完（TASK_DONE）",
+          status == ny.TASK_DONE and "标记已消失" in detail, (status, detail))
+    check("等游历页途中确实点了空白（领奖浮层的关法）",
+          any(abs(c[0] - W * ny.DEFAULT_BLANK_POINT_FRAC[0]) <= 2
+              and abs(c[1] - H * ny.DEFAULT_BLANK_POINT_FRAC[1]) <= 2
+              for c in st["clicks"]), st["clicks"])
+
+
 def test_town_when_already_there():
     print("[4d2] 小镇路径已在页内时不再切页签")
     logger = _Logger()
@@ -687,6 +739,7 @@ def main():
     test_claim_and_town()
     test_youli_visit_and_town_once()
     test_youli_task_states()
+    test_event_popup_after_settle_20261222()
     test_town_when_already_there()
     test_switch_back_to_youli()
     test_ensure_main_world()

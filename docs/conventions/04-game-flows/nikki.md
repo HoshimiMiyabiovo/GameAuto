@@ -65,7 +65,9 @@
 
 - **接线**：`apps.InfinityNikki.prelaunch_flow = "NikkiLauncher"`（defaults 与本机
   app_config 都已配）。`NikkiLauncher` 第二步 `action=nikki_calendar`
-  → `runtime/nikki_calendar.py`：主界面 → 按 L 打开奇想日历 → 奇迹之冠 →
+  → `runtime/nikki_calendar.py`（领奖段与编排入口；共享底座在 `nikki_common`、
+  晶石兑换在 `nikki_crystal_exchange`、共鸣商店在 `nikki_resonance_shop`，见本节末尾
+  「三段拆分」）：主界面 → 按 L 打开奇想日历 → 奇迹之冠 →
   奇迹之冠搭配赛 → 领取奖励（如有）→「空白区域继续」→ 晶石兑换（每月）→ 回主界面 →
   按 H 打开商城 → 左列滚动找「共鸣商店」→ 静谧水滴兑换（每月）→ ESC 回主界面。
   做完再把已在主界面的游戏交给 whimbox（它的 StartGameTask 会跳过启动）。
@@ -133,6 +135,33 @@
 - **未实机验证**：本流程只做了离线截图 OCR 与状态机回归；首次实跑看
   `data/logs/auto_runner.log` 的 `[无限暖暖·奇想日历]/[无限暖暖·晶石兑换]/[无限暖暖·共鸣商店]`
   与 `data/artifacts/flow_failures/` 证据图。
+
+### 三段拆分：领奖 / 晶石兑换 / 共鸣商店（2026-12-22）
+
+原 `runtime/nikki_calendar.py` 1583 行把三件事写在一起（三段之间几乎不互相调用，
+`_run_flow_inner` 里就是三行并列），按段拆成 4 个文件，**业务逻辑零改动**
+（函数体按 AST 区间逐字节搬运，只改归属与 import）：
+
+| 文件 | 内容 |
+|---|---|
+| `runtime/nikki_common.py` | OCR/文字匹配、点击与按键（含前台窗口取证）、`_wait_for`/`_dismiss_continue_screens`/`_record_failure`、清单与月度门控、**购买引擎** `_find_item_name`→`_read_limit_near`→`_wait_confirm`→`_buy_one`→`_buy_plan_items`、回主界面与交接 |
+| `runtime/nikki_calendar.py` | 奇想日历 → 奇迹之冠 → 搭配赛领奖段 + `run_nikki_calendar_flow` 编排入口 |
+| `runtime/nikki_crystal_exchange.py` | 晶石兑换（`_is_exchange_page` / `_exchange_entry_point` / `_exchange_crystals`） |
+| `runtime/nikki_resonance_shop.py` | 商城 → 共鸣商店（上拖找入口、静谧水滴页签双向指纹闸、`_run_resonance_shop`） |
+
+- **入口名不能动**：`foreground_flow_runner` 把 `action="nikki_calendar"` 绑到
+  `.nikki_calendar:run_nikki_calendar_flow`，`flow_config_schema` 的白名单也是这个名；
+  所以 `nikki_calendar.py` 必须继续存在并继续导出该函数。
+- **共享工具只有一份**：`_buy_one`/`_buy_plan_items` 下沉 common，晶石兑换与共鸣商店
+  共用；不要为了少改文件让两段各带一份。
+- **打桩要打到定义模块**（拆分真正的成本）：Python 的 monkeypatch 按「定义该名字的
+  模块的全局变量」查找。`_buy_plan_items` 搬进 common 后调的是 common 的 `_buy_one`，
+  测试里 `nc._buy_one = fake` 会**静默失效**、套件看起来仍是绿的。5 个套件现在统一
+  `NK_MODULES = (nc, ncommon, nce, nrs)` 逐个 setattr，且**共用同一个 stub 对象**
+  （各模块各建一个 mock 的话，`as x` 的 `x.called` 只覆盖自己那个模块）。
+- 共用常量落位：`MONTHLY_META_KEY`/`RESONANCE_META_KEY`（`_monthly_done` 默认参数要
+  用）、「空白区域继续」词表、顶栏图标偏移、`DIALOG_REGION`/`EXCHANGE_GRID_REGION`
+  都在 common；各段只 import 自己那份清单/几何。
 
 ### 无限暖暖 · 奇想日历/晶石兑换/共鸣商店（2026-11-05）
 

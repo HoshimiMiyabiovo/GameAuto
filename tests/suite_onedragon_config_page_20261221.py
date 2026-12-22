@@ -748,7 +748,8 @@ Window {
                              if n["cls"] == "HusText" and n["visible"] and isinstance(n["text"], str)]
             check("分组标题「一条龙任务」可见", "一条龙任务" in visible_texts, visible_texts[:8])
             check("分组标题「刷本 / 体力配置」可见", "刷本 / 体力配置" in visible_texts, visible_texts[:8])
-            check("一条龙字段标签可见", "一条龙「演示任务」" in visible_texts, visible_texts[:8])
+            # 2026-12-22 视觉改版：onedragon 分组内自动去掉重复的「一条龙「...」」前缀
+            check("一条龙字段标签可见", "演示任务" in visible_texts, visible_texts[:8])
             check("刷本字段标签可见", "演示刷本项" in visible_texts, visible_texts[:8])
 
         cards = [c for c in obj.findChildren(QObject)

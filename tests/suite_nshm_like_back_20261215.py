@@ -514,12 +514,15 @@ class FlowEnv:
 
     def __init__(self, *, today_count=4, already_keys=(), fails=None,
                  records_over_self=False, click_allowed=True, like_mode="normal",
-                 leftover_layers=0):
+                 leftover_layers=0, bounce_once=0):
         self.today_count = today_count
         self.already_keys = set(already_keys)
         self.fails = dict(fails or {})
         self.records_over_self = records_over_self
         self.click_allowed = click_allowed
+        # 2026-12-22 12:32 #995：点弹窗「进入个人主页」后没进对方主页，连记录弹窗
+        # 一起被关、画面退回主世界（>0 时下一次这样的点击就退回主世界，逐次递减）
+        self.bounce_once = int(bounce_once)
         # normal / degraded_liked / degraded_todo / degraded_verify / degraded_unreadable
         self.like_mode = like_mode
         # 前一条流程留下的、**不挡 HUD** 的残留层（12-19 现场：拍照模式 / 领奖浮层）。
@@ -632,7 +635,11 @@ class FlowEnv:
             return True
         if st == "popup":
             if abs(x - 478) <= 90 and abs(y - 467) <= 30:
-                if not self.fails.get("profile_stuck"):
+                if self.bounce_once > 0:
+                    # 点完就退：记录弹窗也一起没了，落回主世界（挂着 HUD，随后淡出）
+                    self.bounce_once -= 1
+                    self.state = "main"
+                elif not self.fails.get("profile_stuck"):
                     key = self.pending["key"] if self.pending else ""
                     if self.fails.get("missing_like_button"):
                         self.state = "other_no_like"
@@ -874,6 +881,27 @@ def test_title_occluded_20261220():
           not lb._is_self_profile_page(weak_other))
 
 
+def test_profile_bounce_20261222():
+    print("[5e] 2026-12-22 12:32 #995：点「进入个人主页」后弹回主世界 → 重进列表重试一次")
+    env = FlowEnv(today_count=4, bounce_once=1)
+    ok, msg, failures = _run_env(env)
+    check("弹回主世界一次：重进点赞记录后该条重试成功，其余照常回赞",
+          ok is True and not failures and "今日 4 条" in msg,
+          (ok, msg, failures))
+    check("弹回主世界一次：只多点了 1 次该条头像（共 5 次）",
+          len(env.avatar_clicks) == 5, env.avatar_clicks)
+    check("弹回主世界一次：重进走 ESC → 菜单 → 主页 → …，没有乱按",
+          env.escapes.count("main") >= 1, env.escapes)
+
+    env = FlowEnv(today_count=1, bounce_once=2)
+    ok, msg, failures = _run_env(env)
+    check("连弹两次：只重试一次，仍不行就诚实失败并取证",
+          ok is False and len(failures) == 1 and "对方个人主页" in msg
+          and "重试" in msg, (ok, msg, failures))
+    check("连弹两次：只多点了 1 次该条头像（共 2 次）",
+          len(env.avatar_clicks) == 2, env.avatar_clicks)
+
+
 def test_failures():
     print("[6] 诚实失败：每条都先取证、不假成功")
     cases = [
@@ -1069,6 +1097,7 @@ def main():
     test_main_flow()
     test_leftover_layer()
     test_title_occluded_20261220()
+    test_profile_bounce_20261222()
     test_degraded_like_ocr()
     test_failures()
     test_wiring()

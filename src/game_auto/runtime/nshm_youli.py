@@ -188,6 +188,17 @@ TASK_ATTEMPT_HINT = "尝试："
 REWARD_CLAIM_REGION_FRAC = (0.55, 0.80, 1.0, 1.0)
 # 「小镇」页签在左下角「小镇 / 游历」双页签里。
 TOWN_TAB_REGION_FRAC = (0.0, 0.70, 0.30, 1.0)
+# 左下页签条是**竖排**两字标签，检测头可能整词读出、也可能拆成上下两字：
+# 2026-12-22 #984 取证帧（小镇页）读成「小镇 + 游 + 历」，2026-12-14 手采游历帧
+# 反过来读成「小 + 镇 + 游历」。所以页签判据必须按「字齐不齐 + 位置对不对」认，
+# 不能只认整词——整词不稳定是这两页的常态，不是偶发漏读。
+TAB_LABELS = ("小镇", "游历")
+# 竖排拆字的几何约束（实测两字 x 差 0.0006、y 间距 0.033）：只有上下对齐、间距在
+# 这个区间的两字才允许拼回一个标签，避免把聊天/浮层里散落的单字拼成页签。
+TAB_STACK_DX_MAX = 0.02
+TAB_STACK_DY_RANGE = (0.012, 0.065)
+# 页签条里的标签都是 1~2 字；更长的是聊天行/公告，不参与页签判定。
+TAB_LABEL_MAX_LEN = 3
 # 小镇页「F2 点击领取」在右上（同帧：右上角金色按钮）。判定失败就按 optional 跳过。
 TOWN_CLAIM_REGION_FRAC = (0.60, 0.02, 1.0, 0.35)
 # 对话选项列的 x 下限：只用于「画面已停住」之后的候选查找。
@@ -229,6 +240,10 @@ MAIN_SAMPLE_INTERVAL_SEC = 0.6
 # 「按丢一次 / 把看板关了」两种情况下都需要再按一次自愈（2026-12-14 实机）。
 QINGYASHU_OPEN_ATTEMPTS = 2
 _ACTION_COOLDOWN_SEC = 1.2
+# 归位状态机遇到领奖浮层（「恭喜获得 / 点击空白*关闭界面」）时，最多点空白关几层：
+# 这种浮层 ESC 关不掉（2026-12-22 #987 实测两下 ESC 画面没变），点空白才是它的关法；
+# 关几层还在就交回熔断，别把「点了不消失」写成死循环。
+POPUP_DISMISS_LIMIT = 3
 
 # ── 副本 / 独立场景退出（2026-12-21 实机 #95x）───────────────────────────────
 # 用户口径：「看到右上角地图那里有一个退出没？点那里能离开。这不是大世界，这是一个
@@ -295,6 +310,24 @@ def _count_markers(texts: Sequence[str], words: Iterable[str]) -> int:
 
 def _hit(texts: Sequence[str], words: Iterable[str]) -> bool:
     return _count_markers(texts, words) > 0
+
+
+def _is_reward_popup(results: Sequence[Dict]) -> bool:
+    """这一帧是不是领奖浮层（「恭喜获得」/「点击空白*关闭界面」）。
+
+    与 `classify_page` 的 reward_popup 判据同源，单独抽出来给「等页途中顺手关浮层」
+    和归位状态机用——那两处只关心「有没有浮层挡路」，不关心它是哪一页。
+    """
+    texts = _texts(results)
+    return _hit(texts, REWARD_POPUP_TEXTS) or _hit(texts, BLANK_CLOSE_TEXTS)
+
+
+def _click_blank_popup(logger, hwnd) -> bool:
+    """领奖浮层的关法：点空白（ESC 关不掉它——2026-12-22 #987 两下 ESC 画面不变）。"""
+    rect = _rect(hwnd)
+    if not rect:
+        return False
+    return _click_frac(logger, rect, DEFAULT_BLANK_POINT_FRAC)
 
 
 def _ocr(logger: logging.Logger, hwnd: int) -> List[Dict]:
@@ -623,20 +656,184 @@ def _is_module_page(results: Sequence[Dict]) -> bool:
     return _is_youli_page(results) or _is_town_page(results)
 
 
+# ── 左下页签条：模块级「强标记」（2026-12-22 #984 误判后补）──────────────────
+#
+# 教训（flow_failures #984）：`_do_town` 点完「小镇」卡等 20s，逐帧 OCR 区域数
+# 31~36，`_is_module_page` 一直判否 → 报「模块没打开」；可 2s 后的取证帧明明就是
+# 小镇页（自身文本重跑判据 5/6 标记命中）。逐帧文本没留痕，所以无法证明那 16s
+# 屏上到底是什么——但有一件事是确定的：**页内按钮（总览/可招募/集珍/拜访好友）
+# 会随场景加载、浮层遮挡、页签切换先后消失，左下页签条不会**。而当时的判据全押
+# 在那些按钮上。
+#
+# 所以给模块入口再加一条**与具体哪一页无关**的证据：左下页签条在 = 在这个模块里。
+# 区域限定 + 竖排几何双重约束（见 TAB_LABELS 注释），青崖书推荐卡（游历/小镇卡名
+# 在 y≈0.61）、ESC 菜单宫格（y≈0.55）、拍照模式「回车」（右下 x≈0.92）都在框外，
+# 14 张实机帧互斥矩阵见 tests/suite_nshm_module_tabs_20261222.py。
+
+def _tab_texts_in_strip(results: Sequence[Dict], rect) -> List[Dict]:
+    """页签框内的短文本项（带屏幕中心）；rect 缺失直接返回空。"""
+    if not rect:
+        return []
+    out: List[Dict] = []
+    for r in results or []:
+        try:
+            conf = float(r.get("confidence") or 0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < MIN_CONF:
+            continue
+        text = _norm(str(r.get("text") or ""))
+        if not text or len(text) > TAB_LABEL_MAX_LEN:
+            continue
+        center = r.get("center")
+        if not center:
+            continue
+        if not _in_region(center, rect, TOWN_TAB_REGION_FRAC):
+            continue
+        out.append({"text": text, "center": (float(center[0]), float(center[1]))})
+    return out
+
+
+def _tab_center(results: Sequence[Dict], rect, label: str) -> Optional[Tuple[float, float]]:
+    """页签标签的点击中心：整词命中优先，被拆成上下两字时按几何拼回中点。
+
+    拆字是这两页的常态（#984 小镇页把「游历」读成 游/历；12-14 手采游历页把
+    「小镇」读成 小/镇），所以「整词找不到就放弃」会把页签点击也一起判死。
+    """
+    items = _tab_texts_in_strip(results, rect)
+    for it in items:
+        if label in it["text"]:
+            return it["center"]
+    first, second = label[0], label[1]
+    heads = [it for it in items if it["text"] == first]
+    tails = [it for it in items if it["text"] == second]
+    for a in heads:
+        for b in tails:
+            dx = abs(a["center"][0] - b["center"][0])
+            dy = b["center"][1] - a["center"][1]
+            if dx > TAB_STACK_DX_MAX * rect[2]:
+                continue
+            if not (TAB_STACK_DY_RANGE[0] * rect[3] <= dy <= TAB_STACK_DY_RANGE[1] * rect[3]):
+                continue
+            return ((a["center"][0] + b["center"][0]) / 2.0,
+                    (a["center"][1] + b["center"][1]) / 2.0)
+    return None
+
+
+def _on_module_tabs(results: Sequence[Dict], rect) -> bool:
+    """左下双页签齐不齐 = 在游历/小镇模块内（与停在哪一页无关）。"""
+    if not rect:
+        return False
+    return all(_tab_center(results, rect, label) for label in TAB_LABELS)
+
+
+def _is_module_open(results: Sequence[Dict], rect) -> bool:
+    """模块入口判据（放宽版）：页内标记命中，或左下双页签条在。
+
+    页内标记会随场景加载/浮层遮挡消失，页签条不会；两者取或，避免「模块明明开着
+    却报没打开」（#984）。只用于"要不要先点卡片进模块"这类入口闸，不当页面证据。
+    """
+    return _is_module_page(results) or _on_module_tabs(results, rect)
+
+
+# 页面名（日志/取证文案用）。顺序即判定优先级，见 `classify_page`。
+PAGE_LABELS = {
+    "reward_popup": "领奖浮层",
+    "qingyashu": "青崖书",
+    "town": "小镇页",
+    "youli": "游历页",
+    "esc_menu": "ESC 系统菜单",
+    "main_world": "主世界",
+    "unknown": "未知/过渡页面",
+}
+
+
+def classify_page(results: Sequence[Dict]) -> str:
+    """这一帧是哪一页 → 页面键（`PAGE_LABELS` 里查中文名）。
+
+    只是**把已登记判据串起来**给日志/取证用（白荆 `_match_scene_rule` 同款），
+    不新增页面证据、不参与任何动作决策：判定函数本身仍逐个登记在
+    tests/suite_page_judgement_policy.py。顺序 = 从最"窄"到最"宽"：
+    浮层 → 青崖书 → 小镇 → 游历 → 菜单 → 主世界，前两者靠标题/浮层词，后三者
+    靠各页专属标记。
+    """
+    texts = _texts(results)
+    if _hit(texts, REWARD_POPUP_TEXTS) or _hit(texts, BLANK_CLOSE_TEXTS):
+        return "reward_popup"
+    if _is_qingyashu_page(results):
+        return "qingyashu"
+    if _is_town_page(results):
+        return "town"
+    if _is_youli_page(results):
+        return "youli"
+    if _is_esc_menu_page(results):
+        return "esc_menu"
+    if _is_main_world(results):
+        return "main_world"
+    return "unknown"
+
+
+def page_label(results: Sequence[Dict]) -> str:
+    """这一帧的中文页面名（失败文案用，例：`小镇页`）。"""
+    return PAGE_LABELS.get(classify_page(results), PAGE_LABELS["unknown"])
+
+
 # ── 分步实现 ────────────────────────────────────────────────────────────────
 
-def _wait_page(logger, hwnd, predicate, stop_check, timeout_sec) -> Tuple[bool, List[Dict]]:
-    """轮询到 predicate 命中；返回 (是否命中, 最后一帧 OCR)。"""
+def _wait_page(
+    logger, hwnd, predicate, stop_check, timeout_sec, what: str = "",
+    dismiss_reward_popups: bool = False,
+) -> Tuple[bool, List[Dict]]:
+    """轮询到 predicate 命中；返回 (是否命中, 最后一帧 OCR)。
+
+    超时会打一条带证据的 warning：逐帧「这帧被判成哪一页」的计数 + 最后 3 帧的
+    文本样本。没有它就只能像 #984 那样事后猜（日志只有区域数，无法区分「页面
+    晚到」和「页面在但没认出」）。`what` 只影响日志措辞，零行为变化。
+
+    `dismiss_reward_popups=True`（2026-12-22 #985）：等页途中若看到「恭喜获得 /
+    点击空白处关闭界面」领奖浮层，先点空白把它关掉再接着等。事件结算点掉后游戏会
+    再弹一层领奖浮层，旧实现只认 predicate 不认浮层 → 干等 20s 判「没回到游历页」，
+    浮层还留在屏上把后面的回看板 / 战令 / 回赞一起卡死（#987/#988/#989）。浮层
+    ESC 关不掉，点空白才是关法；仍受同一个 deadline 约束，不会把等待无限拉长。
+    """
     deadline = time.time() + max(1.0, float(timeout_sec))
     last: List[Dict] = []
+    frames = 0
+    seen: Dict[str, int] = {}
+    tail: List[List[str]] = []
     while time.time() < deadline:
         if _stopped(stop_check):
             return False, last
         last = _ocr(logger, hwnd)
+        frames += 1
+        try:
+            key = classify_page(last)
+        except Exception:  # noqa: BLE001 - 诊断失败不许影响等待本身
+            key = "unknown"
+        seen[key] = seen.get(key, 0) + 1
+        tail.append(_texts(last)[:12])
+        if len(tail) > 3:
+            tail.pop(0)
         if predicate(last):
             return True, last
+        if dismiss_reward_popups and _is_reward_popup(last):
+            rect = _rect(hwnd)
+            if rect:
+                _click_frac(logger, rect, DEFAULT_BLANK_POINT_FRAC)
+                logger.info("%s 等页面途中出现领奖浮层（恭喜获得/点击空白*），点空白关闭后继续等", LOG_TAG)
+                if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+                    return False, last
+                continue
         if not _sleep(0.6, stop_check):
             return False, last
+    summary = "、".join(
+        f"{PAGE_LABELS.get(k, k)}×{v}" for k, v in sorted(seen.items(), key=lambda kv: -kv[1])
+    ) or "无帧"
+    logger.warning(
+        "%s %s页面等待超时 %.0fs（%d 帧）；逐帧判定：%s；最后 3 帧文本：%s",
+        LOG_TAG, (what + " ") if what else "", float(timeout_sec), frames, summary,
+        " | ".join("、".join(t) for t in tail),
+    )
     return False, last
 
 
@@ -671,6 +868,11 @@ def _recover_to_main_world(
        HUD 本来就逐帧闪烁）。菜单是上一条流程留下的、起手就在屏上时同理。
     ③ 熔断照旧：ESC 总次数 ≤ `max_esc`；连续两下画面完全相同（不在菜单来回里）
        即停手，不在未知页面上无限连按（04 篇「ESC 不是万能的」），失败由调用方取证。
+    ④ **领奖浮层不算未知页面**（2026-12-22 #985/#987）：只读得到「恭喜获得 /
+       点击空白*关闭界面」时，ESC 关不掉它（两下 ESC 画面不变），点空白才是关法
+       ——先点空白关掉，再按真实画面重新判页；最多连关 `POPUP_DISMISS_LIMIT` 层，
+       关不掉仍走 ③ 的熔断。浮层压在主世界 HUD 上（仍读得到 HUD）的帧不归这类，
+       照旧按主世界认。
 
     `ports` 让别的模块（`nshm_like_back`）把自己的 `_ocr/_press_escape/_sleep/...`
     接进来——那边套件打桩的是它自己的模块级入口与 `_youli()` 假命名空间，状态机
@@ -686,6 +888,8 @@ def _recover_to_main_world(
     is_main = get("is_main") or _is_main_world
     is_menu = get("is_menu") or _is_esc_menu_page
     texts = get("texts") or _texts
+    is_popup = get("is_popup") or _is_reward_popup
+    click_blank = get("click_blank") or _click_blank_popup
 
     def kind_of(res: Sequence[Dict]) -> str:
         # 菜单优先于主世界证据：菜单压在主世界 HUD 上，等级行照样读得到
@@ -695,6 +899,11 @@ def _recover_to_main_world(
             return "main"
         if is_subpage is not None and is_subpage(res):
             return "subpage"
+        # 领奖浮层排在主世界/子页之后：残留层压在 HUD 上的帧仍按主世界认（回赞的
+        # 「layer」就是这形态）；只有「既不是主世界也不是子页、只读得到恭喜获得 /
+        # 点击空白*」的帧才交给 clear_popup 点空白关掉。
+        if is_popup(res):
+            return "popup"
         return "other"
 
     def halted(res: List[Dict]) -> Optional[Tuple[bool, str, List[Dict]]]:
@@ -714,8 +923,35 @@ def _recover_to_main_world(
             return res, (False, "用户停止", res)
         return ocr(logger, hwnd), None
 
+    popups_left = POPUP_DISMISS_LIMIT
+
+    def clear_popup(res: List[Dict]) -> Tuple[List[Dict], Optional[Tuple[bool, str, List[Dict]]]]:
+        """领奖浮层挡路 → 点空白关掉再扫一帧；返回 (新帧, 失败三元组或 None)。
+
+        2026-12-22 #985/#987：事件结算后又弹一层「恭喜获得 / 点击空白处关闭界面」，
+        ESC 关不掉它（两下 ESC 画面不变），只有点空白能关。旧状态机把它当 unknown
+        硬按 ESC → 「ESC 2 次画面未变化（仍不在主世界）」，回看板 / 战令 / 回赞全被
+        这层浮层连坐。关掉一层就重新判页：下面还有没有浮层、关完落到哪一页，都由
+        画面说了算（最多关 `POPUP_DISMISS_LIMIT` 层，仍关不掉就交回熔断）。
+        """
+        nonlocal popups_left
+        while kind_of(res) == "popup" and popups_left > 0:
+            stuck = halted(res)
+            if stuck is not None:
+                return res, stuck
+            popups_left -= 1
+            click_blank(logger, hwnd)
+            logger.info("%s 领奖浮层挡在归位路上（恭喜获得/点击空白*）：点空白关闭后继续判页", LOG_TAG)
+            if not sleep(_ACTION_COOLDOWN_SEC, stop_check):
+                return res, (False, "用户停止", res)
+            res = ocr(logger, hwnd)
+        return res, None
+
     subpage_detail = "已在日课/游历界面"
     results = list(first_results) if first_results is not None else ocr(logger, hwnd)
+    results, stuck = clear_popup(results)
+    if stuck is not None:
+        return stuck
     kind = kind_of(results)
     if kind == "main":
         return True, f"已在{what}", results
@@ -724,9 +960,12 @@ def _recover_to_main_world(
 
     # ① 首帧判不出：连扫几帧再决定按不按 ESC（菜单是稳定页面，扫到即停）
     for _ in range(MAIN_SAMPLE_FRAMES - 1):
-        if kind == "menu":
+        if kind in ("menu", "popup"):
             break
         results, stuck = resample(results)
+        if stuck is not None:
+            return stuck
+        results, stuck = clear_popup(results)
         if stuck is not None:
             return stuck
         kind = kind_of(results)
@@ -749,6 +988,9 @@ def _recover_to_main_world(
         if not sleep(_ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", results
         results = ocr(logger, hwnd)
+        results, stuck = clear_popup(results)
+        if stuck is not None:
+            return stuck
         kind = kind_of(results)
         if kind == "main":
             return True, f"ESC {presses} 次回到{what}", results
@@ -999,7 +1241,7 @@ def _open_youli_page(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, L
     """青崖书 → 推荐区「游历」卡片 → 游历/小镇模块（落在哪一页由游戏决定）。"""
     timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
     results = _ocr(logger, hwnd)
-    if _is_module_page(results):
+    if _is_module_open(results, rect):
         return True, "已在游历/小镇页", results
     # 「游历」在青崖书上是推荐卡标题；区域限在推荐卡片行（y 0.42~0.68）防点到左侧页签。
     item = _find_point(results, ("游历",), rect, region_frac=(0.20, 0.40, 1.0, 0.70))
@@ -1011,10 +1253,12 @@ def _open_youli_page(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, L
     _click_screen(logger, item["center"])
     if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
         return False, "用户停止", results
-    ok, results2 = _wait_page(logger, hwnd, _is_module_page, stop_check, timeout)
+    ok, results2 = _wait_page(
+        logger, hwnd, lambda r: _is_module_open(r, rect), stop_check, timeout, what="游历模块",
+    )
     if ok:
         return True, "已进入游历/小镇模块", results2
-    return False, f"点「游历」后 {timeout:.0f}s 内未进入游历页", results2
+    return False, f"点「游历」后 {timeout:.0f}s 内未进入游历页（当帧：{page_label(results2)}）", results2
 
 
 def _coerce_match_values(raw, kind: str) -> List[float]:
@@ -1344,12 +1588,15 @@ def _claim_youli_rewards(logger, hwnd, step, stop_check, rect) -> Tuple[bool, st
     找不到按钮仍是空态（今日可能已领），交给调用方当跳过。
     """
     timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
-    # 结算卡关掉后一般已回游历页；不在就 ESC 一次再判。
+    # 结算卡关掉后一般已回游历页；不在就 ESC 一次再判（等待途中顺手关领奖浮层）。
     results = _ocr(logger, hwnd)
     if not _is_youli_page(results):
         _press_escape(logger)
         _sleep(_ACTION_COOLDOWN_SEC, stop_check)
-        ok, results = _wait_page(logger, hwnd, _is_youli_page, stop_check, timeout)
+        ok, results = _wait_page(
+            logger, hwnd, _is_youli_page, stop_check, timeout,
+            what="游历页", dismiss_reward_popups=True,
+        )
         if not ok:
             return False, f"领取奖励前 {timeout:.0f}s 内未回到游历页", results
     item = _find_point(results, YOULI_CLAIM_TEXTS, rect, REWARD_CLAIM_REGION_FRAC)
@@ -1386,6 +1633,11 @@ def _switch_to_town(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, Li
         return True, "已在小镇", results
     item = _find_point(results, TOWN_TAB_TEXTS, rect, TOWN_TAB_REGION_FRAC)
     if item is None:
+        # 竖排拆字（游历页实机读成「小 + 镇」）：按几何把两字拼回来，否则页签点不了。
+        center = _tab_center(results, rect, "小镇")
+        if center is not None:
+            item = {"center": center}
+    if item is None:
         item = _find_point(results, TOWN_TAB_TEXTS, rect)
     if item is None:
         return False, "未找到左下「小镇」页签", results
@@ -1405,6 +1657,11 @@ def _switch_to_youli(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, L
     if _is_youli_page(results):
         return True, "已在游历页", results
     item = _find_point(results, YOULI_TAB_TEXTS, rect, TOWN_TAB_REGION_FRAC)
+    if item is None:
+        # 竖排拆字（小镇页 #984 实机读成「游 + 历」）：按几何把两字拼回来。
+        center = _tab_center(results, rect, "游历")
+        if center is not None:
+            item = {"center": center}
     if item is None:
         item = _find_point(results, YOULI_TAB_TEXTS, rect)
     if item is None:
@@ -1465,9 +1722,20 @@ def _verify_event_finished(
     timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
     results = _ocr(logger, hwnd)
     if not _is_youli_page(results):
-        _press_escape(logger)
-        _sleep(_ACTION_COOLDOWN_SEC, stop_check)
-        ok, results = _wait_page(logger, hwnd, _is_youli_page, stop_check, timeout)
+        if _is_reward_popup(results):
+            # 2026-12-22 #985：结算点掉后紧接着又弹一层「恭喜获得 / 点击空白处关闭
+            # 界面」（4 个奖励图标 + 「3」「1.2万」）。ESC 关不掉它，先点空白。
+            _click_frac(logger, rect, DEFAULT_BLANK_POINT_FRAC)
+            logger.info("%s 事件结算后又弹领奖浮层（恭喜获得/点击空白*），点空白关闭", LOG_TAG)
+            if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+                return False, "用户停止", results
+        else:
+            _press_escape(logger)
+            _sleep(_ACTION_COOLDOWN_SEC, stop_check)
+        ok, results = _wait_page(
+            logger, hwnd, _is_youli_page, stop_check, timeout,
+            what="游历页", dismiss_reward_popups=True,
+        )
         if not ok:
             return False, (
                 f"事件推进后 {timeout:.0f}s 内没回到游历页（剧情可能还没走完）"
@@ -1553,8 +1821,8 @@ def ensure_youli_page(logger, hwnd, step, stop_check) -> Tuple[bool, str]:
     results = _ocr(logger, hwnd)
     if _is_youli_page(results):
         return True, "已在游历页"
-    if not _is_module_page(results):
-        return False, "当前不在游历/小镇页（模块没打开）"
+    if not _is_module_open(results, rect):
+        return False, f"当前不在游历/小镇页（模块没打开；当帧：{page_label(results)}）"
     ok, detail, _results = _switch_to_youli(logger, hwnd, step, stop_check, rect)
     return ok, detail
 
@@ -1630,8 +1898,9 @@ def claim_town_once(logger, hwnd, step, stop_check) -> Tuple[bool, str]:
     rect = _rect(hwnd)
     if not rect:
         return False, "窗口区域取不到（最小化/句柄失效）"
-    if not _is_module_page(_ocr(logger, hwnd)):
-        return False, "当前不在游历/小镇页（模块没打开）"
+    frame = _ocr(logger, hwnd)
+    if not _is_module_open(frame, rect):
+        return False, f"当前不在游历/小镇页（模块没打开；当帧：{page_label(frame)}）"
     ok, detail, results = _switch_to_town(logger, hwnd, step, stop_check, rect)
     if not ok:
         _record_failure(logger, hwnd, "切小镇", detail, results)

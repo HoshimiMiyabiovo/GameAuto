@@ -54,6 +54,33 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 
 import game_auto.runtime.foreground_flow_runner as ff  # noqa: E402
 import game_auto.runtime.nikki_calendar as nc  # noqa: E402
+from contextlib import ExitStack, contextmanager  # noqa: E402
+
+import game_auto.runtime.nikki_common as ncommon  # noqa: E402
+import game_auto.runtime.nikki_crystal_exchange as nce  # noqa: E402
+import game_auto.runtime.nikki_resonance_shop as nrs  # noqa: E402
+
+# 2026-12-22 拆分：共享工具在 nikki_common、晶石兑换在 nikki_crystal_exchange、
+# 共鸣商店在 nikki_resonance_shop。**打桩要打到定义该名字的模块**——Python 的
+# monkeypatch 按「定义模块的全局变量」查找，桩落在别的模块上会静默失效、真实现照跑。
+NK_MODULES = (nc, ncommon, nce, nrs)
+
+
+@contextmanager
+def _patch(name, *args, **kwargs):
+    """把**同一个**桩打到所有 nikki 模块上（每个模块各自解析自己的全局名）。
+
+    必须共用一份：拆开后 `_open_shop` 在 nrs、`_open_calendar` 在 nc，各模块解析
+    自己的全局名；若每个模块各建一个 mock，`as x` 拿到的那个只看得到自己那个模块的
+    调用（`x.called` 会假阴性）。
+    """
+    with ExitStack() as stack:
+        stub = args[0] if args else mock.MagicMock(**kwargs)
+        for m in NK_MODULES:
+            if hasattr(m, name):
+                stack.enter_context(mock.patch.object(m, name, stub))
+        yield stub
+
 import game_auto.runtime.nikki_launcher as nl  # noqa: E402
 
 FAILURES = []
@@ -106,12 +133,14 @@ def test_nikki_uses_helper():
     print("[2] 暖暖的 L / H / ESC 全部改走公共函数")
     calls = []
     with mock.patch.object(ff, "press_key_scancode", side_effect=lambda *a, **k: calls.append(a)):
-        nc._press_key("l")
-        nc._press_key("h")
+        ncommon._press_key("l")
+        ncommon._press_key("h")
         nl._press_esc()
     check("两处按键 + ESC 都调用 press_key_scancode",
           calls == [("l",), ("h",), ("esc",)], calls)
-    for module, label in ((nc, "nikki_calendar"), (nl, "nikki_launcher")):
+    # 拆分后各模块分别扫：日历段在 nc、共享底座在 ncommon、共鸣商店在 nrs
+    for module, label in ((nc, "nikki_calendar"), (ncommon, "nikki_common"),
+                          (nrs, "nikki_resonance_shop"), (nl, "nikki_launcher")):
         # 只看真实调用，不算 docstring/注释里说明旧实现的字样
         press_calls = [
             n for n in ast.walk(ast.parse(_source(module)))
@@ -120,13 +149,13 @@ def test_nikki_uses_helper():
         ]
         check(f"{label} 不再调用 pyautogui.press", press_calls == [], len(press_calls))
 
-    nc_src = _source(nc)
+    # 名字搬家了：_open_calendar 在 nc、_open_shop 在 nrs、_focus_and_press 下沉到 ncommon
     check("_open_calendar 仍通过 _focus_and_press 按 L",
-          '_focus_and_press(hwnd, "l")' in nc_src)
+          '_focus_and_press(hwnd, "l")' in _source(nc))
     check("_open_shop 仍通过 _focus_and_press 按 H",
-          '_focus_and_press(hwnd, "h")' in nc_src)
+          '_focus_and_press(hwnd, "h")' in _source(nrs))
     check("_focus_and_press 保留修饰键释放（防 L/H 被当组合键）",
-          "_release_modifier_keys()" in nc_src)
+          "_release_modifier_keys()" in _source(ncommon))
 
 
 def test_calendar_failure_is_visible():
@@ -150,7 +179,9 @@ def test_calendar_failure_is_visible():
 
 def test_monthly_meta_evidence():
     print("[4] 月度门控与今日取证")
-    src = _source(nc)
+    # 月度键拆分后留在共用底座（`_monthly_done` / `_mark_monthly_done` 的默认参数要用），
+    # 各段只 import 本段的键；所以这里扫 ncommon 而不是 nc。
+    src = _source(ncommon)
     check("晶石兑换月度键", "monthly_sequence:nikki_crystal_exchange" in src)
     check("共鸣商店月度键", "monthly_sequence:nikki_resonance_shop" in src)
     out = PROJECT_ROOT / "data" / "artifacts"
@@ -167,39 +198,39 @@ def test_calendar_icon_point():
     rect = (0, 0, 1920, 1080)
     # 08:32:55 失败记录里的真实 OCR：整排图标被连读，中心 (1502,103) 不是日历图标
     joined = [{"text": "奇迹之旅活动大厅 奇想日历 无限之心", "center": (1502, 103)}]
-    with mock.patch.object(nc, "_norm", side_effect=lambda s: str(s).replace(" ", "")):
+    with _patch("_norm", side_effect=lambda s: str(s).replace(" ", "")):
         check("11-05 实盘连读 → None（交回固定比例）",
-              nc._calendar_icon_point(joined, rect) is None)
+              ncommon._calendar_icon_point(joined, rect) is None)
         single = [{"text": "奇想日历", "center": (1540, 103)}]
         check("独立标签 → 上移 0.035 窗高",
-              nc._calendar_icon_point(single, rect) == (1540, 65),
-              nc._calendar_icon_point(single, rect))
+              ncommon._calendar_icon_point(single, rect) == (1540, 65),
+              ncommon._calendar_icon_point(single, rect))
         short = [{"text": "奇想日历 L", "center": (1540, 103)}]
-        check("标签带键位提示仍可识别", nc._calendar_icon_point(short, rect) == (1540, 65))
+        check("标签带键位提示仍可识别", ncommon._calendar_icon_point(short, rect) == (1540, 65))
         off = [{"text": "奇想日历", "center": (200, 900)}]
         check("页面内同名文字（不在右上区）不算图标",
-              nc._calendar_icon_point(off, rect) is None)
-    check("固定比例兜底仍是 11-01 定标点", nc.CALENDAR_ICON_POINT == (0.802, 0.061))
-    check("图标轮次是第 2 轮（L 优先）", nc.CALENDAR_ICON_ATTEMPT == 2)
+              ncommon._calendar_icon_point(off, rect) is None)
+    check("固定比例兜底仍是 11-01 定标点", ncommon.CALENDAR_ICON_POINT == (0.802, 0.061))
+    check("图标轮次是第 2 轮（L 优先）", ncommon.CALENDAR_ICON_ATTEMPT == 2)
 
 
 def test_calendar_attempt_order():
     print("[6] 日历：只按 L 三次，不点图标")
     calls = []
-    with mock.patch.object(nc, "_ocr_full", return_value=[]), \
-            mock.patch.object(nc, "_is_calendar_page", return_value=False), \
-            mock.patch.object(nc, "_wait_for", return_value=None), \
-            mock.patch.object(nc, "_dismiss_continue_screens"), \
-            mock.patch.object(nc, "_is_main_world", return_value=True), \
-            mock.patch.object(nc, "_window_rect", return_value=(0, 0, 1920, 1080)), \
-            mock.patch.object(nc, "_focus"), \
-            mock.patch.object(nc, "_focus_and_press", side_effect=lambda *a: calls.append("L")), \
-            mock.patch.object(nc, "_calendar_icon_point", return_value=(1540, 66)), \
-            mock.patch.object(nc, "_click_with_alt", side_effect=lambda *a, **k: calls.append("icon")), \
-            mock.patch.object(nc, "_click", side_effect=lambda *a: calls.append("icon")), \
-            mock.patch.object(nc, "_click_ratio", side_effect=lambda *a, **k: calls.append("icon-ratio")), \
+    with _patch("_ocr_full", return_value=[]), \
+            _patch("_is_calendar_page", return_value=False), \
+            _patch("_wait_for", return_value=None), \
+            _patch("_dismiss_continue_screens"), \
+            _patch("_is_main_world", return_value=True), \
+            _patch("_window_rect", return_value=(0, 0, 1920, 1080)), \
+            _patch("_focus"), \
+            _patch("_focus_and_press", side_effect=lambda *a: calls.append("L")), \
+            _patch("_calendar_icon_point", return_value=(1540, 66)), \
+            _patch("_click_with_alt", side_effect=lambda *a, **k: calls.append("icon")), \
+            _patch("_click", side_effect=lambda *a: calls.append("icon")), \
+            _patch("_click_ratio", side_effect=lambda *a, **k: calls.append("icon-ratio")), \
             mock.patch.object(nc.time, "sleep", lambda *_: None), \
-            mock.patch.object(nc, "_record_key_no_response") as noresp:
+            _patch("_record_key_no_response") as noresp:
         result = nc._open_calendar(logging.getLogger("test"), 1)
     check("三轮全失败返回 False", result is False)
     check("三次都是 L", calls == ["L", "L", "L"], calls)
@@ -210,32 +241,32 @@ def test_calendar_attempt_order():
 def test_shop_entry_fallback():
     print("[7] 商城：只按 H 三次，不点图标；图标定位 helper 仍可用")
     rect = (0, 0, 1920, 1080)
-    with mock.patch.object(nc, "_norm", side_effect=lambda s: str(s).replace(" ", "")):
+    with _patch("_norm", side_effect=lambda s: str(s).replace(" ", "")):
         check("顶栏独立「商城」标签 → 上移后 (1222,65)",
-              nc._shop_icon_point([{"text": "商城", "center": (1222, 103)}], rect) == (1222, 65),
-              nc._shop_icon_point([{"text": "商城", "center": (1222, 103)}], rect))
+              ncommon._shop_icon_point([{"text": "商城", "center": (1222, 103)}], rect) == (1222, 65),
+              ncommon._shop_icon_point([{"text": "商城", "center": (1222, 103)}], rect))
         check("商城页左上「商城」标题不算顶栏图标",
-              nc._shop_icon_point([{"text": "商城", "center": (100, 50)}], rect) is None)
+              ncommon._shop_icon_point([{"text": "商城", "center": (100, 50)}], rect) is None)
         check("连读「商城 共鸣」不产生点击坐标",
-              nc._shop_icon_point([{"text": "商城 共鸣", "center": (1300, 103)}], rect) is None)
-    check("商城图标固定比例 = 1222/1920, 66/1080", nc.SHOP_ICON_POINT == (0.637, 0.061))
-    check("图标轮次是第 2 轮（H 优先）", nc.SHOP_ICON_ATTEMPT == 2)
+              ncommon._shop_icon_point([{"text": "商城 共鸣", "center": (1300, 103)}], rect) is None)
+    check("商城图标固定比例 = 1222/1920, 66/1080", ncommon.SHOP_ICON_POINT == (0.637, 0.061))
+    check("图标轮次是第 2 轮（H 优先）", ncommon.SHOP_ICON_ATTEMPT == 2)
     check("失败文案不再只提按 H",
-          "按 H / 点顶栏商城图标后仍未进入商城" in _source(nc))
+          "按 H / 点顶栏商城图标后仍未进入商城" in _source(nrs))
     calls = []
-    with mock.patch.object(nc, "_ocr_full", return_value=[]), \
-            mock.patch.object(nc, "_is_shop_page", return_value=False), \
-            mock.patch.object(nc, "_wait_for", return_value=None), \
-            mock.patch.object(nc, "_dismiss_continue_screens"), \
-            mock.patch.object(nc, "_window_rect", return_value=rect), \
-            mock.patch.object(nc, "_focus"), \
-            mock.patch.object(nc, "_focus_and_press", side_effect=lambda *a: calls.append("H")), \
-            mock.patch.object(nc, "_shop_icon_point", return_value=None), \
-            mock.patch.object(nc, "_click_with_alt", side_effect=lambda *a, **k: calls.append("icon")), \
-            mock.patch.object(nc, "_click", side_effect=lambda *a: calls.append("icon")), \
-            mock.patch.object(nc, "_click_ratio", side_effect=lambda *a, **k: calls.append("icon-ratio")), \
-            mock.patch.object(nc, "_record_key_no_response") as noresp:
-        result = nc._open_shop(logging.getLogger("test"), 1)
+    with _patch("_ocr_full", return_value=[]), \
+            _patch("_is_shop_page", return_value=False), \
+            _patch("_wait_for", return_value=None), \
+            _patch("_dismiss_continue_screens"), \
+            _patch("_window_rect", return_value=rect), \
+            _patch("_focus"), \
+            _patch("_focus_and_press", side_effect=lambda *a: calls.append("H")), \
+            _patch("_shop_icon_point", return_value=None), \
+            _patch("_click_with_alt", side_effect=lambda *a, **k: calls.append("icon")), \
+            _patch("_click", side_effect=lambda *a: calls.append("icon")), \
+            _patch("_click_ratio", side_effect=lambda *a, **k: calls.append("icon-ratio")), \
+            _patch("_record_key_no_response") as noresp:
+        result = nrs._open_shop(logging.getLogger("test"), 1)
     check("三轮全失败返回 False", result is False)
     check("三次都是 H", calls == ["H", "H", "H"], calls)
     check("全程不碰鼠标（主世界光标被锁）", not any("icon" in c for c in calls), calls)
@@ -248,35 +279,38 @@ def test_alt_unlock_click():
     with mock.patch("win32api.keybd_event",
                     side_effect=lambda *a: seq.append("down" if a[2] == 0 else "up")), \
             mock.patch("win32api.MapVirtualKey", return_value=1), \
-            mock.patch.object(nc, "_click", side_effect=lambda p: seq.append("click")), \
+            _patch("_click", side_effect=lambda p: seq.append("click")), \
             mock.patch.object(nc.time, "sleep", lambda *_: None):
-        nc._click_with_alt((1503, 65))
+        ncommon._click_with_alt((1503, 65))
     check("顺序：Alt 按下 → 点击 → Alt 抬起", seq == ["down", "click", "up"], seq)
 
     seq2 = []
     with mock.patch("win32api.keybd_event",
                     side_effect=lambda *a: seq2.append("down" if a[2] == 0 else "up")), \
             mock.patch("win32api.MapVirtualKey", return_value=1), \
-            mock.patch.object(nc, "_click", side_effect=RuntimeError("boom")), \
+            _patch("_click", side_effect=RuntimeError("boom")), \
             mock.patch.object(nc.time, "sleep", lambda *_: None):
         try:
-            nc._click_with_alt((1, 2))
+            ncommon._click_with_alt((1, 2))
         except RuntimeError:
             pass
     check("点击异常也 finally 松开 Alt", seq2 == ["down", "up"], seq2)
 
     routed = []
-    with mock.patch.object(nc, "_window_rect", return_value=(0, 0, 1920, 1080)), \
-            mock.patch.object(nc, "_click_with_alt", side_effect=lambda p: routed.append(("alt", p))), \
-            mock.patch.object(nc, "_click", side_effect=lambda p: routed.append(("plain", p))):
-        nc._click_ratio(logging.getLogger("test"), 1, (0.5, 0.5), "测试", unlock_mouse=True)
-        nc._click_ratio(logging.getLogger("test"), 1, (0.5, 0.5), "测试")
+    with _patch("_window_rect", return_value=(0, 0, 1920, 1080)), \
+            _patch("_click_with_alt", side_effect=lambda p: routed.append(("alt", p))), \
+            _patch("_click", side_effect=lambda p: routed.append(("plain", p))):
+        ncommon._click_ratio(logging.getLogger("test"), 1, (0.5, 0.5), "测试", unlock_mouse=True)
+        ncommon._click_ratio(logging.getLogger("test"), 1, (0.5, 0.5), "测试")
     check("unlock_mouse=True 才走 Alt 路径",
           routed == [("alt", (960, 540)), ("plain", (960, 540))], routed)
-    src = _source(nc)
-    tree = ast.parse(src)
-    defs = {n.name: (ast.get_source_segment(src, n) or "")
-            for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    def _defs(mod):
+        src = _source(mod)
+        return {n.name: (ast.get_source_segment(src, n) or "")
+                for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)}
+
+    # 拆分后两个入口分居两模块：日历段在 nc、商城段在 nrs
+    defs = {**_defs(nc), **_defs(nrs)}
     check("日历流程不点图标（纯 L）",
           "_click" not in defs["_open_calendar"] and "_click_with_alt" not in defs["_open_calendar"])
     check("商城流程不点图标（纯 H）",
@@ -295,7 +329,7 @@ def test_foreground_before_key():
             mock.patch("win32process.AttachThreadInput") as attach, \
             mock.patch("win32api.GetCurrentThreadId", return_value=7), \
             mock.patch.object(nc.time, "sleep", lambda *_: None):
-        ok = nc._ensure_game_foreground(logging.getLogger("test"), 555)
+        ok = ncommon._ensure_game_foreground(logging.getLogger("test"), 555)
     check("目标进程已是前台 → True 且不抢焦点",
           ok is True and not setfg.called and not attach.called)
 
@@ -310,14 +344,14 @@ def test_foreground_before_key():
             mock.patch("win32process.AttachThreadInput") as attach2, \
             mock.patch("win32api.GetCurrentThreadId", return_value=7), \
             mock.patch.object(nc.time, "sleep", lambda *_: None):
-        ok2 = nc._ensure_game_foreground(logging.getLogger("test"), 555)
+        ok2 = ncommon._ensure_game_foreground(logging.getLogger("test"), 555)
     check("抢不回前台 → False 且 attach/detach 成对",
           ok2 is False and attach2.call_count == 2, attach2.call_args_list)
 
-    with mock.patch.object(nc, "_ensure_game_foreground", return_value=True) as ensure, \
+    with _patch("_ensure_game_foreground", return_value=True) as ensure, \
             mock.patch.object(ff, "_release_modifier_keys"), \
-            mock.patch.object(nc, "_press_key") as press:
-        nc._focus_and_press(555, "h")
+            _patch("_press_key") as press:
+        ncommon._focus_and_press(555, "h")
     check("每轮按键前都先抢前台", ensure.called and press.call_args[0][0] == "h")
 
 
@@ -326,7 +360,7 @@ def test_foreground_evidence():
     with mock.patch("win32gui.GetForegroundWindow", return_value=888), \
             mock.patch("win32gui.GetWindowText", return_value="某个窗口"), \
             mock.patch("win32process.GetWindowThreadProcessId", return_value=(4, 321)):
-        snap = nc._foreground_snapshot()
+        snap = ncommon._foreground_snapshot()
     check("前台快照字段齐全",
           snap.get("hwnd") == 888 and snap.get("pid") == 321
           and snap.get("title") == "某个窗口" and "exe" in snap, snap)
@@ -334,10 +368,10 @@ def test_foreground_evidence():
     shots = []
     with mock.patch("game_auto.runtime.flow_diagnostics.capture_failure_image",
                     side_effect=lambda *a, **k: shots.append(k) or ("full.jpg", "")), \
-            mock.patch.object(nc, "_foreground_snapshot",
+            _patch("_foreground_snapshot",
                               return_value={"hwnd": 888, "pid": 321, "exe": "x.exe",
                                             "title": "某个窗口"}):
-        nc._record_key_no_response(logging.getLogger("test"), "h", 555)
+        ncommon._record_key_no_response(logging.getLogger("test"), "h", 555)
     check("取证用 hwnd=None（整屏，不裁剪到游戏窗口）",
           len(shots) == 1 and shots[0].get("hwnd") is None, shots)
 

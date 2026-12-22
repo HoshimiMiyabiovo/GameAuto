@@ -290,3 +290,8 @@ suite_agent_gateway_20261221.py
 suite_nshm_subscene_exit_20261221.py
 suite_baijing_weekly_claim_20261221.py
 suite_baijing_free_pull_20261221.py
+suite_wuwa_launcher_update_modal_20261222.py
+suite_nshm_module_tabs_20261222.py
+suite_ap_popup_guard_20261221.py
+suite_wuwa_ingame_download_gate_20261222.py
+suite_wuwa_notice_overlay_20261222.py

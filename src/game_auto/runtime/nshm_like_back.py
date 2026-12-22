@@ -79,6 +79,11 @@
   （免检测），仍读不出就如实失败并取证（再点一次可能把赞取消，不做盲目重试）。
 - 头像点一次没弹「进入个人主页」才重试，最多 `AVATAR_CLICK_ATTEMPTS=2` 次；
   弹窗出现后只点一次「进入个人主页」。
+- **点「进入个人主页」后弹回主世界/列表**（2026-12-22 12:32 #995 后加）：
+  `_like_back_one` 等对方主页超时且不是对方主页时，先 `_reenter_like_records`
+  （仍在记录页直接放行；否则重走 主世界 → ESC → 主页 → 详情 → 记录）再
+  **只重试这一条一次**（`_allow_reenter=False` 防递归），仍不行照旧取证。
+  「他人主页上没找到点赞按钮」不走重试。
 - **起手 ESC 不是一次定生死**（2026-12-19 事故后改）：`_open_esc_menu` 最多按
   `MENU_ESC_ATTEMPTS=5` 次、每次等 `MENU_ESC_WAIT_SEC=5s`——第 1 下可能只关掉前一条
   流程留下的、不挡 HUD 的残留层（拍照模式/领奖浮层），第 2 下才开菜单；连续两次画面
@@ -249,6 +254,31 @@ def _at_main_world(results: Sequence[Dict]) -> bool:
     return bool(_youli()._is_main_world(results))
 
 
+def _is_reward_popup_frame(results: Sequence[Dict]) -> bool:
+    """领奖浮层（「恭喜获得」/「点击空白*关闭界面」）——判词与 nshm_youli 同源。
+
+    不走 `_youli()`：套件里的 `_youli()` 替身只带流程用得到的那几样，没有判词常量；
+    判词用真模块的纯函数 `_hit` + 常量，文本走本模块 `_texts`（吃得到本模块的桩）。
+    """
+    from . import nshm_youli
+
+    texts = _texts(results)
+    return nshm_youli._hit(texts, nshm_youli.REWARD_POPUP_TEXTS) or nshm_youli._hit(
+        texts, nshm_youli.BLANK_CLOSE_TEXTS)
+
+
+def _click_blank_popup(logger, hwnd) -> bool:
+    """归位状态机关领奖浮层：点空白（ESC 关不掉它——2026-12-22 #987 两下 ESC 画面不变）。"""
+    from . import nshm_youli
+
+    rect = _rect(hwnd)
+    if not rect:
+        return False
+    left, top, w, h = rect
+    fx, fy = nshm_youli.DEFAULT_BLANK_POINT_FRAC
+    return _click_point(logger, (left + w * fx, top + h * fy))
+
+
 def _recovery_ports() -> Dict[str, Callable]:
     """归位状态机（`nshm_youli._recover_to_main_world`）用的本模块端口。
 
@@ -262,6 +292,8 @@ def _recovery_ports() -> Dict[str, Callable]:
         "is_main": _at_main_world,
         "is_menu": _is_esc_menu_page,
         "texts": _texts,
+        "is_popup": _is_reward_popup_frame,
+        "click_blank": _click_blank_popup,
     }
 
 
@@ -987,7 +1019,30 @@ def _open_like_records(logger, hwnd, stop_check, deadline,
     return True, "已打开点赞记录", results
 
 
-def _like_back_one(logger, hwnd, entry: Dict, stop_check, deadline):
+def _reenter_like_records(logger, hwnd, stop_check, deadline,
+                          results: Sequence[Dict]) -> Tuple[bool, str, List[Dict]]:
+    """回到「点赞记录」弹窗——点「进入个人主页」后被弹回主世界 / 卡片被关掉时用。
+
+    仍在点赞记录页就直接放行；否则按统一链路重走 主世界 → ESC → 主页 → 详情 → 记录
+    （复用 `_ensure_main_world` / `_open_self_profile` / `_open_like_records`，不另写一套）。
+    返回 (ok, 说明, 当帧 OCR)；失败时说明点明卡在哪一段，由调用方收口取证。
+    """
+    if _is_like_record_page(results):
+        return True, "仍在点赞记录页", list(results)
+    ok, detail, results = _ensure_main_world(logger, hwnd, stop_check, deadline)
+    if not ok:
+        return False, f"回主世界失败（{detail}）", results
+    ok, detail, results = _open_self_profile(logger, hwnd, stop_check, deadline)
+    if not ok:
+        return False, f"重进个人主页失败（{detail}）", results
+    ok, detail, results = _open_like_records(logger, hwnd, stop_check, deadline, results)
+    if not ok:
+        return False, f"重开点赞记录失败（{detail}）", results
+    return True, "已重进点赞记录", results
+
+
+def _like_back_one(logger, hwnd, entry: Dict, stop_check, deadline,
+                   *, _allow_reenter: bool = True):
     """处理一条当天点赞记录：头像 → 弹窗 → 进入个人主页 → 点赞 → ESC 一次回记录。
 
     返回 (ok, detail, outcome, results)；outcome ∈ {"liked", "already", ""}。
@@ -1053,9 +1108,36 @@ def _like_back_one(logger, hwnd, entry: Dict, stop_check, deadline):
     if not ok:
         if _is_other_profile_page(results):
             return fail("进入个人主页", "他人个人主页上没找到「点赞/已赞」按钮", results)
+        if _allow_reenter:
+            # 2026-12-22 12:32 #995（flow_failures 20261222_123217_NSHM_LIKE_BACK_进入个人主页）：
+            # 第 1 条回赞成功；第 2 条点了弹窗「进入个人主页」后约 2s 画面整块退回主世界
+            # （点赞记录弹窗也一起关了，HUD 挂机淡出，12s 后只剩 4 个玩家名牌），等满
+            # OTHER_PROFILE_WAIT_SEC 认不出对方主页就落红。点完就退属一次性的界面竞态
+            # （卡片/跳转没接上），不是「进不去」：重进点赞记录再试这一条一次（只重试一次，
+            # 预算由 deadline 兜底），仍不行照旧取证，不连点、不假成功。
+            logger.warning(
+                "%s 点「进入个人主页」后没站住（画面不是对方主页，可能被弹回主世界/列表），"
+                "重进点赞记录重试该条（仅一次）",
+                LOG_TAG,
+            )
+            back_ok, back_detail, back_results = _reenter_like_records(
+                logger, hwnd, stop_check, deadline, results)
+            if _stopped(stop_check):
+                return False, "用户停止", "", results
+            if back_ok:
+                logger.info("%s %s，重试该条", LOG_TAG, back_detail)
+                return _like_back_one(logger, hwnd, entry, stop_check, deadline,
+                                      _allow_reenter=False)
+            return fail(
+                "进入个人主页",
+                "点「进入个人主页」后没认出对方个人主页（加为好友/私聊/打赏）；"
+                f"重进点赞记录失败：{back_detail}",
+                back_results,
+            )
         return fail(
             "进入个人主页",
-            "点「进入个人主页」后没认出对方个人主页（加为好友/私聊/打赏）",
+            "点「进入个人主页」后没认出对方个人主页（加为好友/私聊/打赏）"
+            "（重进点赞记录重试 1 次仍失败）",
             results,
         )
 

@@ -1814,6 +1814,8 @@
   "WuwaLauncher": {
     "_comment": "鸣潮官方启动器前置流程：启动 launcher.exe → 检测并处理游戏更新 → 点击「进入游戏」→ 等游戏进程出现。由 apps.WutheringWaves.prelaunch_flow 引用；本流程跑完后 automation_controller 才启动 ok-ww，从而保证 ok-ww 启动时游戏已在运行。更新检测步骤 optional_if_missing，无更新最多多等 8 秒。2026-12-19：3.2.0.2 起启动器改版本目录结构，安装根 launcher.exe 退化成引导 stub，真启动器在 <安装根>\\<版本号>\\launcher.exe，故改 exe_glob 自动跟随（_resolve_exe_path 按 mtime 取最新，勿再写 exe_path——它优先级更高且会锁死 stub）。2026-12-19 二修：启动器主窗标题变成「库洛游戏」（进程仍是 launcher_main.exe），而 launcher_main.exe 属 GENERIC_LAUNCHER_PROCESS_NAMES、必须靠标题认领，旧关键词表全是英文/鸣潮 → 每次都被「窗口归属不符已跳过」滤掉、45 秒后报「未找到窗口」、任务 0 秒失败（12-19 11:52、12-18 11:36 两次实锤），故补「库洛」；同日按现场进程路径（…/3.2.0.2/launcher_main.exe）把 glob 放宽成 launcher*.exe，版本目录里 exe 名两种都认。2026-12-21：更正——版本目录里的 launcher.exe 同样是引导 stub，真启动器就是本条说的 launcher_main.exe；launcher*.exe 按 mtime 选中的仍是 launcher.exe，而 Popen 的 cwd 固定为 exe 所在版本目录，stub 把版本目录当安装根再拼一层，去找 .../3.2.0.2/3.2.0.2/launcher_main.exe 并弹 Windows「找不到文件」（12-20 15:20 实锤），流程白等 3600s；故 exe_glob 收窄直指 launcher_main.exe。",
     "enabled": true,
+    "handle_launcher_update_modal": true,
+    "_comment_launcher_update_modal": "2026-12-22：启动器会弹同 PID 的「启动器版本更新」模态框（krupdatereminderdlg，按钮「退出 / 更新」），步骤1 隔着弹窗命中主窗按钮图并默认成功，之后步骤2 永远等不到「进入游戏」。开启后定位循环每轮先 exact 点弹窗「更新」并等它消失，再由窗口刷新接管重启后的启动器；无弹窗时仅一次顶层窗枚举。",
     "exe_glob": "<ProgramFiles>//Game//Wuthering Waves//[0-9]*//launcher_main.exe",
     "window_title_keywords": [
       "wuthering",
@@ -2956,6 +2958,8 @@
   },
   "WUWA_VERSION_SHOP": {
     "enabled": true,
+    "handle_launcher_update_modal": true,
+    "_comment_launcher_update_modal": "2026-12-22：与 WuwaLauncher 同口径——启动器版本更新模态框（krupdatereminderdlg）会吞掉「进入游戏」点击并让步骤6 ESC×12 全空；开启后定位循环每轮先 exact 点弹窗「更新」并等弹窗消失。无弹窗时仅一次顶层窗枚举。",
     "_comment": "2026-12-06 用户需求：鸣潮「海市兑换 → 残振珊瑚」页随版本重置的折扣抽卡道具买满——浮金波纹×7 + 铸潮波纹×7（单价 70、-46%、每件限购 7，共 980 残振珊瑚；唤声涡纹是常驻唤取道具不买）。**该商店限购次数随新版本更新重置**（页面底部「部分商品限购次数将随新版本更新重置」），与自然月无关：一个月跨一次版本时月度标记会把新版本份额误判成「本月已买」，故走 version_cycle 门控（background_template_runner._run_version_cycle_flow：优先更新日历版本号变化才跑、未开服顺延，日历不可用 42 天 CD 兜底），不接 monthly_flow / weekly_flow 标记。导航：主世界 ESC → 终端「商城」→ 左侧「海市兑换」→ 顶部「残振珊瑚」。首跑按商店证据图与日志校准。",
     "exe_path": "<ProgramFiles>//Game//Wuthering Waves//launcher.exe",
     "window_title_keywords": [
@@ -3056,6 +3060,17 @@
         "_comment": "2026-12-06 flow_failures #685 实锤：点完启动器「进入游戏」后客户端进程起来了却停在登录页底部「点击连接」，第 5 步按 12 轮 ESC 全空、判「主世界就绪」失败。模板裁自该失败帧 (505,858)-(805,906) 的按钮横幅（含两侧星形装饰，300x48），同帧自匹配 1.000、上半部分最高只有 0.421；OCR 兜底「点击连接」在该帧 conf 1.00。配 optional_if_missing：登录态留存的正常情况没有这个按钮，等 60s 不出现就跳过，不影响原有成功路径；confirm_type=disappear 要求点完按钮真的消失，点空会重试而不是假装进了游戏。"
       },
       {
+        "name": "等待游戏内资源下载完成",
+        "action": "wait_text_absent",
+        "target_text": "正在下载",
+        "absent_confirm_rounds": 2,
+        "poll_interval_sec": 15,
+        "progress_log_sec": 300,
+        "timeout_sec": 7200,
+        "on_fail": "fail",
+        "_comment": "2026-12-22 4.0 更新日实录（flow_failures #998/#999/#1001/#1003，12-08 #717/#724 同型）：启动器更新完、点完「进入游戏」后客户端还要在游戏内再下资源包（主界面左下角「正在下载： 1.28G/6.12G」进度条 + 公告弹窗盖屏），旧流程直接进「主世界就绪」12 轮 ESC 全被公告页吃掉判失败，一次下载被批次撞 4 轮、留 8 张取证图。本步窗口 OCR 全窗扫「正在下载」，看到就静默轮询等它消失（连续 2 轮不见才算真消失，防 OCR 单次抖动误判；整窗扫不裁区域——公告正文若恰好含「正在下载」会等到超时判失败，宁可空等不误放行），平时下载条不存在首轮即过零开销；7200s 超时判真失败（下载卡死是真故障，该留证据）。长等待每轮喂任务看门狗心跳（11-05 教训）。"
+      },
+      {
         "name": "主世界就绪（ESC 唤出终端）",
         "action": "press_key",
         "key": "escape",
@@ -3069,6 +3084,58 @@
         "max_attempts": 12,
         "post_delay_sec": 1.0,
         "on_fail": "retry_step",
+        "overlay_guard": {
+          "_comment": "2026-12-22 #998/#999/#1001/#1003 实锤：鸣潮公告弹窗（推荐/公告/资讯）由子进程 KRWebClient/KRWebRender 承载，挡在登录页前并吞掉 ESC，且 WGC 抓游戏本体窗看不见它（OCR 文本检测失明）。改用右上角 ✕ 模板（裁自 144532 失败帧，62x62，四帧同位置 1.000、全窗其余位置最高 0.561）区域限定检测与关闭；锁 scales=[1.0] / confidences=[0.9] 防小图标多尺度误命中，连续两次点击兼容首击仅聚焦 WebView 的情形。",
+          "detect_template": "assets/templates/wuwa/notice_close_x.png",
+          "detect_region": [
+            0.78,
+            0.13,
+            0.87,
+            0.22
+          ],
+          "detect_scales": [
+            1.0
+          ],
+          "detect_confidences": [
+            0.9
+          ],
+          "actions": [
+            {
+              "type": "template",
+              "template": "assets/templates/wuwa/notice_close_x.png",
+              "region": [
+                0.78,
+                0.13,
+                0.87,
+                0.22
+              ],
+              "scales": [
+                1.0
+              ],
+              "confidences": [
+                0.9
+              ]
+            },
+            {
+              "type": "template",
+              "template": "assets/templates/wuwa/notice_close_x.png",
+              "region": [
+                0.78,
+                0.13,
+                0.87,
+                0.22
+              ],
+              "scales": [
+                1.0
+              ],
+              "confidences": [
+                0.9
+              ]
+            }
+          ],
+          "settle_sec": 1.2,
+          "max_dismiss": 2
+        },
         "_comment": "鸣潮进游戏后要过登录/加载，单次 ESC 在加载画面是空按。这里用 press_key 自带的 verify_texts 循环：按一次 ESC → 等 8s 看终端菜单的「商城/终端」，没出来就再按（最多 12 轮 ≈ 2 分钟），命中即说明已在大世界且终端已展开，下一步 monthly_exchange 直接找商城入口，不会在加载画面里空转三次 ESC 就判失败。"
       },
       {

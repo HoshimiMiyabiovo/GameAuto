@@ -149,7 +149,10 @@
 | `runtime/zzz_scene.py` | 391 | 绝区零场景校正 |
 | `runtime/zzz_agent_state.py` | 174 | 绝区零代理人状态识别 |
 | `runtime/hsr_resin_craft.py` | 680 | 崩铁自塑尘脂合成 |
-| `runtime/nikki_calendar.py` | 1388 | 暖暖奇想日历/晶石兑换/共鸣商店 |
+| `runtime/nikki_calendar.py` | 385 | 暖暖奇想日历领奖（action=nikki_calendar 入口与编排） |
+| `runtime/nikki_common.py` | 906 | 暖暖三段共享底座（OCR/点击/月度门控/购买引擎/交接） |
+| `runtime/nikki_crystal_exchange.py` | 137 | 暖暖晶石兑换（每月） |
+| `runtime/nikki_resonance_shop.py` | 304 | 暖暖商城→共鸣商店（静谧水滴，每月） |
 | `runtime/genshin_launcher.py` | 261 | 原神进入主界面 |
 | `runtime/starrail_launcher.py` | 161 | 崩铁进入主界面 |
 | `runtime/nikki_launcher.py` | 695 | 暖暖进入主界面 |

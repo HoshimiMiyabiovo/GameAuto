@@ -200,9 +200,26 @@ class DailyView:
     def getStaminaConfigs(self) -> str:
         """读取已注册的第三方脚本刷本配置，返回 JSON 数组。"""
         try:
+            from ...services.app_icons import get_app_icon_uri
             from ...services.stamina_configs import list_configs
+            from ...settings import get_apps, refresh_runtime_config
 
             data = list_configs()
+            apps_snapshot = get_apps()
+            runtime_config = refresh_runtime_config(force=False)
+            flow_exe_paths = runtime_config.get("flow_exe_paths") or {}
+            for item in data:
+                app_key = str(item.get("app_key") or "")
+                if not app_key:
+                    item.setdefault("icon_path", "")
+                    continue
+                try:
+                    item["icon_path"] = get_app_icon_uri(
+                        app_key, apps_snapshot.get(app_key, {}), flow_exe_paths
+                    )
+                except Exception as exc:  # noqa: BLE001 - 图标只作视觉增强，失败降级为空
+                    logger.debug("[刷本配置] 获取 %s 图标失败: %s", app_key, exc)
+                    item["icon_path"] = ""
             logger.info("[刷本配置] 读取 %d 个脚本配置", len(data))
             return json.dumps(data, ensure_ascii=False)
         except Exception as exc:

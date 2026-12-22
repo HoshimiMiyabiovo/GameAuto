@@ -157,6 +157,119 @@ def titles_by_slot(results: Sequence[Dict], region) -> List[str]:
     return out
 
 
+def _watermark_tokens(text: str) -> List[Tuple[bool, int]]:
+    """把 OCR 水印文本切成 (是否已领, 词长) 序列；含其它字符返回空。
+
+    为什么不能整框当一个水印（2026-12-22 12:30 实跑 #994）：OCR 会把相邻两张卡
+    的水印并成一个框——拍照卡「领取」+ 小镇卡「已领」→ 单框「领取已领」(conf 0.98)。
+    旧实现里 `claim_marker_slots` 因文本含「已」拒收（拍照不算可领），
+    `claimed_marker_slots` 又按整框横向跨度把两张卡都标成已领（拍照被误标已领），
+    结果流程没点「拍照·领取」、日课点停在 80。这里按词切分还原成独立水印：
+    - 「领取」「领」「取」→ 可领；
+    - 「已领」「已领取」「已」→ 已领（OCR 在「已领」后多读一个「取」仍按已领）。
+    """
+    norm = common._norm(str(text or ""))
+    if not norm or any(ch not in "已领取" for ch in norm):
+        return []
+    tokens: List[Tuple[bool, int]] = []
+    i = 0
+    n = len(norm)
+    while i < n:
+        if norm.startswith("已领取", i):
+            tokens.append((True, 3))
+            i += 3
+        elif norm.startswith("已领", i):
+            tokens.append((True, 2))
+            i += 2
+        elif norm.startswith("领取", i):
+            tokens.append((False, 2))
+            i += 2
+        elif norm[i] == "已":
+            tokens.append((True, 1))
+            i += 1
+        elif norm[i] in "领取":
+            tokens.append((False, 1))
+            i += 1
+        else:  # pragma: no cover - 上面的字符集过滤已挡住非法字符
+            return []
+    return tokens
+
+
+def _slots_from_tokens(
+    frac_box: Tuple[float, float, float, float],
+    tokens: Sequence[Tuple[bool, int]],
+) -> List[Tuple[int, bool]]:
+    """按水印词在并框内的横向重心，把词归到最近卡槽；卡槽外不算。
+
+    并框里的水印词在画面上按卡从左到右排，按词长占比估出每个词的估算中心 x，
+    再取最近的卡槽中心；估算中心必须落在该卡槽的横向范围内（防左侧帮会加成、
+    右侧滚动条等卡外文字误命中）。单水印框（一个词）的估算中心就是框中心，
+    与旧实现「框中心落到哪个卡槽」等价。
+    """
+    fx0, _fy0, fx1, _fy1 = frac_box
+    total = float(sum(length for _claimed, length in tokens)) or 1.0
+    boxes = card_boxes()
+    centers = [(bx0 + bx1) / 2.0 for bx0, _by0, bx1, _by1 in boxes]
+    out: List[Tuple[int, bool]] = []
+    cursor = 0
+    for claimed, length in tokens:
+        mid = (cursor + length / 2.0) / total
+        cursor += length
+        fx = fx0 + (fx1 - fx0) * mid
+        idx = min(range(CARD_COUNT), key=lambda k: abs(centers[k] - fx))
+        bx0, _by0, bx1, _by1 = boxes[idx]
+        if bx0 - 0.005 <= fx <= bx1 + 0.005:
+            out.append((idx, claimed))
+    return out
+
+
+def _watermark_slots(
+    results: Sequence[Dict], region,
+) -> Tuple[List[bool], List[bool]]:
+    """一次扫描同时算出每张卡的 (可领水印, 已领水印)；水印并框按词拆开归卡。
+
+    两类水印共用框高阈值（≥0.06×窗高）与卡片纵向带：
+    - 「领取」整词/半边 + 水印框高 → 可领；
+    - 「已领」整词（含「已」，OCR 并框/多字容错）→ 已领。
+    并框混合时（如「领取已领」）逐词归位，不再把整框跨度盖到所有被压到的卡上。
+    """
+    claimables = [False] * CARD_COUNT
+    claimeds = [False] * CARD_COUNT
+    if not region:
+        return claimables, claimeds
+    try:
+        _left, _top, _w, h = region
+    except (TypeError, ValueError):
+        return claimables, claimeds
+    if not h:
+        return claimables, claimeds
+    y0, y1 = CARD_Y_RANGE
+    for item in results or []:
+        try:
+            conf = float(item.get("confidence") or 0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < 0.5:
+            continue
+        tokens = _watermark_tokens(str(item.get("text") or ""))
+        if not tokens:
+            continue
+        fb = common._local_frac_box(item, region)
+        if fb is None:
+            continue
+        if (fb[3] - fb[1]) < CLAIM_MARKER_MIN_HEIGHT_FRAC:
+            continue
+        cy = (fb[1] + fb[3]) / 2.0
+        if not (y0 <= cy <= y1):
+            continue
+        for idx, is_claimed in _slots_from_tokens(fb, tokens):
+            if is_claimed:
+                claimeds[idx] = True
+            else:
+                claimables[idx] = True
+    return claimables, claimeds
+
+
 def claim_marker_slots(results: Sequence[Dict], region) -> List[bool]:
     """OCR 认卡片上的大号「领取」水印 → 每张卡是否可领。
 
@@ -164,86 +277,25 @@ def claim_marker_slots(results: Sequence[Dict], region) -> List[bool]:
     ≥`CLAIM_MARKER_MIN_HEIGHT_FRAC`×窗高 + 中心落在卡片区域内。正文明细里的
     「领取经营收益」不是整词且字号小，不会命中；未做完的卡没有水印，亮度再高也不算
     可领（2026-12-14「剧组」就是被亮度误判成可领、连点 7 次）。
+    2026-12-22 起与「已领」共用 `_watermark_slots`：并框「领取已领」只把「领取」
+    那半张标可领、不误标相邻已领卡，也不再把可领卡当成已领。
     """
-    out = [False] * CARD_COUNT
-    if not region:
-        return out
-    try:
-        _left, _top, _w, h = region
-    except (TypeError, ValueError):
-        return out
-    if not h:
-        return out
-    y0, y1 = CARD_Y_RANGE
-    for item in results or []:
-        try:
-            conf = float(item.get("confidence") or 0)
-        except (TypeError, ValueError):
-            conf = 0.0
-        if conf < 0.5:
-            continue
-        text = common._norm(str(item.get("text") or ""))
-        if not text or any(ch not in "领取" for ch in text):
-            continue
-        fb = common._local_frac_box(item, region)
-        if fb is None:
-            continue
-        if (fb[3] - fb[1]) < CLAIM_MARKER_MIN_HEIGHT_FRAC:
-            continue
-        cy = (fb[1] + fb[3]) / 2.0
-        if not (y0 <= cy <= y1):
-            continue
-        idx = slot_index_of((fb[0] + fb[2]) / 2.0)
-        if idx is not None:
-            out[idx] = True
-    return out
+    return _watermark_slots(results, region)[0]
 
 
 def claimed_marker_slots(results: Sequence[Dict], region) -> List[bool]:
     """OCR 认卡片上的「已领」水印 → 每张卡是否已领（= 这一项今天已做完领过）。
 
-    与 `claim_marker_slots` 同款：只认大字水印（框高 ≥ `CLAIM_MARKER_MIN_HEIGHT_FRAC`），
-    文字必须含「已」且只由「已 / 领 / 取」组成——可领水印「领取」不带「已」，不会被
-    算成已领。实机 OCR 常把相邻已领卡并成一个框（实测「已领已领已领」横跨 3 张卡、
-    五张全领时「已领已领已领已领已领」），所以按框的横向跨度覆盖哪些卡槽中心来记：
-    12-15 手控看板逐次都读到了已领水印（单框 conf 0.88~0.99、框高 ≈0.10 窗高）。
+    与 `claim_marker_slots` 共用 `_watermark_slots`：只认大字水印（框高
+    ≥`CLAIM_MARKER_MIN_HEIGHT_FRAC`），文字必须含「已」且只由「已 / 领 / 取」组成——
+    可领水印「领取」不带「已」，不会被算成已领。实机 OCR 常把相邻已领卡并成一个框
+    （实测「已领已领已领」横跨 3 张卡、五张全领时「已领已领已领已领已领」），所以按
+    水印词逐个归位：纯已领并框仍是每张卡都标已领；**混入「领取」的并框**（2026-12-22
+    实跑「领取已领」横跨拍照+小镇）只标已领词所在的那半张，可领那张不会被误标成已领。
     用途：看板轮转跳过已领灰卡（`plan_next_action`），不会对已经领过的拍照/小镇
     再跑一遍子任务、也不会把已领子任务卡当「不认识的卡」刷掉。
     """
-    out = [False] * CARD_COUNT
-    if not region:
-        return out
-    try:
-        _left, _top, _w, h = region
-    except (TypeError, ValueError):
-        return out
-    if not h:
-        return out
-    y0, y1 = CARD_Y_RANGE
-    boxes = card_boxes()
-    for item in results or []:
-        try:
-            conf = float(item.get("confidence") or 0)
-        except (TypeError, ValueError):
-            conf = 0.0
-        if conf < 0.5:
-            continue
-        text = common._norm(str(item.get("text") or ""))
-        if not text or "已" not in text or any(ch not in "已领取" for ch in text):
-            continue
-        fb = common._local_frac_box(item, region)
-        if fb is None:
-            continue
-        if (fb[3] - fb[1]) < CLAIM_MARKER_MIN_HEIGHT_FRAC:
-            continue
-        cy = (fb[1] + fb[3]) / 2.0
-        if not (y0 <= cy <= y1):
-            continue
-        for i, (cx0, _cy0, cx1, _cy1) in enumerate(boxes):
-            center = (cx0 + cx1) / 2.0
-            if fb[0] - 0.01 <= center <= fb[2] + 0.01:
-                out[i] = True
-    return out
+    return _watermark_slots(results, region)[1]
 
 
 def build_cards(
@@ -353,10 +405,18 @@ CLAIMED_BRIGHT_MAX = 140.0
 def _card_looks_claimed(card: Dict) -> bool:
     """卡片是否已是「已领」灰卡（收口判残留未做卡用）。
 
-    可领（水印还在）或读不到亮度都不算已领——收口宁严勿松，没证据就是未确认。
+    证据优先级：可领水印还在 → 不算已领（`claimable`）；OCR 认到大字「已领」水印
+    → 算已领（`claimed`）；都没有才看亮度灰卡兜底（`bright < CLAIMED_BRIGHT_MAX`）。
+    读不到亮度且没有 OCR 证据不算已领——收口宁严勿松，没证据就是未确认。
+
+    2026-12-22 补 `claimed` 证据：12:30 实跑 #994 游历卡 OCR 已认到「已领」
+    （claimed=True），但亮度 142.5 刚过 140 阈值，旧实现只看亮度把它误报成「未做卡」，
+    摘要写成「未做卡：游历、拍照」而画面上游历明明是已领。
     """
     if card.get("claimable"):
         return False
+    if card.get("claimed"):
+        return True
     bright = card.get("bright")
     if bright is None:
         return False

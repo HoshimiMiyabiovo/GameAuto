@@ -29,7 +29,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 import game_auto.runtime.nikki_calendar as nc  # noqa: E402
+import game_auto.runtime.nikki_common as ncommon  # noqa: E402
+import game_auto.runtime.nikki_crystal_exchange as nce  # noqa: E402
+import game_auto.runtime.nikki_resonance_shop as nrs  # noqa: E402
 from game_auto.settings import defaults  # noqa: E402
+
+# 2026-12-22 拆分：领奖段在 nc、共享底座在 ncommon、晶石兑换在 nce、共鸣商店在 nrs。
+# 打桩/还原都要覆盖这 4 个模块（每个模块用 from-import 各自绑定一份全局名）。
+NK_MODULES = (nc, ncommon, nce, nrs)
 
 REF_DIR = PROJECT_ROOT / "data" / "artifacts"
 REFS = {
@@ -148,8 +155,8 @@ class Harness:
             self.crystal_limits = {"共鸣水晶": 0, "启示水晶": 0}
         self.shop_limits = dict(shop_limits or {"启示水晶": 5, "共鸣水晶": 5})
         self.monthly = {
-            nc.MONTHLY_META_KEY: bool(monthly_done),
-            nc.RESONANCE_META_KEY: bool(monthly_done),
+            ncommon.MONTHLY_META_KEY: bool(monthly_done),
+            ncommon.RESONANCE_META_KEY: bool(monthly_done),
         }
         self.fail_open = fail_open
         self.no_confirm = no_confirm
@@ -363,7 +370,7 @@ class Harness:
         return True
 
     def click_with_alt(self, point):
-        # 对应 nc._click_with_alt：真实实现按下 Alt → 点击 → 松开，桩里只转发点击
+        # 对应 ncommon._click_with_alt：真实实现按下 Alt → 点击 → 松开，桩里只转发点击
         self.click(point)
 
     def press_key(self, key):
@@ -426,66 +433,61 @@ class FakeTime:
 
 
 def _run_flow(h: Harness, stop_check=None, plan=None, with_resonance=False):
-    names = [
-        "_ocr_full",
-        "_click",
-        "_click_with_alt",
-        "_click_ratio",
-        "_press_key",
-        "_press_esc",
-        "_focus",
-        "_has_main",
-        "_window_rect",
-        "load_crystal_exchange_plan",
-        "load_resonance_shop_plan",
-        "_monthly_done",
-        "_mark_monthly_done",
-        "_record_failure",
-        "_drag_menu_up",
-        "_close_game_for_whimbox_restart",
-        "_record_key_no_response",
-        "time",
-    ]
-    if not with_resonance:
-        names.append("_run_resonance_shop")
-    orig = {name: getattr(nc, name) for name in names}
-    try:
-        nc._ocr_full = h.ocr
-        nc._click = h.click
-        nc._click_with_alt = h.click_with_alt
-        nc._click_ratio = h.click_ratio
-        nc._press_key = h.press_key
-        nc._press_esc = h.press_esc
-        nc._focus = lambda hwnd: None
-        nc._has_main = lambda hwnd, scales, confidences: h.close()
-        nc._window_rect = lambda hwnd: WIN
-        nc.load_crystal_exchange_plan = lambda logger: plan or {
+    """跑整条 action=nikki_calendar：桩要打到**每个模块自己解析的全局名**上。
+
+    2026-12-22 拆分后 `_ocr_full` / `_click` / `time` 这些在 nikki_common 定义，
+    各段（领奖 / 晶石兑换 / 共鸣商店）用 from-import 各自绑定一份；只改 nc 上的
+    属性，common 里的函数照用真实现（真 OCR、真点击、真 sleep）——套件会变成
+    「看起来绿、其实没测到」。所以这里按模块逐个 setattr，再逐个还原。
+    """
+    stubs = {
+        "_ocr_full": h.ocr,
+        "_click": h.click,
+        "_click_with_alt": h.click_with_alt,
+        "_click_ratio": h.click_ratio,
+        "_press_key": h.press_key,
+        "_press_esc": h.press_esc,
+        "_focus": lambda hwnd: None,
+        "_has_main": lambda hwnd, scales, confidences: h.close(),
+        "_window_rect": lambda hwnd: WIN,
+        "load_crystal_exchange_plan": lambda logger: plan or {
             "enabled": True,
             "items": [{"name": "共鸣水晶", "qty": 3}, {"name": "启示水晶", "qty": 3}],
-        }
-        nc.load_resonance_shop_plan = lambda logger: {
+        },
+        "load_resonance_shop_plan": lambda logger: {
             "enabled": True,
             "items": [{"name": "启示水晶", "qty": 5}, {"name": "共鸣水晶", "qty": 5}],
-        }
-        nc._monthly_done = (
-            lambda logger, meta_key=nc.MONTHLY_META_KEY: h.monthly_done_for(meta_key)
-        )
-        nc._mark_monthly_done = (
-            lambda logger, meta_key=nc.MONTHLY_META_KEY: h.mark_monthly(meta_key)
-        )
-        nc._record_failure = lambda logger, step, message, hwnd, ocr_results=None: h.failures.append(
-            (step, message)
-        )
-        nc._drag_menu_up = h.drag_menu_up
-        nc._close_game_for_whimbox_restart = lambda logger: h.close_game()
-        nc._record_key_no_response = lambda *a, **k: None
-        nc.time = FakeTime()
-        if not with_resonance:
-            nc._run_resonance_shop = lambda logger, hwnd, stop_check=None: "共鸣商店：测试跳过"
+        },
+        "_monthly_done": lambda logger, meta_key=None: h.monthly_done_for(
+            meta_key or ncommon.MONTHLY_META_KEY
+        ),
+        "_mark_monthly_done": lambda logger, meta_key=None: h.mark_monthly(
+            meta_key or ncommon.MONTHLY_META_KEY
+        ),
+        "_record_failure": (
+            lambda logger, step, message, hwnd, ocr_results=None: h.failures.append(
+                (step, message)
+            )
+        ),
+        "_drag_menu_up": h.drag_menu_up,
+        "_close_game_for_whimbox_restart": lambda logger: h.close_game(),
+        "_record_key_no_response": lambda *a, **k: None,
+        "time": FakeTime(),
+    }
+    if not with_resonance:
+        stubs["_run_resonance_shop"] = lambda logger, hwnd, stop_check=None: "共鸣商店：测试跳过"
+    saved = []
+    try:
+        for name, value in stubs.items():
+            for mod in NK_MODULES:
+                if hasattr(mod, name):
+                    saved.append((mod, name, getattr(mod, name)))
+                    setattr(mod, name, value)
         return nc.run_nikki_calendar_flow(_logger(), 123, [1.0], [0.8], stop_check=stop_check)
     finally:
-        for name, value in orig.items():
-            setattr(nc, name, value)
+        for mod, name, value in saved:
+            setattr(mod, name, value)
+
 
 
 def test_main_hud_not_calendar():
@@ -503,7 +505,7 @@ def test_main_hud_not_calendar():
         _row("换装", 1500, 55, 0.67),
         _row("暂无追踪中的任务", 200, 310, 0.89),
     ]
-    check("主世界被识别（≥2 个 HUD 特征）", nc._is_main_world(main_rows) is True)
+    check("主世界被识别（≥2 个 HUD 特征）", ncommon._is_main_world(main_rows) is True)
     check("含「奇想日历」也不判成日历页", nc._is_calendar_page(main_rows) is False)
     check("非主世界的纯标题仍然兜底",
           nc._is_calendar_page([_row("奇想日历", 100, 50)]) is True)
@@ -517,17 +519,17 @@ def test_reference_ocr(refs):
 
     rows, size = refs["calendar"]
     rect = (0, 0, size[0], size[1])
-    markers = nc._markers_present(rows, nc.CALENDAR_MARKERS)
+    markers = ncommon._markers_present(rows, nc.CALENDAR_MARKERS)
     check("日历页四个特征全部识别", markers == set(nc.CALENDAR_MARKERS), markers)
     check("「奇迹之冠」区块可定位",
-          nc._pick(rows, (nc.CROWN_ENTRY,), 0.5, region=nc._abs_region(rect, nc.CALENDAR_CROWN_REGION)) is not None)
+          ncommon._pick(rows, (nc.CROWN_ENTRY,), 0.5, region=ncommon._abs_region(rect, nc.CALENDAR_CROWN_REGION)) is not None)
 
     rows, size = refs["hub"]
     rect = (0, 0, size[0], size[1])
-    pair = nc._pick(rows, (nc.PAIR_ENTRY,), 0.5, region=nc._abs_region(rect, nc.HUB_PAIR_REGION))
+    pair = ncommon._pick(rows, (nc.PAIR_ENTRY,), 0.5, region=ncommon._abs_region(rect, nc.HUB_PAIR_REGION))
     check("「奇迹之冠搭配赛」可定位", pair is not None)
-    check("hub 两个入口都能识别", len(nc._markers_present(rows, nc.CROWN_HUB_MARKERS)) == 2,
-          nc._markers_present(rows, nc.CROWN_HUB_MARKERS))
+    check("hub 两个入口都能识别", len(ncommon._markers_present(rows, nc.CROWN_HUB_MARKERS)) == 2,
+          ncommon._markers_present(rows, nc.CROWN_HUB_MARKERS))
     if pair:
         point = nc._pair_click_point(pair, rect)
         box = pair["box"]
@@ -547,15 +549,15 @@ def test_reference_ocr(refs):
                   min(pixel) > 220, (point, pixel))
 
     rows, size = refs["claim"]
-    check("领奖弹窗「巅峰赛速报」识别", nc._pick(rows, (nc.STAGE_CLAIM_MODAL,), 0.5) is not None)
-    check("「领取奖励」可点击", nc._pick(rows, nc.CLAIM_TEXTS, 0.5) is not None)
+    check("领奖弹窗「巅峰赛速报」识别", ncommon._pick(rows, (nc.STAGE_CLAIM_MODAL,), 0.5) is not None)
+    check("「领取奖励」可点击", ncommon._pick(rows, nc.CLAIM_TEXTS, 0.5) is not None)
 
     rows, size = refs["reward"]
-    check("奖励页「空白区域继续」识别", nc._pick(rows, nc.CONTINUE_TEXTS, 0.5) is not None)
+    check("奖励页「空白区域继续」识别", ncommon._pick(rows, ncommon.CONTINUE_TEXTS, 0.5) is not None)
     check("空白点击点不在任何文字框内",
           not any(
-              box[0] <= WIN[2] * nc.BLANK_CONTINUE_POINT[0] <= box[2]
-              and box[1] <= WIN[3] * nc.BLANK_CONTINUE_POINT[1] <= box[3]
+              box[0] <= WIN[2] * ncommon.BLANK_CONTINUE_POINT[0] <= box[2]
+              and box[1] <= WIN[3] * ncommon.BLANK_CONTINUE_POINT[1] <= box[3]
               for r in rows
               for box in [r["box"]]
           ))
@@ -563,29 +565,29 @@ def test_reference_ocr(refs):
     rows, size = refs["stage"]
     rect = (0, 0, size[0], size[1])
     check("搭配赛页「晶石兑换」入口可定位",
-          nc._pick(rows, (nc.EXCHANGE_TITLE,), 0.5, region=nc._abs_region(rect, nc.STAGE_MENU_REGION)) is not None)
-    check("搭配赛页「赛事嘉奖」识别", nc._pick(rows, ("赛事嘉奖",), 0.5) is not None)
+          ncommon._pick(rows, (nce.EXCHANGE_TITLE,), 0.5, region=ncommon._abs_region(rect, nce.STAGE_MENU_REGION)) is not None)
+    check("搭配赛页「赛事嘉奖」识别", ncommon._pick(rows, ("赛事嘉奖",), 0.5) is not None)
 
     rows, size = refs["exchange"]
     rect = (0, 0, size[0], size[1])
     for name, want in (("共鸣水晶", 3), ("启示水晶", 3)):
-        match = nc._find_item_name(rows, name, rect)
+        match = ncommon._find_item_name(rows, name, rect)
         check(f"兑换页「{name}」可定位", match is not None, name)
         if not match:
             continue
-        limit = nc._read_limit_near(rows, match["center"], rect)
+        limit = ncommon._read_limit_near(rows, match["center"], rect)
         check(f"「{name}」本月限购 = {want}/3", bool(limit) and limit[0] == want and limit[1] == 3, limit)
 
     rows, size = refs["dialog"]
     rect = (0, 0, size[0], size[1])
-    region = nc._abs_region(rect, nc.DIALOG_REGION)
-    confirm = nc._pick_confirm(rows, region)
+    region = ncommon._abs_region(rect, ncommon.DIALOG_REGION)
+    confirm = ncommon._pick_confirm(rows, region)
     check("兑换弹窗找到底部「确认」", confirm is not None and confirm["text"] == "确认", confirm)
     if confirm:
         fx = confirm["center"][0] / size[0]
         fy = confirm["center"][1] / size[1]
         check("「确认」位置 ≈ (0.50,0.75)", abs(fx - 0.50) < 0.03 and abs(fy - 0.75) < 0.03, (fx, fy))
-    title = nc._pick(rows, ("兑换",), 0.5, region=region)
+    title = ncommon._pick(rows, ("兑换",), 0.5, region=region)
     check("弹窗标题「兑换」也在判定区域内（防回归）", title is not None, title)
     if title and confirm:
         check("标题 conf 不低于按钮（证明不能按置信度选）",
@@ -594,33 +596,33 @@ def test_reference_ocr(refs):
 
     if "shop" in refs:
         rows, size = refs["shop"]
-        region = nc._abs_region((0, 0, *size), nc.SHOP_MENU_REGION)
-        check("商城页识别（商城+购物车）", nc._is_shop_page(rows))
+        region = ncommon._abs_region((0, 0, *size), nrs.SHOP_MENU_REGION)
+        check("商城页识别（商城+购物车）", nrs._is_shop_page(rows))
         check("初始页「美鸭梨优选」可见",
-              nc._pick(rows, (nc.SHOP_MENU_ITEM,), 0.45, region=region) is not None)
+              ncommon._pick(rows, (nrs.SHOP_MENU_ITEM,), 0.45, region=region) is not None)
         check("初始页看不到「共鸣商店」（必须滚动）",
-              nc._pick(rows, (nc.RESONANCE_ENTRY,), 0.5, region=region) is None)
+              ncommon._pick(rows, (nrs.RESONANCE_ENTRY,), 0.5, region=region) is None)
 
     if "shop_menu" in refs:
         rows, size = refs["shop_menu"]
-        region = nc._abs_region((0, 0, *size), nc.SHOP_MENU_REGION)
+        region = ncommon._abs_region((0, 0, *size), nrs.SHOP_MENU_REGION)
         check("滚动后「共鸣商店」出现在左列",
-              nc._pick(rows, (nc.RESONANCE_ENTRY,), 0.5, region=region) is not None)
+              ncommon._pick(rows, (nrs.RESONANCE_ENTRY,), 0.5, region=region) is not None)
 
     if "surge" in refs:
         rows, size = refs["surge"]
-        check("共鸣商店页两页签识别", nc._is_resonance_page(rows))
-        check("澎湃页没有静谧专属商品（不能误判页签）", not nc._has_serene_markers(rows))
+        check("共鸣商店页两页签识别", nrs._is_resonance_page(rows))
+        check("澎湃页没有静谧专属商品（不能误判页签）", not nrs._has_serene_markers(rows))
 
     if "serene" in refs:
         rows, size = refs["serene"]
         rect = (0, 0, *size)
-        check("静谧页专属商品可识别（页签强校验）", nc._has_serene_markers(rows))
+        check("静谧页专属商品可识别（页签强校验）", nrs._has_serene_markers(rows))
         for name in ("启示水晶", "共鸣水晶"):
-            match = nc._find_item_name(rows, name, rect, nc.SHOP_GRID_REGION)
+            match = ncommon._find_item_name(rows, name, rect, nrs.SHOP_GRID_REGION)
             check(f"静谧页「{name}」可定位", match is not None, name)
             if match:
-                limit = nc._read_limit_near(rows, match["center"], rect)
+                limit = ncommon._read_limit_near(rows, match["center"], rect)
                 check(f"「{name}」本月限购 5/5",
                       bool(limit) and limit[0] == 5 and limit[1] == 5, limit)
 
@@ -653,14 +655,14 @@ def test_helpers():
         _row("确认", 960, 810, 0.64),
         _row("取消", 1070, 900),
     ]
-    hit = nc._pick_confirm(rows, (0, 0, 1919, 1079))
+    hit = ncommon._pick_confirm(rows, (0, 0, 1919, 1079))
     check("_pick_confirm 只认按钮「确认」，不点标题「兑换」", hit and hit["text"] == "确认", hit)
-    hit = nc._pick(rows, ("确认兑换", "确认"), 0.5, region=(0, 0, 1919, 1079), exclude=nc.CANCEL_TEXTS)
+    hit = ncommon._pick(rows, ("确认兑换", "确认"), 0.5, region=(0, 0, 1919, 1079), exclude=ncommon.CANCEL_TEXTS)
     check("_pick 精确命中「确认」", hit and hit["text"] == "确认", hit)
-    hit = nc._pick([_row("取消", 900, 700)], ("确认",), 0.5, exclude=nc.CANCEL_TEXTS)
+    hit = ncommon._pick([_row("取消", 900, 700)], ("确认",), 0.5, exclude=ncommon.CANCEL_TEXTS)
     check("_pick 排除「取消」", hit is None, hit)
     check("_pick 区域过滤",
-          nc._pick([_row("领取奖励", 100, 100)], nc.CLAIM_TEXTS, 0.5, region=(500, 500, 200, 200)) is None)
+          ncommon._pick([_row("领取奖励", 100, 100)], nc.CLAIM_TEXTS, 0.5, region=(500, 500, 200, 200)) is None)
 
     rect = WIN
     items = [
@@ -670,12 +672,12 @@ def test_helpers():
         _row("本月限购 3/3", 749, 188),
     ]
     check("_find_item_name 精确命中 共鸣水晶",
-          (nc._find_item_name(items, "共鸣水晶", rect) or {}).get("text") == "共鸣水晶")
+          (ncommon._find_item_name(items, "共鸣水晶", rect) or {}).get("text") == "共鸣水晶")
     check("_read_limit_near 只取本卡上方的限购",
-          nc._read_limit_near(items, (425, 381), rect)[0] == 2
-          and nc._read_limit_near(items, (698, 381), rect)[0] == 3)
+          ncommon._read_limit_near(items, (425, 381), rect)[0] == 2
+          and ncommon._read_limit_near(items, (698, 381), rect)[0] == 3)
     ambiguous = [_row("共鸣水晶石", 425, 381), _row("共鸣水晶晶", 700, 381)]
-    check("两个近似候选 → 宁可不买", nc._find_item_name(ambiguous, "共鸣水晶", rect) is None)
+    check("两个近似候选 → 宁可不买", ncommon._find_item_name(ambiguous, "共鸣水晶", rect) is None)
 
     import game_auto.settings.manager as manager
 
@@ -695,16 +697,16 @@ def test_helpers():
                 }
             }
         }
-        plan = nc.load_crystal_exchange_plan(_logger())
+        plan = ncommon.load_crystal_exchange_plan(_logger())
         qty = {i["name"]: i["qty"] for i in plan["items"]}
         check("qty 解析：3 / 缺省 1 / 非法 1 / 0 兜到 1",
               qty == {"共鸣水晶": 3, "启示水晶": 1, "坏数量": 1, "零数量": 1}, qty)
         check("无名项被丢弃", len(plan["items"]) == 4, plan["items"])
 
         manager.load = lambda force=False: {"nikki": {"crystal_exchange": {"items": []}}}
-        check("空清单 → items=[]", nc.load_crystal_exchange_plan(_logger())["items"] == [])
+        check("空清单 → items=[]", ncommon.load_crystal_exchange_plan(_logger())["items"] == [])
         manager.load = lambda force=False: {"nikki": {"crystal_exchange": {"enabled": False}}}
-        check("enabled=false 被识别", nc.load_crystal_exchange_plan(_logger())["enabled"] is False)
+        check("enabled=false 被识别", ncommon.load_crystal_exchange_plan(_logger())["enabled"] is False)
     finally:
         manager.load = orig
 
@@ -717,7 +719,7 @@ def test_full_flow():
     check("领奖 1 次", "领奖 1 次" in msg, msg)
     check("兑换 6 件（3+3）", "已兑换 6 件" in msg, msg)
     check("共鸣水晶/启示水晶都买满", h.crystal_limits == {"共鸣水晶": 0, "启示水晶": 0}, h.crystal_limits)
-    check("写月度完成标记", h.marked_keys.count(nc.MONTHLY_META_KEY) == 1, h.marked_keys)
+    check("写月度完成标记", h.marked_keys.count(ncommon.MONTHLY_META_KEY) == 1, h.marked_keys)
     check("确认按钮点了 6 次", sum(1 for c in h.clicks if _points_near(c, (960, 810))) == 6, h.clicks)
     check("流程结束回到主界面", h.close(), h.state)
     check("没有失败记录", not h.failures, h.failures)
@@ -736,7 +738,7 @@ def test_full_flow():
     h = Harness(no_confirm=True)
     ok, msg = _run_flow(h)
     check("无确认弹窗 → 不报成功", "未兑换到任何商品" in msg and "no_dialog" in msg, msg)
-    check("无确认弹窗 → 不写月度标记", nc.MONTHLY_META_KEY not in h.marked_keys, h.marked_keys)
+    check("无确认弹窗 → 不写月度标记", ncommon.MONTHLY_META_KEY not in h.marked_keys, h.marked_keys)
     check("无确认弹窗 → 有失败记录", len(h.failures) == 1, h.failures)
 
     h = Harness(monthly_done=True)
@@ -748,13 +750,13 @@ def test_full_flow():
     h = Harness(already=True)
     ok, msg = _run_flow(h)
     check("本月已换完 → already 口径", "本月均已换完" in msg, msg)
-    check("已换完也写月度标记", h.marked_keys.count(nc.MONTHLY_META_KEY) == 1, h.marked_keys)
+    check("已换完也写月度标记", h.marked_keys.count(ncommon.MONTHLY_META_KEY) == 1, h.marked_keys)
     check("已换完不点确认按钮", not any(_points_near(c, (960, 810)) for c in h.clicks), h.clicks)
 
     h = Harness(fail_item="启示水晶")
     ok, msg = _run_flow(h)
     check("部分买到但有硬失败 → 不写月度标记",
-          nc.MONTHLY_META_KEY not in h.marked_keys and "未写月度标记" in msg, (msg, h.marked_keys))
+          ncommon.MONTHLY_META_KEY not in h.marked_keys and "未写月度标记" in msg, (msg, h.marked_keys))
     check("已买到的件数如实记录", "已兑换 3 件" in msg and "共鸣水晶×3" in msg, msg)
 
     h = Harness(fail_open=True)
@@ -791,7 +793,7 @@ def test_resonance_flow():
     check("上拖后找到并进入共鸣商店", bool(h.drags) and "已兑换 10 件" in msg, (h.drags, msg))
     check("两张抽卡道具各买满 5 个",
           h.shop_limits == {"启示水晶": 0, "共鸣水晶": 0}, h.shop_limits)
-    check("共鸣商店写了月度标记", nc.RESONANCE_META_KEY in h.marked_keys, h.marked_keys)
+    check("共鸣商店写了月度标记", ncommon.RESONANCE_META_KEY in h.marked_keys, h.marked_keys)
     check("确认按钮点了 10 次",
           sum(1 for c in h.clicks if _points_near(c, (960, 810))) == 10, h.clicks)
     check("流程结束回到主界面", h.close(), h.state)
@@ -802,14 +804,14 @@ def test_resonance_flow():
     check("没确认静谧页签 → 一件都不买",
           "未确认「静谧水滴兑换」页签" in msg and h.shop_limits == {"启示水晶": 5, "共鸣水晶": 5},
           (msg, h.shop_limits))
-    check("没切页签不写月度标记", nc.RESONANCE_META_KEY not in h.marked_keys, h.marked_keys)
+    check("没切页签不写月度标记", ncommon.RESONANCE_META_KEY not in h.marked_keys, h.marked_keys)
     check("没切页签有失败记录", len(h.failures) >= 1, h.failures)
 
     h = Harness(fail_scroll=True)
     ok, msg = _run_flow(h, plan=empty_crystal, with_resonance=True)
     check("滚动找不到 → 未找到入口", "未找到「共鸣商店」入口" in msg, msg)
-    check("上拖有界（≤%s 次）" % nc.SHOP_MENU_DRAG_TIMES,
-          0 < len(h.drags) <= nc.SHOP_MENU_DRAG_TIMES, len(h.drags))
+    check("上拖有界（≤%s 次）" % nrs.SHOP_MENU_DRAG_TIMES,
+          0 < len(h.drags) <= nrs.SHOP_MENU_DRAG_TIMES, len(h.drags))
 
     h = Harness(monthly_done=True)
     ok, msg = _run_flow(h, plan=empty_crystal, with_resonance=True)

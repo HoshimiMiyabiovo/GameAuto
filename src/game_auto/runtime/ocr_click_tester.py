@@ -1234,6 +1234,56 @@ def _try_raise_target(logger: logging.Logger, hwnd: int) -> bool:
     return new_ratio is not None and new_ratio < _OCCLUSION_REFUSE_RATIO
 
 
+# 同应用嵌入式 WebView / SDK 子进程（与宿主窗口不同 PID，但承载的是宿主自己的
+# 公告/登录弹窗）。2026-12-22 鸣潮 4.0（#998/#999/#1001/#1003）：游戏本体的公告
+# 弹窗由子进程 KRWebClient/KRWebRender 承载，只放行同 PID 会导致 OCR 误判 100%
+# 遮挡并切到看不见公告的 WGC，同时点击防护也会拒点公告右上角 ✕。
+# 严格白名单 + 校验存活父子链（含 create_time 防 PID 复用），绝不放行无关程序。
+OWNED_OVERLAY_PROCESS_NAMES = frozenset({
+    "krwebclient.exe",
+    "krwebrender.exe",
+    "krsdkexternal.exe",
+})
+
+
+def is_owned_overlay_pid(target_pid: int, other_pid: int, *, max_hops: int = 6) -> bool:
+    """判断 other_pid 是否属于 target_pid 自己的嵌入式遮罩/WebView 子进程。"""
+    if not target_pid or not other_pid:
+        return False
+    try:
+        t_pid = int(target_pid)
+        o_pid = int(other_pid)
+    except (TypeError, ValueError):
+        return False
+    if t_pid == o_pid:
+        return True
+    try:
+        import psutil
+
+        other = psutil.Process(o_pid)
+        if (other.name() or "").strip().lower() not in OWNED_OVERLAY_PROCESS_NAMES:
+            return False
+        target = psutil.Process(t_pid)
+        cur = other
+        cur_ctime = cur.create_time()
+        for _ in range(max(1, int(max_hops))):
+            parent = cur.parent()
+            if parent is None:
+                return False
+            parent_ctime = parent.create_time()
+            # 子进程不能早于父进程创建（留 2s 容差防时钟微调），拦截 PID 复用误认
+            if cur_ctime < parent_ctime - 2.0:
+                return False
+            if parent.pid == t_pid:
+                return abs(parent_ctime - target.create_time()) <= 2.0
+            cur = parent
+            cur_ctime = parent_ctime
+    except Exception:
+        # psutil 缺失 / 进程已退出 / 测试桩假 PID 一律 fail-closed，维持原防护口径
+        return False
+    return False
+
+
 def _window_obscured_ratio(hwnd: int, samples: int = 5) -> Optional[float]:
     """返回窗口被遮挡的采样点比例（0.0~1.0）；无法判定返回 None。"""
     try:
@@ -1285,7 +1335,9 @@ def _window_obscured_ratio(hwnd: int, samples: int = 5) -> Optional[float]:
                     _, hit_pid = win32process.GetWindowThreadProcessId(hit)
                 except Exception:
                     hit_pid = 0
-                if target_pid and hit_pid == target_pid:
+                if target_pid and (
+                    hit_pid == target_pid or is_owned_overlay_pid(target_pid, hit_pid)
+                ):
                     continue
                 # 子窗口（控件）不算遮挡
                 try:

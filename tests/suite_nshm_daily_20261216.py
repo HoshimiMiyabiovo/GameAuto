@@ -376,6 +376,60 @@ def test_claim_watermark_state():
           not any(nd.claimed_marker_slots([ocr("领取", 1213, 756, w=200, h=117)], REGION)))
     check("小号「已领」不算水印",
           not any(nd.claimed_marker_slots([ocr("已领", 1184, 750, w=70, h=30)], REGION)))
+    check("「已领取」整词按已领算（OCR 多读一个「取」）",
+          nd.claimed_marker_slots([ocr("已领取", 1213, 756, w=200, h=117)], REGION)
+          == [False, False, True, False, False])
+
+    # 2026-12-22 12:30 实跑 #994：OCR 把拍照「领取」+ 小镇「已领」并框成「领取已领」
+    # （conf 0.98，横跨卡 4/5）。旧实现把整框当一个水印——「领取」因含「已」被拒，
+    # 「已领」又按框跨度把拍照也标成已领 → 流程跳过领取、日课点停在 80。
+    merged_mixed = ocr("领取已领", 1550, 755, w=420, h=116)
+    mixed_claim = nd.claim_marker_slots([merged_mixed], REGION)
+    check("并框「领取已领」只认前半张可领（拍照）",
+          mixed_claim == [False, False, False, True, False], mixed_claim)
+    mixed_claimed = nd.claimed_marker_slots([merged_mixed], REGION)
+    check("并框「领取已领」只把后半张标已领（拍照不再被误标已领）",
+          mixed_claimed == [False, False, False, False, True], mixed_claimed)
+    merged_both_claim = nd.claim_marker_slots(
+        [ocr("领取领取", 1550, 755, w=420, h=116)], REGION)
+    check("并框「领取领取」两张卡都可领",
+          merged_both_claim == [False, False, False, True, True], merged_both_claim)
+
+    # 收尾判据：OCR 认到「已领」优先于亮度（#994 游历亮度 142.5 刚过 140 阈值）
+    check("OCR 已领证据压过亮度阈值（游历 142.5 不再误报未做卡）",
+          nd._card_looks_claimed({"claimable": False, "claimed": True, "bright": 142.5})
+          is True)
+    check("可领水印压过已领标记",
+          nd._card_looks_claimed({"claimable": True, "claimed": True, "bright": 200.0})
+          is False)
+    frame_1222 = [
+        ocr("已领", 720, 752, w=120, h=117),
+        ocr("领取已领", 1550, 755, w=420, h=116),
+    ]
+    frame_claim = nd.claim_marker_slots(frame_1222, REGION)
+    frame_claimed = nd.claimed_marker_slots(frame_1222, REGION)
+    check("12-22 现场：OCR 可领只认到拍照",
+          frame_claim == [False, False, False, True, False], frame_claim)
+    check("12-22 现场：OCR 已领认到游历与小镇、不含拍照",
+          frame_claimed == [True, False, False, False, True], frame_claimed)
+    cards_1222 = nd.build_cards(
+        ["游历", "好感度", "朋友圈", "拍照", "小镇"],
+        [142.5, 11.5, 7.8, 200.8, 120.2],
+        frame_claim, frame_claimed,
+    )
+    for card in cards_1222:  # read_board 的灰卡亮度兜底
+        bright = card.get("bright")
+        if (not card["claimed"] and not card["claimable"]
+                and bright is not None and bright < nd.CLAIMED_BRIGHT_MAX):
+            card["claimed"] = True
+    check("12-22 现场：决策先领拍照（不再被误标已领跳过）",
+          nd.plan_next_action(cards_1222, {"游历", "小镇", "好感度", "朋友圈", "拍照"},
+                              set()) == ("claim", 3),
+          nd.plan_next_action(cards_1222, {"游历", "小镇", "好感度", "朋友圈", "拍照"},
+                              set()))
+    check("12-22 现场：收尾只剩拍照未领，游历不再误报未做卡",
+          nd.unclaimed_card_labels({"is_board": True, "cards": cards_1222}) == ["拍照"],
+          nd.unclaimed_card_labels({"is_board": True, "cards": cards_1222}))
 
 
 # ── 3. 决策顺序 ───────────────────────────────────────────────────────────

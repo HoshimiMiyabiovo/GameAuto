@@ -145,6 +145,8 @@ TOWN = frame(("小镇", 100, 700), ("总览", 1800, 100), ("拜访好友", 1800,
 UNKNOWN = frame(("某段日志窗口文字", 500, 500))
 # 假想：压在主世界上的一层残留说明（12-19 事故那种，ESC 一次关掉）
 LAYER = frame(("玩法说明", 960, 300), ("知道了", 960, 700))
+# 2026-12-22 #985 取证帧：事件结算后又弹的一层「恭喜获得」领奖浮层（3 个文本区）
+POPUP = frame(("恭喜获得", 988, 356), ("3", 784, 548), ("点击空白处关闭界面", 972, 999))
 
 
 def launcher_items(rows):
@@ -240,6 +242,7 @@ class Harness:
         self.frames = list(frames)
         self.index = 0
         self.keys = []
+        self.clicks = []
         self.ocr_calls = 0
         # 扫到第 N 帧之后用户点了停止（None = 不停止）
         self.stop = [False]
@@ -258,16 +261,22 @@ class Harness:
     def _press_escape(self, logger):
         self.keys.append("escape")
 
+    def _click_frac(self, logger, rect, frac):
+        self.clicks.append((round(float(frac[0]), 4), round(float(frac[1]), 4)))
+        return True
+
     def _sleep(self, seconds, stop_check=None):
         return not (stop_check and stop_check())
 
     def patch(self):
-        self._orig = (ny._ocr, ny._press_escape, ny._sleep)
+        self._orig = (ny._ocr, ny._press_escape, ny._sleep, ny._click_frac, ny._rect)
         ny._ocr, ny._press_escape, ny._sleep = self._ocr, self._press_escape, self._sleep
+        ny._click_frac = self._click_frac
+        ny._rect = lambda hwnd: (0, 0, 1920, 1080)
         return self
 
     def unpatch(self):
-        ny._ocr, ny._press_escape, ny._sleep = self._orig
+        ny._ocr, ny._press_escape, ny._sleep, ny._click_frac, ny._rect = self._orig
 
 
 def run(frames, fn):
@@ -379,6 +388,24 @@ def test_recover_subpages():
           (ok, detail, h.keys))
 
 
+def test_recover_reward_popup_20261222():
+    print("[7b] 领奖浮层挡在归位路上（2026-12-22 #985/#987）：点空白关掉，不按 ESC 硬耗")
+    (ok, detail, _res), h = run([POPUP, MAIN_WHOLE], ensure)
+    check("起手是领奖浮层 → 点空白关掉后归位（零 ESC）",
+          ok is True and h.keys == [], (ok, detail, h.keys))
+    check("点的是空白关闭点", h.clicks == [(0.08, 0.5)], h.clicks)
+
+    (ok, detail, _res), h = run([TOWN, POPUP, MAIN_WHOLE], back)
+    check("ESC 路上冒出的领奖浮层 → 点空白关掉后继续归位（不再按 ESC 硬耗）",
+          ok is True and h.keys == [] and h.clicks == [(0.08, 0.5)],
+          (ok, detail, h.keys, h.clicks))
+
+    (ok, detail, _res), h = run([POPUP], ensure)
+    check("浮层点不掉 → 点空白有上限，随后按熔断如实失败",
+          ok is False and len(h.clicks) == ny.POPUP_DISMISS_LIMIT and "画面未变化" in detail,
+          (ok, detail, h.clicks, h.keys))
+
+
 def run_stop(frames, stop_after_ocr, fn):
     """扫到第 stop_after_ocr 帧后置停止标志，跑 fn；返回 ((ok, detail, results), harness)。"""
     h = Harness(frames, stop_after_ocr=stop_after_ocr).patch()
@@ -428,11 +455,17 @@ class LikeBackHarness:
 
     def __init__(self, frames):
         self.h = Harness(frames)
+        self.h.lb_clicks = []
         self._orig = None
 
     def patch(self):
         self._orig = (lb._youli, lb._ocr, lb._press_escape, lb._sleep)
-        lb._youli = lambda: types.SimpleNamespace(_is_main_world=ny._is_main_world, _stopped=ny._stopped)
+        lb._youli = lambda: types.SimpleNamespace(
+            _is_main_world=ny._is_main_world, _stopped=ny._stopped,
+            _rect=lambda hwnd: (0, 0, 1920, 1080),
+            _click_screen=lambda logger, center: (
+                self.h.lb_clicks.append(tuple(center)), True)[1],
+        )
         lb._ocr, lb._press_escape, lb._sleep = self.h._ocr, self.h._press_escape, self.h._sleep
         return self
 
@@ -480,6 +513,13 @@ def test_like_back_wiring():
                              lambda hh: lb._ensure_main_world(LOG, HWND, None, time.time() - 1))
     check("总预算已耗尽 → 如实返回，不按 ESC",
           ok is False and detail == "回赞总预算已耗尽（未回到主世界）" and h.keys == [], (ok, detail, h.keys))
+
+    # 2026-12-22 #985/#987：上一条流程留下「恭喜获得」领奖浮层，回赞起手归位先点空白关掉
+    (ok, detail, _res), h = run_lb([POPUP, MAIN_WHOLE],
+                             lambda hh: lb._ensure_main_world(LOG, HWND, None, later))
+    check("回赞归位：领奖浮层挡路 → 点空白关掉后归位（零 ESC）",
+          ok is True and h.keys == [] and len(h.lb_clicks) == 1,
+          (ok, detail, h.keys, h.lb_clicks))
 
 
 # ── 4. 战令：系统菜单单独成页 ─────────────────────────────────────────────────
@@ -655,6 +695,7 @@ def main():
     test_recover_no_blind_escape()
     test_recover_fuses()
     test_recover_subpages()
+    test_recover_reward_popup_20261222()
     test_recover_stop()
     test_like_back_wiring()
     test_battle_pass_menu()

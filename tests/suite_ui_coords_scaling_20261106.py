@@ -25,6 +25,9 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 import game_auto.runtime.nikki_calendar as nc  # noqa: E402
+import game_auto.runtime.nikki_common as ncommon  # noqa: E402
+import game_auto.runtime.nikki_crystal_exchange as nce  # noqa: E402
+import game_auto.runtime.nikki_resonance_shop as nrs  # noqa: E402
 import game_auto.runtime.ui_coords as sc  # noqa: E402
 
 FAILURES = []
@@ -81,30 +84,30 @@ def test_nikki_exchange_icon():
     print("[4] 暖暖「晶石兑换」点文字上方图标，偏移随文字框高缩放")
     rect = (0, 0, 1920, 1080)
     entry = {"text": "晶石兑换", "center": (149, 774), "box": (100, 755, 198, 793)}
-    got = nc._exchange_entry_point(entry, rect)
+    got = nce._exchange_entry_point(entry, rect)
     check("1080p 文字框高 38 → 上移约 42px 命中 (149,732)",
           got[0] == 149 and abs(got[1] - 732) <= 3, got)
 
     # 4K 窗口：OCR 框高与文字中心同比放大，偏移也应同比放大
     big = {"text": "晶石兑换", "center": (298, 1548), "box": (200, 1510, 396, 1586)}
-    got4k = nc._exchange_entry_point(big, (0, 0, 3840, 2160))
+    got4k = nce._exchange_entry_point(big, (0, 0, 3840, 2160))
     check("4K 窗口偏移同比放大（约 -84px）",
           got4k[0] == 298 and abs(got4k[1] - 1464) <= 6, got4k)
 
     # box 缺失 → 退窗高比例，不是写死 42px
     bare = {"text": "晶石兑换", "center": (149, 774)}
-    p1080 = nc._exchange_entry_point(bare, rect)
-    p4k = nc._exchange_entry_point({"text": "晶石兑换", "center": (298, 1548)},
+    p1080 = nce._exchange_entry_point(bare, rect)
+    p4k = nce._exchange_entry_point({"text": "晶石兑换", "center": (298, 1548)},
                                    (0, 0, 3840, 2160))
     check("box 缺失时 1080p 退窗高比例", abs(p1080[1] - 732) <= 2, p1080)
     check("box 缺失时 4K 退比例（偏移翻倍）", abs(p4k[1] - 1464) <= 3, p4k)
 
-    src = Path(nc.__file__).read_text(encoding="utf-8")
+    src = Path(nce.__file__).read_text(encoding="utf-8")
     check("入口调用改为 _exchange_entry_point，不再直接点文字中心",
           "point = _exchange_entry_point(entry, rect)" in src
           and "_click(point)" in src)
     check("偏移常量是比例而非像素",
-          nc.EXCHANGE_ICON_DY_BOX_RATIO < 0 and nc.EXCHANGE_ICON_DY_WINDOW_RATIO < 0)
+          nce.EXCHANGE_ICON_DY_BOX_RATIO < 0 and nce.EXCHANGE_ICON_DY_WINDOW_RATIO < 0)
 
 
 def test_probes_route_through_scaling():

@@ -9,7 +9,7 @@
 | 进程与窗口 | `automation_controller.py`、`process_supervisor.py`、`window_detector.py`、`window_ops.py` | 起停进程树、找窗口、焦点守护 |
 | 视觉流程 | `foreground_flow_runner.py`、`flow_vision.py`、`ocr_click_tester.py`、`onnxocr_precision.py`、`ui_coords.py`、`click_sequence.py` | 模板/OCR 定位与点击、序列录制回放 |
 | 监控与诊断 | `script_error_log_monitor.py`、`ok_ww_log_monitor.py`、`bettergi_log_monitor.py`、`whimbox_log_monitor.py`、`flow_diagnostics.py`、`background_template_runner.py` | 日志增量监控、失败取证、后台流程 |
-| 业务模块 | 白荆系列、`monthly_exchange.py`、`zzz_*`、`hsr_resin_craft.py`、`nikki_calendar.py`、各 launcher、`*_claim.py` | 具体游戏/商店/领取流程 |
+| 业务模块 | 白荆系列、`monthly_exchange.py`、`zzz_*`、`hsr_resin_craft.py`、`nikki_*`（日历/晶石兑换/共鸣商店/共享底座）、各 launcher、`*_claim.py` | 具体游戏/商店/领取流程 |
 
 ---
 
@@ -354,7 +354,7 @@ script_checklist_sync   press_key               wait_for_log
 | `zzz_notorious_hunt.py` | 恶名狩猎每周挑战 |
 | `zzz_battle_assist.py` / `zzz_scene.py` / `zzz_agent_state.py` | 战斗辅助、场景校正、代理人状态 |
 | `hsr_resin_craft.py` | 崩铁自塑尘脂合成（只认"本月还可合成：N"） |
-| `nikki_calendar.py` | 暖暖奇想日历→奇迹之冠→晶石兑换→商城/共鸣商店 |
+| `nikki_calendar.py` + `nikki_common.py` / `nikki_crystal_exchange.py` / `nikki_resonance_shop.py` | 暖暖奇想日历→奇迹之冠→晶石兑换→商城/共鸣商店（2026-12-22 按三段拆分，共享底座在 `nikki_common`） |
 | `monthly_shop_evidence.py` | 采购前后截图 + `index.jsonl` 证据 |
 | `script_checklist.py` | 限时活动勾选同步 |
 
