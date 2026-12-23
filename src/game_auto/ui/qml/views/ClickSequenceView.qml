@@ -8,6 +8,7 @@ import "../components"
 Item {
     id: root
     readonly property real fs: Application.window ? Application.window.fontScale : 1
+    function fsPx(base) { return Math.max(11, Math.round(base * root.fs)) }
 
     property var sequences: []
     property var detail: ({})
@@ -66,7 +67,7 @@ Item {
             var lab = w.title + "  [" + w.width + "×" + w.height + "]"
             if (w.exe) lab += " · " + w.exe
             if (w.minimized) lab += " · 最小化"
-            if (w.foreground) lab = "▶ " + lab
+            if (w.foreground) lab = "[前台] " + lab
             var d = "位置 (" + w.rect[0] + ", " + w.rect[1] + ") · "
                     + w.width + "×" + w.height
                     + (w.exe ? (" · " + w.exe) : "")
@@ -172,619 +173,892 @@ Item {
         clip: true
         contentWidth: availableWidth
 
-        RowLayout {
+        ColumnLayout {
             width: parent.width
             spacing: 14
 
-            // ══════════ 左：录制控制 ══════════
-            ColumnLayout {
-                Layout.preferredWidth: 320
-                Layout.alignment: Qt.AlignTop
-                spacing: 12
+            // ── 顶部页头 ──
+            HusCard {
+                Layout.fillWidth: true
+                padding: 16
 
-                HusCard {
-                    Layout.fillWidth: true
-                    title: "录制控制"
-                    padding: 16
+                contentItem: RowLayout {
+                    spacing: 12
 
-                    contentItem: ColumnLayout {
-                        spacing: 10
+                    Rectangle {
+                        Layout.preferredWidth: 38
+                        Layout.preferredHeight: 38
+                        Layout.alignment: Qt.AlignVCenter
+                        radius: 10
+                        color: Theme.bgSelected
+                        border.color: "#bbf7d0"
+                        border.width: 1
 
-                        HusText {
-                            text: "序列名称"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
+                        HusIconText {
+                            anchors.centerIn: parent
+                            iconSource: HusIcon.VideoCameraOutlined
+                            iconSize: 19
+                            color: Theme.accent
                         }
-                        HusInput {
-                            id: seqNameInput
-                            Layout.fillWidth: true
-                            placeholderText: "例如：日常签到-甲板"
-                        }
-                        // 受保护序列提示：输入的是一条龙内置名时给出覆盖警告
-                        HusText {
-                            visible: ["白荆回廊-日常","白荆回廊-验证"].indexOf(seqNameInput.text.trim()) !== -1
-                            text: "⚠ 该名称为一条龙内置序列，录制完成将覆盖原文件；删除已被防误删保护"
-                            font.pixelSize: Math.round(11 * root.fs)
-                            color: "#d97706"
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                        }
+                    }
 
-                        HusText {
-                            text: "目标窗口"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-
-                            HusSelect {
-                                id: winSelect
-                                Layout.fillWidth: true
-                                clearEnabled: false
-                                model: winModel
-                                currentIndex: 0
-                                enabled: !bridge.clickSeqRecording
-                                // 选中只记录目标，不动窗口焦点；点「开始录制」才自动把目标窗口置前（默认并最小化本窗口让出空间）
-                                onActivated: {
-                                    root.applyWindow(currentIndex)
-                                }
-                            }
-                            HusButton {
-                                text: "刷新"
-                                Layout.preferredWidth: 58
-                                enabled: !bridge.clickSeqRecording
-                                onClicked: bridge.refreshWindowList()
-                            }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: root.selHwnd === 0 ? 26 : 62
-                            radius: 6
-                            color: root.selHwnd === 0 ? "#f6f6f7" : "#eff6ff"
-                            border.color: "#e4e4e7"
-                            border.width: 1
-
-                            HusText {
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                text: root.windowStatusText()
-                                font.pixelSize: Math.round(12 * root.fs)
-                                color: root.selHwnd === 0 ? "#71717a" : "#2563eb"
-                                verticalAlignment: Text.AlignVCenter
-                                wrapMode: Text.Wrap
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            visible: root.selHwnd !== 0
-
-                            HusButton {
-                                text: "把该窗口置前"
-                                Layout.fillWidth: true
-                                enabled: !bridge.clickSeqRecording
-                                onClicked: bridge.focusWindow(root.selHwnd)
-                            }
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 4
-
-                            HusCheckBox {
-                                text: "录制时最小化本窗口"
-                                checked: root.prefMinimizeSelf
-                                enabled: !bridge.clickSeqRecording
-                                onClicked: {
-                                    root.prefMinimizeSelf = checked
-                                    bridge.saveRecordWindowPref("minimize_self", checked)
-                                }
-                            }
-                            HusCheckBox {
-                                text: "录制时置顶目标窗口（会挡住其他窗口）"
-                                checked: root.prefPinTarget
-                                enabled: !bridge.clickSeqRecording
-                                onClicked: {
-                                    root.prefPinTarget = checked
-                                    bridge.saveRecordWindowPref("pin_target", checked)
-                                }
-                            }
-                        }
-
-                        HusButton {
-                            Layout.fillWidth: true
-                            text: bridge.clickSeqRecording ? "停止录制 (小键盘0)" : "开始录制"
-                            type: bridge.clickSeqRecording ? HusButton.Type_Outlined : HusButton.Type_Primary
-                            enabled: !bridge.clickSeqPlaying
-                            onClicked: {
-                                if (bridge.clickSeqRecording)
-                                    bridge.stopClickRecording()
-                                else
-                                    bridge.startClickRecording(
-                                        seqNameInput.text, root.selTitle, root.selHwnd)
-                            }
-                        }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
 
                         RowLayout {
                             spacing: 8
-                            Rectangle {
-                                width: 9
-                                height: 9
-                                radius: 5
-                                color: bridge.clickSeqRecording ? "#dc2626" : "#d4d4d8"
-                            }
                             HusText {
-                                text: bridge.clickSeqRecording ? "录制中" : "空闲"
-                                font.pixelSize: Math.round(13 * root.fs)
-                                color: bridge.clickSeqRecording ? "#dc2626" : "#71717a"
+                                text: "点击录制"
+                                font.pixelSize: root.fsPx(20)
+                                font.bold: true
+                                color: Theme.text
                             }
-                            HusText {
-                                Layout.alignment: Qt.AlignRight
-                                text: "已记录 " + bridge.clickSeqCount + " 次"
-                                font.pixelSize: Math.round(13 * root.fs)
-                                color: "#18181b"
+                            HusTag {
+                                text: bridge.clickSeqRecording ? "录制中"
+                                     : (bridge.clickSeqPlaying ? "回放中" : "空闲")
+                                tagState: bridge.clickSeqRecording ? HusTag.State_Error
+                                        : (bridge.clickSeqPlaying ? HusTag.State_Processing : HusTag.State_Default)
                             }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 1
-                            color: "#e4e4e7"
-                        }
-
-                        HusText {
-                            text: "最近一次点击"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
+                            HusTag {
+                                text: root.sequences.length + " 条序列"
+                                tagState: HusTag.State_Default
+                            }
                         }
                         HusText {
+                            text: "录制固定点击/按键序列并按原始间隔回放；小键盘 0 停止录制，小键盘 + 打标记，鼠标甩至屏幕角落可紧急停止回放。"
+                            font.pixelSize: root.fsPx(12)
+                            color: Theme.textSecondary
+                            elide: Text.ElideRight
                             Layout.fillWidth: true
-                            text: root.lastClickText()
-                            font.pixelSize: Math.round(13 * root.fs)
-                            color: root.lastClick === "" ? "#999999" : "#18181b"
-                            wrapMode: Text.Wrap
-                            lineHeight: 1.4
-                        }
-
-                        ColumnLayout {
-                            spacing: 2
-                            HusText {
-                                text: "热键：小键盘0 停止 · 小键盘+ 打标记"
-                                font.pixelSize: Math.round(12 * root.fs)
-                                color: "#71717a"
-                                wrapMode: Text.Wrap
-                                Layout.fillWidth: true
-                            }
-                            HusText {
-                                text: "鼠标甩至屏幕角落可紧急停止回放；最小化后仍可用小键盘0 恢复窗口"
-                                font.pixelSize: Math.round(11 * root.fs)
-                                color: "#a1a1aa"
-                                wrapMode: Text.Wrap
-                                Layout.fillWidth: true
-                            }
                         }
                     }
                 }
             }
 
-            // ══════════ 右：序列列表 + 时间轴 ══════════
-            ColumnLayout {
+            // ── 双栏主体：左录制控制 / 右序列与时间轴 ──
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.alignment: Qt.AlignTop
-                spacing: 12
+                spacing: 14
 
-                HusCard {
-                    Layout.fillWidth: true
-                    title: "序列列表"
-                    padding: 16
+                // ══════════ 左：录制控制 ══════════
+                ColumnLayout {
+                    Layout.preferredWidth: 332
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 12
 
-                    contentItem: Column {
-                        spacing: 8
-                        width: parent.width
+                    HusCard {
+                        Layout.fillWidth: true
+                        padding: 16
 
-                        // 受保护缺失提示 + 恢复按钮
-                        Rectangle {
-                            visible: root.hasMissingProtected
-                            width: parent.width
-                            height: visible ? 42 : 0
-                            radius: 8
-                            color: "#fffbeb"
-                            border.color: "#e6a23c"
-                            border.width: 1
+                        contentItem: ColumnLayout {
+                            spacing: 10
 
                             RowLayout {
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                spacing: 8
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                Rectangle {
+                                    Layout.preferredWidth: 28
+                                    Layout.preferredHeight: 28
+                                    radius: 7
+                                    color: bridge.clickSeqRecording ? Theme.dangerSoft : Theme.bgSubtle
+                                    border.color: bridge.clickSeqRecording ? "#fecaca" : Theme.border
+                                    border.width: 1
+
+                                    HusIconText {
+                                        anchors.centerIn: parent
+                                        iconSource: HusIcon.AimOutlined
+                                        iconSize: 14
+                                        color: bridge.clickSeqRecording ? Theme.danger : Theme.accent
+                                    }
+                                }
                                 HusText {
-                                    text: "⚠ 检测到内置一条龙序列缺失"
-                                    font.pixelSize: Math.round(12 * root.fs)
-                                    color: "#d97706"
+                                    text: "录制控制"
+                                    font.pixelSize: root.fsPx(15)
+                                    font.bold: true
+                                    color: Theme.text
                                     Layout.fillWidth: true
                                 }
-                                HusButton {
-                                    text: "恢复内置序列"
-                                    type: HusButton.Type_Primary
-                                    onClicked: bridge.restoreProtectedSequences()
+                                HusText {
+                                    text: "已记 " + bridge.clickSeqCount + " 次"
+                                    font.family: "Consolas"
+                                    font.pixelSize: root.fsPx(12)
+                                    font.bold: true
+                                    color: bridge.clickSeqRecording ? Theme.danger : Theme.textSecondary
                                 }
                             }
-                        }
 
-                        Column {
-                            width: parent.width
-                            spacing: 6
-                            Repeater {
-                                model: root.sequences
-                                delegate: Rectangle {
-                                    width: parent.width
-                                    height: modelData.protected ? 68 : 58
-                                    radius: 8
-                                    required property var modelData
-                                    required property int index
-                                    color: modelData.protected ? "#eff6ff" : (root.selectedName === modelData.name ? "#ecfdf5" : "#ffffff")
-                                    border.color: modelData.protected ? "#5b8fd4" : (root.selectedName === modelData.name ? "#16a34a" : "#e4e4e7")
-                                    border.width: modelData.protected ? 1.5 : 1
+                            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.hairline }
 
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.margins: 10
-                                        spacing: 8
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 5
+                                HusText {
+                                    text: "序列名称"
+                                    font.pixelSize: root.fsPx(12)
+                                    font.bold: true
+                                    color: Theme.textSecondary
+                                }
+                                HusInput {
+                                    id: seqNameInput
+                                    Layout.fillWidth: true
+                                    placeholderText: "例如：日常签到-甲板"
+                                }
+                            }
 
-                                        Item {
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
+                            // 受保护序列提示
+                            Rectangle {
+                                visible: ["白荆回廊-日常", "白荆回廊-验证"].indexOf(seqNameInput.text.trim()) !== -1
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: warnText.implicitHeight + 12
+                                radius: 7
+                                color: Theme.warningSoft
+                                border.color: "#fde68a"
+                                border.width: 1
 
-                                            ColumnLayout {
-                                                anchors.fill: parent
-                                                spacing: 2
-                                                RowLayout {
-                                                    spacing: 6
-                                                    HusText {
-                                                        text: modelData.name || "未命名"
-                                                        font.pixelSize: Math.round(14 * root.fs)
-                                                        font.bold: true
-                                                        color: "#18181b"
-                                                        elide: Text.ElideRight
-                                                        Layout.fillWidth: true
-                                                    }
-                                                    HusTag {
-                                                        visible: modelData.protected === true
-                                                        text: "🔒 一条龙"
-                                                        // HusTag 没有 State_Info（枚举只有
-                                                        // Default/Success/Processing/Error/Warning），
-                                                        // 赋 undefined 会在控制台报错；蓝色信息感用 Processing
-                                                        tagState: HusTag.State_Processing
-                                                    }
-                                                }
-                                                HusText {
-                                                    text: (modelData.steps || 0) + " 步 · "
-                                                          + (modelData.created_at || "无时间")
-                                                          + (modelData.window ? (" · 窗口 " + modelData.window) : "")
-                                                          + (modelData.protected ? " · 防误删" : "")
-                                                    font.pixelSize: Math.round(12 * root.fs)
-                                                    color: "#71717a"
-                                                    elide: Text.ElideRight
-                                                    Layout.fillWidth: true
-                                                }
-                                            }
+                                HusText {
+                                    id: warnText
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.margins: 8
+                                    text: "该名称为一条龙内置序列，录制完成将覆盖原文件；删除已被防误删保护。"
+                                    font.pixelSize: root.fsPx(11)
+                                    color: Theme.warning
+                                    wrapMode: Text.Wrap
+                                }
+                            }
 
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: bridge.loadClickSequenceDetail(modelData.name)
-                                            }
-                                        }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 5
+                                HusText {
+                                    text: "目标窗口"
+                                    font.pixelSize: root.fsPx(12)
+                                    font.bold: true
+                                    color: Theme.textSecondary
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
 
-                                        HusButton {
-                                            text: "回放"
-                                            enabled: !bridge.clickSeqPlaying && !bridge.clickSeqRecording
-                                            onClicked: bridge.playClickSequence(modelData.name, root.loopCount, false)
-                                        }
-                                        HusButton {
-                                            text: "试跑"
-                                            enabled: !bridge.clickSeqPlaying && !bridge.clickSeqRecording
-                                            onClicked: bridge.playClickSequence(modelData.name, 1, true)
-                                        }
-                                        HusButton {
-                                            text: modelData.protected ? "受保护" : "删除"
-                                            enabled: !bridge.clickSeqRecording && !modelData.protected
-                                            type: modelData.protected ? HusButton.Type_Outlined : HusButton.Type_Default
-                                            onClicked: {
-                                                if (modelData.protected) return
-                                                root.pendingDeleteName = modelData.name
-                                                root.deleteConfirmOpen = true
-                                            }
-                                        }
+                                    HusSelect {
+                                        id: winSelect
+                                        Layout.fillWidth: true
+                                        clearEnabled: false
+                                        model: winModel
+                                        currentIndex: 0
+                                        enabled: !bridge.clickSeqRecording
+                                        onActivated: root.applyWindow(currentIndex)
+                                    }
+                                    HusButton {
+                                        text: "刷新"
+                                        type: HusButton.Type_Outlined
+                                        Layout.preferredWidth: 58
+                                        enabled: !bridge.clickSeqRecording
+                                        onClicked: bridge.refreshWindowList()
                                     }
                                 }
                             }
-                        }
 
-                        HusEmpty {
-                            visible: root.sequences.length === 0
-                            description: "暂无序列，先在左侧录制一个"
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: winDescText.implicitHeight + 16
+                                radius: 8
+                                color: root.selHwnd === 0 ? Theme.bgSubtle : Theme.infoSoft
+                                border.color: root.selHwnd === 0 ? Theme.hairline : "#bfdbfe"
+                                border.width: 1
+
+                                HusText {
+                                    id: winDescText
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.margins: 9
+                                    text: root.windowStatusText()
+                                    font.pixelSize: root.fsPx(11)
+                                    color: root.selHwnd === 0 ? Theme.textSecondary : Theme.info
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+
+                            HusButton {
+                                visible: root.selHwnd !== 0
+                                text: "把该窗口置前"
+                                type: HusButton.Type_Outlined
+                                Layout.fillWidth: true
+                                enabled: !bridge.clickSeqRecording
+                                onClicked: bridge.focusWindow(root.selHwnd)
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                HusCheckBox {
+                                    text: "录制时最小化本窗口"
+                                    checked: root.prefMinimizeSelf
+                                    enabled: !bridge.clickSeqRecording
+                                    onClicked: {
+                                        root.prefMinimizeSelf = checked
+                                        bridge.saveRecordWindowPref("minimize_self", checked)
+                                    }
+                                }
+                                HusCheckBox {
+                                    text: "录制时置顶目标窗口（会挡住其他窗口）"
+                                    checked: root.prefPinTarget
+                                    enabled: !bridge.clickSeqRecording
+                                    onClicked: {
+                                        root.prefPinTarget = checked
+                                        bridge.saveRecordWindowPref("pin_target", checked)
+                                    }
+                                }
+                            }
+
+                            HusButton {
+                                Layout.fillWidth: true
+                                text: bridge.clickSeqRecording ? "停止录制 (小键盘0)" : "开始录制"
+                                type: bridge.clickSeqRecording ? HusButton.Type_Outlined : HusButton.Type_Primary
+                                enabled: !bridge.clickSeqPlaying
+                                onClicked: {
+                                    if (bridge.clickSeqRecording)
+                                        bridge.stopClickRecording()
+                                    else
+                                        bridge.startClickRecording(
+                                            seqNameInput.text, root.selTitle, root.selHwnd)
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.hairline }
+
+                            // 最近一次点击信息块
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: lastCol.implicitHeight + 16
+                                radius: 8
+                                color: Theme.bgSubtle
+                                border.color: Theme.hairline
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: lastCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.margins: 10
+                                    spacing: 4
+
+                                    RowLayout {
+                                        spacing: 6
+                                        Rectangle {
+                                            width: 7
+                                            height: 7
+                                            radius: 4
+                                            color: bridge.clickSeqRecording ? Theme.danger : Theme.borderStrong
+                                        }
+                                        HusText {
+                                            text: "最近一次点击"
+                                            font.pixelSize: root.fsPx(11)
+                                            font.bold: true
+                                            color: Theme.textSecondary
+                                        }
+                                    }
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        text: root.lastClickText()
+                                        font.family: root.lastClick === "" ? "" : "Consolas"
+                                        font.pixelSize: root.fsPx(12)
+                                        color: root.lastClick === "" ? Theme.textTertiary : Theme.text
+                                        wrapMode: Text.Wrap
+                                        lineHeight: 1.4
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                HusCard {
+                // ══════════ 右：序列列表 + 时间轴 ══════════
+                ColumnLayout {
                     Layout.fillWidth: true
-                    title: root.selectedName ? ("步骤时间轴 · " + root.selectedName) : "步骤时间轴"
-                    padding: 16
-                    visible: root.events.length > 0
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 12
 
-                    contentItem: ColumnLayout {
-                        spacing: 10
+                    HusCard {
+                        Layout.fillWidth: true
+                        padding: 16
 
-                        HusText {
-                            text: "连线长度 ∝ 等待时长；长连线 = 加载 / 过场"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#71717a"
-                        }
+                        contentItem: ColumnLayout {
+                            spacing: 10
 
-                        RowLayout {
-                            spacing: 8
-                            HusText {
-                                text: "循环"
-                                font.pixelSize: Math.round(13 * root.fs)
-                                color: "#18181b"
-                            }
-                            Repeater {
-                                model: [1, 3, 5]
-                                delegate: HusButton {
-                                    required property var modelData
-                                    text: String(modelData)
-                                    Layout.preferredWidth: 48
-                                    type: root.loopCount === modelData ? HusButton.Type_Primary : HusButton.Type_Outlined
-                                    onClicked: root.loopCount = modelData
-                                }
-                            }
-                            HusButton {
-                                text: "回放"
-                                type: HusButton.Type_Primary
-                                enabled: !bridge.clickSeqPlaying && !bridge.clickSeqRecording
-                                onClicked: bridge.playClickSequence(root.selectedName, root.loopCount, false)
-                            }
-                            HusButton {
-                                text: "试跑（不真点）"
-                                enabled: !bridge.clickSeqPlaying && !bridge.clickSeqRecording
-                                onClicked: bridge.playClickSequence(root.selectedName, 1, true)
-                            }
-                            HusButton {
-                                text: "停止回放"
-                                enabled: bridge.clickSeqPlaying
-                                onClicked: bridge.stopClickPlayback()
-                            }
-                        }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
 
-                        ScrollView {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 60
-                            clip: true
+                                Rectangle {
+                                    Layout.preferredWidth: 28
+                                    Layout.preferredHeight: 28
+                                    radius: 7
+                                    color: Theme.bgSubtle
+                                    border.color: Theme.border
+                                    border.width: 1
 
-                            Row {
-                                spacing: 0
-                                topPadding: 6
-
-                                Repeater {
-                                    model: root.events
-
-                                    delegate: Row {
-                                        spacing: 0
-                                        required property var modelData
-                                        required property int index
-
-                                        // 连接线：宽度 = 上一步的等待时长
-                                        Item {
-                                            width: index > 0 ? root.gapWidth(root.events[index - 1].gap_after) : 0
-                                            height: 46
-                                            visible: index > 0
-
-                                            HusText {
-                                                anchors.top: parent.top
-                                                anchors.topMargin: 2
-                                                anchors.horizontalCenter: parent.horizontalCenter
-                                                text: index > 0
-                                                      ? (Number(root.events[index - 1].gap_after || 0).toFixed(1) + "s")
-                                                      : ""
-                                                font.pixelSize: Math.round(11 * root.fs)
-                                                color: (index > 0 && Number(root.events[index - 1].gap_after || 0) >= 2)
-                                                       ? "#d97706" : "#71717a"
-                                            }
-                                            Rectangle {
-                                                anchors.bottom: parent.bottom
-                                                anchors.bottomMargin: 16
-                                                width: parent.width
-                                                height: 1
-                                                color: (index > 0 && Number(root.events[index - 1].gap_after || 0) >= 2)
-                                                       ? "#d97706" : "#e4e4e7"
-                                            }
-                                        }
-
-                                        // 节点
-                                        Item {
-                                            width: 34
-                                            height: 46
-
-                                            Rectangle {
-                                                width: 30
-                                                height: 30
-                                                radius: 15
-                                                anchors.centerIn: parent
-                                                color: root.selectedStep === index ? "#16a34a" : "#ffffff"
-                                                border.color: Number(modelData.gap_after || 0) >= 2 ? "#d97706" : "#16a34a"
-                                                border.width: 1
-
-                                                HusText {
-                                                    anchors.centerIn: parent
-                                                    text: String(index + 1)
-                                                    font.pixelSize: Math.round(13 * root.fs)
-                                                    color: root.selectedStep === index ? "#ffffff" : "#16a34a"
-                                                }
-                                            }
-
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: root.selectedStep = index
-                                            }
-                                        }
+                                    HusIconText {
+                                        anchors.centerIn: parent
+                                        iconSource: HusIcon.UnorderedListOutlined
+                                        iconSize: 14
+                                        color: Theme.accent
                                     }
                                 }
+                                HusText {
+                                    text: "序列列表"
+                                    font.pixelSize: root.fsPx(15)
+                                    font.bold: true
+                                    color: Theme.text
+                                    Layout.fillWidth: true
+                                }
+                                HusButton {
+                                    text: "刷新"
+                                    type: HusButton.Type_Outlined
+                                    onClicked: bridge.refreshClickSequences()
+                                }
                             }
-                        }
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 56
-                            radius: 8
-                            color: "#f6f6f7"
-                            border.color: "#e4e4e7"
-                            border.width: 1
-
-                            HusText {
-                                anchors.fill: parent
-                                anchors.margins: 10
-                                text: root.stepDetailText()
-                                font.pixelSize: Math.round(13 * root.fs)
-                                color: root.selectedStep < 0 ? "#71717a" : "#18181b"
-                                verticalAlignment: Text.AlignVCenter
-                                wrapMode: Text.Wrap
-                            }
-                        }
-
-                        ListView {
-                            id: stepList
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Math.min(root.events.length, 8) * 30 + 8
-                            clip: true
-                            spacing: 2
-                            model: root.events
-
-                            delegate: Rectangle {
-                                width: stepList.width
-                                height: 28
-                                radius: 6
-                                required property var modelData
-                                required property int index
-                                color: root.selectedStep === index ? "#ecfdf5" : "#ffffff"
-                                border.color: "#e4e4e7"
+                            // 受保护缺失提示 + 恢复按钮
+                            Rectangle {
+                                visible: root.hasMissingProtected
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 44
+                                radius: 8
+                                color: Theme.warningSoft
+                                border.color: "#fde68a"
                                 border.width: 1
 
                                 RowLayout {
                                     anchors.fill: parent
-                                    anchors.leftMargin: 10
+                                    anchors.leftMargin: 12
                                     anchors.rightMargin: 10
                                     spacing: 8
-
-                                    HusText {
-                                        text: "#" + (index + 1)
-                                        Layout.preferredWidth: 34
-                                        font.pixelSize: Math.round(12 * root.fs)
-                                        color: "#71717a"
+                                    HusIconText {
+                                        iconSource: HusIcon.WarningOutlined
+                                        iconSize: 15
+                                        color: Theme.warning
                                     }
                                     HusText {
-                                        text: "(" + modelData.x + ", " + modelData.y + ")"
-                                        Layout.preferredWidth: 100
-                                        font.pixelSize: Math.round(12 * root.fs)
-                                        color: "#18181b"
-                                    }
-                                    HusText {
-                                        text: "相对 " + root.relText(modelData.rel_x, modelData.rel_y)
-                                        Layout.preferredWidth: 110
-                                        font.pixelSize: Math.round(12 * root.fs)
-                                        color: "#71717a"
-                                    }
-                                    HusText {
-                                        text: root.btnText(modelData.button)
-                                        Layout.preferredWidth: 40
-                                        font.pixelSize: Math.round(12 * root.fs)
-                                        color: "#18181b"
-                                    }
-                                    HusText {
-                                        text: "前间隔 " + Number(modelData.gap_before || 0).toFixed(1) + "s"
+                                        text: "检测到内置一条龙序列缺失"
+                                        font.pixelSize: root.fsPx(12)
+                                        font.bold: true
+                                        color: Theme.warning
                                         Layout.fillWidth: true
-                                        font.pixelSize: Math.round(12 * root.fs)
-                                        color: Number(modelData.gap_before || 0) >= 2 ? "#d97706" : "#71717a"
                                     }
-                                    HusText {
-                                        text: modelData.ts || ""
-                                        font.pixelSize: Math.round(12 * root.fs)
-                                        color: "#71717a"
+                                    HusButton {
+                                        text: "恢复内置序列"
+                                        type: HusButton.Type_Primary
+                                        onClicked: bridge.restoreProtectedSequences()
                                     }
                                 }
+                            }
 
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.selectedStep = index
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Repeater {
+                                    model: root.sequences
+
+                                    delegate: Rectangle {
+                                        id: seqCard
+                                        required property var modelData
+                                        required property int index
+                                        readonly property bool isSel: root.selectedName === modelData.name
+                                        readonly property bool isProt: modelData.protected === true
+
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: seqCard.isProt ? 66 : 58
+                                        radius: 9
+                                        color: seqCard.isSel ? Theme.bgSelected
+                                               : (seqCard.isProt ? Theme.infoSoft
+                                                  : (seqRowArea.containsMouse ? Theme.bgHover : Theme.bgSurface))
+                                        border.color: seqCard.isSel ? Theme.accent
+                                                      : (seqCard.isProt ? "#93c5fd"
+                                                         : (seqRowArea.containsMouse ? Theme.borderStrong : Theme.border))
+                                        border.width: 1
+
+                                        // 左侧语义色条
+                                        Rectangle {
+                                            anchors.left: parent.left
+                                            anchors.leftMargin: 5
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 3
+                                            height: parent.height - 20
+                                            radius: 2
+                                            color: seqCard.isSel ? Theme.accent
+                                                   : (seqCard.isProt ? Theme.info : Theme.borderStrong)
+                                        }
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 15
+                                            anchors.rightMargin: 10
+                                            spacing: 8
+
+                                            Item {
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+
+                                                ColumnLayout {
+                                                    anchors.left: parent.left
+                                                    anchors.right: parent.right
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    spacing: 3
+
+                                                    RowLayout {
+                                                        spacing: 6
+                                                        HusText {
+                                                            text: seqCard.modelData.name || "未命名"
+                                                            font.pixelSize: root.fsPx(14)
+                                                            font.bold: true
+                                                            color: Theme.text
+                                                            elide: Text.ElideRight
+                                                            Layout.fillWidth: true
+                                                        }
+                                                        HusTag {
+                                                            visible: seqCard.isProt
+                                                            text: "一条龙"
+                                                            tagState: HusTag.State_Processing
+                                                        }
+                                                    }
+                                                    HusText {
+                                                        text: (seqCard.modelData.steps || 0) + " 步 · "
+                                                              + (seqCard.modelData.created_at || "无时间")
+                                                              + (seqCard.modelData.window ? (" · 窗口 " + seqCard.modelData.window) : "")
+                                                              + (seqCard.isProt ? " · 防误删" : "")
+                                                        font.pixelSize: root.fsPx(11)
+                                                        color: Theme.textSecondary
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
+                                                }
+
+                                                MouseArea {
+                                                    id: seqRowArea
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: bridge.loadClickSequenceDetail(seqCard.modelData.name)
+                                                }
+                                            }
+
+                                            HusButton {
+                                                text: "回放"
+                                                type: HusButton.Type_Outlined
+                                                enabled: !bridge.clickSeqPlaying && !bridge.clickSeqRecording
+                                                onClicked: bridge.playClickSequence(seqCard.modelData.name, root.loopCount, false)
+                                            }
+                                            HusButton {
+                                                text: "试跑"
+                                                type: HusButton.Type_Outlined
+                                                enabled: !bridge.clickSeqPlaying && !bridge.clickSeqRecording
+                                                onClicked: bridge.playClickSequence(seqCard.modelData.name, 1, true)
+                                            }
+                                            HusButton {
+                                                text: seqCard.isProt ? "受保护" : "删除"
+                                                enabled: !bridge.clickSeqRecording && !seqCard.isProt
+                                                type: HusButton.Type_Outlined
+                                                onClicked: {
+                                                    if (seqCard.isProt) return
+                                                    root.pendingDeleteName = seqCard.modelData.name
+                                                    root.deleteConfirmOpen = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HusEmpty {
+                                Layout.fillWidth: true
+                                visible: root.sequences.length === 0
+                                description: "暂无序列，先在左侧录制一个"
+                            }
+                        }
+                    }
+
+                    // ── 步骤时间轴 ──
+                    HusCard {
+                        Layout.fillWidth: true
+                        padding: 16
+                        visible: root.events.length > 0
+
+                        contentItem: ColumnLayout {
+                            spacing: 10
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                Rectangle {
+                                    Layout.preferredWidth: 28
+                                    Layout.preferredHeight: 28
+                                    radius: 7
+                                    color: Theme.bgSelected
+                                    border.color: "#bbf7d0"
+                                    border.width: 1
+
+                                    HusIconText {
+                                        anchors.centerIn: parent
+                                        iconSource: HusIcon.NodeIndexOutlined
+                                        iconSize: 14
+                                        color: Theme.accent
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    HusText {
+                                        text: root.selectedName ? ("步骤时间轴 · " + root.selectedName) : "步骤时间轴"
+                                        font.pixelSize: root.fsPx(15)
+                                        font.bold: true
+                                        color: Theme.text
+                                    }
+                                    HusText {
+                                        text: "连线长度 ∝ 等待时长；长连线代表加载或过场"
+                                        font.pixelSize: root.fsPx(11)
+                                        color: Theme.textSecondary
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                HusText {
+                                    text: "循环"
+                                    font.pixelSize: root.fsPx(12)
+                                    font.bold: true
+                                    color: Theme.textSecondary
+                                }
+                                Repeater {
+                                    model: [1, 3, 5]
+                                    delegate: HusButton {
+                                        required property var modelData
+                                        text: String(modelData)
+                                        Layout.preferredWidth: 44
+                                        type: root.loopCount === modelData ? HusButton.Type_Primary : HusButton.Type_Outlined
+                                        onClicked: root.loopCount = modelData
+                                    }
+                                }
+                                HusButton {
+                                    text: "回放"
+                                    type: HusButton.Type_Primary
+                                    enabled: !bridge.clickSeqPlaying && !bridge.clickSeqRecording
+                                    onClicked: bridge.playClickSequence(root.selectedName, root.loopCount, false)
+                                }
+                                HusButton {
+                                    text: "试跑（不真点）"
+                                    type: HusButton.Type_Outlined
+                                    enabled: !bridge.clickSeqPlaying && !bridge.clickSeqRecording
+                                    onClicked: bridge.playClickSequence(root.selectedName, 1, true)
+                                }
+                                HusButton {
+                                    text: "停止回放"
+                                    type: HusButton.Type_Outlined
+                                    enabled: bridge.clickSeqPlaying
+                                    onClicked: bridge.stopClickPlayback()
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+
+                            ScrollView {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 62
+                                clip: true
+
+                                Row {
+                                    spacing: 0
+                                    topPadding: 6
+
+                                    Repeater {
+                                        model: root.events
+
+                                        delegate: Row {
+                                            spacing: 0
+                                            required property var modelData
+                                            required property int index
+
+                                            Item {
+                                                width: index > 0 ? root.gapWidth(root.events[index - 1].gap_after) : 0
+                                                height: 46
+                                                visible: index > 0
+
+                                                HusText {
+                                                    anchors.top: parent.top
+                                                    anchors.topMargin: 2
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    text: index > 0
+                                                          ? (Number(root.events[index - 1].gap_after || 0).toFixed(1) + "s")
+                                                          : ""
+                                                    font.family: "Consolas"
+                                                    font.pixelSize: Math.max(10, root.fsPx(10))
+                                                    color: (index > 0 && Number(root.events[index - 1].gap_after || 0) >= 2)
+                                                           ? Theme.warning : Theme.textSecondary
+                                                }
+                                                Rectangle {
+                                                    anchors.bottom: parent.bottom
+                                                    anchors.bottomMargin: 16
+                                                    width: parent.width
+                                                    height: 2
+                                                    radius: 1
+                                                    color: (index > 0 && Number(root.events[index - 1].gap_after || 0) >= 2)
+                                                           ? Theme.warning : Theme.border
+                                                }
+                                            }
+
+                                            Item {
+                                                width: 34
+                                                height: 46
+
+                                                Rectangle {
+                                                    width: 30
+                                                    height: 30
+                                                    radius: 15
+                                                    anchors.centerIn: parent
+                                                    color: root.selectedStep === index ? Theme.accent : Theme.bgSurface
+                                                    border.color: Number(modelData.gap_after || 0) >= 2 ? Theme.warning : Theme.accent
+                                                    border.width: root.selectedStep === index ? 2 : 1.5
+
+                                                    HusText {
+                                                        anchors.centerIn: parent
+                                                        text: String(index + 1)
+                                                        font.pixelSize: root.fsPx(12)
+                                                        font.bold: true
+                                                        color: root.selectedStep === index ? "#ffffff" : Theme.accentStrong
+                                                    }
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: root.selectedStep = index
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: stepDetailLbl.implicitHeight + 20
+                                radius: 8
+                                color: Theme.bgSubtle
+                                border.color: Theme.hairline
+                                border.width: 1
+
+                                HusText {
+                                    id: stepDetailLbl
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.margins: 10
+                                    text: root.stepDetailText()
+                                    font.family: root.selectedStep < 0 ? "" : "Consolas"
+                                    font.pixelSize: root.fsPx(12)
+                                    color: root.selectedStep < 0 ? Theme.textSecondary : Theme.text
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+
+                            ListView {
+                                id: stepList
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.min(root.events.length, 8) * 32 + 4
+                                clip: true
+                                spacing: 3
+                                model: root.events
+
+                                delegate: Rectangle {
+                                    width: stepList.width
+                                    height: 29
+                                    radius: 6
+                                    required property var modelData
+                                    required property int index
+                                    color: root.selectedStep === index ? Theme.bgSelected : Theme.bgSurface
+                                    border.color: root.selectedStep === index ? Theme.accent : Theme.hairline
+                                    border.width: 1
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+
+                                        HusText {
+                                            text: "#" + (index + 1)
+                                            Layout.preferredWidth: 36
+                                            font.family: "Consolas"
+                                            font.pixelSize: root.fsPx(12)
+                                            font.bold: true
+                                            color: Theme.textSecondary
+                                        }
+                                        HusText {
+                                            text: "(" + modelData.x + ", " + modelData.y + ")"
+                                            Layout.preferredWidth: 104
+                                            font.family: "Consolas"
+                                            font.pixelSize: root.fsPx(12)
+                                            color: Theme.text
+                                        }
+                                        HusText {
+                                            text: "相对 " + root.relText(modelData.rel_x, modelData.rel_y)
+                                            Layout.preferredWidth: 116
+                                            font.family: "Consolas"
+                                            font.pixelSize: root.fsPx(11)
+                                            color: Theme.textSecondary
+                                        }
+                                        HusText {
+                                            text: root.btnText(modelData.button)
+                                            Layout.preferredWidth: 42
+                                            font.pixelSize: root.fsPx(12)
+                                            color: Theme.text
+                                        }
+                                        HusText {
+                                            text: "前间隔 " + Number(modelData.gap_before || 0).toFixed(1) + "s"
+                                            Layout.fillWidth: true
+                                            font.family: "Consolas"
+                                            font.pixelSize: root.fsPx(11)
+                                            color: Number(modelData.gap_before || 0) >= 2 ? Theme.warning : Theme.textSecondary
+                                        }
+                                        HusText {
+                                            text: modelData.ts || ""
+                                            font.family: "Consolas"
+                                            font.pixelSize: root.fsPx(11)
+                                            color: Theme.textTertiary
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.selectedStep = index
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                HusCard {
-                    Layout.fillWidth: true
-                    title: "使用说明"
-                    padding: 16
-                    visible: root.events.length === 0
+                    // ── 使用说明（未选序列时显示）──
+                    HusCard {
+                        Layout.fillWidth: true
+                        padding: 16
+                        visible: root.events.length === 0
 
-                    contentItem: ColumnLayout {
-                        spacing: 8
-                        HusText {
-                            Layout.fillWidth: true
-                            text: "1. 填序列名，选目标窗口"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#18181b"
-                            font.bold: true
-                            wrapMode: Text.Wrap
-                        }
-                        HusText {
-                            Layout.fillWidth: true
-                            leftPadding: 14
-                            text: "· 选具体窗口：只录该窗口内点击（记录相对坐标，窗口移动也能回放）\n· 选“无”：记录全屏所有点击"
-                            font.pixelSize: Math.round(11 * root.fs)
-                            color: "#71717a"
-                            wrapMode: Text.Wrap
-                            lineHeight: 1.35
-                        }
-                        HusText {
-                            Layout.fillWidth: true
-                            text: "2. 录制与窗口置顶"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#18181b"
-                            font.bold: true
-                            wrapMode: Text.Wrap
-                        }
-                        HusText {
-                            Layout.fillWidth: true
-                            leftPadding: 14
-                            text: "· 点“开始录制”才会置前目标窗口（默认最小化本窗口让出空间）\n· 需常置顶再勾选“录制时置顶目标窗口”\n· 点击/按键（含 ESC）均会记录；小键盘0 停止，小键盘+ 打标记（回放跳过）\n· 停止后自动取消置顶、保存并恢复本窗口"
-                            font.pixelSize: Math.round(11 * root.fs)
-                            color: "#71717a"
-                            wrapMode: Text.Wrap
-                            lineHeight: 1.35
-                        }
-                        HusText {
-                            Layout.fillWidth: true
-                            text: "3. 回放"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#18181b"
-                            font.bold: true
-                            wrapMode: Text.Wrap
-                        }
-                        HusText {
-                            Layout.fillWidth: true
-                            leftPadding: 14
-                            text: "· 会还原点击间隔；先用“试跑”确认坐标再真跑"
-                            font.pixelSize: Math.round(11 * root.fs)
-                            color: "#71717a"
-                            wrapMode: Text.Wrap
+                        contentItem: ColumnLayout {
+                            spacing: 10
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                Rectangle {
+                                    Layout.preferredWidth: 28
+                                    Layout.preferredHeight: 28
+                                    radius: 7
+                                    color: Theme.infoSoft
+                                    border.color: "#bfdbfe"
+                                    border.width: 1
+
+                                    HusIconText {
+                                        anchors.centerIn: parent
+                                        iconSource: HusIcon.InfoCircleOutlined
+                                        iconSize: 14
+                                        color: Theme.info
+                                    }
+                                }
+                                HusText {
+                                    text: "使用说明"
+                                    font.pixelSize: root.fsPx(15)
+                                    font.bold: true
+                                    color: Theme.text
+                                }
+                            }
+
+                            Repeater {
+                                model: [
+                                    {
+                                        step: "1",
+                                        title: "填序列名，选目标窗口",
+                                        body: "选具体窗口只录该窗口内点击（记录相对坐标，窗口移动也能回放）；选“无”则记录全屏所有点击。"
+                                    },
+                                    {
+                                        step: "2",
+                                        title: "录制与窗口置顶",
+                                        body: "点“开始录制”才会置前目标窗口（默认最小化本窗口让出空间）。点击/按键（含 ESC）均会记录；小键盘 0 停止，小键盘 + 打标记（回放跳过）；停止后自动取消置顶、保存并恢复本窗口。"
+                                    },
+                                    {
+                                        step: "3",
+                                        title: "安全回放",
+                                        body: "回放会还原每步点击间隔；建议先用“试跑（不真点）”确认坐标无误后再执行正式回放。"
+                                    }
+                                ]
+
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: guideRow.implicitHeight + 16
+                                    radius: 8
+                                    color: Theme.bgSubtle
+                                    border.color: Theme.hairline
+                                    border.width: 1
+
+                                    RowLayout {
+                                        id: guideRow
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 12
+                                        spacing: 10
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 22
+                                            Layout.preferredHeight: 22
+                                            Layout.alignment: Qt.AlignTop
+                                            radius: 11
+                                            color: Theme.bgSelected
+                                            border.color: "#bbf7d0"
+                                            border.width: 1
+
+                                            HusText {
+                                                anchors.centerIn: parent
+                                                text: modelData.step
+                                                font.pixelSize: root.fsPx(11)
+                                                font.bold: true
+                                                color: Theme.accentStrong
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            HusText {
+                                                text: modelData.title
+                                                font.pixelSize: root.fsPx(12)
+                                                font.bold: true
+                                                color: Theme.text
+                                            }
+                                            HusText {
+                                                text: modelData.body
+                                                font.pixelSize: root.fsPx(11)
+                                                color: Theme.textSecondary
+                                                wrapMode: Text.Wrap
+                                                Layout.fillWidth: true
+                                                lineHeight: 1.35
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -796,7 +1070,7 @@ Item {
     Rectangle {
         visible: root.deleteConfirmOpen
         anchors.fill: parent
-        color: Qt.rgba(0, 0, 0, 0.32)
+        color: Qt.rgba(0, 0, 0, 0.34)
         z: 999
 
         MouseArea {
@@ -806,35 +1080,55 @@ Item {
 
         HusCard {
             anchors.centerIn: parent
-            width: 380
+            width: 390
             padding: 20
 
             contentItem: ColumnLayout {
                 spacing: 14
-                HusText {
-                    text: "确认删除？"
-                    font.pixelSize: Math.round(16 * root.fs)
-                    font.bold: true
-                    color: "#18181b"
+
+                RowLayout {
+                    spacing: 10
+                    Rectangle {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        radius: 8
+                        color: Theme.dangerSoft
+                        border.color: "#fecaca"
+                        border.width: 1
+
+                        HusIconText {
+                            anchors.centerIn: parent
+                            iconSource: HusIcon.DeleteOutlined
+                            iconSize: 16
+                            color: Theme.danger
+                        }
+                    }
+                    HusText {
+                        text: "确认删除序列？"
+                        font.pixelSize: root.fsPx(16)
+                        font.bold: true
+                        color: Theme.text
+                    }
                 }
+
                 HusText {
-                    text: "将删除序列「" + root.pendingDeleteName + "」，此操作不可恢复。"
-                    font.pixelSize: Math.round(13 * root.fs)
-                    color: "#71717a"
+                    text: "将永久删除序列「" + root.pendingDeleteName + "」，此操作不可恢复。"
+                    font.pixelSize: root.fsPx(13)
+                    color: Theme.textSecondary
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
                 }
                 HusText {
                     text: "一条龙内置序列已做防误删保护，不会出现在此确认框中。"
-                    font.pixelSize: Math.round(11 * root.fs)
-                    color: "#a1a1aa"
+                    font.pixelSize: root.fsPx(11)
+                    color: Theme.textTertiary
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
                     visible: root.pendingDeleteName !== ""
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 12
+                    spacing: 10
                     Item { Layout.fillWidth: true }
                     HusButton {
                         text: "取消"

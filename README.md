@@ -26,7 +26,8 @@
 
 ## 功能特性
 
-- **GUI & CLI 双入口**：默认 GUI 基于 PySide6 + QML + HuskarUI（`app/gui.py`），首次启动有配置向导（`SetupWizardView`）；老的 Flet 版保留作回退（`ui/flet_app.py`）
+- **GUI & CLI 双入口**：默认 GUI 基于 PySide6 + QML + HuskarUI（`app/gui.py`），首次启动有配置向导（`SetupWizardView`）；旧 Flet 版（`ui/flet_app.py`）已停维护，仅保留源码，启动批处理不再调用它
+- **Agent 本地控制面**：MCP / CLI / 回环 HTTP 网关（默认关闭，一次性 Bearer token、权限分档、审计 JSONL），可查状态/日志/失败记录、启停批次、暂停恢复、截图/OCR、租约下点击按键；`POST /v1/reload` 提供受控重启，配置在读取边界重读、代码/QML 通过换进程生效，详见 [docs/agent/README.md](docs/agent/README.md)
 - **每日签到**：启动前自动跑米游社（原神/星铁/绝区零）、库街区（鸣潮）、塔吉多（异环 BBS+游戏）、森空岛（终末地）。米游社 cookie_token 过期会用 stoken 自动刷新；塔吉多 token 失效可用配置的手机号+密码自动重登
 - **脚本管理**：侧边栏「脚本管理」页集中展示各第三方脚本的本地/最新版本，ok-ww / ok-ef / ok-nte / March7th / BetterGI 支持一键下载安装与换血式更新（进度可取消、sha256 校验、运行中拒绝），安装根目录默认 `data/script_tools/` 且全局/每工具可自定义；档案里共登记 **10 个工具**，另有 ok-ap / 星铁一条龙 / whimbox / ZZZ OneDragon 提供发布页直达，ScriptChainer 上游仓库不明、只查本地版本
 - **每日进度**：汇总各游戏当日日常完成度（体力/活跃度/周本等），鸣潮每日数据卡片在专项页可直接刷新
@@ -37,7 +38,7 @@
 - **抽卡分析**：米哈游系 UIGF 格式、终末地 JSON（含 token 同步抓取）、鸣潮 Excel / ADB 抓取、无限暖暖共鸣目录等多种数据源，数据统一落 SQLite
 - **前置流程**：支持异环、白荆回廊等需要先启动启动器再点"开始游戏"的图像模板流程
 - **邮件通知**：运行结束可发每日报告邮件，邮箱密码经 Windows DPAPI 加密落盘
-- **薅羊毛集合**：一键串行跑多款 AI 工具的每日福利领取（MiniMax Code / WorkBuddy / Trae / Qoder / TeleAgent / 码道 Agent Space / AStudio / DuMate / 商汤小浣熊 / 豆包工作 / 灵犀AI助手 共 11 个子流程），GUI/WebUI 可单独启停，失败自动取证截图
+- **薅羊毛集合**：一键串行跑多款 AI 工具的每日福利领取（MiniMax Code / WorkBuddy / Trae / Qoder / TeleAgent / 码道 Agent Space / AStudio / DuMate / 商汤小浣熊 / 豆包工作 / 灵犀AI助手 / AutoClaw 共 12 个子流程），GUI/WebUI 可单独启停，失败自动取证截图
 
 ## 环境要求
 
@@ -81,13 +82,13 @@ setup_deps.bat
 
 | 入口 | 说明 |
 |---|---|
-| `00_START_HERE_GUI_ADMIN.bat` | 根目录推荐入口 → 图形界面 |
-| `scripts\start\00_START_GUI_ADMIN.bat` | GUI 入口原始位置 |
-| `scripts\start\00_START_CLI_ADMIN.bat` | 命令行模式 |
-| `scripts\start\00_START_FLET_ADMIN.bat`（含根目录 `00_START_HERE_FLET_ADMIN.bat`） | 旧版 Flet 界面（回退用） |
-| `scripts\start\10_OPEN_PROJECT_HOME.bat` | 直接打开项目目录 |
+| `00_START_HERE_GUI_ADMIN.bat` | 根目录推荐入口 → 直接转调 GUI launcher → QML 图形界面 |
+| `scripts\start\00_START_GUI_ADMIN.bat` | GUI 备用入口 → 直接转调 GUI launcher → QML 图形界面 |
+| `scripts\start\00_START_CLI_ADMIN.bat` | 命令行模式 → 直接转调 CLI launcher |
+| `00_START_HERE_FLET_ADMIN.bat` / `scripts\start\00_START_FLET_ADMIN.bat` | Flet 命名兼容入口：提示已停维护后启动当前 QML GUI |
+| `scripts\start\10_OPEN_PROJECT_HOME.bat` | 直接转调 launcher 打开项目目录 |
 
-`scripts\start\` 只是用户入口壳，实际启动逻辑在 `scripts\launchers\`（自动提权 + `python -m game_auto...` 包模式启动）。
+根目录与 `scripts\start\` 的用户入口各自直接转调 `scripts\launchers\`（最多两层），实际启动逻辑（工作目录锚定仓库根 + 自动提权 + `python -m game_auto...` 包模式启动）集中在 `scripts\launchers\`。
 
 > 所有 GUI / CLI 入口都是 `*_ADMIN.bat`：**需要管理员权限**（Win32 点击与按键要过 UIPI），
 > 第一次双击会弹 UAC。第 3 步的自检不需要提权，也不需要任何游戏或账号配置；

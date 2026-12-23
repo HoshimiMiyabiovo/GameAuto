@@ -20,7 +20,9 @@
 | `server.py` | GUI 启动/停止网关、写/删发现文件、端口被占 fail-closed |
 
 接线的既有文件：`app/gui.py`（延迟 6s 启动/退出清理）、`ui/bridge.py`（处理
-`agent_run_requested` / `agent_stop_requested` 两个 uiEvent，主线程调既有 slot）、
+`agent_run_requested` / `agent_stop_requested` / `agent_reload_requested`，主线程调既有 slot；
+重启编排在 `ui/bridge_views/agent_control.py`）、`services/relaunch.py`（重建启动命令/环境、
+等锁变量）、`services/instance_lock.py`（等锁启动模式）、
 `ui/bridge_views/automation.py`（暂停中止时按代际号跳过本批邮件/关机收尾；WebUI 队列透传
 原始 `script_choice`）、`services/automation_batch.py`（`QueueItem.script_choice`）、
 `runtime/automation_controller.py` + `runtime/task_batch_runner.py`（`skip_current_task` 标志
@@ -40,8 +42,9 @@
 }
 ```
 
-- 改完 `enabled: true` 后**重启 GUI** 生效（运行时代码改动同样需要重启）。
-- `allow_control=false` 时只保留只读查询，`run/stop/pause/resume/skip` 返回 403。
+- 改完 `enabled: true` 后**重启 GUI** 生效；运行时代码改动用下方的受控重启（reload），
+  不要期望 GUI 进程内自动热加载 Python/QML。
+- `allow_control=false` 时只保留只读查询，`run/stop/pause/resume/skip/reload` 返回 403。
 - `allow_input=false` 时输入租约与点击/按键返回 403；截图/OCR 属只读，不受它限制。
 - 端口被占用时网关拒绝启动（fail-closed，只记 warning），不会抢端口。
 - 网关只绑 `127.0.0.1`；还会校验来源地址/Host 头是回环、拒绝带 `Origin` 的浏览器请求。
@@ -71,7 +74,7 @@ stdio 客户端通常不继承仓库启动脚本的 `PYTHONPATH`，所以 `env.P
 外层客户端未运行 GUI 时 `initialize` / `tools/list` 仍可正常应答，`tools/call` 返回
 `isError: true` 的明确中文原因，不会拖垮会话。
 
-暴露的工具（17 个，参数 schema 见 `tools.json`）：
+暴露的工具（参数 schema 见 `tools.json`）：
 
 | 工具 | 作用 |
 |---|---|
@@ -83,6 +86,7 @@ stdio 客户端通常不继承仓库启动脚本的 `PYTHONPATH`，所以 `env.P
 | `gameauto_run` | 启动一条龙批次（同 GUI 点开始；运行中排队；不发邮件/不关机） |
 | `gameauto_stop` | 停止当前批次（同 GUI 点停止，暂停自动补跑） |
 | `gameauto_pause` / `gameauto_resume` / `gameauto_skip` | 暂停 / 恢复 / 跳过当前任务 |
+| `gameauto_reload` | 受控重启 GUI（`force` / `timeout_sec`）；等待新网关健康后返回新 PID/health |
 | `gameauto_screenshot` / `gameauto_ocr` | 目标游戏窗口截图（返回图片）/ OCR 文本块（屏幕坐标） |
 | `gameauto_acquire_input_lease` / `gameauto_release_input_lease` | 申请/释放输入租约 |
 | `gameauto_click` / `gameauto_click_text` / `gameauto_press_key` | 坐标点击 / 按文字 OCR 点击 / 扫描码按键 |
@@ -104,6 +108,7 @@ failures [--days 7] [--limit 20] [--flow KEY]
 events [--since ID] [--timeout 秒] [--kind 事件类型]
 run [--app APP[:SCRIPT_CHOICE] ...] [--force]     # 不传 --app 则跑已启用的任务
 stop | pause | resume | skip
+reload [--force] [--timeout 45]                    # 受控重启，自动等待新网关并换新 token
 wait [--until batch_finished|task_finished|attention] [--timeout 120]
 shot [--hwnd N] [-o out.png]
 ocr [--hwnd N] [--min-confidence 0.5]
@@ -124,13 +129,14 @@ CLI 自动读取运行时发现文件（自动找 GUI 的端口与 token），�
 | 方法+路径 | 说明 |
 |---|---|
 | `GET /v1/health` | 版本、pid、权限范围 |
-| `GET /v1/status` | 运行状态快照（含 `paused`/`pause_pending`/`paused_targets`/`input_lease`/`events_cursor`） |
+| `GET /v1/status` | 运行状态快照（含 `paused`/`pause_pending`/`paused_targets`/`reloading`/`input_lease`/`events_cursor`） |
 | `GET /v1/tasks` | `{"tasks": [...]}` |
 | `GET /v1/logs?cursor=&limit=&q=` | 日志环最近/增量 |
 | `GET /v1/failures?days=&limit=&flow=` | 失败记录 |
 | `GET /v1/events?since=&limit=&timeout=&kinds=` | 事件查询/长轮询（`timeout` 上限 30s；`since` 省略=拿当前游标不返历史） |
 | `POST /v1/run` | `{"apps": [{"app_key":..., "script_choice":...}], "force_rerun": false}`；`apps` 省略=已启用任务 |
 | `POST /v1/stop` / `POST /v1/pause` / `POST /v1/resume` / `POST /v1/skip` | 批次控制 |
+| `POST /v1/reload` | `{"force": false}` → `{accepted:true, reloading:true, ...}`；受控重启，详见 §6 |
 | `GET /v1/screenshot?hwnd=` | 返回 `{hwnd,width,height,region,format:"png",image_base64}` |
 | `GET /v1/ocr?hwnd=&min_confidence=` | 返回 `{hwnd,count,items:[{text,confidence,center,box,source}]}`（center 为屏幕绝对坐标） |
 | `POST /v1/input/lease` | `{"ttl_sec": 可选}` → `{lease_id, expires_at, ttl_sec}` |
@@ -141,8 +147,8 @@ CLI 自动读取运行时发现文件（自动找 GUI 的端口与 token），�
 
 事件 kind：`batch_started` / `task_started` / `task_finished` / `batch_finished` /
 `attention`（`task_failed`）/ `run_requested` / `stop_requested` / `pause_requested` /
-`resumed` / `paused` / `skip_requested` / `input_lease_acquired` / `input_lease_released` /
-`input_click` / `input_key`。事件环内存上限 500 条；跨进程重启不保留。
+`resumed` / `paused` / `skip_requested` / `reload_requested` / `input_lease_acquired` /
+`input_lease_released` / `input_click` / `input_key`。事件环内存上限 500 条；跨进程重启不保留。
 
 ## 5. 暂停 / 跳过语义（重要）
 
@@ -173,7 +179,60 @@ click-text "确认" ... → 或 click x y / key esc
 resume               → 从被中止的任务继续；或 release + run 重新点选任务
 ```
 
-## 6. 安全与边界
+## 6. 受控重启（reload）
+
+**为什么不在进程内热重载代码**：GUI 是长驻 Qt 进程，registry/`GameProfile`、bridge、各 controller、
+日志 handler 只在启动时构造一次，`@Slot` 与 QML 绑定也已注册。`importlib.reload` 只重跑模块顶层，
+已通过 `from x import y` 拿到的旧引用、旧枚举/异常类、线程里正在跑的旧函数都不会更新，Qt 槽函数与
+QML 绑定也不会跟着变，最后新旧代码混用。**代码（含 QML）变更一律走受控重启；配置类数据
+（`app_config.json`、`flow_configs.json` 等）在各自读取边界重新读盘即可。**
+
+### 6.1 流程
+
+- `POST /v1/reload`（body 可选 `{"force": false}`）归入 control 档，受 `agent.allow_control=true`
+  约束并写入审计 JSONL；CLI 为 `reload [--force] [--timeout 45]`，MCP 为 `gameauto_reload`。
+- 默认要求空闲：任务运行中或存在暂停待恢复批次时返回 `409 automation_running`。
+  `force=true` 时 host 先清掉内存暂停快照/输入租约并下发 `agent_reload_requested(force=true)`；
+  bridge 在主线程调既有 `stopAutomation()`，等待 bridge 运行态与 WebUI 共享运行态都变为空闲
+  （安全点，不强行杀任务），再进入重建。等待上限 120s：任务卡死不响应停止时超时取消本次重启、
+  toast/日志报错并置 bridge `_agent_reload_failed`，host 据此解除“重启处理中”占位，允许之后重发
+  （含再次 `force=true`），不会把服务端永久锁在 409。
+- HTTP 立即返回 `{"ok":true, "accepted":true, "reloading":true, "force":..., "stopping":...}`。
+  Qt 主线程收到事件后延迟 500ms 再执行重建，确保响应先发给调用方。
+- 旧进程先按 `sys.executable -m game_auto.app.gui` + 原 argv、当前 cwd、继承环境变量/提权令牌
+  拉起新进程；`PYTHONPATH` 把当前仓库 `src` 放最前，新增环境变量
+  `GAMEAUTO_RELAUNCH_LOCK_WAIT_SEC=45`（`GAMEAUTO_RELAUNCH_SOURCE_PID` 只作日志诊断）。
+  子进程继承管理员令牌，不重新走 UAC/runas。
+- 默认等锁上限 45s；若拉起时旧进程的日报邮件线程仍在发送，退出清理最多会等它 150s，
+  此时把等锁上限放宽到 180s，避免新进程先超时退出、旧进程随后退出导致没有 GUI。
+- 新进程在 `app/gui.py` 启动边界调用 `acquire_instance_lock(wait_timeout=等锁上限)`（默认 45）轮询等旧进程释放
+  `%TEMP%/game_auto/game_auto.instance.lock`；等锁超时只记日志退出，不弹 MessageBox（避免卡住
+  自动化），不做自动重启循环。普通手工启动不带该环境变量，行为不变。
+- 旧进程拉起新进程后调 `QApplication.quit()` 走既有退出清理：灭截图热键、停看门狗与 Agent 网关、
+  停止自动化/等任务收尾、复位所有置顶窗口、停日志 QueueListener 并刷盘，**最后释放实例锁**，
+  再 `os._exit`。
+- 同一时刻只接受一次请求（host 的 `_reload_in_progress` + bridge `_agent_reload_pending`），
+  重复请求返回 `409 conflict`；不持久化“待重启”标记，不自动重试。拉起新进程失败时旧 GUI 不退出、
+  toast/日志报错并允许再次请求；新进程若在等锁或启动阶段失败，旧进程已退出后不会自动拉起。
+
+### 6.2 调用方约定
+
+- 重启后 **token 必换新、PID 变化**。CLI/MCP 默认自动轮询：重读 `agent-runtime.json`，确认 PID
+  变化且 token 变化，再用新地址/新 token 请求 `/v1/health`，成功后才返回；MCP 会丢弃缓存客户端，
+  下一次工具调用重新发现，绝不复用旧 token。
+- 直接走 HTTP 的调用方同理：收到 `reloading=true` 后轮询发现文件与 `/v1/health`，设置自己的超时；
+  新 GUI 启动后 Agent 网关仍有约 6 秒延迟，期间短暂连不上属正常现象，超时则判定重启失败并检查日志。
+
+### 6.3 副作用与边界
+
+- 恢复语义等价于用户手动关闭再打开 GUI：内存队列、暂停快照、待恢复批次、输入租约都会丢失，
+  因此默认只允许空闲时重启，`force=true` 才先走正常停止。
+- 调度副作用与手动重启一致，不额外携带 reload 来源标记：`update_retries.json` 按 GUI 会话围栏，
+  旧会话（本次重启用之前）的更新补跑会被丢弃；定时任务按 `last_fired_date` 防重复，不会因重启
+  自动重放。详见 `docs/conventions/07-operations/scheduling.md`。
+- 不开放任意 shell、脚本或代码路径参数；重启目标固定为当前解释器的 `game_auto.app.gui`。
+
+## 7. 安全与边界
 
 - 外部 AI 不需要管理员权限：游戏窗口是提权进程，普通权限进程的合成输入会被 UIPI 静默丢弃，
   所以点击/按键/截图/OCR 全部在已提权的 Game Auto GUI 进程里代执行。
@@ -189,10 +248,12 @@ resume               → 从被中止的任务继续；或 release + run 重新�
 - 本阶段没有开放流程配置/开关写入接口（改流程仍走仓库文件/既有 GUI 设置），也没有失败自动
   唤醒外部 Agent 的 webhook；需要外部 Agent 自己用 `wait` / `events` 长轮询。
 
-## 7. 回归
+## 8. 回归
 
 - `tests/suite_agent_gateway_20261221.py` 已登记 `tests/ci_suites.txt`：
   协议/事件环/发现文件/网关鉴权与审计/GuiAgentHost 暂停恢复与租约/desktop 原语打桩/
-  task_batch_runner skip 行为/接线锚点/CLI 与 MCP 子进程端到端。
+  task_batch_runner skip 行为/接线锚点/CLI 与 MCP 子进程端到端/受控重启（host 校验、等锁辅助、
+  实例锁等待、client 轮询、CLI 与 MCP 换 token 端到端）。
 
-改动运行时文件（`agent/*` 或接线文件）后需重启 GUI 才生效。
+改动运行时文件（`agent/*` 或接线文件）后通过受控重启（`POST /v1/reload` / CLI `reload` /
+`gameauto_reload`）或手动重启 GUI 生效；不要尝试进程内热加载。

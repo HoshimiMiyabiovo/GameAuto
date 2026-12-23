@@ -28,6 +28,17 @@ from ..settings.paths import BASE_DIR
 from .monthly_shop_evidence import capture_shop_evidence
 from .ui_coords import CONFIRM_MIN_Y_RATIO
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 ITEM_TIMEOUT_SEC = 20        # 商品图标匹配超时（轮询）
@@ -184,7 +195,8 @@ def _locate(
         )
         if center:
             return center
-        time.sleep(interval)
+        if not _sleep(interval, stop_check):
+            return None
     return None
 
 
@@ -206,7 +218,8 @@ def _wait_gone(
             return False
         if _locate_template_in_window(hwnd, template, scales, confidences) is None:
             return True
-        time.sleep(interval)
+        if not _sleep(interval, stop_check):
+            return False
     return False
 
 
@@ -229,7 +242,8 @@ def _locate_ocr(
         center = _ocr_locate_in_window(logger, hwnd, text)
         if center:
             return center
-        time.sleep(interval)
+        if not _sleep(interval, stop_check):
+            return None
     return None
 
 
@@ -315,7 +329,8 @@ def _ocr_bottom_confirm(
             cands.sort(key=lambda c: (-c[0], c[1][1]))
             _conf, local, text = cands[0]
             return local, text
-        time.sleep(CONFIRM_GONE_POLL_SEC)
+        if not _sleep(CONFIRM_GONE_POLL_SEC, stop_check):
+            return (None, None)
     return None, None
 
 
@@ -445,7 +460,8 @@ def _wait_confirm_button_gone(
             return False
         if not _confirm_button_still_at(logger, hwnd, point, min_y, texts=texts):
             return True
-        time.sleep(CONFIRM_GONE_POLL_SEC)
+        if not _sleep(CONFIRM_GONE_POLL_SEC, stop_check):
+            return False
     return False
 
 
@@ -839,7 +855,8 @@ def _locate_template_in_region(
         point = _locate_template_on_screen(template, region, scales, confidences)
         if point:
             return (int(point[0]) - left, int(point[1]) - top)
-        time.sleep(interval)
+        if not _sleep(interval, stop_check):
+            return None
     return None
 
 
@@ -1037,7 +1054,8 @@ def _wait_purchase_numbers(
             return True, f"本月限购数字 {before} → {after}"
         if _reward_popup_present(logger, hwnd):
             return True, "出现「获得物品」浮层"
-        time.sleep(PURCHASE_NUMBER_POLL_SEC)
+        if not _sleep(PURCHASE_NUMBER_POLL_SEC, stop_check):
+            return (False, '用户停止')
     return False, ""
 
 
@@ -1129,7 +1147,8 @@ def _buy_once(
             return INSUFFICIENT_CURRENCY
 
     _click_window_local(hwnd, center[0], center[1], clicks=1)
-    time.sleep(SETTLE_SEC)
+    if not _sleep(SETTLE_SEC, stop_check):
+        return STOPPED
 
     confirm_center, confirm_method = _locate_confirm_button(
         logger, hwnd, confirm_template, scales, confidences, stop_check,
@@ -1141,12 +1160,14 @@ def _buy_once(
         # 2026-11-03 实锤：上一次兑换的「获得物品」浮层可能还挂着（浮层上有商品名），
         # 这一击落在浮层上、等不到确认弹窗，就被判"已达上限"——原神纠缠之缘只买到
         # 1/5（采购前后截图 5→4）却记成功。等 2 秒重新定位再点一次，仍无弹窗才算真上限。
-        time.sleep(RETRY_SETTLE_SEC)
+        if not _sleep(RETRY_SETTLE_SEC, stop_check):
+            return STOPPED
         retry_center = _locate_item(logger, hwnd, item, scales, confidences, stop_check, label)
         if retry_center:
             logger.info('[%s] %s 首次点击未弹确认，重新定位再点一次 @ %s', label, item_name, retry_center)
             _click_window_local(hwnd, retry_center[0], retry_center[1], clicks=1)
-            time.sleep(SETTLE_SEC)
+            if not _sleep(SETTLE_SEC, stop_check):
+                return STOPPED
             confirm_center, confirm_method = _locate_confirm_button(
                 logger, hwnd, confirm_template, scales, confidences, stop_check,
                 min_y_ratio=min_y_ratio, texts=confirm_texts,
@@ -1198,7 +1219,8 @@ def _buy_once(
         else:
             _click_window_local(hwnd, max_center[0], max_center[1], clicks=1)
             logger.info('[%s] %s 已点数量 MAX（%s）@ %s', label, item_name, max_way, max_center)
-            time.sleep(SETTLE_SEC)
+            if not _sleep(SETTLE_SEC, stop_check):
+                return STOPPED
 
     # 成交判据换成数字（step.confirm_verify_numbers）：在**点兑换之前**读一次签名，
     # 点完对比同一个面板里的「本月限购」—— 蓝原面板常驻，按钮消失这条判据不成立。
@@ -1211,7 +1233,8 @@ def _buy_once(
             verify_by_numbers = False
 
     _click_window_local(hwnd, confirm_center[0], confirm_center[1], clicks=1)
-    time.sleep(SETTLE_SEC)
+    if not _sleep(SETTLE_SEC, stop_check):
+        return STOPPED
 
     if verify_by_numbers:
         bought_ok, evidence = _wait_purchase_numbers(
@@ -1250,7 +1273,8 @@ def _buy_once(
         logger.info('[%s] 确认复核未过但检测到「获得」奖励弹窗，按买成功处理并关浮层', label)
     # 等「获得物品」浮层散掉：不等的话下一次 OCR 会命中浮层上的商品名，
     # 点过去不是商品卡、等不到确认弹窗，就被误判成"已达上限"（2026-11-03 实锤）。
-    time.sleep(POST_BUY_SETTLE_SEC)
+    if not _sleep(POST_BUY_SETTLE_SEC, stop_check):
+        return STOPPED
     # 2026-11-05：异环的浮层不会自己散，必须点空白关掉；关不掉就返回失败码，
     # 让上层判失败、不写月度标记，避免「1/5 + 0/20 却算本月已买完」。
     popup = _dismiss_reward_popup(logger, hwnd, label)
@@ -1296,7 +1320,8 @@ def _leave_shop_to_main(
             logger.info('[%s] 已退回主世界', label)
             return True
         press_key_scancode("escape")
-        time.sleep(1.2)
+        if not _sleep(1.2, stop_check):
+            return False
     logger.warning('[%s] 采购完成，但按 %s 次 ESC 没确认回到主世界', label, EXIT_MAX_ESC)
     return False
 
@@ -1363,7 +1388,8 @@ def buy_shop_groups(
             if center is not None:
                 _click_window_local(hwnd, center[0], center[1], clicks=1)
                 logger.info('[商店采购] %s 已点击页签切换', group_name)
-                time.sleep(TAB_SWITCH_SETTLE_SEC)
+                if not _sleep(TAB_SWITCH_SETTLE_SEC, stop_check):
+                    return False, '用户停止'
             else:
                 if stop_check is not None and stop_check():
                     stopped = True

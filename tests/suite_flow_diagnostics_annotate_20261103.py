@@ -14,6 +14,7 @@
 """
 
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -95,6 +96,30 @@ def test_5_font_fallback():
     print("[5] 字体加载：拿不到中文字体也要返回一个可用字体")
     font = fd._load_font(12)
     check("返回非 None", font is not None)
+
+    from unittest.mock import patch
+    from game_auto.settings import paths
+
+    with patch.dict(os.environ, {"SystemRoot": r"X:\FakeWin"}):
+        check("windows_fonts_dir 走 SystemRoot",
+              paths.windows_fonts_dir() == r"X:\FakeWin\Fonts", paths.windows_fonts_dir())
+    with patch.dict(os.environ, {}, clear=True):
+        check("SystemRoot 缺失回退 C:\\Windows",
+              paths.windows_fonts_dir() == r"C:\Windows\Fonts", paths.windows_fonts_dir())
+
+    from PIL import ImageFont
+    from game_auto.runtime import ocr_click_tester
+
+    seen = []
+    with patch.dict(os.environ, {"SystemRoot": r"X:\FakeWin"}), \
+            patch.object(ImageFont, "truetype", lambda p, s: seen.append(p) or font):
+        fd._load_font(12)
+        check("flow_diagnostics 字体路径走 SystemRoot",
+              seen == [r"X:\FakeWin\Fonts\msyh.ttc"], seen)
+        seen.clear()
+        ocr_click_tester._load_debug_font(12)
+        check("ocr_click_tester 字体路径走 SystemRoot",
+              seen == [r"X:\FakeWin\Fonts\msyh.ttc"], seen)
 
 
 def test_6_capture_writes_pair():

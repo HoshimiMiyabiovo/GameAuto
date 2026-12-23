@@ -1,2 +1,3 @@
 @echo off
-call "%~dp0scripts\start\00_START_GUI_ADMIN.bat"
+call "%~dp0scripts\launchers\start_gui_admin.bat" %*
+exit /b %ERRORLEVEL%

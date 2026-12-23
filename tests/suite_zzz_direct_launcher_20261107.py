@@ -17,9 +17,10 @@ default_app 模板里没有这个选项 → GUI 下拉只有 Bat/ScriptChainer �
    结构完整（type=normal、params=[-o,-c]、script_process_name=pythonw.exe）；
 2. pythonw.exe 在 automation_controller.WRAPPER_PROCESS_NAMES（收尾按包装器
    处理，不误杀其他 pythonw）；
-3. -o / -c 是 OneDragon 原生参数（exe_launcher.py 的 argparse 定义）；
-4. 本机 app_config.json 经 manager.load() 后与模板一致（空路径 Bat 被剔除，
-   填过路径的才保留）；
+3. -o / -c 是 OneDragon 原生参数（exe_launcher.py 的 argparse 定义；
+   仅设 GAMEAUTO_ONEDRAGON_SRC=<OneDragon 根目录> 时核对第三方源码，否则 SKIP）；
+4. manager.load() 加载合成旧配置：空路径 Bat 被剔除、填过路径的保留
+   （不读本机 app_config.json，配置内容不参与回归断言）；
 5. 退役清理只删空路径项，同步清 discovery 缓存，且幂等；
 6. apply_runtime_config 给旧配置补回 Direct，同时收敛退役项；
 7. 路径配置向导不再输出 OneDragon Bat 行（无 PySide6 时 SKIP）。
@@ -29,7 +30,9 @@ default_app 模板里没有这个选项 → GUI 下拉只有 Bat/ScriptChainer �
 
 import copy
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -73,11 +76,15 @@ def test_pythonw_is_wrapper():
 
 def test_onedragon_native_args():
     print("[3] -o / -c 是 OneDragon 原生 CLI 参数")
-    root = Path("D:/down/ZZZ/ZenlessZoneZero-OneDragon/src/one_dragon/launcher")
+    src_root = os.environ.get("GAMEAUTO_ONEDRAGON_SRC", "").strip()
+    if not src_root:
+        print("  SKIP 未设置 GAMEAUTO_ONEDRAGON_SRC（第三方源码目录，非本仓库契约）")
+        return
+    root = Path(src_root) / "src" / "one_dragon" / "launcher"
     exe_launcher = root / "exe_launcher.py"
     launcher_base = root / "launcher_base.py"
-    if not exe_launcher.exists():
-        print("  SKIP 本机无 OneDragon 源码（换机环境），只锁本项目侧")
+    if not exe_launcher.exists() or not launcher_base.exists():
+        print(f"  SKIP 该目录下无 OneDragon 源码: {root}")
         return
     text = (exe_launcher.read_text(encoding="utf-8")
             + launcher_base.read_text(encoding="utf-8"))
@@ -86,29 +93,45 @@ def test_onedragon_native_args():
 
 
 def test_local_config_loads_without_retired_option():
-    print("[4] 本机 app_config.json 加载后与模板一致（空路径 Bat 被剔除）")
-    from game_auto.games.zzz import PROFILE
+    print("[4] manager.load() 加载合成旧配置（空路径 Bat 被剔除，不读本机配置）")
     from game_auto.settings import manager as cm
 
-    cfg_path = PROJECT_ROOT / "app_config.json"
-    if not cfg_path.exists():
-        print("  SKIP 本机无 app_config.json（干净 clone 场景）")
-        return
-    cfg = cm.load(force=True)
+    orig_file = cm._CONFIG_FILE
+    orig_cache = cm._cache
+    fd, tmp_name = tempfile.mkstemp(prefix="ga_zzz_direct_", suffix=".json")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        tmp_path.write_text(json.dumps({
+            "apps": {
+                "ZenlessZoneZero": {
+                    "launcher_options": [
+                        {"name": "OneDragonBat", "launcher": "", "launcher_params": []},
+                        {"name": "OneDragonScriptChainer",
+                         "launcher": r"E:\labs\chain\Runner.exe",
+                         "launcher_params": ["--chain", "1"]},
+                    ],
+                }
+            }
+        }, ensure_ascii=False), encoding="utf-8")
+        cm._CONFIG_FILE = tmp_path
+        cm._cache = None
+        cfg = cm.load(force=True)
+    finally:
+        cm._CONFIG_FILE = orig_file
+        cm._cache = orig_cache
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+
     z = (cfg.get("apps") or {}).get("ZenlessZoneZero") or {}
     opts = z.get("launcher_options") or []
     names = [o.get("name") for o in opts]
-    tmpl_names = [o["name"] for o in PROFILE.default_app["launcher_options"]]
-    bat = next((o for o in opts if o.get("name") == "OneDragonBat"), None)
-    if bat is None:
-        print("  PASS 空路径 OneDragonBat 已被剔除")
-    else:
-        check("只保留填过路径的 OneDragonBat", bool(bat.get("launcher")), bat.get("launcher"))
-    check("模板内选项齐全（Chainer/Direct）",
-          all(name in names for name in tmpl_names), names)
-    if "OneDragonDirect" in names:
-        d = next(o for o in opts if o.get("name") == "OneDragonDirect")
-        check("本机 Direct 已填 launcher 路径", bool(d.get("launcher")), d.get("launcher"))
+    check("空路径 OneDragonBat 被剔除", "OneDragonBat" not in names, names)
+    chain = next((o for o in opts if o.get("name") == "OneDragonScriptChainer"), {})
+    check("旧配置里填过的 Chainer 路径保留",
+          chain.get("launcher") == r"E:\labs\chain\Runner.exe", chain.get("launcher"))
 
 
 def test_prune_only_empty_retired_options():

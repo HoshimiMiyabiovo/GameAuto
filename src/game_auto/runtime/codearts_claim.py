@@ -49,6 +49,17 @@ from .window_ops import (
     window_rect as _window_rect,
 )
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 AVATAR_TEMPLATE = str(TEMPLATES_DIR / "codearts-个人图标.png")
@@ -425,14 +436,16 @@ def claim_daily(
         return True, "签到浮层显示已领态文字（视为今日已领，幂等通过）"
     # ── 悬停路径 ②：从「活动福利」水平左移穿过两四边形连接边进浮层 ──
     _hover(hwnd, bx_l + JUNCTION_ENTRY_DX, by_l, duration=0.25)
-    time.sleep(0.4)
+    if not _sleep(0.4, stop_check):
+        return False, '用户请求停止'
     # ── 悬停路径 ③：浮层内移到「每日领取」再点击（全程不出浮层） ──
     results = _ocr(logger, hwnd)
     blk2 = find_claim_button(results) or blk
     pt2 = claim_click_point(blk2) or point
     cx_l, cy_l = _to_local(rect, pt2)
     _hover(hwnd, cx_l, cy_l, duration=0.25)
-    time.sleep(0.2)
+    if not _sleep(0.2, stop_check):
+        return False, '用户请求停止'
     _click(hwnd, cx_l, cy_l)
     logger.info("[CodeArts] 已点击「%s」 @ (%d, %d) [块: %s]",
                 CLAIM_BUTTON_TEXT, pt2[0], pt2[1], str(blk2.get("text"))[:40])

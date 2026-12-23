@@ -127,8 +127,14 @@ def _today_key() -> str:
     return today_key(RESET_HOUR)
 
 
-def _starrail_log_dir() -> Optional[Path]:
-    """从 app_config.json 的 starrail_daily_log_monitor 读日志目录。"""
+def _configured_log_dir() -> Optional[Path]:
+    """从 app_config.json 的 starrail_daily_log_monitor 读日志目录（缓存值）。
+
+    这个值是路径发现的**缓存**，三月七自更新换目录后会过期（2026-12-19
+    v2026.12.16 起设置/记录搬到 userdata/，日志目录随之从 <根>/logs 变成
+    <根>/userdata/logs）。故本函数只负责"读出配置里写的那个路径"，
+    是否还存在由调用方判断。
+    """
     try:
         if not _APP_CONFIG_PATH.is_file():
             return None
@@ -143,6 +149,32 @@ def _starrail_log_dir() -> Optional[Path]:
     except Exception as exc:
         LOGGER.warning("[starrail] 读取日志目录配置失败: %s", exc)
         return None
+
+
+def _starrail_log_dir() -> Optional[Path]:
+    """三月七脚本日志目录：配置的缓存路径若还在就用它，失效则实时重新定位。
+
+    2026-12-22 崩铁误判事故：三月七 12-19 升级后日志目录从 <根>/logs 迁到
+    <根>/userdata/logs，app_config 里缓存的旧路径已不存在 -> 日报解析器
+    find_today_starrail_log() 返回 None -> 监控判「游戏退出但脚本没交作业」，
+    实际崩铁当天日常全部跑完（12:11:45~12:17:30 五项全 success）。
+
+    自愈口径见 services/march7th_paths.py（安装根 + userdata/logs -> logs）。
+    """
+    configured = _configured_log_dir()
+    if configured is not None and configured.is_dir():
+        return configured
+    try:
+        from .march7th_paths import resolve_log_dir
+
+        discovered = resolve_log_dir()
+    except Exception as exc:
+        LOGGER.warning("[starrail] 重新定位三月七日志目录失败: %s", exc)
+        return configured
+    if discovered is not None:
+        LOGGER.info("[starrail] 日志目录缓存已失效，改用实时定位: %s", discovered)
+        return discovered
+    return configured
 
 
 def find_today_starrail_log() -> Optional[Path]:

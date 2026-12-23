@@ -504,6 +504,10 @@ Item {
                                     visible: gamePill.iconUri !== ""
                                     source: gamePill.iconUri
                                     fillMode: Image.PreserveAspectCrop
+                                    sourceSize: Qt.size(
+                                        Math.round(20 * Math.max(1, Screen.devicePixelRatio)),
+                                        Math.round(20 * Math.max(1, Screen.devicePixelRatio))
+                                    )
                                     asynchronous: true
                                     cache: true
                                     smooth: true
@@ -819,6 +823,10 @@ Item {
                                     visible: gameCard.iconUri !== ""
                                     source: gameCard.iconUri
                                     fillMode: Image.PreserveAspectCrop
+                                    sourceSize: Qt.size(
+                                        Math.round(38 * Math.max(1, Screen.devicePixelRatio)),
+                                        Math.round(38 * Math.max(1, Screen.devicePixelRatio))
+                                    )
                                     asynchronous: true
                                     cache: true
                                     smooth: true

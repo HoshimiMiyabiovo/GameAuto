@@ -4,7 +4,8 @@
 客户端拿旧 cursor 回来只会拿到仍留在环里的较新事件，不会错位重放。
 事件 kind 约定：batch_started / task_started / task_finished / batch_finished /
 attention / run_requested / stop_requested / pause_requested / paused / resumed /
-skip_requested / input_lease_acquired / input_lease_released / input_click / input_key。
+skip_requested / reload_requested / input_lease_acquired / input_lease_released /
+input_click / input_key。
 """
 
 from __future__ import annotations

@@ -14,6 +14,8 @@
   7. client + CLI 子进程 + MCP stdio 子进程：对着同一个假 host 网关跑通整条链路
   8. mcp_server：initialize / tools/list / tools/call / 通知 / 错误处理 / LazyClient
   9. server：start_agent_gateway 未启用返回 None、启用后写发现文件、stop 清理
+  10. 受控重启：host 空闲/force/重复请求、bridge/启动锚点、等锁启动辅助与实例锁等待、
+      client reload 轮询换新 token、CLI/MCP 子进程端到端（新旧两个假网关 + 假旧 PID）
 
 不碰真实游戏/键鼠/OCR，不写生产库；临时目录走 tempfile（sandbox_temp 垫片）。
 跑法：.venv\\Scripts\\python.exe tests\\suite_agent_gateway_20261221.py
@@ -23,8 +25,10 @@ import base64
 import copy
 import io
 import json
+import msvcrt
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -48,6 +52,7 @@ from game_auto.agent import desktop, gateway, host as agent_host, mcp_server, pr
 from game_auto.agent.events import EventRing  # noqa: E402
 from game_auto.agent.protocol import AgentError  # noqa: E402
 from game_auto.agent.runtime_info import pid_alive  # noqa: E402
+from game_auto.services import instance_lock, relaunch  # noqa: E402
 
 FAILURES = []
 PNG_1X1_B64 = (
@@ -123,6 +128,7 @@ class FakeHost:
         self.raise_on = {}
         self.started = False
         self.stopped = False
+        self.on_reload = None
         self.screenshot_data = {
             "hwnd": 4242, "width": 1, "height": 1, "region": [0, 0, 1, 1],
             "format": "png", "image_base64": PNG_1X1_B64,
@@ -182,6 +188,13 @@ class FakeHost:
         self._maybe("skip")
         self.calls.append(("skip", {}))
         return {"skipping": True, "app_key": "GenshinImpact"}
+
+    def request_reload(self, force=False):
+        self._maybe("reload")
+        self.calls.append(("request_reload", {"force": force}))
+        if self.on_reload is not None:
+            self.on_reload(force)
+        return {"accepted": True, "reloading": True, "force": force, "pid": os.getpid()}
 
     def screenshot(self, hwnd=None):
         self._maybe("screenshot")
@@ -393,6 +406,9 @@ def test_gateway(tmpdir: Path):
         c.skip()
         check("stop/pause/resume/skip 转发", [x[0] for x in fake.calls[-4:]] == ["stop", "pause", "resume", "skip"],
               fake.calls[-4:])
+        reload_res = c.reload(force=True)
+        check("reload 转发 force", fake.calls[-1] == ("request_reload", {"force": True})
+              and reload_res.get("reloading") is True, (fake.calls[-1], reload_res))
         shot = c.screenshot(hwnd=99)
         check("screenshot 转发+图片", fake.calls[-1] == ("screenshot", {"hwnd": 99}) and shot.get("image_base64"),
               shot)
@@ -476,6 +492,7 @@ def test_gateway(tmpdir: Path):
         check("审计记录 401", any(x.get("status") == 401 and x.get("error") == "unauthorized" for x in lines))
         audit_text = audit.read_text(encoding="utf-8")
         check("审计不含 token", TOKEN not in audit_text)
+        check("审计记录 reload 路由", any(x.get("path") == "/v1/reload" and x.get("status") == 200 for x in lines))
     finally:
         _stop_uvicorn(server, thread)
 
@@ -495,6 +512,12 @@ def test_gateway(tmpdir: Path):
             check("allow_control=false 拒绝 run", False)
         except agent_client.AgentClientError as exc:
             check("allow_control=false 拒绝 run", exc.code == "forbidden" and exc.status == 403,
+                  (exc.code, exc.status))
+        try:
+            c2.reload()
+            check("allow_control=false 拒绝 reload", False)
+        except agent_client.AgentClientError as exc:
+            check("allow_control=false 拒绝 reload", exc.code == "forbidden" and exc.status == 403,
                   (exc.code, exc.status))
         try:
             c2.acquire_lease()
@@ -652,6 +675,55 @@ def test_host_batch_control(tmpdir: Path):
         check("未运行时 pause 拒绝", False)
     except AgentError as exc:
         check("未运行时 pause 拒绝", exc.code == "not_running", exc.code)
+
+
+def test_host_reload(tmpdir: Path):
+    print("[4e] GuiAgentHost：受控重启空闲/force/重复/失败重试")
+    host, bridge, state, cfg, events = _make_host(tmpdir)
+    res = host.request_reload()
+    check("空闲 reload 接受并返回 reloading", res["accepted"] is True and res["reloading"] is True
+          and res["force"] is False and res["stopping"] is False, res)
+    check("reload 投递 bridge 事件", bridge.emitted[-1] == ("agent_reload_requested", {"force": False}),
+          bridge.emitted[-1])
+    kinds = [e["kind"] for e in events.query(since=0)["events"]]
+    check("reload_requested 事件入环", kinds[-1] == "reload_requested", kinds)
+    check("status.reloading 标记", host.get_status().get("reloading") is True, host.get_status())
+    try:
+        host.request_reload()
+        check("处理中重复 reload 拒绝", False)
+    except AgentError as exc:
+        check("处理中重复 reload 拒绝", exc.code == "conflict" and exc.http_status == 409,
+              (exc.code, exc.http_status))
+    bridge._agent_reload_failed = True
+    check("拉起失败后 status 解除 reloading", host.get_status().get("reloading") is False)
+    res_retry = host.request_reload()
+    check("拉起失败后允许重试", res_retry.get("reloading") is True, res_retry)
+
+    host2, bridge2, state2, cfg2, events2 = _make_host(tmpdir, allow_input=True)
+    _status_with_running(state2, bridge2, items=[{"app_key": "A", "state": "running"}])
+    try:
+        host2.request_reload()
+        check("运行中非 force reload 拒绝", False)
+    except AgentError as exc:
+        check("运行中非 force reload 拒绝", exc.code == "automation_running" and exc.http_status == 409,
+              (exc.code, exc.http_status))
+    host2.acquire_lease(ttl_sec=60)
+    host2._pause_state = {"targets": [{"app_key": "A", "script_choice": ""}]}
+    resf = host2.request_reload(force=True)
+    check("force reload 接受且返回 stopping", resf["reloading"] is True and resf["force"] is True
+          and resf["was_running"] is True and resf["stopping"] is True, resf)
+    check("force reload 清暂停快照/租约", host2._pause_state is None and host2._lease is None)
+    check("force reload 事件带 force=True", bridge2.emitted[-1] == ("agent_reload_requested", {"force": True}),
+          bridge2.emitted[-1])
+
+    host3, bridge3, state3, cfg3, events3 = _make_host(tmpdir)
+    host3._pause_state = {"targets": [{"app_key": "A", "script_choice": ""}]}
+    try:
+        host3.request_reload()
+        check("暂停待恢复非 force reload 拒绝", False)
+    except AgentError as exc:
+        check("暂停待恢复非 force reload 拒绝", exc.code == "automation_running", exc.code)
+    check("被拒请求未置处理中", host3.get_status().get("reloading") is False)
 
 
 def test_host_watcher_events(tmpdir: Path):
@@ -986,10 +1058,15 @@ def test_skip_behavior_and_anchors():
     # 接线锚点（巨型入口函数无法在套件里真调 Qt）：稳定标识符只在对应文件出现
     root = Path(__file__).resolve().parents[1]
     bridge_src = (root / "src/game_auto/ui/bridge.py").read_text(encoding="utf-8")
+    agent_control_src = (root / "src/game_auto/ui/bridge_views/agent_control.py").read_text(encoding="utf-8")
     auto_src = (root / "src/game_auto/ui/bridge_views/automation.py").read_text(encoding="utf-8")
     gui_src = (root / "src/game_auto/app/gui.py").read_text(encoding="utf-8")
     check("bridge 处理 agent_run_requested/agent_stop_requested",
           "agent_run_requested" in bridge_src and "agent_stop_requested" in bridge_src)
+    check("bridge 处理 agent_reload_requested 并由主线程编排退出重建",
+          "agent_reload_requested" in bridge_src and "spawn_relaunch_process" in agent_control_src)
+    check("GUI 受控重启等锁启动接线",
+          "relaunch_lock_wait_seconds" in gui_src and "acquire_instance_lock(wait_timeout=wait_sec)" in gui_src)
     check("收尾抑制按代际号接线",
           "_post_run_suppressed_generation" in auto_src and "suppress_post_run" in auto_src)
     check("WebUI 队列带原始 script_choice", "it.script_choice or it.script_label" in auto_src)
@@ -1126,8 +1203,9 @@ def test_cli_and_mcp_subprocess(tmpdir: Path):
         check("MCP initialize 回显协议版本", init.get("protocolVersion") == "2025-06-18"
               and init.get("capabilities", {}).get("tools") is not None, init)
         tools_list = by_id.get(2, {}).get("result", {}).get("tools", [])
-        check("MCP tools/list 返回 17 个工具", len(tools_list) == 17
-              and any(t["name"] == "gameauto_pause" for t in tools_list), len(tools_list))
+        check("MCP tools/list 返回 18 个工具", len(tools_list) == 18
+              and any(t["name"] == "gameauto_pause" for t in tools_list)
+              and any(t["name"] == "gameauto_reload" for t in tools_list), len(tools_list))
         status_call = by_id.get(3, {}).get("result", {})
         status_text = status_call.get("content", [{}])[0].get("text", "{}")
         check("MCP tools/call status 转发", json.loads(status_text).get("running") is False
@@ -1157,6 +1235,10 @@ class FakeMcpClient:
     def run(self, apps=None, force_rerun=False):
         self.calls.append(("run", {"apps": apps, "force_rerun": force_rerun}))
         return {"ok": True, "state": "started"}
+
+    def reload(self, force=False, wait=False, timeout=45.0):
+        self.calls.append(("reload", {"force": force, "wait": wait, "timeout": timeout}))
+        return {"ok": True, "accepted": True, "reloading": True, "force": force}
 
     def events(self, since=None, limit=100, timeout=0.0, kinds=None):
         self.calls.append(("events", {"since": since, "timeout": timeout, "kinds": kinds}))
@@ -1190,10 +1272,10 @@ def test_mcp_protocol():
     tl = mcp_server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}, fc)
     tools = tl["result"]["tools"]
     names = {t["name"] for t in tools}
-    check("tools/list 17 项且 schema 完整", len(tools) == 17 and all(
+    check("tools/list 18 项且 schema 完整", len(tools) == 18 and all(
         isinstance(t.get("inputSchema"), dict) and t["inputSchema"].get("type") == "object" for t in tools), len(tools))
     check("工具名齐全", {"gameauto_status", "gameauto_pause", "gameauto_skip", "gameauto_screenshot",
-                        "gameauto_ocr", "gameauto_acquire_input_lease", "gameauto_click",
+                        "gameauto_ocr", "gameauto_acquire_input_lease", "gameauto_click", "gameauto_reload",
                         "gameauto_click_text", "gameauto_press_key"} - names == set(), names)
 
     def call(name, arguments=None):
@@ -1207,6 +1289,9 @@ def test_mcp_protocol():
     call("gameauto_run", {"apps": [{"app_key": "GenshinImpact"}], "force_rerun": True})
     check("tools/call run 参数映射", fc.calls[-1] == ("run", {"apps": [{"app_key": "GenshinImpact"}],
                                                               "force_rerun": True}), fc.calls[-1])
+    call("gameauto_reload", {"force": True, "timeout_sec": 12})
+    check("tools/call reload 参数映射", fc.calls[-1] == ("reload", {
+        "force": True, "wait": True, "timeout": 12.0}), fc.calls[-1])
     call("gameauto_events", {"timeout": 5, "kinds": "task_finished,attention"})
     check("tools/call events kinds 拆分", fc.calls[-1] == ("events", {
         "since": None, "timeout": 5.0, "kinds": ["task_finished", "attention"]}), fc.calls[-1])
@@ -1246,6 +1331,12 @@ def test_mcp_protocol():
     )["result"]
     check("LazyClient 失败降级为 isError", res_lazy.get("isError") is True
           and "运行时文件" in res_lazy["content"][0]["text"], res_lazy)
+    created = []
+    lazy2 = mcp_server._LazyClient(factory=lambda: created.append(object()) or created[-1])
+    first = lazy2._get()
+    lazy2.reset()
+    second = lazy2._get()
+    check("LazyClient reset 后重新发现", first is not second and len(created) == 2, len(created))
 
 
 # ── 9. server 生命周期 ──────────────────────────────────────────────
@@ -1309,6 +1400,403 @@ def test_server_lifecycle(tmpdir: Path):
             pass
 
 
+# ── 10. 受控重启 ─────────────────────────────────────────────────────
+
+
+def test_relaunch_helpers(tmpdir: Path):
+    print("[10a] 受控重启辅助：等锁解析/重建命令与环境/拉起参数（不真启动 GUI）")
+    check("无等锁环境变量 → 普通启动", relaunch.relaunch_lock_wait_seconds({}) == 0.0)
+    check("解析等锁秒数", relaunch.relaunch_lock_wait_seconds({relaunch.RELAUNCH_LOCK_WAIT_ENV: "45"}) == 45.0)
+    check(
+        "非法/负数/零等锁值按普通启动",
+        relaunch.relaunch_lock_wait_seconds({relaunch.RELAUNCH_LOCK_WAIT_ENV: "oops"}) == 0.0
+        and relaunch.relaunch_lock_wait_seconds({relaunch.RELAUNCH_LOCK_WAIT_ENV: "-5"}) == 0.0
+        and relaunch.relaunch_lock_wait_seconds({relaunch.RELAUNCH_LOCK_WAIT_ENV: "0"}) == 0.0,
+    )
+    check(
+        "等锁时长上限夹到 MAX_LOCK_WAIT_SEC",
+        relaunch.relaunch_lock_wait_seconds({relaunch.RELAUNCH_LOCK_WAIT_ENV: "999"}) == relaunch.MAX_LOCK_WAIT_SEC,
+    )
+    check(
+        "来源 PID 解析",
+        relaunch.relaunch_source_pid({relaunch.RELAUNCH_SOURCE_PID_ENV: "1234"}) == 1234
+        and relaunch.relaunch_source_pid({relaunch.RELAUNCH_SOURCE_PID_ENV: "bad"}) is None,
+    )
+    cmd = relaunch.build_relaunch_command(executable="C:\\fake\\python.exe", argv=["--foo", "bar"])
+    check(
+        "重建命令同一解释器 -m gui + 透传 argv",
+        cmd == ["C:\\fake\\python.exe", "-m", "game_auto.app.gui", "--foo", "bar"],
+        cmd,
+    )
+    src = str(relaunch._repo_src_dir())
+    env = relaunch.build_relaunch_env(
+        wait_sec=45,
+        source_pid=4321,
+        base_env={"PYTHONPATH": os.pathsep.join([str(tmpdir / "other"), src])},
+    )
+    parts = env["PYTHONPATH"].split(os.pathsep)
+    check(
+        "等锁变量/来源 PID 写入环境",
+        env[relaunch.RELAUNCH_LOCK_WAIT_ENV] == "45" and env[relaunch.RELAUNCH_SOURCE_PID_ENV] == "4321",
+        env,
+    )
+    check(
+        "PYTHONPATH 当前 src 第一且去重",
+        parts[0] == src
+        and sum(1 for p in parts if os.path.normcase(os.path.abspath(p)) == os.path.normcase(src)) == 1
+        and str(tmpdir / "other") in parts,
+        parts,
+    )
+    calls = []
+
+    class FakeProc:
+        pid = 24680
+
+    def fake_popen(command, **kwargs):
+        calls.append((command, kwargs))
+        return FakeProc()
+
+    proc = relaunch.spawn_relaunch_process(
+        wait_sec=30, popen=fake_popen, cwd=str(tmpdir), executable="C:\\fake\\python.exe", argv=["--x"],
+    )
+    check(
+        "spawn 传命令/cwd/等锁环境且不经 shell",
+        proc.pid == 24680
+        and calls[0][0] == ["C:\\fake\\python.exe", "-m", "game_auto.app.gui", "--x"]
+        and calls[0][1]["cwd"] == str(tmpdir)
+        and calls[0][1]["env"][relaunch.RELAUNCH_LOCK_WAIT_ENV] == "30"
+        and calls[0][1]["shell"] is False
+        and calls[0][1]["close_fds"] is True
+        and calls[0][1]["stdin"] == subprocess.DEVNULL,
+        calls,
+    )
+
+
+def test_agent_control_reload_timeout():
+    print("[10c] 受控重启 force 等待上限：超时取消、置 failed 并释放 host 占位")
+    from game_auto.ui.bridge_views import agent_control as agent_control_mod
+
+    class FakeTimer:
+        calls = []
+
+        @classmethod
+        def singleShot(cls, ms, cb):
+            cls.calls.append((ms, cb))
+
+    view = agent_control_mod.AgentControlView()
+    view._pending_scheduled = set()
+    view._pending_user_batch = None
+    view._is_running = True
+    view._agent_reload_pending = False
+    view._agent_reload_failed = False
+    view._agent_reload_webui_running = lambda: False
+    toasts = []
+    view._request_toast = lambda msg, color: toasts.append((msg, color))
+    stopped = []
+    view.stopAutomation = lambda: stopped.append(True)
+    old_qtimer = agent_control_mod.QTimer
+    agent_control_mod.QTimer = FakeTimer
+    try:
+        FakeTimer.calls = []
+        view._begin_agent_reload(force=True)
+        check(
+            "force 等待记录 deadline 并调度轮询",
+            stopped == [True]
+            and view._agent_reload_pending is True
+            and view._agent_reload_wait_deadline is not None
+            and FakeTimer.calls
+            and FakeTimer.calls[-1] == (relaunch.RELAUNCH_STOP_POLL_MS, view._poll_agent_reload_ready),
+            (stopped, view._agent_reload_wait_deadline, FakeTimer.calls),
+        )
+
+        view._agent_reload_wait_deadline = time.monotonic() - 1.0
+        FakeTimer.calls = []
+        view._poll_agent_reload_ready()
+        check(
+            "等待超时取消 pending 并置 failed（host 可放行下一次 reload）",
+            view._agent_reload_pending is False
+            and view._agent_reload_failed is True
+            and view._agent_reload_wait_deadline is None,
+            (view._agent_reload_pending, view._agent_reload_failed, view._agent_reload_wait_deadline),
+        )
+        check("等待超时不再续轮询", FakeTimer.calls == [], FakeTimer.calls)
+        check(
+            "等待超时发出 toast 提示",
+            len(toasts) == 1 and "120" in toasts[0][0] and toasts[0][1] == "#b04b44",
+            toasts,
+        )
+
+        view._agent_reload_pending = True
+        view._agent_reload_failed = False
+        view._agent_reload_wait_deadline = time.monotonic() + 0.05
+        FakeTimer.calls = []
+        view._poll_agent_reload_ready()
+        check(
+            "未超时且仍运行则续轮询且间隔夹到剩余时间",
+            view._agent_reload_pending is True
+            and len(FakeTimer.calls) == 1
+            and 1 <= FakeTimer.calls[0][0] <= 50
+            and FakeTimer.calls[0][1] == view._poll_agent_reload_ready,
+            FakeTimer.calls,
+        )
+
+        view._is_running = False
+        FakeTimer.calls = []
+        view._poll_agent_reload_ready()
+        check(
+            "空闲后调度完成重启并清 deadline",
+            view._agent_reload_wait_deadline is None
+            and FakeTimer.calls == [(relaunch.RELAUNCH_DELAY_MS, view._finish_agent_reload)],
+            (view._agent_reload_wait_deadline, FakeTimer.calls),
+        )
+    finally:
+        agent_control_mod.QTimer = old_qtimer
+
+
+def test_instance_lock_wait(tmpdir: Path):
+    print("[10b] 实例锁：等待模式/超时返回已有 PID（临时锁文件，不碰真实锁）")
+    lock_path = tmpdir / "test.instance.lock"
+    lock_path.write_text("4242\n", encoding="utf-8")
+    held = open(lock_path, "r+")
+    held.seek(0)
+    msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+    try:
+        t0 = time.monotonic()
+        pid = instance_lock.acquire_instance_lock(wait_timeout=0.0, lock_path=lock_path)
+        # 锁住的首字节在 Windows 上不可读（_read_existing_pid 会失败），返回 -1 是既有口径
+        check("wait_timeout=0 立即返回重复启动标记", pid is not None and time.monotonic() - t0 < 0.2,
+              (pid, time.monotonic() - t0))
+        t0 = time.monotonic()
+        pid2 = instance_lock.acquire_instance_lock(wait_timeout=0.35, poll_interval=0.05, lock_path=lock_path)
+        elapsed = time.monotonic() - t0
+        check("等锁超时返回重复启动标记并等待足时", pid2 is not None and 0.3 <= elapsed < 1.5, (pid2, elapsed))
+
+        def _release_soon():
+            time.sleep(0.25)
+            try:
+                held.seek(0)
+                msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, 1)
+            finally:
+                held.close()
+
+        th = threading.Thread(target=_release_soon, daemon=True)
+        th.start()
+        t0 = time.monotonic()
+        got = instance_lock.acquire_instance_lock(wait_timeout=2.0, poll_interval=0.05, lock_path=lock_path)
+        th.join(timeout=1.0)
+        elapsed = time.monotonic() - t0
+        check("释放后等待方取得锁", got is None and elapsed >= 0.15, (got, elapsed))
+        handle = instance_lock._lock_handle
+        lock_pid = ""
+        if handle is not None:
+            handle.seek(0)
+            lock_pid = handle.read().strip()
+        check(
+            "取得锁后写入当前 PID",
+            lock_pid == str(os.getpid()),
+            lock_pid,
+        )
+    finally:
+        try:
+            if instance_lock._lock_handle is not None:
+                instance_lock._release_instance_lock(lock_path)
+        finally:
+            try:
+                held.close()
+            except Exception:
+                pass
+
+
+def test_client_reload_wait(tmpdir: Path):
+    print("[10c] AgentClient reload 等待：pid/token 轮换 + health + 超时")
+    old_fake = FakeHost()
+    new_fake = FakeHost()
+    old_port, new_port = _free_port(), _free_port()
+    old_tok, new_tok = "old-token-1", "new-token-2"
+    old_app = gateway.create_app(
+        old_fake, token=old_tok, config={"allow_control": True, "allow_input": False},
+        audit_path=tmpdir / "reload_old_audit.jsonl",
+    )
+    new_app = gateway.create_app(
+        new_fake, token=new_tok, config={"allow_control": True, "allow_input": False},
+        audit_path=tmpdir / "reload_new_audit.jsonl",
+    )
+    old_srv, old_th = _start_uvicorn(old_app, old_port)
+    new_srv, new_th = _start_uvicorn(new_app, new_port)
+    runtime_file = tmpdir / "reload-client-runtime.json"
+    old_pid = 99999999
+    try:
+        runtime_info.write_runtime_info(
+            {"pid": old_pid, "port": old_port, "token": old_tok, "host": "127.0.0.1"}, runtime_file,
+        )
+        client = agent_client.AgentClient(
+            base_url=f"http://127.0.0.1:{old_port}", token=old_tok, runtime_file=runtime_file,
+        )
+        client.pid = old_pid
+
+        def _publish_new():
+            time.sleep(0.15)
+            # 先写“新 PID 但旧 token”：必须被跳过（不复用旧 token）
+            runtime_info.write_runtime_info(
+                {"pid": os.getpid(), "port": old_port, "token": old_tok, "host": "127.0.0.1"}, runtime_file,
+            )
+            time.sleep(0.15)
+            runtime_info.write_runtime_info(
+                {"pid": os.getpid(), "port": new_port, "token": new_tok, "host": "127.0.0.1"}, runtime_file,
+            )
+
+        pub = threading.Thread(target=_publish_new, daemon=True)
+        pub.start()
+        res = client.reload(force=False, wait=True, timeout=5.0, poll_interval=0.05)
+        pub.join(timeout=1.0)
+        check(
+            "reload 等待新网关成功",
+            res.get("reloading") is True and res.get("old_pid") == old_pid
+            and res.get("new_pid") == os.getpid() and res.get("health", {}).get("ok") is True,
+            res,
+        )
+        check(
+            "reload 后客户端切到新 token/端口",
+            client.token == new_tok and client.base_url == f"http://127.0.0.1:{new_port}"
+            and client.pid == os.getpid(),
+            (client.token, client.base_url, client.pid),
+        )
+        check("reload 请求已转发", old_fake.calls[-1] == ("request_reload", {"force": False}), old_fake.calls[-1:])
+        check("等待轮询跳过同 token 旧 PID", float(res.get("waited_sec") or 0) >= 0.2, res.get("waited_sec"))
+
+        rt2 = tmpdir / "reload-timeout-runtime.json"
+        runtime_info.write_runtime_info(
+            {"pid": old_pid, "port": old_port, "token": old_tok, "host": "127.0.0.1"}, rt2,
+        )
+        c2 = agent_client.AgentClient(
+            base_url=f"http://127.0.0.1:{old_port}", token=old_tok, runtime_file=rt2,
+        )
+        c2.pid = old_pid
+        t0 = time.monotonic()
+        try:
+            c2.reload(wait=True, timeout=0.4, poll_interval=0.05)
+            check("等待超时抛 reload_timeout", False)
+        except agent_client.AgentClientError as exc:
+            check(
+                "等待超时抛 reload_timeout",
+                exc.code == "reload_timeout" and "未等到新网关" in str(exc) and time.monotonic() - t0 >= 0.35,
+                (exc.code, str(exc)),
+            )
+        check("超时未复用旧 token/未切地址", c2.token == old_tok
+              and c2.base_url == f"http://127.0.0.1:{old_port}")
+    finally:
+        _stop_uvicorn(old_srv, old_th)
+        _stop_uvicorn(new_srv, new_th)
+
+
+def test_reload_cli_and_mcp(tmpdir: Path):
+    print("[10d] CLI/MCP 受控重启端到端：旧网关接受、新网关换 token、轮询恢复")
+    old_fake = FakeHost()
+    new_fake = FakeHost()
+    old_port, new_port = _free_port(), _free_port()
+    old_tok, new_tok = "e2e-old-token", "e2e-new-token"
+    runtime_file = tmpdir / "e2e-reload-runtime.json"
+    old_app = gateway.create_app(
+        old_fake, token=old_tok, config={"allow_control": True},
+        audit_path=tmpdir / "e2e_old_audit.jsonl",
+    )
+    new_app = gateway.create_app(
+        new_fake, token=new_tok, config={"allow_control": True},
+        audit_path=tmpdir / "e2e_new_audit.jsonl",
+    )
+    old_srv, old_th = _start_uvicorn(old_app, old_port)
+    new_srv, new_th = _start_uvicorn(new_app, new_port)
+    dummy = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+    def _publish_new(_force=False):
+        runtime_info.write_runtime_info(
+            {"pid": os.getpid(), "port": new_port, "token": new_tok, "host": "127.0.0.1"}, runtime_file,
+        )
+
+    old_fake.on_reload = _publish_new
+    try:
+        runtime_info.write_runtime_info(
+            {"pid": dummy.pid, "port": old_port, "token": old_tok, "host": "127.0.0.1"}, runtime_file,
+        )
+        env = _subprocess_env(runtime_file)
+        py = sys.executable
+        r = subprocess.run(
+            [py, "-m", "game_auto.agent.cli", "reload", "--force", "--timeout", "8", "--json"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=20,
+        )
+        try:
+            payload = json.loads(r.stdout) if r.returncode == 0 else {}
+        except ValueError:
+            payload = {}
+        check(
+            "CLI reload --force 等待新网关成功",
+            r.returncode == 0 and payload.get("reloading") is True and payload.get("force") is True
+            and payload.get("new_pid") == os.getpid() and payload.get("old_pid") == dummy.pid
+            and payload.get("health", {}).get("ok") is True,
+            (r.returncode, r.stdout[:400], r.stderr[:400]),
+        )
+        check("CLI reload 请求带 force", old_fake.calls[-1] == ("request_reload", {"force": True}),
+              old_fake.calls[-1:])
+        new_calls_before = len(new_fake.calls)
+
+        runtime_info.write_runtime_info(
+            {"pid": dummy.pid, "port": old_port, "token": old_tok, "host": "127.0.0.1"}, runtime_file,
+        )
+        messages = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": {"name": "gameauto_reload", "arguments": {"force": True, "timeout_sec": 8}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": {"name": "gameauto_status", "arguments": {}}},
+        ]
+        mcp_in = "\n".join(json.dumps(m, ensure_ascii=False) for m in messages) + "\n"
+        r = subprocess.run(
+            [py, "-m", "game_auto.agent.mcp_server"], input=mcp_in, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", env=env, timeout=30,
+        )
+        out_lines = [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
+        by_id = {x.get("id"): x for x in out_lines}
+        reload_result = by_id.get(2, {}).get("result", {})
+        reload_text = (reload_result.get("content") or [{}])[0].get("text", "{}")
+        try:
+            reload_payload = json.loads(reload_text)
+        except ValueError:
+            reload_payload = {}
+        check(
+            "MCP reload 等待新网关成功",
+            r.returncode == 0 and reload_result.get("isError") is not True
+            and reload_payload.get("new_pid") == os.getpid()
+            and reload_payload.get("health", {}).get("ok") is True,
+            (r.returncode, reload_text[:400], r.stderr[:400]),
+        )
+        status_result = by_id.get(3, {}).get("result", {})
+        status_text = (status_result.get("content") or [{}])[0].get("text", "{}")
+        check(
+            "MCP reload 后下一次调用用新 token 重发现",
+            status_result.get("isError") is not True and json.loads(status_text).get("running") is False,
+            (status_text[:300], new_fake.calls),
+        )
+        check("新网关收到 status 请求", any(c[0] == "get_status" for c in new_fake.calls[new_calls_before:]),
+              new_fake.calls)
+    finally:
+        old_fake.on_reload = None
+        _stop_uvicorn(old_srv, old_th)
+        _stop_uvicorn(new_srv, new_th)
+        try:
+            dummy.terminate()
+            dummy.wait(timeout=5)
+        except Exception:
+            try:
+                dummy.kill()
+            except Exception:
+                pass
+
+
 # ── 入口 ────────────────────────────────────────────────────────────
 
 
@@ -1320,6 +1808,7 @@ def main():
         test_gateway(tmp)
         test_host_queries(tmp)
         test_host_batch_control(tmp)
+        test_host_reload(tmp)
         test_host_watcher_events(tmp)
         test_host_input_lease(tmp)
         test_desktop_primitives()
@@ -1327,6 +1816,11 @@ def main():
         test_cli_and_mcp_subprocess(tmp)
         test_mcp_protocol()
         test_server_lifecycle(tmp)
+        test_relaunch_helpers(tmp)
+        test_agent_control_reload_timeout()
+        test_instance_lock_wait(tmp)
+        test_client_reload_wait(tmp)
+        test_reload_cli_and_mcp(tmp)
     finally:
         import shutil
 

@@ -211,6 +211,15 @@
 - 包代码统一在 `src/game_auto/`（src 布局）；根目录只保留 `src/`、`assets/`（模板与点击序列）、
   `scripts/`（启动脚本）、`data/`、`docs/`、`tests/`、`tools/` 与配置。
   运行时导入需把 `src/` 加进 `PYTHONPATH`（启动脚本已自动处理；pytest 由 `pythonpath=src` 处理）。
+  - **启动批处理约束（2026-12-22 起）**：根目录与 `scripts/start/` 的用户入口各自直接转调
+    `scripts/launchers/`，不得再串成三层；`scripts/launchers/` 下 `PACKAGE_DIR` 与 `PROJECT_DIR`
+    都是仓库根，`cd /d` 必须在仓库根。批处理一律保存为**纯 ASCII、无 BOM、CRLF**（BOM 会让
+    首行变成带 `U+FEFF` 的 `@echo` 报错；`>nul` 也不要在 Git Bash 字符串里被改写成 `/dev/null`）。
+    Flet 命名的入口只是兼容别名，必须转调 `start_gui_admin.bat`，禁止再启动 `game_auto.ui.flet_app`。
+    GUI/CLI 两份 launcher 共用的 PYTHONPATH 设置、解释器选择、`cd /d`、UAC 自提权与异常 `pause`
+    只在 `scripts/launchers/_launcher_common.bat` 保留一份；`start_*_admin.bat` 仅声明
+    `GAME_AUTO_LAUNCH_MODE` / `GAME_AUTO_LAUNCH_MODULE` / `GAME_AUTO_LAUNCHER` 后 `call` 它，
+    新增同类入口也照此办理，别再复制整段模板。
   资源路径统一由 `settings/paths.py` 的 `ASSETS_DIR` / `TEMPLATES_DIR` / `CLICK_SEQUENCES_DIR`
   给出；新增模板写到 `assets/templates/`，flow 配置里写 `assets/templates/xxx.png` 相对路径。
 - 一次性迁移脚本：`tools/migrate_data_layout_20261029.py`（关闭 GUI/CLI 后运行；
@@ -256,7 +265,11 @@ Kilo / Qoder / WorkBuddy / 星辰等）与人工操作：
   已在 changelog 里宣告收尾的会话遗留物可清。
 - 有保留价值的产物进正式目录：截图/工件 `data/artifacts/`，脚本入 `tools/`，
   套件入 `tests/`——**不放根目录**。
-- `app_config.json.bak`（`_BACKUP_SUFFIX` 只有这一个）是程序自动备份 + 主文件损坏时的恢复契约，**必须留在原地**，不属于垃圾；带日期/标签后缀的 `*.bak_*`（如 `app_config.json.bak_20261205_pre_nshm`、`flow_configs.json.bak_20261204_azur_titlepage`）是编辑会话留的恢复点，可归档到 `data/backups/`。
+- **改前快照交给 git，不再留 `.bak`（2026-12-23 起）**：改代码/测试/文档前不留
+  `.bak` 或 `*.bak_日期_标记` 恢复点——历史由 git 管（`git diff`、`git show HEAD:<path>`），
+  代码目录里的备份文件既干扰检索，又可能被文件扫描/打包工具误收进分发包。确需保留的
+  本机快照放 `data/backups/`（已忽略）。
+- `app_config.json.bak`（`_BACKUP_SUFFIX` 只有这一个）是程序自动备份 + 主文件损坏时的恢复契约，**必须留在原地**，不属于垃圾（不入库，但磁盘上要保留）；带日期/标签后缀的 `*.bak_*`（如 `app_config.json.bak_20261205_pre_nshm`、`flow_configs.json.bak_20261204_azur_titlepage`）是编辑会话留的恢复点，清出代码目录，确需留档归档到 `data/backups/`。
 - **套件/脚本自建临时目录必须显式 `dir=` 钉到 `data/cache/`**（gitignored）：
   本机 Git Bash 的 `TEMP=/tmp` 不存在，绕过 pytest 直跑 python/套件时
   tempfile 一路回退 **cwd（仓库根）**——11-16 conftest 修过 pytest 侧，

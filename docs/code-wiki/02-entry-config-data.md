@@ -9,25 +9,36 @@
 ### 1.1 启动脚本
 
 ```
-scripts/start/*.bat          用户双击入口（薄壳，只转调 launchers）
-scripts/launchers/*.bat      真正逻辑：UAC 自提权 + PYTHONPATH + python -m
+根目录 00_START_HERE_*.bat 与 scripts/start/*.bat   用户入口（直接转调 launchers，最多两层）
+scripts/launchers/start_*.bat                        只设 MODE/模块名，调用 _launcher_common.bat
+scripts/launchers/_launcher_common.bat               共享启动体：仓库根解析 + PYTHONPATH + 解释器选择 + UAC 自提权 + python -m
 ```
 
 | 入口 | 实际命令 | 说明 |
 |---|---|---|
-| `00_START_HERE_GUI_ADMIN.bat` → `scripts/start/00_START_GUI_ADMIN.bat` | `start_gui_admin.bat` → `python -m game_auto.app.gui` | 默认入口 |
-| `scripts/start/00_START_CLI_ADMIN.bat` | `start_cli_admin.bat` → `python -m game_auto.app.cli` | 命令行；支持 `--force` 与 `<app_key> [script_choice]` |
-| `scripts/start/00_START_FLET_ADMIN.bat` | `start_flet_admin.bat` | 旧 Flet 界面（回退） |
-| `scripts/start/10_OPEN_PROJECT_HOME.bat` | `explorer` 打开项目目录 | 辅助 |
+| `00_START_HERE_GUI_ADMIN.bat` 或 `scripts/start/00_START_GUI_ADMIN.bat` | 各自直接调 `start_gui_admin.bat` → `python -m game_auto.app.gui` | 默认入口 |
+| `scripts/start/00_START_CLI_ADMIN.bat` | 直接调 `start_cli_admin.bat` → `python -m game_auto.app.cli` | 命令行；支持 `--force` 与 `<app_key> [script_choice]` |
+| `00_START_HERE_FLET_ADMIN.bat` 或 `scripts/start/00_START_FLET_ADMIN.bat` | 提示 Flet 已停维护后直接调 `start_gui_admin.bat` | 兼容别名，启动当前 QML GUI |
+| `scripts/start/10_OPEN_PROJECT_HOME.bat` | 直接调 `open_project_home.bat` → `explorer` 打开项目目录 | 辅助 |
 
-`start_gui_admin.bat` 的关键行为（[scripts/launchers/start_gui_admin.bat](../../scripts/launchers/start_gui_admin.bat)）：
+共享启动体 `_launcher_common.bat`（由 [start_gui_admin.bat](../../scripts/launchers/start_gui_admin.bat) /
+[start_cli_admin.bat](../../scripts/launchers/start_cli_admin.bat) 设置 `GAME_AUTO_LAUNCH_MODE`、
+`GAME_AUTO_LAUNCH_MODULE`、`GAME_AUTO_LAUNCHER` 后 `call`）的关键行为：
 
-1. 从脚本位置推导 `PACKAGE_DIR`（仓库根）与 `PROJECT_DIR`；
+1. 从脚本位置推导仓库根，`PACKAGE_DIR`（历史变量名）与 `PROJECT_DIR` 都等于仓库根；
 2. `set PYTHONPATH=%PACKAGE_DIR%\src;%PYTHONPATH%`；
 3. 优先用 `.venv\Scripts\python.exe`，不存在则回退 `python`；
-4. `net session` 检查管理员；非管理员用 `Start-Process -Verb RunAs` 重新拉起自己；
-5. `cd /d PROJECT_DIR` 后执行 `python -m game_auto.app.gui`；
+4. 先 `cd /d "%PROJECT_DIR%"`，再处理 dry-run 或 `net session` 管理员检查（非管理员用
+   `Start-Process -Verb RunAs` 重新拉起外层 launcher；路径经 `$env:GAME_AUTO_LAUNCHER` 传递，
+   不再把路径拼进 PowerShell 单引号串）；
+5. 执行 `python -m <GAME_AUTO_LAUNCH_MODULE>`；
 6. 异常退出才 `pause`，正常退出直接关闭。
+
+`start_gui_admin.bat` / `start_cli_admin.bat` 只声明自己的模式与目标模块，两份脚本不再各留一份
+PYTHONPATH / 提权模板；共享体单独直跑会报错退回（exit 2）。
+
+所有启动批处理保持纯 ASCII、无 BOM、CRLF：cmd 会把 UTF-8 BOM 拼进首行命令导致 `@echo off` 失效，
+非 ASCII 文本在 `chcp 65001` 生效前也可能被按 OEM 代码页解析。
 
 `GAME_AUTO_DRY_RUN=1` 时只打印解析出的路径与命令，不启动（测试/诊断用）。
 

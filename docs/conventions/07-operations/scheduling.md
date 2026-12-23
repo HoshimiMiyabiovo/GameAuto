@@ -27,6 +27,18 @@
 - **代价（有意接受）**：WebUI / CLI 在 GUI 没开时排的队，等 GUI 起来后也不再自动
   执行——本模块 docstring 里「等 GUI 在同一应执行日内运行」的交接语义因此收窄为
   「同一 GUI 会话内」。要补当天没跑的，用定时任务的「仅补跑今日未完成」或手动跑。
+- **Agent 受控重启等价手动重启（2026-12-22）**：`POST /v1/reload` 拉起新 GUI 进程不携带
+  “reload 来源”特权/标记；旧会话的更新补跑按上面的会话围栏丢弃，定时任务按 `last_fired_date`
+  防重放。细节见 `docs/agent/README.md` §6.3。
+- **重排必须刷新 `created_at`（2026-12-23 崩铁事故）**：条目的 `created_at` 是「这次排队
+  发生在哪个会话」的凭据，`merge_entry` 复用同 app/同应执行日的旧条目时**只**保留
+  `attempt` / `max_attempts`，创建时刻一律刷成本次排队。旧实现连 `created_at` 一起保留，
+  于是 07:37:51 GUI 重启后、07:37:54 新会话预检重新排进来的同一条，仍带着 07:37:15 的创建
+  时间 → 5 秒后被自己的围栏判成「上次会话遗留」→ 11:05 补跑不执行、崩铁当天日常为空。
+  配套两条：丢弃要**就地落盘**（`_pending_update_retries` 也负责保存，不能只让常被
+  `paused` / `is_running` / 启动宽限早退挡住的 `_check_update_retries` 落盘，否则死条目整天
+  挂在文件里），且**同一批丢弃只记一次日志**（否则 30s tick 每个调用点打一行，12-23 刷了
+  611 行）。回归 `suite_update_retry_session_fence_20261217` [9][10]。
 - 回归 `tests/suite_update_retry_session_fence_20261217.py`（旧会话不兑现 / 本会话
   照跑 / 跨开机形态 / pending 与收尾闸 / 坏 created_at / 纯函数边界 / 客户端更新
   重排 / 静态接线）；`suite_update_retry_crossday_20261111.py` 的 `_probe` 把会话起点

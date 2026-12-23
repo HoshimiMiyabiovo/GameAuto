@@ -64,6 +64,17 @@ from .nikki_crystal_exchange import _exchange_crystals
 from .nikki_resonance_shop import _run_resonance_shop
 
 
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 # ── 页面文字特征
 CALENDAR_MARKERS = ("每日灵感", "幻境挑战", "奇迹之冠", "星光的追寻")
 CROWN_ENTRY = "奇迹之冠"
@@ -165,7 +176,8 @@ def _leave_crown_hub(logger: logging.Logger, hwnd: int, stop_check=None) -> bool
     if not _window_rect(hwnd):
         return False
     _click_ratio(logger, hwnd, CROWN_BACK_POINT, "奇迹之冠左上角返回")
-    time.sleep(1.2)
+    if not _sleep(1.2, stop_check):
+        return False
     after = _ocr_full(logger, hwnd)
     left = not _pick(after, CROWN_HUB_MARKERS, min_conf=0.5)
     logger.info("[无限暖暖·奇想日历] 退出奇迹之冠 hub：%s", "成功" if left else "未确认")
@@ -213,7 +225,8 @@ def _claim_pair_rewards(logger: logging.Logger, hwnd: int, stop_check=None) -> T
         return 0, "未找到「奇迹之冠」入口"
     _click(crown["center"])
     logger.info("[无限暖暖·奇想日历] 点击「奇迹之冠」@ %s", crown["center"])
-    time.sleep(1.2)
+    if not _sleep(1.2, stop_check):
+        return (0, '用户停止')
 
     hub = _wait_for(
         logger,
@@ -246,7 +259,8 @@ def _claim_pair_rewards(logger: logging.Logger, hwnd: int, stop_check=None) -> T
             "（文字中心 %s，第 %s/%s 次）",
             target, pair["center"], attempt, CROWN_PAIR_CLICK_ATTEMPTS,
         )
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return (0, '用户停止')
         stage = _wait_for(logger, hwnd, _is_stage_page, timeout=12.0, stop_check=stop_check)
         if stage:
             break
@@ -271,7 +285,8 @@ def _claim_pair_rewards(logger: logging.Logger, hwnd: int, stop_check=None) -> T
         _click(hit["center"])
         claimed += 1
         logger.info("[无限暖暖·奇想日历] 点击「领取奖励」@ %s", hit["center"])
-        time.sleep(1.2)
+        if not _sleep(1.2, stop_check):
+            return (0, '用户停止')
         _dismiss_continue_screens(logger, hwnd, stop_check, max_rounds=4)
 
     leftover = _pick(_ocr_full(logger, hwnd), CLAIM_TEXTS, min_conf=0.5)
@@ -317,7 +332,8 @@ def _run_flow_inner(
     _focus(hwnd)
     _dismiss_continue_screens(logger, hwnd, stop_check, max_rounds=2)
     if not _has_main(hwnd, scales, confidences):
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return (False, '用户请求停止')
     if not _has_main(hwnd, scales, confidences):
         message = "未识别到暖暖主界面，跳过奇想日历"
         _record_failure(logger, "奇想日历-入口", message, hwnd)

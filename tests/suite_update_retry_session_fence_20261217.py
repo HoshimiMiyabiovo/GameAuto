@@ -191,6 +191,61 @@ def test_schedule_client_update_fences():
               items[0]["due_at"])
 
 
+def test_requeue_refreshes_created_at():
+    print("[9] 本会话重新排队不被自己的围栏丢弃（2026-12-23 崩铁事故）")
+    info = {"open_at_dt": _at("11:00"), "version": "4.8", "title": "4.8 版本更新"}
+    # 实况：07:37:15 上一会话排的队 → 07:37:51 GUI 重启 → 07:37:54 新会话的
+    # 开批前预检又排一次（同 app / 同应执行日，走 merge 复用）
+    stale = _entry(app="HonkaiStarRail", created="07:30")
+    entry = queue.build_maintenance_entry("HonkaiStarRail", None, info, _at("07:37"))
+    kept, merged = queue.merge_entry([stale], entry, _at("07:37"))
+    check("复用同一条（不叠两份）", len(kept) == 1, kept)
+    check("created_at 刷新成本次排队时刻",
+          merged["created_at"] == _at("07:37").isoformat(timespec="seconds"), merged)
+    still, dropped = queue.split_stale_session_entries(kept, _at("07:35"))
+    check("新会话重排的条目不再被判遗留",
+          len(still) == 1 and dropped == [], (still, dropped))
+    # 对照：没人重排的旧条目照样丢弃（围栏不能被修穿）。注意 merge 是就地复用
+    # 旧条目对象，对照样本必须重新造一份，别拿被改过的 stale。
+    still2, dropped2 = queue.split_stale_session_entries(
+        [_entry(app="HonkaiStarRail", created="07:30")], _at("07:35")
+    )
+    check("未重排的旧条目仍被丢弃", still2 == [] and len(dropped2) == 1, (still2, dropped2))
+
+
+def test_pending_persists_drop_and_logs_once():
+    print("[10] 遗留条目在 pending 读路径就地清出队列，同一批只记一次日志")
+    import logging
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        p = _probe(tmp, [_entry()], session_start=_at("13:00"))
+        records = []
+
+        class _Collect(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        handler = _Collect()
+        old_level = sched.logger.level
+        sched.logger.addHandler(handler)
+        sched.logger.setLevel(logging.INFO)
+        try:
+            check("旧会话条目不进 pending",
+                  p._pending_update_retries(now=_at("19:55")) == [])
+            check("丢弃就地落盘（文件被清空）", _read(tmp) == [], _read(tmp))
+            # 同样一批再喂一遍：即使落盘失败/文件被别的进程写回，也只记一次
+            sched.UPDATE_RETRY_FILE.write_text(
+                json.dumps([_entry()], ensure_ascii=False), encoding="utf-8"
+            )
+            p._pending_update_retries(now=_at("19:56"))
+            hits = [m for m in records if "上次会话遗留的补跑" in m]
+            check("同一批丢弃只记一次日志", len(hits) == 1, hits)
+        finally:
+            sched.logger.removeHandler(handler)
+            sched.logger.setLevel(old_level)
+
+
 def test_static():
     print("[8] 静态：执行侧接线 + 不变量写进文档")
     sch = (PROJECT_ROOT / "src/game_auto/ui/bridge_views/scheduler.py").read_text(encoding="utf-8")
@@ -214,6 +269,8 @@ def main():
         test_broken_created_at()
         test_pure_split()
         test_schedule_client_update_fences()
+        test_requeue_refreshes_created_at()
+        test_pending_persists_drop_and_logs_once()
     finally:
         sched.UPDATE_RETRY_FILE = original_file
     test_static()

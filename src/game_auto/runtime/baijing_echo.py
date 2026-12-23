@@ -48,6 +48,17 @@ from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text
 
 
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 # ── 俱乐部每日任务（2026-10-18 截图实测） ──
 # 流程：主界面左上角第 4 个图标（俱乐部）→ 弹「新物品已存入S.E.E.D.仓库」点空白继续 →
 #       俱乐部页面点「俱乐部每日任务」卡片领取 → 卡片变「今日任务已完成」→ 返回主界面。
@@ -296,7 +307,8 @@ def _enter_club_page(logger: logging.Logger, hwnd, stop_check=None) -> bool:
         logger.info('[白荆回廊·俱乐部] 点击左上角俱乐部入口图标 @ %s', center)
     else:
         _click_ratio(logger, hwnd, CLUB_ENTRY_FALLBACK, "「俱乐部」入口图标（比例兜底）")
-    time.sleep(2.0)
+    if not _sleep(2.0, stop_check):
+        return False
     # 直接进页面就最好；没进去通常是弹了「新物品已存入S.E.E.D.仓库」这类提示
     if _wait_page_markers(logger, hwnd, CLUB_PAGE_MARKERS, timeout=6.0, stop_check=stop_check):
         logger.info("[白荆回廊·俱乐部] 已进入俱乐部页面")
@@ -304,7 +316,8 @@ def _enter_club_page(logger: logging.Logger, hwnd, stop_check=None) -> bool:
     logger.info("[白荆回廊·俱乐部] 未见俱乐部页面特征，点击空白区域继续")
     _dismiss_overlay(logger, hwnd)
     _click_ratio(logger, hwnd, CLUB_BLANK_CLICK, "空白区域（继续进入）")
-    time.sleep(1.5)
+    if not _sleep(1.5, stop_check):
+        return False
     if _wait_page_markers(logger, hwnd, CLUB_PAGE_MARKERS, timeout=8.0, stop_check=stop_check):
         logger.info("[白荆回廊·俱乐部] 点击空白区域后已进入俱乐部页面")
         return True
@@ -318,7 +331,8 @@ def _enter_club_page(logger: logging.Logger, hwnd, stop_check=None) -> bool:
         logger.info('[白荆回廊·俱乐部] 重试点击俱乐部入口图标 @ %s', center)
     else:
         _click_ratio(logger, hwnd, CLUB_ENTRY_FALLBACK, "「俱乐部」入口图标（比例兜底）")
-    time.sleep(2.0)
+    if not _sleep(2.0, stop_check):
+        return False
     if not _wait_page_markers(logger, hwnd, CLUB_PAGE_MARKERS, timeout=8.0, stop_check=stop_check):
         logger.warning("[白荆回廊·俱乐部] 未进入俱乐部页面")
         return False
@@ -346,7 +360,8 @@ def _claim_club_daily_task(logger: logging.Logger, hwnd, stop_check=None) -> str
         logger.info('[白荆回廊·俱乐部] 点击「俱乐部每日任务」卡片 @ %s', card['center'])
     else:
         _click_ratio(logger, hwnd, CLUB_CARD_FALLBACK, "「俱乐部每日任务」卡片（比例兜底）")
-    time.sleep(1.5)
+    if not _sleep(1.5, stop_check):
+        return 'failed'
     # 领完后可能弹奖励提示，先清一次
     _dismiss_overlay(logger, hwnd)
     if _ocr_best_match(logger, CLUB_DONE_TEXTS, hwnd, frac_region=CLUB_CARD_REGION, min_conf=0.55):
@@ -359,14 +374,16 @@ def _claim_club_daily_task(logger: logging.Logger, hwnd, stop_check=None) -> str
         claim_clicked = True
         _pyautogui_click_guarded(*claim["center"])
         logger.info('[白荆回廊·俱乐部] 点击「领取」@ %s', claim['center'])
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return 'failed'
         _dismiss_overlay(logger, hwnd)
         if _ocr_best_match(logger, CLUB_DONE_TEXTS, hwnd, frac_region=CLUB_CARD_REGION, min_conf=0.55):
             logger.info("[白荆回廊·俱乐部] 点击「领取」后卡片显示「今日任务已完成」")
             return "purchased"
     # 兜底：点卡片中心（标题不是热区时）
     _click_ratio(logger, hwnd, CLUB_CARD_FALLBACK, "卡片中心（领取热区兜底）")
-    time.sleep(1.5)
+    if not _sleep(1.5, stop_check):
+        return 'failed'
     _dismiss_overlay(logger, hwnd)
     if _ocr_best_match(logger, CLUB_DONE_TEXTS, hwnd, frac_region=CLUB_CARD_REGION, min_conf=0.55):
         logger.info("[白荆回廊·俱乐部] 点击卡片中心后显示「今日任务已完成」")
@@ -399,7 +416,8 @@ def _leave_club_page(logger: logging.Logger, hwnd, stop_check=None) -> bool:
             _focus_game_window(logger, hwnd)
             pyautogui.press("escape")
             logger.info('[白荆回廊·俱乐部] 按 ESC 返回主界面 (#%s/%s)', attempt, MAX_CLOSE_ATTEMPTS)
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return False
     ok, _ = detect_baijing_main_ui(logger, hwnd, budget_sec=2.0)
     if not ok:
         logger.warning("[白荆回廊·俱乐部] 多次尝试后仍未回到主界面")
@@ -591,7 +609,8 @@ def _echo_wait_map(
         items = _scene_results(logger, hwnd)
         if _echo_map_confirmed(items):
             return True, items, _echo_reset_expiry(items)
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return (False, [], '')
     return False, [], ""
 
 
@@ -615,7 +634,8 @@ def _echo_panel_claim(
         )
         if hit:
             return hit
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return None
     return None
 
 
@@ -732,7 +752,8 @@ def _echo_wait_battle_settled(
                     )
                     last_page, last_items = page2, items2
                     if ok2:
-                        time.sleep(1.0)
+                        if not _sleep(1.0, stop_check):
+                            return (False, '用户停止', last_items)
                         continue
                     return False, f"转阶段重新布阵未开打（{why2}）", items2
                 return False, "战斗退回布阵页（deploy，疑似战败/未开打）", items
@@ -740,22 +761,26 @@ def _echo_wait_battle_settled(
             return True, ("map_defeated" if defeated else "map"), items
         if _echo_result_frame(items):
             _click_ratio(logger, hwnd, P_RESULT_CONTINUE, "回声猎区结算页点空白")
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                return (False, '用户停止', last_items)
             continue
         if _echo_defeat_frame(items):
             # 点位取屏幕中心，避开左侧「前往提升刻印/培养同调者」按钮（点了
             # 会跳养成页）；战败流程：点空白 → 回猎区地图（节点未清）。
             _click_ratio(logger, hwnd, P_RESULT_CONTINUE, "回声猎区战败页点空白")
             defeated = True
-            time.sleep(2.5)
+            if not _sleep(2.5, stop_check):
+                return (False, '用户停止', last_items)
             continue
         if page == "result":
             _click_ratio(logger, hwnd, P_RESULT_CONTINUE, "回声猎区结算页点空白")
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                return (False, '用户停止', last_items)
             continue
         if page == "reward":
             _click_ratio(logger, hwnd, P_REWARD_CONTINUE, "回声猎区奖励页继续")
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                return (False, '用户停止', last_items)
             continue
         if page == "item_popup":
             _dismiss_item_popup(logger, hwnd)
@@ -767,7 +792,8 @@ def _echo_wait_battle_settled(
         if cont and page == "unknown":
             _pyautogui_click_guarded(*cont["center"])
             logger.info("[白荆回廊·俱乐部] 回声猎区：点「点击屏幕继续」推进过场")
-            time.sleep(1.5)
+            if not _sleep(1.5, stop_check):
+                return (False, '用户停止', last_items)
             continue
         now = time.time()
         if now - last_heartbeat >= ECHO_HEARTBEAT_SEC:
@@ -775,7 +801,8 @@ def _echo_wait_battle_settled(
             extra = next((t for t in texts if "波次" in t or "%" in t), "")
             logger.info('[白荆回廊·俱乐部] 回声猎区战斗挂机中… 页面=%s %s', page, extra)
             last_heartbeat = now
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return (False, '用户停止', last_items)
     return False, f"战斗未收敛（{last_page}）", last_items
 
 
@@ -889,11 +916,13 @@ def _echo_boss_open_panel(logger: logging.Logger, hwnd, stop_check=None) -> bool
         return False
     _pyautogui_click_guarded(*hit["center"])
     logger.info('[白荆回廊·俱乐部] 回声猎区 boss：点击 boss 标签 @ %s', hit['center'])
-    time.sleep(2.0)
+    if not _sleep(2.0, stop_check):
+        return False
     if _echo_boss_panel_confirmed(_scene_results(logger, hwnd)):
         return True
     _click_ratio(logger, hwnd, ECHO_BOSS_ICON_FALLBACK, "回声猎区 boss 图标")
-    time.sleep(2.0)
+    if not _sleep(2.0, stop_check):
+        return False
     return _echo_boss_panel_confirmed(_scene_results(logger, hwnd))
 
 
@@ -933,15 +962,18 @@ def _echo_boss_wait_settled(
             "作战完成" in t for t in texts if t
         ):
             _click_ratio(logger, hwnd, P_RESULT_CONTINUE, "回声猎区 boss 结算页点空白")
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                return (False, '用户停止', last_items)
             continue
         if any("出战队伍" in t for t in texts if t):
             _click_ratio(logger, hwnd, ECHO_BOSS_BACK_FALLBACK, "回声猎区 boss 总结页点返回")
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                return (False, '用户停止', last_items)
             continue
         if page == "reward":
             _click_ratio(logger, hwnd, P_REWARD_CONTINUE, "回声猎区 boss 奖励页继续")
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                return (False, '用户停止', last_items)
             continue
         if page == "item_popup":
             _dismiss_item_popup(logger, hwnd)
@@ -952,13 +984,15 @@ def _echo_boss_wait_settled(
         )
         if cont:
             _pyautogui_click_guarded(*cont["center"])
-            time.sleep(1.5)
+            if not _sleep(1.5, stop_check):
+                return (False, '用户停止', last_items)
             continue
         now = time.time()
         if now - last_heartbeat >= ECHO_HEARTBEAT_SEC:
             logger.info('[白荆回廊·俱乐部] 回声猎区 boss 挂机中… 页面=%s', page)
             last_heartbeat = now
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return (False, '用户停止', last_items)
     return False, f"boss 战未收敛（{last_page}）", last_items
 
 
@@ -1048,7 +1082,8 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
     else:
         _click_ratio(logger, hwnd, ECHO_BOSS_FIGHT_FALLBACK, "回声猎区 boss 开始降噪(比例兜底)")
     logger.info("[白荆回廊·俱乐部] 回声猎区 boss：已点「开始降噪」，等编队页")
-    time.sleep(2.0)
+    if not _sleep(2.0, stop_check):
+        return ('failed', 'boss：用户停止')
     ok, page, _items = _wait_page(logger, hwnd, "team", WAIT_TEAM, stop_check)
     if not ok:
         # boss 编队页常为空：压着「编队成员数量不足」弹窗时点「确认」自动编队
@@ -1058,7 +1093,8 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
             return "failed", f"boss：编队页未就绪（{page}）"
         _echo_confirm_autoteam(logger, hwnd, items)
         logger.info("[白荆回廊·俱乐部] 回声猎区 boss：编队成员不足，已确认自动编队")
-        time.sleep(2.5)
+        if not _sleep(2.5, stop_check):
+            return ('failed', 'boss：用户停止')
         ok, page, _items = _wait_page(logger, hwnd, "team", WAIT_TEAM, stop_check)
         if not ok:
             return "failed", f"boss：自动编队后编队页仍未就绪（{page}）"
@@ -1092,7 +1128,8 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
                 "[白荆回廊·俱乐部] 回声猎区 boss：作战开始后弹自动编队，"
                 "已点「确认」，继续等布阵/战斗"
             )
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return ('failed', 'boss：用户停止')
             continue
         if (
             autoteam_confirmed
@@ -1106,9 +1143,11 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
             logger.info(
                 "[白荆回廊·俱乐部] 回声猎区 boss：自动编队后回编队页，已补点「作战开始」"
             )
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return ('failed', 'boss：用户停止')
             continue
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return ('failed', 'boss：用户停止')
     if not entered:
         reason = f"boss：作战开始后未进布阵/战斗（{page}）"
         _record_step_failure(
@@ -1126,7 +1165,8 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
                 return "failed", "boss：用户停止"
             if not _click(logger, hwnd, P_BATTLE_START, "开始战斗"):
                 return "failed", "boss：「开始战斗」点击失败"
-            time.sleep(BATTLE_VERIFY_DELAY_SEC)
+            if not _sleep(BATTLE_VERIFY_DELAY_SEC, stop_check):
+                return ('failed', 'boss：用户停止')
             last_page, _items = _page_now(logger, hwnd)
             if last_page in ("battle", "result") or last_page not in ("team", "deploy"):
                 ok_started = True
@@ -1175,7 +1215,8 @@ def _echo_boss_claim_ladder(logger: logging.Logger, hwnd, stop_check=None) -> Tu
             logger.info(
                 '[白荆回廊·俱乐部] 回声猎区 boss：点击声量阶梯档位 %s @ (%s,%s)', value, tx, ty
             )
-            time.sleep(1.5)
+            if not _sleep(1.5, stop_check):
+                break
             for _ in range(3):  # 奖励弹窗收尾（新物品已存入 + 点击屏幕继续）
                 items = _scene_results(logger, hwnd)
                 cont = next(
@@ -1183,12 +1224,14 @@ def _echo_boss_claim_ladder(logger: logging.Logger, hwnd, stop_check=None) -> Tu
                      if "点击屏幕继续" in str(it.get("text") or "")), None)
                 if cont:
                     _pyautogui_click_guarded(*cont["center"])
-                    time.sleep(1.2)
+                    if not _sleep(1.2, stop_check):
+                        break
                     continue
                 texts = [_normalize_text(str(it.get("text") or "")) for it in items]
                 if any("新物品已存入" in t for t in texts if t):
                     _click_ratio(logger, hwnd, P_RESULT_CONTINUE, "奖励浮层点空白")
-                    time.sleep(1.2)
+                    if not _sleep(1.2, stop_check):
+                        break
                     continue
                 break
     else:
@@ -1234,7 +1277,8 @@ def _echo_map_rewards_claim(logger: logging.Logger, hwnd, stop_check=None) -> Tu
         return False, "地图未找到「猎区累计分贝奖励」入口（可能已改版）"
     _pyautogui_click_guarded(*hit["center"])
     logger.info('[白荆回廊·俱乐部] 回声猎区：点击分贝奖励入口 @ %s', hit['center'])
-    time.sleep(2.0)
+    if not _sleep(2.0, stop_check):
+        return False, '用户已请求停止'
     items = _scene_results(logger, hwnd)
     texts = [_normalize_text(str(it.get("text") or "")) for it in items]
     has_title = any("猎区累计分贝奖励" in t for t in texts if t)
@@ -1259,7 +1303,8 @@ def _echo_map_rewards_claim(logger: logging.Logger, hwnd, stop_check=None) -> Tu
         else:
             _click_ratio(logger, hwnd, ECHO_MAP_REWARD_CLAIM_ALL_FALLBACK, "猎区分贝奖励一键领取(比例兜底)")
         logger.info("[白荆回廊·俱乐部] 回声猎区：已点「一键领取」")
-        time.sleep(2.0)
+        if not _sleep(2.0, stop_check):
+            return False, '用户已请求停止'
         for _ in range(3):  # 领取弹窗收尾
             items = _scene_results(logger, hwnd)
             cont = next(
@@ -1267,9 +1312,11 @@ def _echo_map_rewards_claim(logger: logging.Logger, hwnd, stop_check=None) -> Tu
             if not cont:
                 break
             _pyautogui_click_guarded(*cont["center"])
-            time.sleep(1.2)
+            if not _sleep(1.2, stop_check):
+                return False, '用户已请求停止'
     _click_ratio(logger, hwnd, ECHO_MAP_REWARD_CLOSE_FALLBACK, "猎区分贝奖励页关闭")
-    time.sleep(1.5)
+    if not _sleep(1.5, stop_check):
+        return False, '用户已请求停止'
     ok, _items, _exp = _echo_wait_map(logger, hwnd, stop_check, timeout=10.0)
     if not ok:
         return False, "关闭奖励页后未回猎区地图"
@@ -1302,7 +1349,9 @@ def _echo_boss_and_map_rewards(logger: logging.Logger, hwnd, stop_check=None) ->
         # 让后面的地图奖励领取还有机会执行
         if not _echo_map_confirmed(_scene_results(logger, hwnd)):
             _click_ratio(logger, hwnd, ECHO_BOSS_BACK_FALLBACK, "boss 失败后尝试返回")
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                out['detail'] = '用户停止'
+                return out
     # 阶梯领取：须在 boss 面板；不在（如战斗直接回图）则重开一次面板
     claimed, claim_detail = _echo_boss_claim_ladder(logger, hwnd, stop_check)
     if claimed == 0 and "不在 boss 面板" in claim_detail and fight_status != "failed":
@@ -1314,7 +1363,9 @@ def _echo_boss_and_map_rewards(logger: logging.Logger, hwnd, stop_check=None) ->
     map_ok = False
     if not _echo_map_confirmed(_scene_results(logger, hwnd)):
         _click_ratio(logger, hwnd, ECHO_BOSS_BACK_FALLBACK, "boss 面板返回猎区地图")
-        time.sleep(2.0)
+        if not _sleep(2.0, stop_check):
+            out['detail'] = '用户停止'
+            return out
     if _echo_map_confirmed(_scene_results(logger, hwnd)):
         map_ok, map_detail = _echo_map_rewards_claim(logger, hwnd, stop_check)
         parts.append(map_detail)
@@ -1429,7 +1480,8 @@ def _echo_switch_defense_form(logger: logging.Logger, hwnd, stop_check=None) -> 
         while time.time() < deadline:
             if _stopped(stop_check):
                 return "failed"
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return 'failed'
             if _echo_read_form(_scene_results(logger, hwnd), region) == "defense":
                 logger.info("[白荆回廊·俱乐部] 回声猎区：形态已切换为防御")
                 return "switched"
@@ -1478,7 +1530,8 @@ def _echo_deploy_and_start(
             return False, "用户停止", last_page, last_items
         if not _click(logger, hwnd, P_BATTLE_START, "开始战斗"):
             return False, "「开始战斗」点击失败", last_page, last_items
-        time.sleep(BATTLE_VERIFY_DELAY_SEC)
+        if not _sleep(BATTLE_VERIFY_DELAY_SEC, stop_check):
+            return (False, '用户停止', last_page, last_items)
         last_page, last_items = _page_now(logger, hwnd)
         if last_page in ("battle", "result") or last_page not in ("team", "deploy"):
             logger.info(
@@ -1535,7 +1588,8 @@ def _echo_zone_fight_node(
         if page in ("deploy", "battle"):
             entered = True
             break
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return (False, '用户停止')
     if not entered:
         return False, f"节点 {letter} 点「作战开始」后未进布阵/战斗（{page}）"
     if page == "deploy":
@@ -1602,7 +1656,9 @@ def _echo_zone_run_content(logger: logging.Logger, hwnd, stop_check=None) -> Dic
         items = _scene_results(logger, hwnd)
         if not _echo_map_confirmed(items):
             # 上一场打完可能停在过渡页/结算收尾，宽限一次重识别
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                chain_end = '用户停止'
+                break
             items = _scene_results(logger, hwnd)
             if not _echo_map_confirmed(items):
                 failed = True
@@ -1696,7 +1752,9 @@ def _run_club_activity_echo_zone(logger: logging.Logger, hwnd, stop_check=None) 
     _pyautogui_click_guarded(*hit["center"])
     logger.info('[白荆回廊·俱乐部] 点击「回声猎区」活动入口 @ %s', hit['center'])
     result["entered"] = True
-    time.sleep(2.5)  # 俱乐部页 → 猎区地图过场（地图确认有自己的轮询等待）
+    if not _sleep(2.5, stop_check):  # 俱乐部页 → 猎区地图过场（地图确认有自己的轮询等待）
+        result['detail'] = '用户停止'
+        return result
     _capture_daily_list_snapshot(logger, hwnd, prefix=CLUB_ACTIVITY_SNAPSHOT_PREFIX)
     content = _echo_zone_run_content(logger, hwnd, stop_check=stop_check)
     result["echo"] = content
@@ -1720,7 +1778,9 @@ def _run_club_activity_echo_zone(logger: logging.Logger, hwnd, stop_check=None) 
                     )
                     if not acted or state == "main":
                         break
-                    time.sleep(1.0)
+                    if not _sleep(1.0, stop_check):
+                        result['detail'] = '用户停止'
+                        return result
                 logger.info("[白荆回廊·俱乐部] 回声猎区战败停在布阵页，已按场景登记尝试退场")
         except Exception as exc:  # noqa: BLE001 - 退场尽力而为，失败不影响收尾链
             logger.warning('[白荆回廊·俱乐部] 回声猎区战败退场异常: %s', exc)

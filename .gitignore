@@ -125,8 +125,11 @@ storage/cache/
 /ga_*/
 /wb_*/
 
-# 会话自动备份快照（*.py.bak_YYYYMMDD_* / *.md.bak_* 等；2026-12-10 批次提交前
-# 兜底：备份文件是编辑会话留的恢复点，不是项目产物，历来不入库）
+# 会话自动备份快照（*.py.bak_YYYYMMDD_* / *.md.bak_* 等）与任意 .bak 后缀：
+# 一律不入库、不进分发。改前状态交给 git（git diff / git show HEAD:<path>），
+# 确需留档的本机快照放 data/backups/（/data/backups/ 已忽略）；只有程序自动备份
+# 契约 app_config.json.bak 需留在根目录（磁盘上保留，仅不入库）。
+*.bak
 *.bak_*
 
 # Windows 保留名误落文件（向 nul 重定向/误写产生，无法正常 checkout，防误提交）
@@ -146,5 +149,12 @@ storage/cache/
 
 # 一次性 OCR/取样截图输出目录（排查临时产物，不入库，2026-12-22 批次提交前兜底）
 /output/
+
+# C 工具编译产物（由 build.bat 编译，源码入库、DLL 不入库；套件缺 DLL 时 SKIP）
+/tools/genshin_fps_stub/*.dll
+/tools/genshin_island_lite/*.dll
+
+# PowerShell 模块分析缓存误落到仓库根的 Microsoft/ 目录（运行时产物，不入库）
+/Microsoft/
 # 白银之城 ok-sp 运行时状态目录（类比 /data/okww/ /data/okhna/，不入库）
 /data/oksp/

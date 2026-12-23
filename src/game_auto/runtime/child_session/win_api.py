@@ -7,6 +7,7 @@
 import ctypes
 import hashlib
 import os
+import sys
 import winreg
 from ctypes import wintypes
 
@@ -26,6 +27,22 @@ def _wts():
 
 def _kernel32():
     return ctypes.WinDLL('kernel32', use_last_error=True)
+
+
+def mstscax_dll_path() -> str:
+    """mstscax.dll 的完整路径（RDP ActiveX 控件的 COM 类型库来源）。
+
+    Windows 不一定装在 C 盘，一律从 SystemRoot 环境变量拼（未设置/为空回退
+    C:\\Windows）。32 位 Python 跑在 64 位 Windows 上时，System32 会被 WOW64
+    重定向到 SysWOW64，拿不到 64 位系统自带的 mstscax.dll——改走同样只对
+    32 位进程可见的 Sysnative 别名；32 位 Windows 没有这个别名，仍落回 System32。
+    """
+    system_root = os.environ.get('SystemRoot') or r'C:\Windows'
+    if sys.maxsize < 2**32:  # 32 位解释器
+        native = os.path.join(system_root, 'Sysnative')
+        if os.path.isdir(native):
+            return os.path.join(native, 'mstscax.dll')
+    return os.path.join(system_root, 'System32', 'mstscax.dll')
 
 
 def is_enabled() -> bool:

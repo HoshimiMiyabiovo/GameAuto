@@ -130,7 +130,13 @@ def test_merge():
     check("过期残留被清掉", [e["app_key"] for e in kept] == ["WutheringWaves"], kept)
     check("同 app 同日复用旧条目", len(kept) == 1 and merged is kept[0], kept)
     check("保留已用掉的 attempt", merged["attempt"] == 2, merged)
-    check("created_at 不被刷新", merged["created_at"] == same_day["created_at"], merged)
+    # 2026-12-23 改口径：created_at 是「这次排队发生在哪个会话」的凭据，重复排队
+    # 必须刷新。沿用 08:00 会让新会话刚重排的队立刻被会话围栏判成上一会话遗留
+    # （崩铁 11:05 补跑整天没执行、日志刷 611 遍）。
+    check("created_at 刷新成本次排队时刻",
+          merged["created_at"] == entry["created_at"] != same_day["created_at"],
+          (merged.get("created_at"), entry.get("created_at")))
+    check("attempt 水位不被刷新覆盖", merged["attempt"] == same_day["attempt"], merged)
     check("due_at 更新成新计算值",
           merged["due_at"] == entry["due_at"], merged)
 

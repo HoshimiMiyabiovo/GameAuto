@@ -87,7 +87,7 @@ def detect_environment() -> dict:
 
 def _rdp_stack_available() -> bool:
     """mstscax.dll + comtypes 是否可用（缺失时提示先运行 setup_deps.bat）。"""
-    if not os.path.exists(r'C:\Windows\System32\mstscax.dll'):
+    if not os.path.exists(win_api.mstscax_dll_path()):
         return False
     try:
         import comtypes  # noqa: F401  仅探测可导入性

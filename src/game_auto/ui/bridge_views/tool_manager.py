@@ -370,9 +370,25 @@ class ToolManagerView:
             install_root = ""
             rows = []
 
+        # 图标仅作视觉增强：失败降级为空串，界面侧回退首字母徽标
+        icon_cache: Dict[str, str] = {}
+        try:
+            from ...services.app_icons import get_app_icon_uri
+            from ...settings import get_apps, refresh_runtime_config
+
+            apps_snapshot = get_apps()
+            runtime_config = refresh_runtime_config(force=False)
+            flow_exe_paths = runtime_config.get("flow_exe_paths") or {}
+        except Exception as exc:
+            logger.debug("[Bridge] 初始化脚本图标查询环境失败: %s", exc)
+            get_app_icon_uri = None
+            apps_snapshot = {}
+            flow_exe_paths = {}
+
         out = []
         for r in rows:
             tool_key = str(r.get("tool_key") or "")
+            app_key = str(r.get("app_key") or "")
             path = str(r.get("path") or "")
             managed_dir = ""
             managed = False
@@ -391,8 +407,20 @@ class ToolManagerView:
                                 Path(managed_dir).resolve())
                         except (OSError, ValueError):
                             managed = False
+            if app_key not in icon_cache:
+                if get_app_icon_uri is not None and app_key:
+                    try:
+                        icon_cache[app_key] = get_app_icon_uri(
+                            app_key, apps_snapshot.get(app_key, {}), flow_exe_paths
+                        )
+                    except Exception as exc:
+                        logger.debug("[Bridge] 获取脚本图标失败 %s: %s", app_key, exc)
+                        icon_cache[app_key] = ""
+                else:
+                    icon_cache[app_key] = ""
             out.append({**r, "install_root": install_root,
-                        "managed_dir": managed_dir, "managed": managed})
+                        "managed_dir": managed_dir, "managed": managed,
+                        "icon_path": icon_cache.get(app_key, "")})
         return json.dumps(out, ensure_ascii=False)
 
     # ── 安装 / 更新 ────────────────────────────────────────────────
@@ -617,20 +645,44 @@ class ToolManagerView:
 
     @Slot(result=str)
     def getModuleScriptGuiStates(self) -> str:
-        """ok-hna / ok-sp GUI 运行状态（JSON 数组）：key/title/installed/running/pid/root/busy。"""
+        """ok-hna / ok-sp GUI 运行状态（JSON 数组）：key/title/installed/running/pid/root/busy/icon_path。"""
         busy = getattr(self, "_module_gui_busy", None)
         busy = busy if isinstance(busy, dict) else {}
+        try:
+            from ...services.app_icons import get_app_icon_uri
+            from ...settings import get_apps, refresh_runtime_config
+
+            apps_snapshot = get_apps()
+            runtime_config = refresh_runtime_config(force=False)
+            flow_exe_paths = runtime_config.get("flow_exe_paths") or {}
+        except Exception as exc:
+            logger.debug("[Bridge] 初始化独立脚本图标查询环境失败: %s", exc)
+            get_app_icon_uri = None
+            apps_snapshot = {}
+            flow_exe_paths = {}
+
         out = []
         for target in _MODULE_SCRIPT_GUI_TARGETS:
             key = target["key"]
+            app_key = target["app_key"]
+            icon_path = ""
+            if get_app_icon_uri is not None and app_key:
+                try:
+                    icon_path = get_app_icon_uri(
+                        app_key, apps_snapshot.get(app_key, {}), flow_exe_paths
+                    )
+                except Exception as exc:
+                    logger.debug("[Bridge] 获取独立脚本图标失败 %s: %s", key, exc)
             item = {
                 "key": key,
+                "label": target["label"],
                 "title": f"{target['label']}（{key}）",
                 "installed": False,
                 "running": False,
                 "pid": 0,
                 "root": "",
                 "busy": bool(busy.get(key, False)),
+                "icon_path": icon_path,
             }
             try:
                 paths = resolve_module_script_gui_paths(key)
@@ -762,3 +814,163 @@ class ToolManagerView:
             return
         logger.info("[Bridge] %s 脚本 GUI 已关闭 (pids=%s, root=%s)", key, pids, paths["root"])
         self._request_toast(f"{label}脚本（{key}）已关闭", "#3b7d3b")
+
+    # ── 原神 FufuLauncher.UnlockerIsland 插件（解帧 / 反虚化 / 移除队伍加载条） ──
+
+    @Slot(result=str)
+    def getGenshinUnlockerState(self) -> str:
+        """返回原神 UnlockerIsland 插件配置与探测状态（JSON）。"""
+        try:
+            from ...runtime.genshin_unlocker import get_status
+
+            return json.dumps(get_status(), ensure_ascii=False)
+        except Exception as exc:
+            logger.warning("[Bridge] 读取原神插件状态失败: %s", exc)
+            return json.dumps({"enabled": False, "dll_found": False, "error": str(exc)}, ensure_ascii=False)
+
+    @Slot(str, result=bool)
+    def saveGenshinUnlockerConfig(self, payload_json: str) -> bool:
+        """保存原神 UnlockerIsland 插件配置；若定位到 DLL，顺带同步插件 config.ini。"""
+        try:
+            from ...runtime.genshin_unlocker import (
+                normalize_config,
+                resolve_dll_path,
+                resolve_island_lite_dll_path,
+                resolve_plugin_config_path,
+                sync_plugin_config_ini,
+            )
+            from ...settings import manager as cm
+
+            raw = json.loads(payload_json or "{}")
+            if not isinstance(raw, dict):
+                raise ValueError("配置必须是 JSON 对象")
+            normalized = normalize_config(raw)
+            cm.update_genshin_unlocker_config(normalized)
+
+            # 若自研外部解帧线程已在运行，实时更新目标帧率与后台降帧选项
+            try:
+                from ...runtime.genshin_fps_unlocker import get_active_unlocker
+
+                get_active_unlocker().update_settings(
+                    target_fps=normalized["target_fps"],
+                    power_save=normalized["power_save"],
+                )
+            except Exception as live_exc:
+                logger.debug("[Bridge] 实时更新外部解帧参数失败: %s", live_exc)
+
+            synced_note = ""
+            if normalized["mode"] in ("island_lite", "fufu_plugin"):
+                is_lite = normalized["mode"] == "island_lite"
+                dll_path = resolve_island_lite_dll_path() if is_lite else resolve_dll_path(normalized)
+                if dll_path is not None:
+                    ini_path = resolve_plugin_config_path(dll_path)
+                    try:
+                        changed, updated = sync_plugin_config_ini(
+                            ini_path,
+                            normalized,
+                            backup=not is_lite,
+                        )
+                        if changed:
+                            synced_note = f"（已同步 {len(updated)} 项到 config.ini）"
+                    except Exception as ini_exc:
+                        logger.warning("[Bridge] 同步插件 config.ini 失败: %s", ini_exc)
+                        synced_note = "（config.ini 同步失败，请检查权限）"
+            logger.info("[Bridge] 原神解帧配置已保存: enabled=%s mode=%s fps=%s/%s power_save=%s",
+                        normalized["enabled"], normalized["mode"], normalized["fps_unlock"],
+                        normalized["target_fps"], normalized["power_save"])
+            self._request_toast(f"原神解帧配置已保存{synced_note}", "#3b7d3b")
+            return True
+        except Exception as exc:
+            logger.warning("[Bridge] 保存原神插件配置失败: %s", exc)
+            self._request_toast(f"保存失败: {exc}", "#b04b44")
+            return False
+
+    @Slot(result=bool)
+    def attachGenshinFpsUnlocker(self) -> bool:
+        """将自研外部解帧附加到已在运行的 YuanShen.exe。"""
+        try:
+            from ...runtime.genshin_fps_unlocker import attach_fps_unlock_to_pid
+            from ...runtime.genshin_unlocker import normalize_config
+            from ...runtime.process_supervisor import ProcessSupervisor
+            from ...settings import get_app_config, manager as cm
+
+            app_cfg = get_app_config("GenshinImpact") or {}
+            exe_path = str(
+                (app_cfg.get("game") or {}).get("exe_path")
+                or (app_cfg.get("_discovery") or {}).get("game_exe_path")
+                or ""
+            ).strip()
+            if not exe_path or not os.path.isfile(exe_path):
+                self._request_toast("未找到 YuanShen.exe（请先在路径配置中设置原神游戏路径）", "#b04b44")
+                return False
+            snap = ProcessSupervisor.find_process_snapshot("YuanShen.exe", exact_name=True)
+            if snap is None:
+                self._request_toast("未检测到运行中的 YuanShen.exe", "#b66f1f")
+                return False
+            cfg = normalize_config(cm.get_genshin_unlocker_config())
+            ok, msg = attach_fps_unlock_to_pid(
+                snap.pid,
+                exe_path,
+                target_fps=cfg["target_fps"],
+                power_save=cfg["power_save"],
+                logger=logger,
+            )
+            self._request_toast(msg, "#3b7d3b" if ok else "#b04b44")
+            return ok
+        except Exception as exc:
+            logger.warning("[Bridge] 附加外部解帧异常: %s", exc)
+            self._request_toast(f"附加失败: {exc}", "#b04b44")
+            return False
+
+    @Slot(result=bool)
+    def stopGenshinFpsUnlocker(self) -> bool:
+        """停止自研外部解帧守护线程。"""
+        try:
+            from ...runtime.genshin_fps_unlocker import stop_active_unlocker
+
+            stop_active_unlocker()
+            self._request_toast("已停止外部解帧", "#3b7d3b")
+            return True
+        except Exception as exc:
+            logger.warning("[Bridge] 停止外部解帧失败: %s", exc)
+            self._request_toast(f"停止失败: {exc}", "#b04b44")
+            return False
+
+    @Slot(result=bool)
+    def launchGenshinWithUnlocker(self) -> bool:
+        """在后台线程用 UnlockerIsland 插件注入方式启动 YuanShen.exe。"""
+        if getattr(self, "_genshin_unlocker_busy", False):
+            self._request_toast("正在启动原神，请稍候", "#b66f1f")
+            return False
+        self._genshin_unlocker_busy = True
+        threading.Thread(
+            target=self._launch_genshin_unlocker_worker,
+            name="genshin-unlocker-launch",
+            daemon=True,
+        ).start()
+        return True
+
+    def _launch_genshin_unlocker_worker(self) -> None:
+        try:
+            from ...runtime.genshin_unlocker import launch_genshin_with_unlocker
+            from ...settings import get_app_config
+
+            app_cfg = get_app_config("GenshinImpact") or {}
+            exe_path = str(
+                (app_cfg.get("game") or {}).get("exe_path")
+                or (app_cfg.get("_discovery") or {}).get("game_exe_path")
+                or ""
+            ).strip()
+            if not exe_path or not os.path.isfile(exe_path):
+                self._request_toast("未找到 YuanShen.exe（请先在路径配置中设置原神游戏路径）", "#b04b44")
+                return
+            pid, ok, msg = launch_genshin_with_unlocker(exe_path, logger=logger)
+            if ok and pid:
+                self._request_toast(f"已注入启动原神 (PID {pid})", "#3b7d3b")
+            else:
+                self._request_toast(f"注入启动失败: {msg}", "#b04b44")
+        except Exception as exc:
+            logger.warning("[Bridge] 注入启动原神异常: %s", exc)
+            self._request_toast(f"注入启动异常: {exc}", "#b04b44")
+        finally:
+            self._genshin_unlocker_busy = False

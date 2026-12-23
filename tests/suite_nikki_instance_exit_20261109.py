@@ -114,6 +114,8 @@ def _harness(machine, clock=None, timeout=30):
         mock.patch.object(nl, "_press_esc", side_effect=machine.esc),
         mock.patch.object(ffr, "_locate_template_on_screen", side_effect=machine.template),
         mock.patch.object(nl, "time", clock),
+        mock.patch.object(nl, "_sleep",
+                          lambda s, stop_check=None: (clock.sleep(s) or True)),
     ]
     for p in patches:
         p.start()

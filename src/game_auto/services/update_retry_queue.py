@@ -33,6 +33,8 @@
 - 条目**只在创建它的那个 GUI 会话内有效**（2026-12-17 用户口径，见
   ``split_stale_session_entries``）：执行侧按 ``created_at`` 与会话起点比对，
   跨 GUI 重启 / 跨开机的一律丢弃，不许「关了程序/重启电脑还自己补跑」。
+  因此 ``created_at`` 记的是**最后一次排队**的时刻（``merge_entry`` 刷新），
+  不是首次创建：本会话重新排一次，就属于本会话。
 
 ## 边界：排队 ≠ 触发
 
@@ -229,7 +231,11 @@ def merge_entry(
     三条规则：
     1. 先丢掉应执行日已过的残留（不清理就会一直挡邮件/关机收尾）；
     2. 同一 ``app_key`` 且**应执行日相同** → 复用旧条目，保留 ``attempt`` /
-       ``max_attempts`` / ``created_at``（重复排队不重置已用掉的尝试次数）；
+       ``max_attempts``（重复排队不重置已用掉的尝试次数），但 ``created_at``
+       一律刷新成**本次排队时刻**——会话围栏按它判生死，沿用旧值会让「本会话
+       刚重排的队」立刻被自己的围栏判成上一会话遗留（2026-12-23 事故：
+       崩铁 07:37 排队 → 07:37:51 GUI 重启 → 07:37:54 新会话重新排队，
+       created_at 仍是 07:37:15 → 被丢弃，11:05 补跑整天没执行）；
     3. 跨日另起一条（否则次日的补跑会被今天那条的尝试水位顶掉）。
     """
     now = now or datetime.now(CN_TZ)
@@ -262,6 +268,10 @@ def merge_entry(
         k: v for k, v in entry.items()
         if k not in ("attempt", "max_attempts", "created_at")
     })
+    # 会话围栏的判定依据：这次排队发生在哪个会话，就记哪个时刻
+    target["created_at"] = str(
+        entry.get("created_at") or now.isoformat(timespec="seconds")
+    )
     return kept, target
 
 

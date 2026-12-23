@@ -56,6 +56,17 @@ from .baijing_flow import _focus_game_window, _window_region, detect_baijing_mai
 from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text, ocr_window_content
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 # 左侧功能列「俱乐部商店」（实测左列自上而下：…家具兑换 0.766 / 俱乐部商店 0.834 /
 # 自游盒子 0.902）。限定 fy 0.72~0.98 避开「家具兑换」。
 CLUB_ENTRY_TEXTS = ("俱乐部商店", "俱乐部")
@@ -319,7 +330,8 @@ def _buy_one_target(logger: logging.Logger, hwnd, target: Dict, stop_check=None)
     # 让"只买 1 件"变成可见事实而不是运气（2026-12-02 口径：盲点必须可证伪）。
     total_before = read_dialog_total(logger, hwnd)
     _click_ratio(logger, hwnd, SHOP_MAX_QTY_FALLBACK, "「最大」数量按钮")
-    time.sleep(0.4)
+    if not _sleep(0.4, stop_check):
+        return 'unconfirmed'
     total_after = read_dialog_total(logger, hwnd)
     if total_before is not None and total_after is not None:
         if total_after > total_before:
@@ -364,7 +376,8 @@ def _open_club_store(logger: logging.Logger, hwnd, stop_check=None) -> bool:
     else:
         logger.warning("[白荆回廊·俱乐部商店] 左列未找到「俱乐部商店」")
         return False
-    time.sleep(2.0)
+    if not _sleep(2.0, stop_check):
+        return False
     # 「俱乐部商店」这四个字在整个商店页都在（左侧功能列），只能当「已进商店页」的
     # 弱标志；真正确认靠后面能否扫到商品卡片。
     return True
@@ -397,7 +410,9 @@ def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
         # 口径：不知道页面到哪了先 ESC 退一层再判
         _focus_game_window(logger, hwnd)
         pyautogui.press("escape")
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            result['detail'] = '用户停止'
+            return result
         is_main, evidence = detect_baijing_main_ui(logger, hwnd, budget_sec=3.0)
     if not is_main:
         result.update(status="skipped", detail=f"未处于主界面（证据: {evidence}）")
@@ -417,7 +432,9 @@ def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
         result["attempts"] = attempt
         if not _open_club_store(logger, hwnd, stop_check=stop_check):
             _leave_retail_shop(logger, hwnd, stop_check=stop_check)
-            time.sleep(1.5)
+            if not _sleep(1.5, stop_check):
+                result['detail'] = '用户停止'
+                return result
             continue
         _capture_daily_list_snapshot(logger, hwnd, prefix=CLUB_SNAPSHOT_PREFIX)
         for step in range(1, CLUB_MAX_TARGETS + 1):
@@ -466,7 +483,9 @@ def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
         )
         if result["purchased"] or back_ok:
             break
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            result['detail'] = '用户停止'
+            return result
 
     if result["purchased"]:
         result.update(

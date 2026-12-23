@@ -8,6 +8,12 @@
   投递到 Qt 主线程，由 bridge._handle_ui_event 调 startAutomation/stopAutomation，
   与 WebUI 镜像 GUI 状态走同一条线程安全通道。
 
+受控重启（reload）：
+- 代码变更不走进程内 importlib.reload，而是发 ``agent_reload_requested`` 事件，
+  由 Qt 主线程拉起新 GUI（新进程等实例锁）、旧进程正常清理退出；token 会轮换。
+- 默认只允许空闲（无运行中任务、无暂停待恢复批次）；force=true 才先走正常停止并等
+  安全点。正在处理重启时重复请求返回 conflict；不持久化待重启标记。
+
 暂停语义（stop + 队列快照，而非在流程中途冻结）：
 - pause 记下当前批次未完成的目标（app_key + 原始 script_choice），随后走用户停止
   同一条中止链路（controller.stop_current_task → 流程在既有安全点收尾、杀进程树）。
@@ -79,6 +85,7 @@ class GuiAgentHost:
         self._watcher_states: Dict[str, str] = {}
         self._watcher_running = False
         self._watcher_started = False
+        self._reload_in_progress = False
 
     # ── 基础设施 ─────────────────────────────────────────────────
 
@@ -175,6 +182,17 @@ class GuiAgentHost:
         path = self._db_path if self._db_path is not None else Path(str(WORKFLOW_DB_PATH))
         return WorkflowDB(str(path))
 
+    def _reload_active(self, bridge=None) -> bool:
+        """当前是否已有重启请求在处理；bridge 上报拉起失败时允许重试。"""
+        with self._lock:
+            if not self._reload_in_progress:
+                return False
+            bridge = bridge if bridge is not None else self._safe_bridge()
+            if bridge is not None and bool(getattr(bridge, "_agent_reload_failed", False)):
+                self._reload_in_progress = False
+                return False
+            return True
+
     # ── 只读查询 ─────────────────────────────────────────────────
 
     def get_status(self) -> Dict[str, Any]:
@@ -195,6 +213,7 @@ class GuiAgentHost:
         report = list(st.get("last_report") or [])
         warnings = list(st.get("last_warnings") or [])
         cfg = self._config()
+        reloading = self._reload_active(bridge)
         return {
             "api_version": protocol.API_VERSION,
             "pid": os.getpid(),
@@ -216,6 +235,7 @@ class GuiAgentHost:
             "events_cursor": self._events.latest_id(),
             "input_allowed": bool(cfg.get("allow_input", False)),
             "control_allowed": bool(cfg.get("allow_control", True)),
+            "reloading": reloading,
             "input_lease": {
                 "active": lease_active,
                 "expires_at": lease.get("expires_at") if lease_active else None,
@@ -479,6 +499,60 @@ class GuiAgentHost:
             "skipping": True,
             "app_key": app_key,
             "display_name": str(current.get("display_name") or ""),
+        }
+
+    def request_reload(self, force: bool = False) -> Dict[str, Any]:
+        """接受受控重启请求并投递主线程事件；不等待进程退出。
+
+        空闲检查：任务运行中或存在暂停待恢复批次时默认返回 409 automation_running；
+        force=true 才清掉暂停快照/输入租约并交给 bridge 先走正常停止链路。
+        同一时刻只接受一次请求；bridge 拉起新进程失败后置 _agent_reload_failed，
+        下一次请求会清掉卡住的 in-progress 标志。
+        """
+        bridge = self._bridge_obj()
+        with self._lock:
+            if self._reload_in_progress:
+                if bool(getattr(bridge, "_agent_reload_failed", False)):
+                    self._reload_in_progress = False
+                else:
+                    raise AgentError("conflict", "已有受控重启请求正在处理中，请等待新进程就绪", 409)
+            running = self._is_running(bridge)
+            paused = self._pause_state is not None
+            if (running or paused) and not force:
+                raise AgentError(
+                    "automation_running",
+                    "自动化正在运行或存在暂停待恢复批次：请先停止并等待空闲，或传 force=true 先正常停止再重启",
+                    409,
+                )
+            self._reload_in_progress = True
+            # 重启等价于用户关闭再打开 GUI：内存暂停快照与输入租约都保留不下来。
+            self._pause_state = None
+            self._lease = None
+            # 清掉上一次拉起失败的痕迹，避免新请求受理后、bridge 处理事件前被
+            # 并发的第二个请求误判为“上一次已失败”而重复受理。
+            try:
+                bridge._agent_reload_failed = False
+            except Exception as exc:
+                self._log.debug("[Agent] 清理 reload 失败标记失败: %s", exc)
+        try:
+            bridge.emit_event("agent_reload_requested", force=bool(force))
+        except Exception as exc:
+            with self._lock:
+                self._reload_in_progress = False
+            raise AgentError("internal", f"投递受控重启事件失败: {exc}") from exc
+        self._events.publish("reload_requested", {
+            "force": bool(force),
+            "was_running": bool(running),
+            "was_paused": bool(paused),
+        })
+        return {
+            "accepted": True,
+            "reloading": True,
+            "force": bool(force),
+            "was_running": bool(running),
+            "was_paused": bool(paused),
+            "stopping": bool(running),
+            "pid": os.getpid(),
         }
 
     # ── 截图 / OCR（只读，无需输入租约） ─────────────────────────

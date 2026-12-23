@@ -3,9 +3,12 @@
 打桩 _process_is_elevated 验证 _uipi_block_reason 的四种权限组合，
 并验证护栏只拦「本程序普通 + 目标管理员」这一种真会被拦的组合。
 """
+import os
 import sys
+from pathlib import Path
 
-sys.path.insert(0, "E:/GithubProject/game_auto/src")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from game_auto.runtime import foreground_flow_runner as ffr
 
@@ -19,6 +22,7 @@ def main():
         ok = ok and cond
 
     orig = ffr._process_is_elevated
+    orig_getpid = os.getpid
     try:
         # 本进程权限固定 monkeypatch，目标进程权限逐案设置
         def make_case(self_elev):
@@ -28,8 +32,10 @@ def main():
                 return self_elev if pid == 0 else state["target"]
 
             ffr._process_is_elevated = fake
-            ffr.os.getpid = lambda: 0
             return state
+
+        # 固定本进程 PID 为 0，让 fake 走 self_elev 分支（finally 还原）
+        ffr.os.getpid = lambda: 0
 
         # 1) 普通 → 管理员：必须拦
         st = make_case(False)
@@ -63,9 +69,11 @@ def main():
 
         # 7) 真实自检：当前进程（非提权）对自己不应被拦
         ffr._process_is_elevated = orig
+        ffr.os.getpid = orig_getpid
         check("真实调用不抛异常", isinstance(ffr._uipi_block_reason(0), str))
     finally:
         ffr._process_is_elevated = orig
+        ffr.os.getpid = orig_getpid
 
     print("\nALL PASS" if ok else "\nHAS FAIL")
     return 0 if ok else 1

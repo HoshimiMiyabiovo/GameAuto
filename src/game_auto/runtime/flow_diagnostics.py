@@ -24,6 +24,7 @@
 
 import json
 import logging
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -35,6 +36,7 @@ from ..settings.paths import (
     WORKFLOW_DB_PATH,
     is_production_data_path,
     is_test_process,  # noqa: F401  - 对外仍从本模块导入（既有调用/套件）
+    windows_fonts_dir,
 )
 from ..services.file_ownership import ensure_owner_full_control
 from ..services.safe_log import safe_debug, safe_warning
@@ -76,11 +78,12 @@ def _load_font(size: int):
         from PIL import ImageFont
     except Exception:
         return None
+    fonts_dir = windows_fonts_dir()
     for path in (
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\msyhbd.ttc",
-        r"C:\Windows\Fonts\simhei.ttf",
-        r"C:\Windows\Fonts\simsun.ttc",
+        os.path.join(fonts_dir, "msyh.ttc"),
+        os.path.join(fonts_dir, "msyhbd.ttc"),
+        os.path.join(fonts_dir, "simhei.ttf"),
+        os.path.join(fonts_dir, "simsun.ttc"),
         "/System/Library/Fonts/PingFang.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     ):

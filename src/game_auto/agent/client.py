@@ -3,12 +3,16 @@
 发现方式：读运行时发现文件（pid/port/token）；pid 已退出时自动清掉过期文件并报错。
 协议：所有成功响应 {"ok": true, ...}，失败 {"ok": false, "error": 错误码, "message": 文案}；
 HTTP 非 2xx 时把 message/code 转成 AgentClientError 抛出。只允许本机回环 URL。
+受控重启（reload）：POST 立即返回 accepted/reloading，token 会轮换；``reload(wait=True)``
+轮询发现文件（pid/token 变化 + /v1/health 恢复）并切换本实例地址/token，超时抛
+``reload_timeout``。CLI/MCP 使用等待模式，不复用旧 token。
 """
 
 from __future__ import annotations
 
 import json
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -176,6 +180,95 @@ class AgentClient:
 
     def skip(self) -> Dict[str, Any]:
         return self._request("POST", "/v1/skip", body={})
+
+    def reload(
+        self,
+        force: bool = False,
+        *,
+        wait: bool = False,
+        timeout: float = 45.0,
+        poll_interval: float = 0.5,
+    ) -> Dict[str, Any]:
+        """请求受控重启；wait=True 时等待新网关恢复并切换到新 pid/token。
+
+        直接 HTTP 语义是先返回 ``accepted/reloading``；轮询等待只发生在调用方，
+        用于满足“重启后 token 换新、不复用旧 token”的约定。
+        """
+        old_token = self.token
+        old_pid = self.pid
+        current = read_runtime_info(self.runtime_file)
+        if current and str(current.get("token") or "") == old_token:
+            try:
+                old_pid = int(current.get("pid"))
+            except (TypeError, ValueError):
+                pass
+        accepted = self._request("POST", "/v1/reload", body={"force": bool(force)})
+        if not wait or not accepted.get("reloading"):
+            return accepted
+        return self._wait_for_relaunch(accepted, old_pid, old_token, timeout=timeout, poll_interval=poll_interval)
+
+    def _wait_for_relaunch(
+        self,
+        accepted: Dict[str, Any],
+        old_pid: Optional[int],
+        old_token: str,
+        *,
+        timeout: float,
+        poll_interval: float,
+    ) -> Dict[str, Any]:
+        timeout_sec = max(0.1, float(timeout or 0.0))
+        poll_sec = max(0.05, float(poll_interval or 0.5))
+        started_at = time.monotonic()
+        deadline = started_at + timeout_sec
+        last_error = ""
+        while True:
+            info = read_runtime_info(self.runtime_file)
+            if info:
+                new_token = str(info.get("token") or "")
+                try:
+                    new_pid = int(info.get("pid"))
+                except (TypeError, ValueError):
+                    new_pid = 0
+                if (
+                    new_token
+                    and new_token != old_token
+                    and new_pid > 0
+                    and (old_pid is None or new_pid != old_pid)
+                    and pid_alive(new_pid)
+                ):
+                    host = str(info.get("host") or "127.0.0.1")
+                    port = int(info["port"])
+                    trial = AgentClient(
+                        base_url=f"http://{host}:{port}",
+                        token=new_token,
+                        runtime_file=self.runtime_file,
+                        timeout=max(0.5, min(3.0, timeout_sec)),
+                    )
+                    try:
+                        health = trial.health()
+                    except AgentClientError as exc:
+                        last_error = str(exc)
+                    else:
+                        self.base_url = trial.base_url
+                        self.token = new_token
+                        self.pid = new_pid
+                        return {
+                            **accepted,
+                            "old_pid": old_pid,
+                            "new_pid": new_pid,
+                            "health": health,
+                            "waited_sec": round(time.monotonic() - started_at, 1),
+                        }
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            time.sleep(min(poll_sec, max(0.01, deadline - now)))
+        detail = f"（最后一次健康检查错误: {last_error}）" if last_error else ""
+        raise AgentClientError(
+            f"已接受受控重启，但 {timeout_sec:g}s 内未等到新网关就绪"
+            f"（旧 PID={old_pid}，token 已轮换）{detail}",
+            code="reload_timeout",
+        )
 
     # ── 输入 ──
 

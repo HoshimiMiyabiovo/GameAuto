@@ -66,6 +66,17 @@ from .baijing_fitting import (
     P_TEAM_START,
 )
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 LOG_TAG = "[白荆回廊·角色试玩]"
 
@@ -341,7 +352,8 @@ def _wait_trial_page(
         last_page, last_items = page, items
         if page == want or page in also_ok:
             return True, page, items
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return (False, 'stopped', last_items)
     logger.warning('%s 等「%s」超时 %.0fs，停在「%s」', LOG_TAG, want, timeout, last_page)
     return False, last_page, last_items
 
@@ -432,7 +444,8 @@ def _start_battle_flexible(
             return False, "stopped", last_items, attempt - 1
         if not _click(logger, hwnd, P_BATTLE_START, "开始战斗"):
             return False, last_page, last_items, attempt
-        time.sleep(BATTLE_VERIFY_DELAY_SEC)
+        if not _sleep(BATTLE_VERIFY_DELAY_SEC, stop_check):
+            return (False, 'stopped', last_items, attempt - 1)
         page, items = _trial_page_now(logger, hwnd)
         last_page, last_items = page, items
         if page in ("battle", "result") or page not in ("team", "deploy"):
@@ -512,7 +525,8 @@ def _wait_battle_settled(
         if now - last_heartbeat >= BATTLE_HEARTBEAT_SEC:
             logger.info('%s 挂机中… 页面=%s', LOG_TAG, page)
             last_heartbeat = now
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return (False, 'stopped', last_items)
     return False, last_page, last_items
 
 
@@ -572,7 +586,8 @@ def _back_to_trial_page(
         elif page == "result":
             if not _click(logger, hwnd, P_RESULT_CONTINUE, "结算页点空白"):
                 return False, page, items
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return (False, 'stopped', last_items)
     logger.warning('%s 等回试玩页超时，停在「%s」', LOG_TAG, last_page)
     return False, last_page, last_items
 
@@ -635,7 +650,8 @@ def _run_single_slot(
             logger.info('%s 开战前特性介绍弹窗，点右上 X 关闭（第 %s 次）', LOG_TAG, closed_intro)
             _close_trait_intro(logger, hwnd)
             continue
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return 'failed'
     if page not in ("deploy", "battle"):
         _fail(
             logger, hwnd, "作战开始",
@@ -720,7 +736,9 @@ def run_trial_activity(
             name = _read_char_name(logger, hwnd, items)
             if not _click(logger, hwnd, pt, f"槽位{idx}"):
                 return _fail(logger, hwnd, f"槽位{idx}", "点击失败", [], out)
-            time.sleep(SLOT_SETTLE_SEC)
+            if not _sleep(SLOT_SETTLE_SEC, stop_check):
+                out.update(ok=False, detail='用户停止', step=f'槽位{idx}')
+                return out
             page, items = _trial_page_now(logger, hwnd)
             if page != "trial":
                 # 切槽后页面不再是试玩页 = 异常（不改版误判就是点了别处）；留证停止

@@ -61,6 +61,13 @@ def _stop(stop_check: Optional[Callable[[], bool]]) -> bool:
     return bool(stop_check and stop_check())
 
 
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。"""
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 def _ocr(logger, hwnd: int, region=None):
     """OCR 失败按空帧处理（启动器等待循环要能继续轮询）。"""
     return ocr_window_safe(logger, hwnd, region=region, tag="星铁")
@@ -135,7 +142,8 @@ def enter_main_interface(
             main_hits += 1
             if main_hits >= 2:
                 return True, "已进入主界面", hwnd, pid
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return False, "用户请求停止", hwnd, pid
             continue
         main_hits = 0
 
@@ -144,7 +152,8 @@ def enter_main_interface(
         if center:
             _click(center)
             logger.info("[星铁] 点击「点击进入」@ %s", center)
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                return False, "用户请求停止", hwnd, pid
             continue
 
         # 3) 可选弹窗模板 → 点掉
@@ -157,7 +166,8 @@ def enter_main_interface(
                 _click(center)
                 logger.info("[星铁] 弹窗「%s」已点击 @ %s", label, center)
                 popup_hit = True
-                time.sleep(2.0)
+                if not _sleep(2.0, stop_check):
+                    return False, "用户请求停止", hwnd, pid
                 break
         if popup_hit:
             continue
@@ -175,15 +185,18 @@ def enter_main_interface(
             if hit:
                 _click(hit[2]["center"])
                 logger.info("[星铁] OCR 点击「%s」@ %s", hit[2].get("text"), hit[2]["center"])
-                time.sleep(2.0)
+                if not _sleep(2.0, stop_check):
+                    return False, "用户请求停止", hwnd, pid
                 continue
             hit = _pick(items, CONFIRM_TEXTS, min_conf=0.6)
             if hit:
                 _click(hit[2]["center"])
                 logger.info("[星铁] 弹窗「%s」已点击 @ %s", hit[2].get("text"), hit[2]["center"])
-                time.sleep(1.0)
+                if not _sleep(1.0, stop_check):
+                    return False, "用户请求停止", hwnd, pid
                 continue
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return False, "用户请求停止", hwnd, pid
 
     message = "等待主界面超时"
     _record_failure(logger, str(step.get("name") or "进入崩铁主界面"), message, hwnd)

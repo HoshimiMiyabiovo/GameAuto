@@ -56,6 +56,17 @@ import win32gui
 
 from ..services.task_heartbeat_watchdog import beat_thread_heartbeat
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 DEFAULT_HOLD_SEC = 10.0
 DEFAULT_CLOSE_TIMEOUT_SEC = 20.0
 DEFAULT_MAX_PROCESS_AGE_SEC = 600.0
@@ -284,7 +295,8 @@ def open_close_app_once(
             if time.time() >= end:
                 break
             beat_thread_heartbeat()
-            time.sleep(_POLL_SEC)
+            if not _sleep(_POLL_SEC, stop_check):
+                return (False, '用户请求停止')
 
     _force_close_tree(pid, logger, flow_key)
     exited = not _process_alive(pid)

@@ -197,6 +197,64 @@ def test_wiring():
     check("批次清场已接", "_VERSION_CYCLE_CHECKED.clear()" in src)
 
 
+def test_select_tab_dynamic_priority():
+    print("[7] _select_tab 内容校验模式：OCR 优先 → 中点 → 固定坐标兜底")
+    import game_auto.runtime.foreground_flow_runner as ffr
+    import game_auto.runtime.monthly_exchange as mx
+
+    step = {
+        "tab_between_texts": ["余波珊瑚", "聆听星声"],
+        "tab_point_frac": [0.4346, 0.1603],
+        "tab_content_markers": ["调频仪", "高级共鸣促剂", "中频蚀语声核"],
+    }
+    log = logging.getLogger("suite")
+
+    # (a) 4 页签联动期：OCR 命中右移后的「残振珊瑚」，忽略旧的 3 页签固定坐标
+    clicks_list = []
+
+    def _rec_click(_hwnd, x, y, clicks=1):
+        del clicks
+        clicks_list.append((x, y))
+
+    with mock.patch.object(mx, "_content_markers_present", side_effect=[None, "调频仪"]), \
+         mock.patch.object(mx, "_locate_ocr", return_value=(1153, 163)), \
+         mock.patch.object(mx, "_frac_point", return_value=(834, 173)) as frac_mock, \
+         mock.patch.object(mx, "_sleep", return_value=True), \
+         mock.patch.object(ffr, "_click_window_local", side_effect=_rec_click):
+        ok, msg = mx._select_tab(log, 1, step, "海市兑换", "残振珊瑚", "", (), (), None)
+    check("OCR 命中直接点新位置而非旧固定坐标", ok and clicks_list == [(1153, 163)] and frac_mock.call_count == 0,
+          (ok, msg, clicks_list, frac_mock.call_count))
+
+    # (b) OCR 认错目标页签文字 → 用相邻页签中点
+    clicks_list.clear()
+
+    def _ocr_between(_log, _hwnd, text, _timeout, _stop):
+        return {"余波珊瑚": (835, 165), "聆听星声": (1473, 163)}.get(text)
+
+    with mock.patch.object(mx, "_content_markers_present", side_effect=[None, "调频仪"]), \
+         mock.patch.object(mx, "_locate_ocr", side_effect=_ocr_between), \
+         mock.patch.object(mx, "_frac_point", return_value=(834, 173)) as frac_mock, \
+         mock.patch.object(mx, "_sleep", return_value=True), \
+         mock.patch.object(ffr, "_click_window_local", side_effect=_rec_click):
+        ok, msg = mx._select_tab(log, 1, step, "海市兑换", "残振珊瑚", "", (), (), None)
+    check("目标 OCR 失配 → 落相邻中点 (1154, 164)", ok and clicks_list == [(1154, 164)] and frac_mock.call_count == 0,
+          (ok, msg, clicks_list, frac_mock.call_count))
+
+    # (c) OCR 与中点都失配 → 回退 tab_point_frac（兼容异环「迷迭兑换」→「迷送兑换」）
+    clicks_list.clear()
+    with mock.patch.object(mx, "_content_markers_present", side_effect=[None, "资深猎人攻略"]), \
+         mock.patch.object(mx, "_locate_ocr", return_value=None), \
+         mock.patch.object(mx, "_frac_point", return_value=(846, 172)) as frac_mock, \
+         mock.patch.object(mx, "_sleep", return_value=True), \
+         mock.patch.object(ffr, "_click_window_local", side_effect=_rec_click):
+        ok, msg = mx._select_tab(
+            log, 1, {"tab_point_frac": [0.441, 0.16], "tab_content_markers": ["资深猎人攻略"]},
+            "迷迭兑换", "迷迭兑换", "", (), (), None,
+        )
+    check("OCR/中点全失配 → 回退固定比例坐标", ok and clicks_list == [(846, 172)] and frac_mock.call_count == 1,
+          (ok, msg, clicks_list, frac_mock.call_count))
+
+
 def main():
     test_limit_pattern()
     test_calendar_key_generic()
@@ -204,6 +262,7 @@ def main():
     test_delegation()
     test_switch_window_wait()
     test_wiring()
+    test_select_tab_dynamic_priority()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

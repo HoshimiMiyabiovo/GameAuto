@@ -15,6 +15,37 @@ class DailyView:
     """每日进度、失败记录、签到状态与签到按钮实现。"""
     # ── Daily progress slots ──────────────────────────────────────
 
+    @Slot(result=str)
+    def getDailyGameOptions(self) -> str:
+        """从游戏档案注册表动态返回每日进度页的游戏列表（JSON 数组）。
+
+        字段：
+          - key / name: game_key 与 display_name（唯一真值来源 games.registry）
+          - supports_api: clients.daily_checker.check_games_progress 是否支持在线查询
+          - has_parser: 是否注册了本地脚本日志解析器
+          - checked: 默认勾选态（仅在线接口游戏默认勾选刷新）
+        """
+        # 与 clients/daily_checker.py 的 check_games_progress 分支保持一致
+        api_supported = frozenset({
+            "genshin", "honkai_sr", "zzz", "wuwa", "endfield", "nte",
+        })
+        try:
+            from ...games import iter_profiles
+            items = []
+            for p in iter_profiles():
+                supports_api = p.game_key in api_supported
+                items.append({
+                    "key": p.game_key,
+                    "name": p.display_name,
+                    "supports_api": supports_api,
+                    "has_parser": bool(p.daily_parser),
+                    "checked": supports_api,
+                })
+            return json.dumps(items, ensure_ascii=False)
+        except Exception as exc:
+            logger.warning("[Bridge] 读取每日进度游戏列表失败: %s", exc)
+            return "[]"
+
     @Slot(str)
     def checkDailyProgress(self, games_json: str):
         """查询每日进度。games_json: ["genshin","honkai_sr","zzz",...]"""

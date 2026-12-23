@@ -53,9 +53,10 @@ def _run(pages, deadline_sec=480.0, map_ok=True):
         state["i"] += 1
         return seq[i], [{"text": f"page={seq[i]}", "confidence": 0.9, "center": (0, 0)}]
 
-    saved = (be.time, bf._page_now, be._echo_map_confirmed, be._echo_result_frame,
+    saved = (be.time, be._sleep, bf._page_now, be._echo_map_confirmed, be._echo_result_frame,
              be._echo_defeat_frame)
     be.time = fake
+    be._sleep = lambda s, stop_check=None: (fake.sleep(s) or True)
     bf._page_now = page_now
     be._echo_map_confirmed = lambda items: map_ok and "page=map" in str(items)
     be._echo_result_frame = lambda items: False
@@ -65,7 +66,8 @@ def _run(pages, deadline_sec=480.0, map_ok=True):
             LOG, 1, None, fake.time() + deadline_sec
         )
     finally:
-        be.time, bf._page_now, be._echo_map_confirmed, be._echo_result_frame, be._echo_defeat_frame = saved
+        (be.time, be._sleep, bf._page_now, be._echo_map_confirmed,
+         be._echo_result_frame, be._echo_defeat_frame) = saved
     return ok, reason, fake.t - 1000.0
 
 

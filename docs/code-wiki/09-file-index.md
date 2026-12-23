@@ -246,6 +246,7 @@
 |---|---|---|
 | `ui/bridge.py` | 1019 | `UiBridge` 核心状态/属性/信号/事件总线 |
 | `ui/bridge_views/activities.py` | 113 | 活动提醒槽 |
+| `ui/bridge_views/agent_control.py` | 122 | Agent 控制面槽：状态上报、启停/暂停/跳过、截图 OCR、租约下点击按键、受控重启编排 |
 | `ui/bridge_views/automation.py` | 770 | 一条龙/定时/更新补跑/羊毛槽；批次与收尾服务的事件翻译 |
 | `ui/bridge_views/click_sequence.py` | 629 | 点击录制/回放槽 |
 | `ui/bridge_views/common.py` | 52 | 共用 tone/logger/掩码工具 |
@@ -271,10 +272,31 @@
 | `ui/webui/api/wool.py` | 113 | 羊毛状态/运行/开关 |
 | `ui/webui/api/clickseq.py` | 82 | 序列列表/播放/删除/恢复 |
 
-`ui/qml/`：`Main.qml` + 15 个 views + 9 个 components（共 25 个 `.qml`，约 1.0 万行），
+`ui/qml/`：`Main.qml` + 15 个 views + 11 个 components（共 27 个 `.qml`，约 1.0 万行），
 清单见 [06-ui.md](06-ui.md) 第 2 节。
 
-## 10. `maintenance/` 维护脚本
+## 10. `agent/` 本地控制面（MCP / CLI / 回环网关）
+
+给本机 AI 的受控入口：默认关闭（`agent.enabled=false`），只绑 `127.0.0.1`，每请求一次性
+Bearer token、权限分档 + 审计 JSONL。协议、路由与启用方式见
+[../agent/README.md](../agent/README.md)。
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `agent/__init__.py` | 19 | 子包声明 |
+| `agent/protocol.py` | 82 | 默认配置、权限范围、`AgentError` 错误码 → HTTP 状态 |
+| `agent/runtime_info.py` | 114 | 运行时发现文件（pid/port/token）读写与清理 |
+| `agent/events.py` | 86 | 内存有界事件环（游标 = 单调事件 id）+ 长轮询 |
+| `agent/host.py` | 788 | `GuiAgentHost`：落到 UiBridge / 控制器 / WebUI state / WorkflowDB / desktop |
+| `agent/desktop.py` | 351 | 窗口级原语：目标窗口解析、WGC/区域截图、onnxocr OCR、守卫点击、扫描码按键 |
+| `agent/gateway.py` | 373 | FastAPI 回环网关：鉴权、Host/Origin 校验、权限分档、审计 JSONL、路由 |
+| `agent/client.py` | 305 | 发现文件 + HTTP 客户端（CLI 与 MCP 共用） |
+| `agent/cli.py` | 442 | `python -m game_auto.agent.cli <子命令>` |
+| `agent/mcp_server.py` | 312 | MCP stdio 服务器（按行 JSON-RPC 2.0） |
+| `agent/tools.json` | — | MCP 工具 schema（由 `mcp_server.py` 加载） |
+| `agent/server.py` | 206 | GUI 侧启停网关、写/删发现文件、端口被占 fail-closed |
+
+## 11. `maintenance/` 维护脚本
 
 | 文件 | 行数 | 职责 |
 |---|---|---|
@@ -288,7 +310,7 @@
 
 ---
 
-## 11. 仓库其他目录
+## 12. 仓库其他目录
 
 ### `tests/`（文件数与行数见 [项目说明文档 §16](../项目说明文档.md)）
 
@@ -318,13 +340,13 @@
 
 | 路径 | 用途 |
 |---|---|
-| `scripts/start/00_START_GUI_ADMIN.bat` | GUI 入口 |
-| `scripts/start/00_START_CLI_ADMIN.bat` | CLI 入口 |
-| `scripts/start/00_START_FLET_ADMIN.bat` | Flet 回退入口 |
-| `scripts/start/10_OPEN_PROJECT_HOME.bat` | 打开项目目录 |
-| `scripts/launchers/start_gui_admin.bat` | 提权 + `python -m game_auto.app.gui` |
-| `scripts/launchers/start_cli_admin.bat` | 提权 + `python -m game_auto.app.cli` |
-| `scripts/launchers/start_flet_admin.bat` | 提权 + Flet 入口 |
+| `scripts/start/00_START_GUI_ADMIN.bat` | GUI 入口（直接转调 launchers） |
+| `scripts/start/00_START_CLI_ADMIN.bat` | CLI 入口（直接转调 launchers） |
+| `scripts/start/00_START_FLET_ADMIN.bat` | Flet 命名兼容入口（改启 QML GUI） |
+| `scripts/start/10_OPEN_PROJECT_HOME.bat` | 打开项目目录（直接转调 launchers） |
+| `scripts/launchers/_launcher_common.bat` | GUI/CLI 共享启动体（仓库根解析、PYTHONPATH、解释器选择、UAC 自提权、异常 pause） |
+| `scripts/launchers/start_gui_admin.bat` | 设好 MODE/模块名后调用共享体 → `python -m game_auto.app.gui` |
+| `scripts/launchers/start_cli_admin.bat` | 设好 MODE/模块名后调用共享体 → `python -m game_auto.app.cli` |
 | `scripts/launchers/open_project_home.bat` | explorer 打开仓库 |
 
 ### `assets/`

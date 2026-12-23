@@ -28,6 +28,30 @@
   改成 `starrail_enter_main`（去月卡/欢迎弹窗 + 主界面连续 2 次命中），第 2 步是
   `monthly_exchange` 余烬兑换（见「商店兑换每月采购」一节）。
 
+### 崩铁日报解析：三月七日志目录自愈（2026-12-22）
+
+- **三月七 12-19 升级 v2026.12.16 后把设置/账号/记录搬进 `userdata/`**，日志目录随之
+  从 `<根>/logs` 迁到 `<根>/userdata/logs`（旧的 `logs/` 目录整个消失）。三月七还会
+  自更新换版本目录（`<根>` 名带版本号），任何写死的绝对路径下次升级即失效。
+- **事故**：12-22 崩铁被判「游戏进程已退出，但脚本本次没有产出报告」——实际当天日常
+  全部跑完（三月七 run json 里 redemption/activity/power/reward/daily 五项全 success，
+  12:11:45~12:17:30）。原因是 `app_config` 缓存的 `starrail_daily_log_monitor.log_dir`
+  指向已不存在的旧目录 → 日报解析器 `find_today_starrail_log()` 返回 None → 监控按
+  「没交作业」收口，把已完成的任务判成失败。
+- **修法（三处同改，缺一不可）**：
+  1. 新增 `services/march7th_paths.py`：按「安装根 + 目录约定」实时解析，
+     `<根>/userdata/logs` 优先、`<根>/logs` 兜底；安装根取环境变量
+     `GAMEAUTO_MARCH7TH_ROOT` 或 app_config 里 March7th 启动器路径的父目录。
+  2. `services/starrail_daily_parser.py` 的 `_starrail_log_dir()` 改为**缓存优先、
+     失效即自愈**：配置的目录还在就用它，不在就实时重新定位。
+  3. `settings/discovery.py` 的 `MONITOR_CONFIG_KEYS` 纳入 `starrail_daily_log_monitor`，
+     让路径发现能自动修它的 `log_dir`（此前该键不在表里 → 发现层从不碰它）；档案侧
+     补 `file_pattern: "20??-??-??.log"`，避免发现层按名搜索时命中三月七自带的
+     `3rdparty/Auto_Simulated_Universe/logs`（游戏本体日志，不是脚本日志）。
+- `runtime/external_handoff.py` 的 `resolve_march7th_root()` 改为薄转发到
+  `services/march7th_paths.py`，三月七路径解析全库只有一份实现。
+- 回归 `tests/suite_hsr_stale_logdir_20261222.py`（18 项）。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

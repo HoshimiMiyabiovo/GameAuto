@@ -30,6 +30,7 @@ from .defaults import (
     DEFAULT_APP_ORDER,
     DEFAULT_BAIJING_CAT_EXCHANGE,
     DEFAULT_GAME_SHOT,
+    DEFAULT_GENSHIN_UNLOCKER,
     DEFAULT_NIKKI_CRYSTAL_EXCHANGE,
     DEFAULT_NIKKI_RESONANCE_SHOP,
     DEFAULT_QBITTORRENT,
@@ -188,6 +189,7 @@ def _default_config() -> Dict:
         "qbittorrent": copy.deepcopy(DEFAULT_QBITTORRENT),
         "script_tools": copy.deepcopy(DEFAULT_SCRIPT_TOOLS),
         "game_shot": copy.deepcopy(DEFAULT_GAME_SHOT),
+        "genshin_unlocker": copy.deepcopy(DEFAULT_GENSHIN_UNLOCKER),
         # Agent 本地控制面默认关闭（agent.enabled=false），开启后需重启 GUI
         "agent": copy.deepcopy(DEFAULT_AGENT_CONFIG),
         "log": {"dir": "data/logs", "file": "auto_runner.log", "backup_count": 0},
@@ -481,6 +483,11 @@ def get_script_tools_config() -> Dict:
     return load().get("script_tools", copy.deepcopy(DEFAULT_SCRIPT_TOOLS))
 
 
+def get_genshin_unlocker_config() -> Dict:
+    """原神 FufuLauncher.UnlockerIsland 插件注入配置。"""
+    return load().get("genshin_unlocker", copy.deepcopy(DEFAULT_GENSHIN_UNLOCKER))
+
+
 def get_log_config() -> Dict:
     cfg = load().get("log", {})
     return {
@@ -522,6 +529,10 @@ def update_qbittorrent(data: Dict) -> None:
 
 def update_script_tools_config(data: Dict) -> None:
     update_config(lambda cfg: cfg.__setitem__("script_tools", data))
+
+
+def update_genshin_unlocker_config(data: Dict) -> None:
+    update_config(lambda cfg: cfg.__setitem__("genshin_unlocker", data))
 
 
 def update_log_config(data: Dict) -> None:

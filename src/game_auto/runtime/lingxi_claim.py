@@ -43,6 +43,17 @@ from .window_ops import (
     window_rect as _window_rect,
 )
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 # 卡片锚点词：确认左下角那块是「AI每日畅想计划」卡片，而不是别处的「立即领取」。
@@ -258,16 +269,19 @@ def _close_success_dialog(
             return True
         button = close_button_block(dialog_region_blocks(results, rect))
         if button is None:
-            time.sleep(0.4)
+            if not _sleep(0.4, stop_check):
+                return False
             continue
         point = button.get("center")
         if not point:
-            time.sleep(0.4)
+            if not _sleep(0.4, stop_check):
+                return False
             continue
         _click(hwnd, *_to_local(rect, point))
         clicked = True
         logger.info("[灵犀] 已点击成功弹窗「关闭」 @ (%d, %d)", point[0], point[1])
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return False
     if clicked:
         logger.warning("[灵犀] 成功弹窗 %ds 内未消失（领取已确认，继续）", int(CLOSE_WAIT_SEC))
     return False

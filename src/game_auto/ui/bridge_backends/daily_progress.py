@@ -240,9 +240,56 @@ def _run_daily_check_backend(bridge, game_keys: List[str]):
             })
 
         bridge._inject_external_log_progress(games_data)
+        # 保留今日已在 tracker 中但不在本次 API 刷新范围内的游戏/独立流程记录，
+        # 避免点「刷新每日进度」后白荆/因缘精灵/逆水寒/薅羊毛等卡片突然消失。
+        date_key = ""
+        if tracker is not None:
+            try:
+                from ...games import get_profile
+                from ...settings import resolve_game_key
+                from ...settings.defaults import GAME_KEYS
+
+                snap = tracker.load_today()
+                date_key = snap.date_key or ""
+                present = {resolve_game_key(g.get("game_key", "")) for g in games_data}
+                for game in snap.games:
+                    gk = resolve_game_key(game.game_key)
+                    if gk in present:
+                        continue
+                    tasks_data = []
+                    for task in game.tasks:
+                        t_extra = task.extra if isinstance(task.extra, dict) else {}
+                        t_current, t_total = bridge._extract_task_counts(t_extra)
+                        tasks_data.append({
+                            "task_key": task.task_key,
+                            "task_name": task.task_name,
+                            "status": task.status,
+                            "message": task.message,
+                            "current": t_current,
+                            "total": t_total,
+                            "verify_image": t_extra.get("verify_image") if isinstance(t_extra.get("verify_image"), str) else None,
+                            "verify_image_url": _resolve_verify_image_url(t_extra.get("verify_image")),
+                            "extra": t_extra,
+                        })
+                    games_data.append({
+                        "game_key": gk,
+                        "game_name": game.game_name or GAME_KEYS.get(gk, gk),
+                        "uid": game.uid,
+                        "nickname": game.nickname,
+                        "is_all_success": game.is_all_success,
+                        "has_failed": game.has_failed,
+                        "progress_percent": game.progress_percent,
+                        "tasks": tasks_data,
+                        "errors": list(game.errors or []),
+                        "is_workflow": get_profile(gk) is None,
+                    })
+                    present.add(gk)
+            except Exception as exc:
+                logger.warning("[Bridge] 合并今日其他进度记录失败: %s", exc)
+        _tag_workflow_flags(games_data)
         bridge._inject_sign_task_into_games(games_data)
         bridge._attach_completion_state(games_data)
-        bridge.emit_event("daily_progress", games=games_data, date_key="")
+        bridge.emit_event("daily_progress", games=games_data, date_key=date_key)
         bridge.emit_event("status", title="查询完成",
                         body=f"已查询 {len(games_data)} 款游戏",
                         tone=TONE_SUCCESS)
@@ -251,6 +298,33 @@ def _run_daily_check_backend(bridge, game_keys: List[str]):
         logger.exception("[Bridge] 每日进度查询失败")
         bridge.emit_event("status", title="查询失败", body=str(exc), tone=TONE_DANGER)
         bridge.emit_event("toast", message=f"查询失败: {exc}", color="#b04b44")
+
+
+def _resolve_verify_image_url(v_rel: Any):
+    """将验证截图相对/绝对路径转为 file:// URI；不存在返回 None。"""
+    if not isinstance(v_rel, str) or not v_rel:
+        return None
+    try:
+        from pathlib import Path as _P
+        from ...settings.paths import BASE_DIR as _BD
+        p = _P(v_rel)
+        if not p.is_absolute():
+            p = _BD / v_rel
+        return p.as_uri() if p.exists() else None
+    except Exception:
+        return None
+
+
+def _tag_workflow_flags(games_data: List[Dict[str, Any]]) -> None:
+    """按游戏档案注册表标记 is_workflow（不在注册表内即独立流程，如 CJFlow/WoolFlow）。"""
+    try:
+        from ...games import get_profile
+    except Exception:
+        return
+    for g in games_data or []:
+        if "is_workflow" not in g:
+            gk = str(g.get("game_key") or "")
+            g["is_workflow"] = get_profile(gk) is None
 
 
 def _serialize_snapshot_games(bridge, snapshot) -> List[Dict[str, Any]]:
@@ -380,21 +454,7 @@ def _load_daily_progress_backend(bridge):
                 t_current, t_total = bridge._extract_task_counts(t_extra)
                 # 白荆验证截图：extra.verify_image 为相对路径，需转 file:// 供 QML Image
                 v_rel = t_extra.get("verify_image") if isinstance(t_extra.get("verify_image"), str) else None
-                v_url = None
-                if v_rel:
-                    try:
-                        from pathlib import Path as _P
-                        from ...settings.paths import BASE_DIR as _BD
-                        # 兼容相对/绝对两种写法
-                        p = _P(v_rel)
-                        if not p.is_absolute():
-                            p = _BD / v_rel
-                        if p.exists():
-                            v_url = p.as_uri()
-                        else:
-                            v_url = None
-                    except Exception:
-                        v_url = None
+                v_url = _resolve_verify_image_url(v_rel)
                 tasks_data.append({
                     "task_key": task.task_key,
                     "task_name": task.task_name,
@@ -431,6 +491,7 @@ def _load_daily_progress_backend(bridge):
         games_data = list(merged_games.values())
 
         bridge._inject_external_log_progress(games_data)
+        _tag_workflow_flags(games_data)
         bridge._inject_sign_task_into_games(games_data)
         bridge._attach_completion_state(games_data)
         bridge.emit_event("daily_progress", games=games_data, date_key=snapshot.date_key)

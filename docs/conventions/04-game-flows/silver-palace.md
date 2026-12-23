@@ -163,6 +163,23 @@
   离线回归 `tests/suite_silver_palace_one_dragon_20261221.py`；**未实机跑过 bootstrap 链路**
   （需管理员 GameAuto + 游戏停在标题页/加载页时验收）。
 
+- 2026-12-22 **一条龙跑完后残留客户端霸占前台 → 本轮拉起的客户端跑完就关**：
+  `module_mode.close_game=False` 原本是「跑完停在主世界、用户想接着玩」，但 GameAuto
+  自己经官方启动器拉起的客户端会**全屏占着前台**，直到下一个任务自己清理它
+  ——12-22 白银之城客户端（PID 18868）从 12:04:42 一直活到 12:32:27，期间把崩铁
+  12:17:53 的整屏取证拍成了白银之城的画面（崩铁游戏 12:17:30 已自行退出，取证时
+  前台只剩白银之城）。
+  **用户口径「一条龙打完就关」**：收尾按归属分三档（`_settle_leftover_game_window`）
+  ——① 本轮由 GameAuto 经启动器拉起的客户端（`_module_game_launch_owned=True`，
+  `_monitor_module_task` 写进 `runtime_processes["game_owned"]`）**直接关闭**（含子
+  进程树，走 `safe_kill_process`，关闭后再扫杀可能弹出的启动器/更新窗），用户想玩
+  再自己启动；② 任务开始时游戏已在跑（用户自己的实例，`False`）**一律不动**，不杀
+  进程也不动窗口；③ 归属未知（`script_starts_game` 交给脚本拉起等）或关闭没成功时
+  退回最小化（`_minimize_leftover_game_window`），只回收前台占用。认领按 PID + 进程名
+  + 创建时间三重核对，PID 被系统回收给别人时绝不动手。「跑完关游戏」开关（`close_game`）
+  因此只管「你自己开着的实例」：关掉它时本轮拉起的客户端照样会关。
+  回归 `tests/suite_hsr_stale_logdir_20261222.py` [4]~[7]（30 项）。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

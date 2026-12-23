@@ -25,7 +25,7 @@ from PIL import ImageOps, ImageEnhance, ImageDraw, Image, ImageFont
 import numpy as np
 from ..settings.paths import (
     OCR_DEBUG_DIR, TEMPLATES_DIR, TESSDATA_DIR, TESSERACT_EXE,
-    WORKFLOW_DB_PATH as PROJECT_WORKFLOW_DB_PATH,
+    WORKFLOW_DB_PATH as PROJECT_WORKFLOW_DB_PATH, windows_fonts_dir,
 )
 from ..services.file_ownership import ensure_owner_full_control
 
@@ -920,9 +920,10 @@ def _debug_overlay_enabled() -> bool:
 
 
 def _load_debug_font(size: int):
-    for path in ("C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf"):
+    fonts_dir = windows_fonts_dir()
+    for name in ("msyh.ttc", "simhei.ttf"):
         try:
-            return ImageFont.truetype(path, size)
+            return ImageFont.truetype(os.path.join(fonts_dir, name), size)
         except Exception:
             continue
     return ImageFont.load_default()

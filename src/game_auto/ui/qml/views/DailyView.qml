@@ -19,17 +19,116 @@ Item {
     property int statsDays: 30
     property bool historyLoading: false
 
-    // ── Game options ──
-    property var gameOptions: [
-        { key: "genshin",   name: "原神",       checked: true },
-        { key: "honkai_sr", name: "星穹铁道",   checked: true },
-        { key: "zzz",       name: "绝区零",     checked: true },
-        { key: "wuwa",      name: "鸣潮",       checked: true },
-        { key: "nikki",     name: "无限暖暖",   checked: true },
-        { key: "endfield",  name: "终末地",     checked: true },
-        { key: "nte",       name: "异环",       checked: true },
-        { key: "baijing",   name: "白荆回廊",   checked: true }
-    ]
+    // ── Game options（从 bridge / games.registry 动态加载，不再写死 8 款旧列表）──
+    property var gameOptions: []
+    readonly property var apiGameOptions: {
+        var out = []
+        for (var i = 0; i < root.gameOptions.length; i++) {
+            if (root.gameOptions[i].supports_api) out.push(root.gameOptions[i])
+        }
+        return out
+    }
+    readonly property var localGameOptions: {
+        var out = []
+        for (var i = 0; i < root.gameOptions.length; i++) {
+            if (!root.gameOptions[i].supports_api) out.push(root.gameOptions[i])
+        }
+        return out
+    }
+    // 勾选态映射（key -> bool），仅用于 supports_api 游戏
+    property var selectedApiMap: ({})
+    // 结果筛选：all | completed | failed | pending | unknown | workflow
+    property string statusFilter: "all"
+
+    function loadGameOptions() {
+        var list = []
+        if (typeof bridge.getDailyGameOptions === "function") {
+            try {
+                list = JSON.parse(bridge.getDailyGameOptions() || "[]")
+            } catch(e) {
+                list = []
+            }
+        }
+        root.gameOptions = list
+        var map = {}
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].supports_api) map[list[i].key] = list[i].checked !== false
+        }
+        root.selectedApiMap = map
+    }
+
+    function toggleApiGame(key) {
+        var next = Object.assign({}, root.selectedApiMap)
+        next[key] = !next[key]
+        root.selectedApiMap = next
+    }
+
+    function setAllApiGames(flag) {
+        var next = {}
+        for (var i = 0; i < root.apiGameOptions.length; i++) {
+            next[root.apiGameOptions[i].key] = !!flag
+        }
+        root.selectedApiMap = next
+    }
+
+    function isWorkflowItem(game) {
+        if (!game) return false
+        if (game.is_workflow === true) return true
+        return false
+    }
+
+    function effectiveState(game) {
+        if (!game) return "pending"
+        if (game.not_started === true) return "not_started"
+        var st = game.completion_state
+        if (st === "completed" || st === "failed" || st === "pending" || st === "unknown") return st
+        if (game.is_all_success) return "completed"
+        if (game.has_failed) return "failed"
+        return "pending"
+    }
+
+    readonly property var workflowItems: {
+        var games = root.progressData.games || []
+        var out = []
+        for (var i = 0; i < games.length; i++) {
+            if (root.isWorkflowItem(games[i])) out.push(games[i])
+        }
+        return out
+    }
+
+    readonly property var statusCounts: {
+        var games = root.progressData.games || []
+        var c = { all: games.length, completed: 0, failed: 0, pending: 0, unknown: 0, not_started: 0, workflow: 0 }
+        for (var i = 0; i < games.length; i++) {
+            if (root.isWorkflowItem(games[i])) c.workflow++
+            var st = root.effectiveState(games[i])
+            if (c[st] !== undefined) c[st]++
+        }
+        return c
+    }
+
+    readonly property var filteredGames: {
+        var games = root.progressData.games || []
+        var f = root.statusFilter
+        if (f === "all") return games
+        var out = []
+        for (var i = 0; i < games.length; i++) {
+            if (f === "workflow") {
+                if (root.isWorkflowItem(games[i])) out.push(games[i])
+            } else if (root.effectiveState(games[i]) === f) {
+                out.push(games[i])
+            }
+        }
+        return out
+    }
+
+    readonly property int selectedApiCount: {
+        var n = 0
+        for (var i = 0; i < root.apiGameOptions.length; i++) {
+            if (root.selectedApiMap[root.apiGameOptions[i].key]) n++
+        }
+        return n
+    }
 
     Connections {
         target: bridge
@@ -103,8 +202,9 @@ Item {
         // 失败，旧口径把它计进"失败"不计"完成"；终末地日活跃 100/100 也因
         // "体力 pending"不计完成（2026-10-19 定案：活跃度是唯一准绳，
         // 细枝末节不拖结论）。字段缺失的老数据才回退旧逻辑。
-        var done = 0, failed = 0, pending = 0, unknown = 0, notStarted = 0
+        var done = 0, failed = 0, pending = 0, unknown = 0, notStarted = 0, flowCount = 0
         for (var i = 0; i < games.length; i++) {
+            if (root.isWorkflowItem(games[i])) flowCount++
             // 占位卡片（今日没有任何记录，只为提示"还有哪些没做"）单独计，
             // 不能混进「未完成」——没跑过 ≠ 跑了没做完（2026-12-11）。
             if (games[i].not_started === true) { notStarted++; continue }
@@ -120,7 +220,10 @@ Item {
         var dateKey = root.progressData.date_key || "今日"
         var recorded = games.length - notStarted
         if (recorded === 0) return dateKey + " 暂无记录：" + notStarted + " 款游戏待执行"
-        var txt = dateKey + " 记录：" + recorded + " 款游戏，" + done + " 完成，" + failed + " 失败"
+        var scopeTxt = flowCount > 0
+            ? ((recorded - flowCount) + " 款游戏 · " + flowCount + " 项流程")
+            : (recorded + " 款游戏")
+        var txt = dateKey + " 记录：" + scopeTxt + "，" + done + " 完成，" + failed + " 失败"
         if (pending > 0) txt += "，" + pending + " 未完成"
         if (unknown > 0) txt += "，" + unknown + " 未刷新"
         if (notStarted > 0) txt += "，" + notStarted + " 未开始"
@@ -180,9 +283,9 @@ Item {
 
     function collectSelectedGames() {
         var keys = []
-        for (var i = 0; i < gameOptionsRepeater.count; i++) {
-            var item = gameOptionsRepeater.itemAt(i)
-            if (item && item.checked) keys.push(gameOptions[i].key)
+        for (var i = 0; i < root.apiGameOptions.length; i++) {
+            var k = root.apiGameOptions[i].key
+            if (root.selectedApiMap[k]) keys.push(k)
         }
         return JSON.stringify(keys)
     }
@@ -207,11 +310,11 @@ Item {
                                    : (root.width >= 620 ? 2 : 1))
 
     readonly property int resultCols: {
-        var games = root.progressData.games || []
+        var games = root.filteredGames
         return Math.max(1, Math.min(root.cardCols, games.length))
     }
     readonly property var resultBuckets: root.splitBalanced(
-        root.progressData.games || [], root.resultCols, root.gameWeight)
+        root.filteredGames, root.resultCols, root.gameWeight)
 
     readonly property var failureItems: (root.failuresData.items || []).slice(0, 30)
     readonly property int failureCols: Math.max(1, Math.min(root.cardCols, root.failureItems.length))
@@ -369,8 +472,108 @@ Item {
         bridge.loadRecentFlowFailures(root.failuresDays)
     }
 
+    function gameHeaderTint(game) {
+        if (!game) return Theme.bgSubtle
+        if (game.not_started === true) return Theme.bgSubtle
+        var st = root.effectiveState(game)
+        if (st === "completed") return Theme.successSoft
+        if (st === "failed") return Theme.dangerSoft
+        if (st === "pending") return Theme.warningSoft
+        return Theme.bgSubtle
+    }
+
+    function gameBorderColor(game) {
+        if (!game) return Theme.border
+        var st = root.effectiveState(game)
+        if (st === "completed") return "#bbf7d0"
+        if (st === "failed") return "#fecaca"
+        if (st === "pending") return "#fde68a"
+        return Theme.border
+    }
+
+    // 卡片内任务行状态图标辅助（使用 HuskarUI 内置矢量图标，避免不同字体缺字变方框）
+    function taskIconSource(task) {
+        if (!task) return HusIcon.ClockCircleOutlined
+        if (task.is_sign_task === true) {
+            if (task.status === "failed") return HusIcon.ExclamationCircleOutlined
+            return HusIcon.MailOutlined
+        }
+        var s = task.status
+        var cur = task.current
+        var tot = task.total
+        if (cur !== undefined && cur !== null &&
+            tot !== undefined && tot !== null && tot > 0 &&
+            cur < tot && (s === "success" || s === "already")) {
+            return HusIcon.ClockCircleOutlined
+        }
+        if (s === "success" || s === "already") return HusIcon.CheckOutlined
+        if (s === "failed") return HusIcon.CloseOutlined
+        if (s === "skipped") return HusIcon.DoubleRightOutlined
+        return HusIcon.ClockCircleOutlined
+    }
+
+    function taskBadgeBg(task) {
+        if (!task) return Theme.bgHover
+        if (task.is_sign_task === true) {
+            if (task.status === "failed") return Theme.dangerSoft
+            if (task.status === "success" || task.status === "already") return Theme.successSoft
+            return Theme.bgHover
+        }
+        var s = task.status
+        var cur = task.current
+        var tot = task.total
+        if (cur !== undefined && cur !== null &&
+            tot !== undefined && tot !== null && tot > 0 &&
+            cur < tot && (s === "success" || s === "already")) {
+            return Theme.warningSoft
+        }
+        if (s === "success" || s === "already") return Theme.successSoft
+        if (s === "failed") return Theme.dangerSoft
+        if (s === "skipped") return Theme.bgHover
+        return Theme.warningSoft
+    }
+
+    function taskBadgeColor(task) {
+        if (!task) return Theme.textTertiary
+        if (task.is_sign_task === true) {
+            if (task.status === "failed") return Theme.danger
+            if (task.status === "success" || task.status === "already") return Theme.accent
+            return Theme.textTertiary
+        }
+        var s = task.status
+        var cur = task.current
+        var tot = task.total
+        if (cur !== undefined && cur !== null &&
+            tot !== undefined && tot !== null && tot > 0 &&
+            cur < tot && (s === "success" || s === "already")) {
+            return Theme.warning
+        }
+        if (s === "success" || s === "already") return Theme.success
+        if (s === "failed") return Theme.danger
+        if (s === "skipped") return Theme.textSecondary
+        return Theme.warning
+    }
+
+    function taskBadgeBorder(task) {
+        if (!task) return "transparent"
+        if (task.is_sign_task === true) return Theme.border
+        if (task.status === "already") return "#bbf7d0"
+        if (task.status === "failed") return "#fecaca"
+        if (task.status === "skipped") return Theme.border
+        return "transparent"
+    }
+
+    function hasMeter(task) {
+        if (!task || task.is_sign_task === true) return false
+        var cur = task.current
+        var tot = task.total
+        return cur !== undefined && cur !== null &&
+               tot !== undefined && tot !== null && tot > 0
+    }
+
     Component.onCompleted: {
         _lastLoadTs = Date.now()
+        root.loadGameOptions()
         bridge.loadDailyProgress()
         bridge.loadDailyDates()
         bridge.loadDailyStats(root.statsDays)
@@ -435,7 +638,9 @@ Item {
                                 font.bold: true
                             }
                             HusText {
-                                text: "统一查询原神 / 星铁 / 绝区零 / 鸣潮 / 暖暖 / 终末地 / 异环 / 白荆回廊的每日完成度（含白荆验证截图）。"
+                                text: root.gameOptions.length > 0
+                                    ? ("覆盖 " + root.gameOptions.length + " 款已注册游戏与当日独立流程：勾选接口项可实时刷新便笺，其余自动汇总脚本与本地日志。")
+                                    : "统一查询已注册游戏与独立流程的每日完成度（支持验证截图预览）。"
                                 font.pixelSize: Math.round(13 * root.fs)
                                 color: Theme.textSecondary
                                 elide: Text.ElideRight
@@ -451,7 +656,9 @@ Item {
                             onClicked: bridge.loadDailyProgress()
                         }
                         HusButton {
-                            text: "刷新每日进度"
+                            text: root.selectedApiCount > 0 && root.selectedApiCount < root.apiGameOptions.length
+                                  ? ("刷新所选 (" + root.selectedApiCount + ")")
+                                  : "刷新每日进度"
                             type: HusButton.Type_Primary
                             enabled: !root.isLoading
                             Layout.alignment: Qt.AlignTop
@@ -463,38 +670,228 @@ Item {
                     }
 
                     Rectangle {
+                        visible: root.gameOptions.length > 0 || root.workflowItems.length > 0
                         Layout.fillWidth: true
                         Layout.preferredHeight: 1
                         color: Theme.hairline
                     }
 
+                    // ── 接口查询范围（可勾选刷新）──
                     RowLayout {
+                        visible: root.apiGameOptions.length > 0
                         Layout.fillWidth: true
                         spacing: 10
 
                         HusText {
-                            text: "查询范围"
+                            text: "接口刷新"
                             font.pixelSize: Math.round(12 * root.fs)
+                            font.bold: true
                             color: Theme.textSecondary
+                            Layout.preferredWidth: Math.round(56 * root.fs)
                             Layout.alignment: Qt.AlignTop
                             Layout.topMargin: 5
                         }
 
-                        // 勾选项按列铺满整行：宽屏 8 列一行排开，窄屏自动降列换行
-                        GridLayout {
+                        Flow {
+                            id: apiOptionsFlow
                             Layout.fillWidth: true
-                            columns: root.width >= 1240 ? 8 : (root.width >= 760 ? 4 : 2)
-                            columnSpacing: 12
-                            rowSpacing: 6
+                            Layout.preferredHeight: implicitHeight
+                            spacing: 8
 
                             Repeater {
                                 id: gameOptionsRepeater
-                                model: root.gameOptions
-                                HusCheckBox {
-                                    text: modelData.name
-                                    checked: modelData.checked
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 1
+                                model: root.apiGameOptions
+
+                                Rectangle {
+                                    id: apiPill
+                                    readonly property bool isChecked: !!root.selectedApiMap[modelData.key]
+                                    width: pillRow.implicitWidth + 18
+                                    height: 28
+                                    radius: 14
+                                    color: apiPill.isChecked ? Theme.bgSelected : Theme.bgSubtle
+                                    border.color: apiPill.isChecked ? Theme.accent : Theme.border
+                                    border.width: 1
+
+                                    RowLayout {
+                                        id: pillRow
+                                        anchors.centerIn: parent
+                                        spacing: 6
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 14
+                                            Layout.preferredHeight: 14
+                                            radius: 4
+                                            color: apiPill.isChecked ? Theme.accent : "transparent"
+                                            border.color: apiPill.isChecked ? Theme.accent : Theme.borderStrong
+                                            border.width: 1
+
+                                            HusIconText {
+                                                anchors.centerIn: parent
+                                                visible: apiPill.isChecked
+                                                iconSource: HusIcon.CheckOutlined
+                                                iconSize: Math.round(9 * root.fs)
+                                                color: "white"
+                                            }
+                                        }
+
+                                        HusText {
+                                            text: modelData.name
+                                            font.pixelSize: Math.round(12 * root.fs)
+                                            color: apiPill.isChecked ? Theme.accentStrong : Theme.textSecondary
+                                            font.bold: apiPill.isChecked
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.toggleApiGame(modelData.key)
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.alignment: Qt.AlignTop
+                            Layout.topMargin: 4
+                            spacing: 8
+
+                            HusText {
+                                text: "全选"
+                                font.pixelSize: Math.round(12 * root.fs)
+                                color: Theme.accent
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.setAllApiGames(true)
+                                }
+                            }
+                            HusText {
+                                text: "·"
+                                font.pixelSize: Math.round(12 * root.fs)
+                                color: Theme.textDisabled
+                            }
+                            HusText {
+                                text: "清空"
+                                font.pixelSize: Math.round(12 * root.fs)
+                                color: Theme.textSecondary
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.setAllApiGames(false)
+                                }
+                            }
+                        }
+                    }
+
+                    // ── 日志 / 本地记录游戏（自动同步注册表，无需也不支持接口勾选）──
+                    RowLayout {
+                        visible: root.localGameOptions.length > 0
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        HusText {
+                            text: "日志/本地"
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: Theme.textTertiary
+                            Layout.preferredWidth: Math.round(56 * root.fs)
+                            Layout.alignment: Qt.AlignTop
+                            Layout.topMargin: 4
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: implicitHeight
+                            spacing: 6
+
+                            Repeater {
+                                model: root.localGameOptions
+
+                                Rectangle {
+                                    width: localChipRow.implicitWidth + 16
+                                    height: 24
+                                    radius: 12
+                                    color: Theme.bgSubtle
+                                    border.color: Theme.hairline
+                                    border.width: 1
+
+                                    RowLayout {
+                                        id: localChipRow
+                                        anchors.centerIn: parent
+                                        spacing: 5
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 5
+                                            Layout.preferredHeight: 5
+                                            radius: 3
+                                            color: modelData.has_parser ? Theme.info : Theme.textDisabled
+                                        }
+                                        HusText {
+                                            text: modelData.name
+                                            font.pixelSize: Math.round(11 * root.fs)
+                                            color: Theme.textSecondary
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ── 当日独立流程（非游戏项，仅在今日记录存在时展示，确保上下完全对应）──
+                    RowLayout {
+                        visible: root.workflowItems.length > 0
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        HusText {
+                            text: "独立流程"
+                            font.pixelSize: Math.round(12 * root.fs)
+                            color: Theme.textTertiary
+                            Layout.preferredWidth: Math.round(56 * root.fs)
+                            Layout.alignment: Qt.AlignTop
+                            Layout.topMargin: 4
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: implicitHeight
+                            spacing: 6
+
+                            Repeater {
+                                model: root.workflowItems
+
+                                Rectangle {
+                                    readonly property bool isSelected: root.statusFilter === "workflow"
+                                    width: wfChipRow.implicitWidth + 16
+                                    height: 24
+                                    radius: 12
+                                    color: isSelected ? Theme.infoSoft : Theme.bgSurface
+                                    border.color: isSelected ? Theme.info : Theme.border
+                                    border.width: 1
+
+                                    RowLayout {
+                                        id: wfChipRow
+                                        anchors.centerIn: parent
+                                        spacing: 5
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 6
+                                            Layout.preferredHeight: 6
+                                            radius: 3
+                                            color: root.gameStripeColor(modelData)
+                                        }
+                                        HusText {
+                                            text: modelData.game_name || modelData.game_key
+                                            font.pixelSize: Math.round(11 * root.fs)
+                                            color: Theme.textSecondary
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.statusFilter = (root.statusFilter === "workflow" ? "all" : "workflow")
+                                    }
                                 }
                             }
                         }
@@ -502,7 +899,7 @@ Item {
                 }
             }
 
-            // ── 查询结果标题行：标题 + 状态摘要 + 底色图例 ──
+            // ── 查询结果标题行：标题 + 状态摘要 + 可点击状态筛选胶囊 ──
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
@@ -523,39 +920,66 @@ Item {
                     Layout.fillWidth: true
                 }
 
-                // 状态色条图例：解释卡片左侧色条，窄窗口隐藏给摘要文字让位
+                // 状态筛选胶囊（兼具图例作用；宽屏显示，窄窗口自动隐藏给摘要文字让位）
                 RowLayout {
-                    visible: root.width >= 820
-                    spacing: 10
+                    visible: root.width >= 760 && (root.progressData.games || []).length > 0
+                    spacing: 6
 
                     Repeater {
-                        model: [
-                            { label: "全部完成", color: Theme.success },
-                            { label: "有失败", color: Theme.danger },
-                            { label: "未完成", color: Theme.warning },
-                            { label: "未开始", color: Theme.textTertiary }
-                        ]
+                        model: {
+                            var c = root.statusCounts
+                            var items = [
+                                { key: "all",       label: "全部",     count: c.all,       color: Theme.text },
+                                { key: "completed", label: "全部完成", count: c.completed, color: Theme.success },
+                                { key: "failed",    label: "有失败",   count: c.failed,    color: Theme.danger },
+                                { key: "pending",   label: "未完成",   count: c.pending,   color: Theme.warning }
+                            ]
+                            if (c.unknown > 0) items.push({ key: "unknown", label: "未刷新", count: c.unknown, color: Theme.textTertiary })
+                            if (c.workflow > 0) items.push({ key: "workflow", label: "独立流程", count: c.workflow, color: Theme.info })
+                            return items
+                        }
 
-                        RowLayout {
-                            spacing: 4
+                        Rectangle {
+                            id: filterPill
+                            readonly property bool active: root.statusFilter === modelData.key
+                            width: filterRow.implicitWidth + 16
+                            height: 24
+                            radius: 12
+                            color: filterPill.active ? Theme.text : Theme.bgSurface
+                            border.color: filterPill.active ? Theme.text : Theme.border
+                            border.width: 1
 
-                            Rectangle {
-                                Layout.preferredWidth: 8
-                                Layout.preferredHeight: 8
-                                radius: 4
-                                color: modelData.color
+                            RowLayout {
+                                id: filterRow
+                                anchors.centerIn: parent
+                                spacing: 5
+
+                                Rectangle {
+                                    visible: modelData.key !== "all"
+                                    Layout.preferredWidth: 7
+                                    Layout.preferredHeight: 7
+                                    radius: 4
+                                    color: filterPill.active ? "white" : modelData.color
+                                }
+                                HusText {
+                                    text: modelData.label + " " + modelData.count
+                                    font.pixelSize: Math.round(11 * root.fs)
+                                    font.bold: filterPill.active
+                                    color: filterPill.active ? "white" : Theme.textSecondary
+                                }
                             }
-                            HusText {
-                                text: modelData.label
-                                font.pixelSize: Math.round(11 * root.fs)
-                                color: Theme.textTertiary
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.statusFilter = (root.statusFilter === modelData.key && modelData.key !== "all" ? "all" : modelData.key)
                             }
                         }
                     }
                 }
             }
 
-            // Empty state
+            // Empty state（无数据）
             HusEmpty {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 160
@@ -563,12 +987,39 @@ Item {
                 description: "暂无数据，请先刷新"
             }
 
+            // 筛选后无匹配卡片时的紧凑提示
+            Rectangle {
+                visible: (root.progressData.games || []).length > 0 && root.filteredGames.length === 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: 72
+                radius: 10
+                color: Theme.bgSurface
+                border.color: Theme.border
+                border.width: 1
+
+                RowLayout {
+                    anchors.centerIn: parent
+                    spacing: 10
+
+                    HusText {
+                        text: "当前筛选条件下没有记录"
+                        font.pixelSize: Math.round(12 * root.fs)
+                        color: Theme.textTertiary
+                    }
+                    HusButton {
+                        text: "显示全部"
+                        type: HusButton.Type_Outlined
+                        onClicked: root.statusFilter = "all"
+                    }
+                }
+            }
+
             // Game result cards：按列均衡铺开（每列独立堆叠，不强制行对齐）
             RowLayout {
                 objectName: "dailyResultsGrid"
                 Layout.fillWidth: true
                 spacing: 12
-                visible: (root.progressData.games || []).length > 0
+                visible: root.filteredGames.length > 0
 
                 Repeater {
                     model: root.resultCols
@@ -675,7 +1126,7 @@ Item {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 8
                                         radius: 4
-                                        color: "#ececee"
+                                        color: Theme.hairline
                                         Rectangle {
                                             anchors.left: parent.left
                                             anchors.top: parent.top
@@ -684,9 +1135,9 @@ Item {
                                             radius: 4
                                             color: {
                                                 var r = modelData.completion_rate || 0
-                                                if (r >= 90) return "#16a34a"
-                                                if (r >= 60) return "#d97706"
-                                                return "#dc2626"
+                                                if (r >= 90) return Theme.success
+                                                if (r >= 60) return Theme.warning
+                                                return Theme.danger
                                             }
                                         }
                                     }
@@ -967,376 +1418,506 @@ Item {
         id: gameCardComponent
 
         Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: gameResultCol.implicitHeight + 24
-            // 卡片底色只跟 completion_state（关键指标口径）走：
-            // 完成=绿、关键指标失败=红、活跃度未满/未刷新=米白。
-            // 俱乐部每日任务失败等细枝末节不染红、不漂绿
-            // （白荆 15/100+俱乐部失败曾被染成红底"有失败"，
-            // 2026-10-19 定案：结论只认活跃度）。
-            // 字段缺失的老数据才回退旧逻辑。
-            color: {
-                var st = modelData.completion_state
-                if (st === "completed") return Theme.successSoft
-                if (st === "failed") return Theme.dangerSoft
-                if (st === "pending") return Theme.bgSurface
-                if (st === "unknown") return Theme.bgSurface
-                return modelData.is_all_success ? Theme.successSoft
-                                                : (modelData.has_failed ? Theme.dangerSoft : Theme.bgSurface)
-            }
-            radius: 10
-            border.color: Theme.border
-            border.width: 1
+            id: gameCard
+            readonly property string cardState: root.effectiveState(modelData)
+            readonly property int subFailedCount: root.failedTaskCount(modelData)
+            readonly property int taskCount: (modelData.tasks || []).length
 
-            // 左侧状态色条：宽屏多列后卡片变小，只靠底色浅色差不够一眼分辨结论
-            Rectangle {
-                anchors.left: parent.left
-                anchors.leftMargin: 5
-                anchors.verticalCenter: parent.verticalCenter
-                width: 3
-                height: Math.max(0, parent.height - 24)
-                radius: 2
-                color: root.gameStripeColor(modelData)
-            }
+            Layout.fillWidth: true
+            Layout.preferredHeight: gameResultCol.implicitHeight
+            // 卡片主体用纯白底提升明细可读性，状态色集中在顶部浅色标题带 + 左侧细色条 + 边框，
+            // 避免 20+ 行高卡片整张铺满浅绿/浅红底色造成视觉疲劳（结论口径仍只认 completion_state）。
+            color: Theme.bgSurface
+            radius: 10
+            border.color: root.gameBorderColor(modelData)
+            border.width: 1
+            clip: true
 
             ColumnLayout {
                 id: gameResultCol
                 anchors.fill: parent
-                anchors.margins: 12
-                anchors.leftMargin: 16
-                spacing: 6
+                spacing: 0
 
-                RowLayout {
+                // ── 顶部状态色标题带 ──
+                Rectangle {
                     Layout.fillWidth: true
-                    spacing: 8
+                    Layout.preferredHeight: headerRow.implicitHeight + 18
+                    color: root.gameHeaderTint(modelData)
 
-                    HusText {
-                        text: modelData.game_name || modelData.game_key
-                        font.pixelSize: Math.round(16 * root.fs)
-                        font.bold: true
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
+                    // 左侧状态色条
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 4
+                        color: root.gameStripeColor(modelData)
                     }
 
-                    HusTag {
-                        // 徽标=卡片结论，只跟 completion_state（关键指标口径，
-                        // 如白荆只看活跃度、绝区零只看活跃度奖励）：
-                        // 活跃度满→全部完成，未满→未完成；俱乐部每日任务
-                        // 失败等细枝末节只留在任务明细，不拖卡片结论
-                        // （2026-10-19 定案）。字段缺失的老数据才回退旧逻辑。
-                        text: {
-                            if (modelData.not_started === true) return "未开始"
-                            var st = modelData.completion_state
-                            if (st === "completed") return "全部完成"
-                            if (st === "failed") return "有失败"
-                            if (st === "unknown") return "未刷新"
-                            if (st === "pending") return "未完成"
-                            return modelData.is_all_success ? "全部完成" : (modelData.has_failed ? "有失败" : "进行中")
+                    RowLayout {
+                        id: headerRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 12
+                        anchors.topMargin: 9
+                        anchors.bottomMargin: 9
+                        spacing: 8
+
+                        HusText {
+                            text: modelData.game_name || modelData.game_key
+                            font.pixelSize: Math.round(15 * root.fs)
+                            font.bold: true
+                            color: Theme.text
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
                         }
-                        tagState: {
-                            if (modelData.not_started === true) return HusTag.State_Default
-                            var st = modelData.completion_state
-                            if (st === "completed") return HusTag.State_Success
-                            if (st === "failed") return HusTag.State_Error
-                            if (st === "pending") return HusTag.State_Warning
-                            if (st === "unknown") return HusTag.State_Warning
-                            return modelData.is_all_success ? HusTag.State_Success : (modelData.has_failed ? HusTag.State_Error : HusTag.State_Warning)
+
+                        // 独立流程小标记，一眼区分游戏与非游戏流程
+                        Rectangle {
+                            visible: root.isWorkflowItem(modelData)
+                            width: wfTagText.implicitWidth + 10
+                            height: wfTagText.implicitHeight + 4
+                            radius: 4
+                            color: Theme.bgSurface
+                            border.color: Theme.border
+                            border.width: 1
+
+                            HusText {
+                                id: wfTagText
+                                anchors.centerIn: parent
+                                text: "流程"
+                                font.pixelSize: Math.round(10 * root.fs)
+                                color: Theme.textSecondary
+                            }
+                        }
+
+                        HusTag {
+                            // 徽标=卡片结论，只跟 completion_state（关键指标口径，
+                            // 如白荆只看活跃度、绝区零只看活跃度奖励）：
+                            // 活跃度满→全部完成，未满→未完成；俱乐部每日任务
+                            // 失败等细枝末节只留在任务明细，不拖卡片结论
+                            // （2026-10-19 定案）。字段缺失的老数据才回退旧逻辑。
+                            text: {
+                                if (modelData.not_started === true) return "未开始"
+                                var st = modelData.completion_state
+                                if (st === "completed") return "全部完成"
+                                if (st === "failed") return "有失败"
+                                if (st === "unknown") return "未刷新"
+                                if (st === "pending") return "未完成"
+                                return modelData.is_all_success ? "全部完成" : (modelData.has_failed ? "有失败" : "进行中")
+                            }
+                            tagState: {
+                                if (modelData.not_started === true) return HusTag.State_Default
+                                var st = modelData.completion_state
+                                if (st === "completed") return HusTag.State_Success
+                                if (st === "failed") return HusTag.State_Error
+                                if (st === "pending") return HusTag.State_Warning
+                                if (st === "unknown") return HusTag.State_Warning
+                                return modelData.is_all_success ? HusTag.State_Success : (modelData.has_failed ? HusTag.State_Error : HusTag.State_Warning)
+                            }
+                        }
+
+                        HusText {
+                            // 头部右侧数字跟卡片结论分工：
+                            // 已完成→只显示完成度；失败→失败计数；未完成→完成度 · 失败 N 项。
+                            text: {
+                                if (modelData.not_started === true) return "待执行"
+                                var st = modelData.completion_state
+                                var failed = root.failedTaskCount(modelData)
+                                var p = modelData.progress_percent || 0
+                                var src = modelData.progress_source
+                                var pctTxt = ""
+                                if (src === "script_failed") {
+                                    pctTxt = "脚本失败"
+                                } else if (src && src !== "script") {
+                                    pctTxt = p + "%"
+                                } else {
+                                    pctTxt = "脚本 " + p + "%"
+                                }
+                                if (st === "completed") return pctTxt
+                                if (st === "failed") return "失败 " + failed + " 项"
+                                if (st === undefined) {
+                                    return failed > 0 ? ("失败 " + failed + " 项") : pctTxt
+                                }
+                                return failed > 0 ? (pctTxt + " · 失败 " + failed + " 项") : pctTxt
+                            }
+                            font.pixelSize: Math.round(12 * root.fs)
+                            font.bold: true
+                            color: {
+                                var st = modelData.completion_state
+                                if (st === "failed") return Theme.danger
+                                if (st === undefined && root.failedTaskCount(modelData) > 0) return Theme.danger
+                                return Theme.textSecondary
+                            }
                         }
                     }
 
-                    HusText {
-                        // 头部右侧数字跟卡片结论分工：
-                        // 已完成→只显示完成度。边角失败不翻旧账——绝区零
-                        // 活跃度已满但 5 个边角任务失败，头顶"失败 5 项"
-                        // 会自己打脸（2026-10-19 定案：细枝末节
-                        // 只在任务明细里看）。
-                        // 失败→失败计数（如"失败 3 项"），替代会误导的
-                        // "脚本 0%"（薅羊毛集合事故）。
-                        // 未完成→完成度为主，失败计数作后缀。
-                        // progress_source 标明百分比口径：有真实计数
-                        // （如白荆活跃度 15/100）时是游玩进度，
-                        // 否则是脚本子任务完成比例，加 "脚本" 前缀避免误读。
-                        text: {
-                            if (modelData.not_started === true) return "待执行"
-                            var st = modelData.completion_state
-                            var failed = root.failedTaskCount(modelData)
-                            var p = modelData.progress_percent || 0
-                            var src = modelData.progress_source
-                            var pctTxt = ""
-                            if (src === "script_failed") {
-                                // 本次脚本没跑完：不能显示上一次 run 的 100%
-                                pctTxt = "脚本失败"
-                            } else if (src && src !== "script") {
-                                pctTxt = p + "%"
-                            } else {
-                                pctTxt = "脚本 " + p + "%"
-                            }
-                            if (st === "completed") return pctTxt
-                            if (st === "failed") return "失败 " + failed + " 项"
-                            if (st === undefined) {
-                                // 老数据无 completion_state：保持旧行为
-                                return failed > 0 ? ("失败 " + failed + " 项") : pctTxt
-                            }
-                            // pending / unknown：完成度为主，失败计数作后缀
-                            return failed > 0 ? (pctTxt + " · 失败 " + failed + " 项") : pctTxt
-                        }
-                        font.pixelSize: Math.round(13 * root.fs)
-                        color: {
-                            // 只有"失败"结论才染红；未完成卡片的失败计数
-                            // 只是明细提示，不抢结论的颜色
-                            var st = modelData.completion_state
-                            if (st === "failed") return "#dc2626"
-                            if (st === undefined && root.failedTaskCount(modelData) > 0) return "#dc2626"
-                            return "#71717a"
-                        }
+                    // 标题带底部分隔线
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 1
+                        color: root.gameBorderColor(modelData)
+                        opacity: 0.65
                     }
                 }
 
-                // Task details
-                Repeater {
-                    model: modelData.tasks || []
+                // ── 卡片主体（任务明细 / 异常 / 验证截图）──
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    Layout.topMargin: 10
+                    Layout.bottomMargin: 12
+                    spacing: 5
 
-                    ColumnLayout {
-                        id: taskCol
+                    // 关键指标已达成但明细存在失败项时给一条温和提示，避免“全部完成”与下方红叉令人困惑
+                    Rectangle {
+                        visible: gameCard.cardState === "completed" && gameCard.subFailedCount > 0
                         Layout.fillWidth: true
-                        spacing: 3
-                        // 聚合消息拆出的小标签；空数组表示按整行文本显示
-                        property var summaryChips: root.parseSummaryChips(modelData.message || "")
-                        // 签到任务走附属样式：左侧加边条 + 任务名前加 📬
-                        Rectangle {
-                            visible: modelData.is_sign_task === true
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 4
-                            Layout.preferredHeight: 1
-                            color: "#e4e4e7"
+                        Layout.preferredHeight: subWarnText.implicitHeight + 8
+                        Layout.bottomMargin: 3
+                        radius: 6
+                        color: Theme.warningSoft
+                        border.color: "#fde68a"
+                        border.width: 1
+
+                        HusText {
+                            id: subWarnText
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            text: "关键指标已达成，另有 " + gameCard.subFailedCount + " 项明细失败（不影响完成判定）"
+                            font.pixelSize: Math.round(11 * root.fs)
+                            color: "#b45309"
+                            elide: Text.ElideRight
                         }
+                    }
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
+                    // Task details
+                    Repeater {
+                        model: modelData.tasks || []
 
-                            HusText {
-                                text: {
-                                    if (modelData.is_sign_task === true) {
-                                        if (modelData.status === "success") return "📬"
-                                        if (modelData.status === "failed") return "📭"
-                                        return "📨"
-                                    }
-                                    var s = modelData.status
-                                    // 有真实计数且未满（如日常任务 2/15、活跃度 15/100）：
-                                    // 显示部分完成 ◐，不打 ✅——2026-10-19 白荆日常
-                                    // 2/15 被打成 ✅，用户以为做完了。
-                                    var cur = modelData.current
-                                    var tot = modelData.total
-                                    if (cur !== undefined && cur !== null &&
-                                        tot !== undefined && tot !== null && tot > 0 &&
-                                        cur < tot && (s === "success" || s === "already")) {
-                                        return "◐"
-                                    }
-                                    if (s === "success") return "✅"
-                                    if (s === "failed") return "❌"
-                                    if (s === "already") return "✔"
-                                    if (s === "skipped") return "⏭"
-                                    return "⏳"
+                        ColumnLayout {
+                            id: taskCol
+                            readonly property bool isSign: modelData.is_sign_task === true
+                            readonly property bool isStale: !!(modelData.extra && modelData.extra.stale === true)
+                            readonly property bool hasBar: root.hasMeter(modelData)
+                            readonly property var summaryChips: root.parseSummaryChips(modelData.message || "")
+                            readonly property string mainMsg: {
+                                var msg = modelData.message || ""
+                                var cur = modelData.current
+                                var tot = modelData.total
+                                if (taskCol.isStale) {
+                                    // stale 时右侧只保留简洁数值，原因挪到下方弱化小行
+                                    return msg
                                 }
-                                font.pixelSize: Math.round(14 * root.fs)
-                            }
-                            HusText {
-                                text: (modelData.is_sign_task === true ? "签到" : (modelData.task_name || modelData.task_key)) + (modelData.is_sign_task === true ? "（附属项，不计入完成度）" : "")
-                                font.pixelSize: Math.round(13 * root.fs)
-                                color: modelData.is_sign_task === true ? "#a1a1aa" : "#18181b"
-                                font.italic: modelData.is_sign_task === true
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-                            HusText {
-                                // 拆成小标签后不再重复整行消息（那条串本来就是子流程汇总）
-                                visible: taskCol.summaryChips.length === 0
-                                text: {
-                                    var msg = modelData.message || ""
-                                    var cur = modelData.current
-                                    var tot = modelData.total
-                                    // 官方 API 未刷新（如鸣潮活跃度需进游戏才更新）
-                                    // 时 cur 为 0，不能当真实进度展示
-                                    var ex = modelData.extra
-                                    if (ex && ex.stale === true) {
-                                        // 有具体原因就显示原因（如「脚本未完成，活跃度未采集」）
-                                        return msg + "  （" + (ex.stale_reason || "未刷新") + "）"
-                                    }
-                                    if (cur !== undefined && cur !== null &&
-                                        tot !== undefined && tot !== null && tot > 0) {
-                                        var pct = Math.round(cur / tot * 100)
-                                        var frac = cur + "/" + tot + " (" + pct + "%)"
-                                        // 消息里已含该分数（如"活跃度 15/100"）则不重复拼接
-                                        if (msg.indexOf(cur + "/" + tot) === -1) {
-                                            return msg ? msg + "  " + frac : frac
-                                        }
-                                        return msg
+                                if (cur !== undefined && cur !== null &&
+                                    tot !== undefined && tot !== null && tot > 0) {
+                                    var pct = Math.round(cur / tot * 100)
+                                    var frac = cur + "/" + tot + " (" + pct + "%)"
+                                    if (msg.indexOf(cur + "/" + tot) === -1) {
+                                        return msg ? msg + "  " + frac : frac
                                     }
                                     return msg
                                 }
-                                font.pixelSize: Math.round(12 * root.fs)
-                                color: modelData.status === "failed" ? "#dc2626" : "#71717a"
-                                // 多列卡片变窄后限制消息最大占比，超长省略而不是把任务名挤没。
-                                // 不用 parent.width：布局尺寸依赖自身宽度会触发 recursive rearrange。
-                                Layout.maximumWidth: Math.max(140, Math.round(root.width / root.resultCols * 0.46))
+                                return msg
+                            }
+
+                            Layout.fillWidth: true
+                            spacing: 3
+
+                            // 签到附属项上分隔线
+                            Rectangle {
+                                visible: taskCol.isSign && index > 0
+                                Layout.fillWidth: true
+                                Layout.topMargin: 2
+                                Layout.bottomMargin: 2
+                                Layout.preferredHeight: 1
+                                color: Theme.hairline
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 7
+
+                                // 统一圆角状态小徽标（HusIconText 矢量图标，跨字体清晰无方框）
+                                Rectangle {
+                                    Layout.preferredWidth: 18
+                                    Layout.preferredHeight: 18
+                                    Layout.alignment: Qt.AlignVCenter
+                                    radius: 5
+                                    color: root.taskBadgeBg(modelData)
+                                    border.color: root.taskBadgeBorder(modelData)
+                                    border.width: border.color.a > 0 ? 1 : 0
+
+                                    HusIconText {
+                                        anchors.centerIn: parent
+                                        iconSource: root.taskIconSource(modelData)
+                                        iconSize: Math.round(10 * root.fs)
+                                        color: root.taskBadgeColor(modelData)
+                                    }
+                                }
+
+                                HusText {
+                                    text: taskCol.isSign ? "签到" : (modelData.task_name || modelData.task_key)
+                                    font.pixelSize: Math.round((taskCol.isSign ? 12 : 13) * root.fs)
+                                    color: taskCol.isSign ? Theme.textSecondary : (modelData.status === "failed" ? Theme.danger : Theme.text)
+                                    Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignVCenter
+                                    elide: Text.ElideRight
+                                }
+
+                                // 签到附属小标
+                                Rectangle {
+                                    visible: taskCol.isSign
+                                    width: signMetaTxt.implicitWidth + 8
+                                    height: signMetaTxt.implicitHeight + 2
+                                    radius: 4
+                                    color: Theme.bgSubtle
+                                    border.color: Theme.hairline
+                                    border.width: 1
+                                    Layout.alignment: Qt.AlignVCenter
+
+                                    HusText {
+                                        id: signMetaTxt
+                                        anchors.centerIn: parent
+                                        text: "附属"
+                                        font.pixelSize: Math.round(10 * root.fs)
+                                        color: Theme.textTertiary
+                                    }
+                                }
+
+                                // stale 仅展示小标
+                                Rectangle {
+                                    visible: taskCol.isStale
+                                    width: staleTagTxt.implicitWidth + 8
+                                    height: staleTagTxt.implicitHeight + 2
+                                    radius: 4
+                                    color: Theme.bgSubtle
+                                    border.color: Theme.hairline
+                                    border.width: 1
+                                    Layout.alignment: Qt.AlignVCenter
+
+                                    HusText {
+                                        id: staleTagTxt
+                                        anchors.centerIn: parent
+                                        text: "仅展示"
+                                        font.pixelSize: Math.round(10 * root.fs)
+                                        color: Theme.textTertiary
+                                    }
+                                }
+
+                                HusText {
+                                    visible: taskCol.summaryChips.length === 0 && taskCol.mainMsg !== ""
+                                    text: taskCol.mainMsg
+                                    font.pixelSize: Math.round(12 * root.fs)
+                                    font.bold: taskCol.hasBar && !taskCol.isStale
+                                    color: modelData.status === "failed"
+                                           ? Theme.danger
+                                           : (taskCol.isStale ? Theme.textSecondary : Theme.textSecondary)
+                                    Layout.alignment: Qt.AlignVCenter
+                                    // 多列卡片变窄后限制消息最大占比，超长省略而不是把任务名挤没。
+                                    Layout.maximumWidth: Math.max(120, Math.round(root.width / root.resultCols * 0.48))
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            // stale 原因单独一行弱化展示，不和右侧数值挤在一起截断
+                            HusText {
+                                visible: taskCol.isStale && !!(modelData.extra && modelData.extra.stale_reason)
+                                text: modelData.extra ? (modelData.extra.stale_reason || "未刷新") : ""
+                                font.pixelSize: Math.round(10 * root.fs)
+                                color: Theme.textTertiary
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 24
                                 elide: Text.ElideRight
                             }
-                        }
 
-                        // 聚合消息平铺成小标签：放不下自动换行，失败子项染红一眼可见，
-                        // 不再靠一行超长文本撑爆卡片（2026-12-11）。
-                        Flow {
-                            visible: taskCol.summaryChips.length > 0
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: implicitHeight
-                            spacing: 6
+                            // 聚合消息平铺成小标签：与任务名左缘对齐，去 emoji 改圆点/简洁字形
+                            Flow {
+                                visible: taskCol.summaryChips.length > 0
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 24
+                                Layout.topMargin: 2
+                                Layout.bottomMargin: 2
+                                Layout.preferredHeight: implicitHeight
+                                spacing: 6
 
-                            Repeater {
-                                model: taskCol.summaryChips
+                                Repeater {
+                                    model: taskCol.summaryChips
 
-                                Rectangle {
-                                    width: chipRow.implicitWidth + 16
-                                    height: chipRow.implicitHeight + 8
-                                    radius: 6
-                                    color: modelData.icon === "❌" ? "#fef2f2" :
-                                           (modelData.icon === "✅" ? "#ecfdf5" : "#f4f4f5")
-                                    border.color: modelData.icon === "❌" ? "#fecaca" :
-                                                  (modelData.icon === "✅" ? "#bbf7d0" : "#e4e4e7")
-                                    border.width: 1
+                                    Rectangle {
+                                        width: chipRow.implicitWidth + 14
+                                        height: chipRow.implicitHeight + 6
+                                        radius: 6
+                                        color: modelData.icon === "❌" ? Theme.dangerSoft :
+                                               (modelData.icon === "✅" ? Theme.successSoft : Theme.bgSubtle)
+                                        border.color: modelData.icon === "❌" ? "#fecaca" :
+                                                      (modelData.icon === "✅" ? "#bbf7d0" : Theme.border)
+                                        border.width: 1
 
-                                    RowLayout {
-                                        id: chipRow
-                                        anchors.centerIn: parent
-                                        spacing: 4
+                                        RowLayout {
+                                            id: chipRow
+                                            anchors.centerIn: parent
+                                            spacing: 5
 
-                                        HusText {
-                                            text: modelData.icon
-                                            font.pixelSize: Math.round(12 * root.fs)
-                                            Layout.alignment: Qt.AlignVCenter
-                                        }
-                                        HusText {
-                                            text: modelData.name
-                                            font.pixelSize: Math.round(12 * root.fs)
-                                            font.bold: modelData.icon === "❌"
-                                            color: modelData.icon === "❌" ? "#dc2626" : "#18181b"
-                                            Layout.alignment: Qt.AlignVCenter
-                                        }
-                                        HusText {
-                                            visible: modelData.note !== ""
-                                            text: modelData.note
-                                            font.pixelSize: Math.round(11 * root.fs)
-                                            color: "#71717a"
-                                            Layout.alignment: Qt.AlignVCenter
+                                            HusIconText {
+                                                iconSource: modelData.icon === "❌" ? HusIcon.CloseOutlined
+                                                          : (modelData.icon === "✅" ? HusIcon.CheckOutlined : HusIcon.DoubleRightOutlined)
+                                                iconSize: Math.round(10 * root.fs)
+                                                color: modelData.icon === "❌" ? Theme.danger :
+                                                       (modelData.icon === "✅" ? Theme.success : Theme.textSecondary)
+                                                Layout.alignment: Qt.AlignVCenter
+                                            }
+                                            HusText {
+                                                text: modelData.name
+                                                font.pixelSize: Math.round(11 * root.fs)
+                                                font.bold: modelData.icon === "❌"
+                                                color: modelData.icon === "❌" ? Theme.danger : Theme.text
+                                                Layout.alignment: Qt.AlignVCenter
+                                            }
+                                            HusText {
+                                                visible: modelData.note !== ""
+                                                text: modelData.note
+                                                font.pixelSize: Math.round(10 * root.fs)
+                                                color: Theme.textSecondary
+                                                Layout.alignment: Qt.AlignVCenter
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        // 进度条：仅有 current/total 的任务显示（签到不显示进度条）
-                        Rectangle {
-                            visible: {
-                                if (modelData.is_sign_task === true) return false
-                                var cur = modelData.current
-                                var tot = modelData.total
-                                return cur !== undefined && cur !== null &&
-                                       tot !== undefined && tot !== null && tot > 0
-                            }
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 4
-                            color: "#ececee"
-                            radius: 2
-
+                            // 进度条：缩进与任务名对齐，避免满宽粗绿线像分隔线一样切断卡片
                             Rectangle {
-                                property real ratio: {
-                                    var cur = modelData.current || 0
-                                    var tot = modelData.total || 1
-                                    return tot > 0 ? Math.min(1.0, cur / tot) : 0
-                                }
-                                width: parent.width * ratio
-                                height: parent.height
-                                color: modelData.status === "success" ? "#16a34a" :
-                                       (modelData.status === "failed" ? "#dc2626" : "#d97706")
+                                visible: taskCol.hasBar
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 24
+                                Layout.topMargin: 1
+                                Layout.bottomMargin: 4
+                                Layout.preferredHeight: 4
+                                color: Theme.hairline
                                 radius: 2
+
+                                Rectangle {
+                                    property real ratio: {
+                                        var cur = modelData.current || 0
+                                        var tot = modelData.total || 1
+                                        return tot > 0 ? Math.min(1.0, cur / tot) : 0
+                                    }
+                                    width: parent.width * ratio
+                                    height: parent.height
+                                    // stale 数据用中性灰蓝条，避免“未刷新/无日期归属”数据用亮绿条误导完成感
+                                    color: taskCol.isStale
+                                           ? "#94a3b8"
+                                           : (modelData.status === "success" ? Theme.success :
+                                              (modelData.status === "failed" ? Theme.danger : Theme.warning))
+                                    radius: 2
+                                }
+                            }
+
+                            // 签到附属项下分隔线
+                            Rectangle {
+                                visible: taskCol.isSign && index < gameCard.taskCount - 1
+                                Layout.fillWidth: true
+                                Layout.topMargin: 2
+                                Layout.bottomMargin: 2
+                                Layout.preferredHeight: 1
+                                color: Theme.hairline
                             }
                         }
-
                     }
-                }
 
-                // Error messages
-                Repeater {
-                    model: modelData.errors || []
-                    HusText {
-                        text: "⚠ " + modelData
-                        font.pixelSize: Math.round(12 * root.fs)
-                        color: "#dc2626"
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                    }
-                }
+                    // Error messages
+                    Repeater {
+                        model: modelData.errors || []
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: errTxt.implicitHeight + 10
+                            radius: 6
+                            color: Theme.dangerSoft
+                            border.color: "#fecaca"
+                            border.width: 1
 
-                // 验证截图：固定附件位（卡片底部），不再插在任务清单
-                // 中间把列表截断（2026-10-19 排版问题）
-                Rectangle {
-                    visible: !!root.findVerifyImage(modelData.tasks || [])
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: visible ? 170 : 0
-                    color: "#f4f4f5"
-                    radius: 8
-                    border.color: "#e4e4e7"
-                    border.width: 1
-                    clip: true
-
-                    Image {
-                        anchors.fill: parent
-                        anchors.margins: 4
-                        source: root.findVerifyImage(modelData.tasks || [])
-                        fillMode: Image.PreserveAspectFit
-                        cache: false
-                        asynchronous: true
-                        smooth: true
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: bridge.openBaijingVerifyImage(root.findVerifyImage(modelData.tasks || []))
-                    }
-                    // 左上角附件说明
-                    Rectangle {
-                        anchors.top: parent.top
-                        anchors.left: parent.left
-                        anchors.margins: 4
-                        color: Qt.rgba(0,0,0,0.45)
-                        radius: 4
-                        width: capText.implicitWidth + 10
-                        height: capText.implicitHeight + 4
-                        visible: parent.visible
-                        HusText {
-                            id: capText
-                            anchors.centerIn: parent
-                            text: "📎 验证截图"
-                            font.pixelSize: Math.round(10 * root.fs)
-                            color: "white"
+                                HusText {
+                                    id: errTxt
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    text: modelData
+                                    font.pixelSize: Math.round(11 * root.fs)
+                                    color: Theme.danger
+                                    wrapMode: Text.Wrap
+                                }
                         }
                     }
-                    // 右下角提示
+
+                    // 验证截图：固定附件位（卡片底部），不再插在任务清单
+                    // 中间把列表截断（2026-10-19 排版问题）
                     Rectangle {
-                        anchors.bottom: parent.bottom
-                        anchors.right: parent.right
-                        anchors.margins: 4
-                        color: Qt.rgba(0,0,0,0.45)
-                        radius: 4
-                        width: tipText.implicitWidth + 10
-                        height: tipText.implicitHeight + 4
-                        visible: parent.visible
-                        HusText {
-                            id: tipText
-                            anchors.centerIn: parent
-                            text: "点击查看原图"
-                            font.pixelSize: Math.round(10 * root.fs)
-                            color: "white"
+                        visible: !!root.findVerifyImage(modelData.tasks || [])
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        Layout.preferredHeight: visible ? 170 : 0
+                        color: Theme.bgSubtle
+                        radius: 8
+                        border.color: Theme.border
+                        border.width: 1
+                        clip: true
+
+                        Image {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            source: root.findVerifyImage(modelData.tasks || [])
+                            fillMode: Image.PreserveAspectFit
+                            cache: false
+                            asynchronous: true
+                            smooth: true
+                            mipmap: true
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: bridge.openBaijingVerifyImage(root.findVerifyImage(modelData.tasks || []))
+                        }
+                        Rectangle {
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.margins: 6
+                            color: Qt.rgba(0,0,0,0.52)
+                            radius: 4
+                            width: capText.implicitWidth + 12
+                            height: capText.implicitHeight + 4
+                            visible: parent.visible
+                            HusText {
+                                id: capText
+                                anchors.centerIn: parent
+                                text: "验证截图"
+                                font.pixelSize: Math.round(10 * root.fs)
+                                color: "white"
+                            }
+                        }
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            anchors.right: parent.right
+                            anchors.margins: 6
+                            color: Qt.rgba(0,0,0,0.52)
+                            radius: 4
+                            width: tipText.implicitWidth + 12
+                            height: tipText.implicitHeight + 4
+                            visible: parent.visible
+                            HusText {
+                                id: tipText
+                                anchors.centerIn: parent
+                                text: "点击查看原图"
+                                font.pixelSize: Math.round(10 * root.fs)
+                                color: "white"
+                            }
                         }
                     }
                 }
@@ -1478,6 +2059,7 @@ Item {
                         cache: false
                         asynchronous: true
                         smooth: true
+                        mipmap: true
                     }
                     MouseArea {
                         anchors.fill: parent

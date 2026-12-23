@@ -67,6 +67,13 @@ def _stop(stop_check: Optional[Callable[[], bool]]) -> bool:
     return bool(stop_check and stop_check())
 
 
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。"""
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 def _ocr(logger, hwnd: int, region=None):
     """OCR 失败按空帧处理（启动器等待循环要能继续轮询）。"""
     return ocr_window_safe(logger, hwnd, region=region, tag="原神")
@@ -158,7 +165,8 @@ def _agreement_visible(items) -> bool:
     return "同意" in short and "拒绝" in short
 
 
-def _handle_agreement(logger, hwnd: int, scales, confidences, items) -> bool:
+def _handle_agreement(logger, hwnd: int, scales, confidences, items,
+                      stop_check: Optional[Callable[[], bool]] = None) -> bool:
     """点掉协议弹窗的「同意」。模板 → 精确短文本 → 固定比例三级兜底。
 
     返回是否执行了点击；点完由调用方重新 OCR 等主界面，不在这里判成败
@@ -174,7 +182,7 @@ def _handle_agreement(logger, hwnd: int, scales, confidences, items) -> bool:
         if center:
             _click(center)
             logger.info("[原神] 用户协议弹窗：模板命中「同意」并点击 @ %s", center)
-            time.sleep(1.5)
+            _sleep(1.5, stop_check)
             return True
 
     hit = _pick_short_button(
@@ -185,13 +193,13 @@ def _handle_agreement(logger, hwnd: int, scales, confidences, items) -> bool:
         _click(hit[2]["center"])
         logger.info("[原神] 用户协议弹窗：OCR 命中「%s」并点击 @ %s",
                     hit[2].get("text"), hit[2]["center"])
-        time.sleep(1.5)
+        _sleep(1.5, stop_check)
         return True
 
     center = (left + width * AGREE_FALLBACK_FRAC[0], top + height * AGREE_FALLBACK_FRAC[1])
     _click(center)
     logger.info("[原神] 用户协议弹窗：OCR/模板都没认出按钮，按比例点「同意」@ %s", center)
-    time.sleep(1.5)
+    _sleep(1.5, stop_check)
     return True
 
 
@@ -251,7 +259,7 @@ def enter_main_interface(
         # 0) 用户协议弹窗优先级最高：更新日会堵在登录页，正文里的「进入游戏」
         #    和「同意」都不是按钮，必须先按弹窗处理，否则后面全被误点带偏。
         if _agreement_visible(ocr_items):
-            if _handle_agreement(logger, hwnd, scales, confidences, ocr_items):
+            if _handle_agreement(logger, hwnd, scales, confidences, ocr_items, stop_check):
                 main_hits = 0
                 last_ocr = 0.0  # 弹窗关掉后立刻重扫，别拿旧帧再点一次
                 continue
@@ -261,7 +269,8 @@ def enter_main_interface(
             main_hits += 1
             if main_hits >= 2:
                 return True, "已进入主界面", hwnd, pid
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return False, "用户请求停止", hwnd, pid
             continue
         main_hits = 0
 
@@ -272,13 +281,15 @@ def enter_main_interface(
             if center:
                 _click(center)
                 logger.info("[原神] 入口模板已点击 @ %s", center)
-                time.sleep(2.0)
+                if not _sleep(2.0, stop_check):
+                    return False, "用户请求停止", hwnd, pid
                 break
         else:
             # 3) 空月祝福弹窗 → 领取
             if _match_center(hwnd, WELKIN_TEMPLATE, scales, confidences, region=WELKIN_REGION):
                 _claim_welkin(logger, hwnd, scales, confidences)
-                time.sleep(2.0)
+                if not _sleep(2.0, stop_check):
+                    return False, "用户请求停止", hwnd, pid
                 continue
 
             # 4) OCR 兜底：只认按钮级短文本，长句里出现同名词一律不算
@@ -292,15 +303,18 @@ def enter_main_interface(
             if hit:
                 _click(hit[2]["center"])
                 logger.info("[原神] OCR 点击「%s」@ %s", hit[2].get("text"), hit[2]["center"])
-                time.sleep(2.0)
+                if not _sleep(2.0, stop_check):
+                    return False, "用户请求停止", hwnd, pid
                 continue
             hit = _pick_short_button(ocr_items, CONFIRM_TEXTS, min_conf=0.5)
             if hit:
                 _click(hit[2]["center"])
                 logger.info("[原神] 弹窗「%s」已点击 @ %s", hit[2].get("text"), hit[2]["center"])
-                time.sleep(1.0)
+                if not _sleep(1.0, stop_check):
+                    return False, "用户请求停止", hwnd, pid
                 continue
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return False, "用户请求停止", hwnd, pid
 
     message = "等待主界面超时"
     _record_failure(logger, str(step.get("name") or "进入原神主界面"), message, hwnd)

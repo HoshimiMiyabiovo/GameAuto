@@ -676,50 +676,122 @@
     "window_process_names": [
       "Trae CN.exe"
     ],
-    "overlay_guard": {
-      "_comment": "2026-12-09 #733 首建，2026-12-10 #745/#749 复盘升级：昨晚按单帧量的小浮窗 × 偏移 (204,15) 实为误测——像素扫描实锤 × 真实中心 (276,881)，(298,892) 点在浮窗外空白处，两轮全废。动作链改「× 图标模板 assets/templates/trae-浮窗关闭x.png（20x20，region 限定左下角 0.78 以下，不撞顶栏 ×）」优先，模板对 12-09/12-10 双帧回放 conf≥0.99 且全窗唯一；锚点偏移按双帧一致位置修正 (186,5)；click_frac 修正为 × 中心比例。教训：小图标定位不能用视觉模型口报坐标（本轮它把标题文字区当 ×），必须像素级扫描 + 跨帧回放。居中卡锚「查看优惠」×(1155,264) 无新帧，维持 #733 原值。UIA 控件树探针实锤 TRAE（Chrome_WidgetWin_1）按钮 0 个不暴露，uia_close 不入链（runner 保留该通用动作）。促销文案有周期，再换文案按新取证帧补 texts。",
-      "texts": [
-        "双12限时优惠",
-        "双十二限时优惠",
-        "查看优惠",
-        "会员首月立减",
-        "立即升级"
-      ],
-      "require": 1,
-      "actions": [
-        {
-          "type": "template",
-          "template": "assets/templates/trae-浮窗关闭x.png",
-          "region": [0.0, 0.78, 0.26, 0.99],
-          "_note": "× 真实中心 (276,881)=frac(0.144,0.848)；region 覆盖浮窗区且排除顶栏 ×"
-        },
-        {
-          "type": "anchor_click",
-          "anchor_texts": [
-            "会员首月立减"
-          ],
-          "offset": [186, 5]
-        },
-        {
-          "type": "anchor_click",
-          "anchor_texts": [
-            "查看优惠"
-          ],
-          "offset": [196, -496]
-        },
-        {
-          "type": "key",
-          "key": "escape"
-        },
-        {
-          "type": "click_frac",
-          "x": 0.1438,
-          "y": 0.848
-        }
-      ],
-      "settle_sec": 1.2,
-      "max_dismiss": 3
-    },
+    "overlay_guard": [
+      {
+        "_comment": "① 左下角促销浮窗（#733/#745/#749 那批，判据与 × 区域原样保留）：2026-12-09 #733 首建，2026-12-10 #745/#749 复盘升级：昨晚按单帧量的小浮窗 × 偏移 (204,15) 实为误测——像素扫描实锤 × 真实中心 (276,881)，(298,892) 点在浮窗外空白处，两轮全废。动作链改「× 图标模板 assets/templates/trae-浮窗关闭x.png（20x20，region 限定左下角 0.78 以下，不撞顶栏 ×）」优先，模板对 12-09/12-10 双帧回放 conf≥0.99 且全窗唯一；锚点偏移按双帧一致位置修正 (186,5)；click_frac 修正为 × 中心比例。教训：小图标定位不能用视觉模型口报坐标（本轮它把标题文字区当 ×），必须像素级扫描 + 跨帧回放。居中卡锚「查看优惠」×(1155,264) 无新帧，维持 #733 原值。UIA 控件树探针实锤 TRAE（Chrome_WidgetWin_1）按钮 0 个不暴露，uia_close 不入链（runner 保留该通用动作）。促销文案有周期，再换文案按新取证帧补 texts。",
+        "texts": [
+          "双12限时优惠",
+          "双十二限时优惠",
+          "查看优惠",
+          "会员首月立减",
+          "立即升级"
+        ],
+        "require": 1,
+        "actions": [
+          {
+            "type": "template",
+            "template": "assets/templates/trae-浮窗关闭x.png",
+            "region": [
+              0.0,
+              0.78,
+              0.26,
+              0.99
+            ],
+            "_note": "× 真实中心 (276,881)=frac(0.144,0.848)；region 覆盖浮窗区且排除顶栏 ×"
+          },
+          {
+            "type": "anchor_click",
+            "anchor_texts": [
+              "会员首月立减"
+            ],
+            "offset": [
+              186,
+              5
+            ]
+          },
+          {
+            "type": "anchor_click",
+            "anchor_texts": [
+              "查看优惠"
+            ],
+            "offset": [
+              196,
+              -496
+            ]
+          },
+          {
+            "type": "key",
+            "key": "escape"
+          },
+          {
+            "type": "click_frac",
+            "x": 0.1438,
+            "y": 0.848
+          }
+        ],
+        "settle_sec": 1.2,
+        "max_dismiss": 3
+      },
+      {
+        "_comment": "2026-12-23 #1011 首建：Trae 启动后弹居中的「TRAE 年度报告 / 2026 用户报告」模态卡（20:43:53 失败取证帧实锤：卡片 x≈743-1175 / y≈335-776，右上角 ✕ 中心 (1156,283)），模态抢焦点 → 步骤2 点头像 (77,1001) 没展开用户面板，步骤3 找「每日签到」模板/OCR 三次全空。原先 texts 只列双12/会员促销五条，年度报告不在判据里，守卫从未触发；就算触发，原 × 模板 region 锁在左下角 y≥0.78，也够不到居中卡 y≈0.27 的 ✕。本组判据 = 卡片文字带（band 只扫卡片文字区，避开左下角同主题提示卡的同款标题） + ✕ 模板（region 限定卡片右上角，该帧自匹配 conf 1.0000，左下角促销区/顶栏最高仅 0.46/0.78）；关闭动作首位就是这枚 ✕（同帧唯一命中点），ESC 与比例点兜底。✕ 模板只有单帧，下一帧回放待实机确认；文案换季按新取证帧补 texts。",
+        "texts": [
+          "进入 TRAE LAND",
+          "回顾你与 TRAE 的那些特别时刻",
+          "参与年度报告活动",
+          "TRAE 年度报告"
+        ],
+        "require": 1,
+        "band": [
+          0.37,
+          0.47,
+          0.63,
+          0.77
+        ],
+        "detect_template": "assets/templates/trae-年度报告关闭x.png",
+        "detect_region": [
+          0.55,
+          0.2,
+          0.7,
+          0.38
+        ],
+        "detect_scales": [
+          1.0
+        ],
+        "detect_confidences": [
+          0.9
+        ],
+        "actions": [
+          {
+            "type": "template",
+            "template": "assets/templates/trae-年度报告关闭x.png",
+            "region": [
+              0.55,
+              0.2,
+              0.7,
+              0.38
+            ],
+            "scales": [
+              1.0
+            ],
+            "confidences": [
+              0.9
+            ],
+            "_note": "✕ 真实中心 (1156,283)=frac(0.602,0.272)；region 覆盖卡片右上角"
+          },
+          {
+            "type": "key",
+            "key": "escape"
+          },
+          {
+            "type": "click_frac",
+            "x": 0.602,
+            "y": 0.272
+          }
+        ],
+        "settle_sec": 1.0,
+        "max_dismiss": 3
+      }
+    ],
     "startup_wait_sec": 10,
     "reuse_existing_window": true,
     "match_scales": [
@@ -747,11 +819,16 @@
       },
       {
         "name": "点击左下角头像展开用户区",
+        "_comment": "2026-12-23 #1011：原来 confirm_type=none，点完头像「无验证-默认成功」——年度报告模态卡抢焦点时这次点击根本没展开用户面板，流程照样往下走，直到步骤3 连败三次才暴露。改为 template_match：点完必须看到面板里的「每日签到」（与步骤3 同一张模板，面板没展开就当场重试本步）。",
         "action": "click_template",
         "template": "assets/templates\\trae-用户头像.png",
         "target_text": "用户",
         "enable_ocr_fallback": true,
-        "confirm_type": "none",
+        "confirm_type": "template_match",
+        "confirm_templates": [
+          "assets/templates/trae-每日签到.png"
+        ],
+        "confirm_timeout_sec": 8,
         "timeout_sec": 10,
         "clicks": 1,
         "post_delay_sec": 2.5,
@@ -3164,11 +3241,7 @@
           "余波珊瑚",
           "聆听星声"
         ],
-        "tab_point_frac": [
-          0.4346,
-          0.1603
-        ],
-        "_comment_tab": "顶部三个页签：余波珊瑚/残振珊瑚/聆听星声。(0.4346,0.1603) 是 2026-12-06 截图里选中态「残振珊瑚」白色胶囊中心（亮度实测 x 690..978、y 150..200）。刻意不配 tab_template：引擎的模板协议要求裁**未选中态**（点完等它消失），截图只有选中态；页签落点靠内容强校验兜底。",
+        "_comment_tab": "顶部页签常规 3 个（余波珊瑚/残振珊瑚/聆听星声），联动期会插入第 4 个（如 2026-12-23「幻梦珊瑚」CYBERPUNK 40 天）把后面页签整体右移一格；去掉旧 tab_point_frac 改走动态定位（OCR「残振珊瑚」→ 相邻「余波珊瑚」「聆听星声」中点），页签落点仍靠 tab_content_markers 内容强校验兜底。刻意不配 tab_template（引擎模板协议要求未选中态）。",
         "tab_content_markers": [
           "调频仪",
           "高级共鸣促剂",

@@ -78,6 +78,17 @@ from .baijing_flow import _focus_game_window, _window_region, detect_baijing_mai
 from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text, ocr_window_content
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 # ── 左列入口 ────────────────────────────────────────────────────────
 # 只做文字匹配，不给绝对坐标：入口在第几行由 _resolve_column_entry 现算
 CAT_EXCHANGE_ENTRY_TEXTS = ("有猫兑换",)
@@ -310,7 +321,8 @@ def open_cat_exchange(logger: logging.Logger, hwnd, stop_check=None) -> bool:
         clicked = got["point"]
         last_detail = f"已点 {got['point']}（{got['how']}）仍未出现页签行"
         logger.info('[白荆回廊·有猫兑换] 点击左列「有猫兑换」@ %s（%s）', got['point'], got['how'])
-        time.sleep(1.8)
+        if not _sleep(1.8, stop_check):
+            return False
         if _wait_page_markers(logger, hwnd, CAT_PAGE_MARKERS, timeout=8.0, stop_check=stop_check):
             logger.info("[白荆回廊·有猫兑换] 已进入有猫兑换页")
             return True
@@ -332,7 +344,8 @@ def switch_cat_tab(logger: logging.Logger, hwnd, tab_name: str, stop_check=None)
         return False
     _pyautogui_click_guarded(*tab["center"])
     logger.info('[白荆回廊·有猫兑换] 切到页签 %r @ %s', tab_name, tab['center'])
-    time.sleep(1.5)
+    if not _sleep(1.5, stop_check):
+        return False
     return True
 
 
@@ -596,7 +609,9 @@ def run_cat_exchange_monthly(logger: logging.Logger, hwnd=None, stop_check=None)
         # 口径：不知道页面到哪了先 ESC 退一层再判
         _focus_game_window(logger, hwnd)
         pyautogui.press("escape")
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            result['detail'] = '用户停止'
+            return result
         is_main, evidence = detect_baijing_main_ui(logger, hwnd, budget_sec=3.0)
     if not is_main:
         result.update(status="skipped", detail=f"未处于主界面（证据: {evidence}）")

@@ -62,6 +62,17 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from .ocr_click_tester import ocr_window_content
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 LOG_TAG = "[白荆回廊·拟合回归]"
 
@@ -257,7 +268,8 @@ def _wait_page(
         last_page, last_items = page, items
         if page == want or page in also_ok:
             return True, page, items
-        time.sleep(POLL_INTERVAL_SEC)
+        if not _sleep(POLL_INTERVAL_SEC, stop_check):
+            return (False, 'stopped', last_items)
     logger.warning('%s 等「%s」超时 %.0fs，停在「%s」', LOG_TAG, want, timeout, last_page)
     return False, last_page, last_items
 
@@ -336,7 +348,8 @@ def _wait_deploy_settled(
         if _stopped(stop_check):
             logger.info('%s 布阵页稳定等待被用户停止', LOG_TAG)
             return False
-        time.sleep(min(POLL_INTERVAL_SEC, max(0.0, deadline - time.monotonic())))
+        if not _sleep(min(POLL_INTERVAL_SEC, max(0.0, deadline - time.monotonic())), stop_check):
+            return False
     logger.info('%s 布阵页已稳定 %.0fs，开始点「开始战斗」', LOG_TAG, DEPLOY_SETTLE_SEC)
     return True
 
@@ -357,7 +370,8 @@ def _start_battle_with_retry(
             return False, "stopped", last_items, attempt - 1
         if not _click(logger, hwnd, P_BATTLE_START, "开始战斗"):
             return False, last_page, last_items, attempt
-        time.sleep(BATTLE_VERIFY_DELAY_SEC)
+        if not _sleep(BATTLE_VERIFY_DELAY_SEC, stop_check):
+            return (False, 'stopped', last_items, attempt - 1)
         page, items = _page_now(logger, hwnd)
         last_page, last_items = page, items
         if page in BATTLE_OK_PAGES:
@@ -397,7 +411,8 @@ def _wait_battle_result(
             wave_text = next((t for t in _texts(items) if "当前波次" in t), "")
             logger.info('%s 挂机中… 页面=%s %s', LOG_TAG, page, wave_text)
             last_heartbeat = now
-        time.sleep(POLL_INTERVAL_SEC)
+        if not _sleep(POLL_INTERVAL_SEC, stop_check):
+            return (False, 'stopped', last_items)
     return False, last_page, last_items
 
 

@@ -77,6 +77,7 @@ class TeaEnv:
             "_window_region": bd._window_region,
             "_scene_results": bd._scene_results,
             "time": bd.time,
+            "_sleep": bd._sleep,
         }
         bd._find_row_button = lambda *a, **k: (1700, 346)
         bd._pyautogui_click_guarded = lambda x, y, *a, **k: self.clicks.append((x, y))
@@ -90,13 +91,15 @@ class TeaEnv:
         # 2026-11-22：新链路一轮一次 _scene_results（气泡/冻结判定）；桩里恒空，
         # 绝不能落到真实现去截 hwnd=1 的屏
         bd._scene_results = lambda logger, hwnd=None: []
-        bd.time = FakeTime()
+        _fake_time = FakeTime()
+        bd.time = _fake_time
+        bd._sleep = lambda s, stop_check=None: (_fake_time.sleep(s) or True)
         # 2026-11-14 拆分：同名桩镜像到符号实际所属模块（common/scene/tasklist）——
         # 各模块函数在自己的模块全局里解析名字，只打 handlers 不生效。
         for _k in ("_find_row_button", "_pyautogui_click_guarded", "_wait_page_markers",
                    "_ocr_best_match", "_click_ratio", "_return_to_task_panel",
                    "_record_step_failure", "_ensure_window", "_window_region",
-                   "_scene_results", "_stopped", "time"):
+                   "_scene_results", "_stopped", "time", "_sleep"):
             for _m in (bcommon, bscene, btasklist):
                 if hasattr(_m, _k):
                     if (_m.__name__, _k) not in self._saved:

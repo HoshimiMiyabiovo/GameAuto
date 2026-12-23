@@ -130,8 +130,10 @@
 现象：报错说 `assets/templates/逆水寒-游历-任务标记-蓝.png` 不存在，可图明明在仓库里。
 
 本质：代码拿配置里的**相对串**直接 `os.path.exists()`，解析基准是**进程 CWD**；
-而 `scripts/launchers/start_gui_admin.bat` 是 `PACKAGE_DIR=仓库根` → `PROJECT_DIR=仓库
-上一级` → `cd /d "%PROJECT_DIR%"`。于是相对路径全部指到仓库外面，图被判不存在。
+当时 `scripts/launchers/start_gui_admin.bat` 是 `PACKAGE_DIR=仓库根` → `PROJECT_DIR=仓库
+上一级` → `cd /d "%PROJECT_DIR%"`，于是相对路径全部指到仓库外面，图被判不存在
+（启动器 CWD 已于 2026-12-22 修正为仓库根并加 dry-run 回归；模板仍必须锚定 `BASE_DIR`，
+不依赖启动器 CWD 永远正确）。
 
 为什么只有游历炸：`_normalize_flow_paths` 有字段白名单，`template` /
 `exit_marker_template` 等都被加载期锚成绝对路径，漏登记的字段才会露出来。这一次漏的是

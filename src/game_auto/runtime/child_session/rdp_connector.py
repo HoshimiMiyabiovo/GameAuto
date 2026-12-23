@@ -20,6 +20,8 @@ import threading
 import time
 from ctypes import wintypes
 
+from game_auto.runtime.child_session import win_api
+
 RDP_CLSID = '{8B918B82-7985-4C24-89DF-C33AD2BBFBCD}'  # MsRdpClient9NotSafeForScripting
 WS_CHILD, WS_CLIPCHILDREN = 0x40000000, 0x02000000
 # OnLogonError 里 -2 是「信息性」而非失败（上游同口径）
@@ -86,7 +88,7 @@ class RdpConnector:
         import comtypes
         import comtypes.client
         comtypes.CoInitialize()
-        mstsc = comtypes.client.GetModule(r'C:\Windows\System32\mstscax.dll')
+        mstsc = comtypes.client.GetModule(win_api.mstscax_dll_path())
         atl = ctypes.WinDLL('atl')
         atl.AtlAxWinInit()
         parent_hwnd = self._create_hidden_host_window()
@@ -158,13 +160,12 @@ class RdpConnector:
         凭据可省略：省略时走 Windows CredSSP 的自动回环登录（凭据管理器里已存
         TERMSRV/localhost 或同目标凭据时可用）。
         """
-        from game_auto.runtime.child_session import win_api
         if self._rdp is None:
             self._create_control()
         rdp = self._rdp
         win_api.ensure_localhost_rdp_cert_trusted()
         import comtypes.client
-        mstsc = comtypes.client.GetModule(r'C:\Windows\System32\mstscax.dll')
+        mstsc = comtypes.client.GetModule(win_api.mstscax_dll_path())
         rdp.Server = 'localhost'
         rdp.DesktopWidth = int(width)
         rdp.DesktopHeight = int(height)

@@ -57,6 +57,17 @@ from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import ocr_window_content
 from ..settings.paths import TEMPLATES_DIR
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 LOG_TAG = "[白荆回廊·联合训练场]"
 
@@ -146,7 +157,8 @@ def _wait_zone_page(
         sig = _frame_signature(items)
         if sig not in seen:
             seen.append(sig)
-        time.sleep(POLL_INTERVAL_SEC)
+        if not _sleep(POLL_INTERVAL_SEC, stop_check):
+            return (False, last_items, _frames_evidence(seen))
     logger.warning('%s 等防区页超时 %.0fs', LOG_TAG, timeout)
     return False, last_items, _frames_evidence(seen)
 
@@ -260,7 +272,8 @@ def _leave_zone_page(logger: logging.Logger, hwnd, stop_check=None) -> bool:
             logger.info('%s 点左上「返回」@ %s', LOG_TAG, hit['center'])
         else:
             _click_ratio(logger, hwnd, P_ZONE_BACK, "防区页左上「返回」（比例兜底）")
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return False
     except Exception as exc:  # noqa: BLE001 - 退出异常交给 _ensure_main_ui 兜底
         logger.debug('%s 点返回异常（交给主界面恢复兜底）: %s', LOG_TAG, exc)
     ok = _ensure_main_ui(logger, hwnd, stop_check=stop_check)
@@ -323,7 +336,9 @@ def run_joint_training_recon(logger: logging.Logger, hwnd, stop_check=None) -> D
     for attempt, (how, pt) in enumerate(chain, 1):
         _pyautogui_click_guarded(*pt)
         logger.info('%s 点击「联合训练场」入口（%s）@ %s [%s/%s]', LOG_TAG, how, pt, attempt, len(chain))
-        time.sleep(1.0)  # 过场起步，随即进入逐帧轮询（短命页面也抓得到）
+        if not _sleep(1.0, stop_check):  # 过场起步，随即进入逐帧轮询（短命页面也抓得到）
+            result['detail'] = '用户停止'
+            return result
         zone_ok, items, evidence = _wait_zone_page(logger, hwnd, stop_check)
         if zone_ok:
             break

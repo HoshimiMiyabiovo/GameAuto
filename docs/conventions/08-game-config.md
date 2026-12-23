@@ -175,7 +175,9 @@
 - **档案**：`games/silver_palace.py` 已填 `script_name="ok-sp"`、
   `module_script=ModuleScriptSpec(label="ok-sp")`；`module_mode` 默认
   `enabled=False / task="LauncherTask" / timeout=1800 / close_game=False /
-  stall_log_sec=720 / require_admin=True`（close_game 关是因为任务目的就是把游戏打开）。
+  stall_log_sec=720 / require_admin=True`（close_game 关是因为任务目的就是把游戏打开；
+  2026-12-22 起本轮 GameAuto 拉起的客户端收尾一律关闭，close_game=False 只管「用户自己
+  开着的实例」——见 04-game-flows/silver-palace 同名条目）。
   本机 `app_config.apps.SilverPalace.module_mode` 填 `runtime_root` / `python_exe` /
   `script_exe` / `log_path` / `ready_path`（机器路径不入库，改前备份
   `data/backups/app_config_before_oksp_20261214.json`）。
@@ -341,7 +343,8 @@
   （apps.SilverPalace 的 launcher 是游戏启动器 stub 不是脚本），runtime_root 缺失时直接报错
   （页面显错误卡），不猜路径。
 - **字段**：一条龙步骤开关（`ONEDRAGON_SWITCHES`，抄自 ok-sp `tasks/one_dragon.py` 的
-  `ONEDRAGON_DEFAULT_CONFIG`）与 `module_mode.close_game`（缺省 False：ok-sp 档案一条龙跑完停在主世界）
+  `ONEDRAGON_DEFAULT_CONFIG`）与 `module_mode.close_game`（缺省 False：ok-sp 档案一条龙跑完停在主世界；
+  2026-12-22 起只对「你自己开着的实例」生效，本轮拉起的客户端收尾仍会关闭）
   归 `onedragon` 组；历练字段归 `stamina` 组，分类/副本下拉常量抄自 ok-sp
   `tasks/training_dungeons.py`（5 分类 21 副本），难度（`auto` 或 1-6）/倍率（`single`/`double`/`auto`）
   对齐 `tasks/training_plan.py`；`Training Select Difficulty` / `Training Max Unlocked Tier` /

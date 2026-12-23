@@ -1,14 +1,13 @@
 import QtQuick
 import QtQuick.Layouts
+import "."
 
 // 细进度条（终末地数据中心 / 分区视图共用）
-// 单独成组件的原因：概览指标卡、地区探索度、据点资金、挑战通关率四处都要画，
-// 每个 Repeater 代理里各写一遍颜色/圆角/裁剪太容易走样。
 Item {
     id: root
     property real ratio: 0
-    property color barColor: "#d97706"
-    property color trackColor: "#ececee"
+    property color barColor: Theme.warning
+    property color trackColor: Theme.hairline
 
     implicitHeight: 6
 

@@ -440,6 +440,7 @@ def _run_flow(h: Harness, stop_check=None, plan=None, with_resonance=False):
     属性，common 里的函数照用真实现（真 OCR、真点击、真 sleep）——套件会变成
     「看起来绿、其实没测到」。所以这里按模块逐个 setattr，再逐个还原。
     """
+    _fake_time = FakeTime()
     stubs = {
         "_ocr_full": h.ocr,
         "_click": h.click,
@@ -472,7 +473,8 @@ def _run_flow(h: Harness, stop_check=None, plan=None, with_resonance=False):
         "_drag_menu_up": h.drag_menu_up,
         "_close_game_for_whimbox_restart": lambda logger: h.close_game(),
         "_record_key_no_response": lambda *a, **k: None,
-        "time": FakeTime(),
+        "time": _fake_time,
+        "_sleep": lambda seconds, stop_check=None: (_fake_time.sleep(seconds) or True),
     }
     if not with_resonance:
         stubs["_run_resonance_shop"] = lambda logger, hwnd, stop_check=None: "共鸣商店：测试跳过"

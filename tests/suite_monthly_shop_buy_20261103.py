@@ -54,13 +54,13 @@ class Env:
             "_locate_item": zs._locate_item,
             "_locate": zs._locate,
             "_wait_gone": zs._wait_gone,
-            "sleep": zs.time.sleep,
+            "sleep": zs._sleep,
             "click": None,
         }
         zs._locate_item = self._locate_item
         zs._locate = self._locate_confirm
         zs._wait_gone = lambda *a, **k: True
-        zs.time.sleep = lambda s: self.sleeps.append(float(s))
+        zs._sleep = lambda s, stop_check=None: (self.sleeps.append(float(s)) or True)
         import game_auto.runtime.foreground_flow_runner as ffr
 
         self._saved["click"] = ffr._click_window_local
@@ -72,7 +72,7 @@ class Env:
         ffr._click_window_local = self._saved["click"]
         for k in ("_locate_item", "_locate", "_wait_gone"):
             setattr(zs, k, self._saved[k])
-        zs.time.sleep = self._saved["sleep"]
+        zs._sleep = self._saved["sleep"]
 
     def _locate_item(self, *a, **k):
         self.locate_items += 1

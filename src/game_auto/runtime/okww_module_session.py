@@ -22,6 +22,17 @@ from typing import Any, Callable, Dict, Optional
 
 from ..settings.paths import DATA_DIR, LOG_DIR, TOOLS_DIR
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 # 走 GameAutomation 这个根 logger 才能落进 logs/auto_runner.log；本模块原先
 # 只在诊断字符串里回传错误，进程收尾/回调阶段的异常完全无日志（2026-12 审计）。
 _LOGGER = logging.getLogger("GameAutomation")
@@ -299,7 +310,8 @@ class OkwwModuleSession:
                 try:
                     payload = json.loads(self.paths.ready_path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
-                    time.sleep(0.2)
+                    if not _sleep(0.2, stop_check):
+                        raise OkwwModuleError("user stopped during ok-ww runner startup")
                     continue
                 if payload.get("ok"):
                     return payload
@@ -307,7 +319,8 @@ class OkwwModuleSession:
                     raise OkwwModuleError(
                         f"ok-ww module runner init failed: {payload.get('error')}\n{self.log_tail(40)}"
                     )
-            time.sleep(0.2)
+            if not _sleep(0.2, stop_check):
+                raise OkwwModuleError("user stopped during ok-ww runner startup")
         raise OkwwModuleError(
             f"ok-ww module runner startup timed out after {self.startup_timeout:.0f}s\n"
             f"{self.log_tail(40)}"

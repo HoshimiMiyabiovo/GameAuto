@@ -346,6 +346,34 @@ def test_agent_input_front_guard():
           and agent_input.KEY_MAP["command"] == "cmd")
 
 
+def test_mstscax_dll_path():
+    print("[10] win_api：mstscax.dll 路径解析（SystemRoot / 32 位重定向）")
+    import os
+    from game_auto.runtime.child_session import win_api
+
+    with patch.dict(os.environ, {"SystemRoot": r"X:\FakeWin"}):
+        with patch.object(win_api.sys, "maxsize", 2**63 - 1):
+            check("SystemRoot 拼出 System32 路径",
+                  win_api.mstscax_dll_path() == r"X:\FakeWin\System32\mstscax.dll",
+                  win_api.mstscax_dll_path())
+        with patch.object(win_api.sys, "maxsize", 2**31 - 1), \
+                patch.object(win_api.os.path, "isdir", lambda p: p == r"X:\FakeWin\Sysnative"):
+            check("32 位解释器走 Sysnative 别名",
+                  win_api.mstscax_dll_path() == r"X:\FakeWin\Sysnative\mstscax.dll",
+                  win_api.mstscax_dll_path())
+        with patch.object(win_api.sys, "maxsize", 2**31 - 1), \
+                patch.object(win_api.os.path, "isdir", lambda p: False):
+            check("无 Sysnative 时回退 System32",
+                  win_api.mstscax_dll_path() == r"X:\FakeWin\System32\mstscax.dll",
+                  win_api.mstscax_dll_path())
+
+    with patch.dict(os.environ, {}, clear=True), \
+            patch.object(win_api.sys, "maxsize", 2**63 - 1):
+        check("SystemRoot 缺失回退 C:\\Windows",
+              win_api.mstscax_dll_path() == r"C:\Windows\System32\mstscax.dll",
+              win_api.mstscax_dll_path())
+
+
 def main():
     test_protocol_state_files()
     test_protocol_wire_framing()
@@ -356,6 +384,7 @@ def main():
     test_agent_dispatch()
     test_drag_and_keys()
     test_agent_input_front_guard()
+    test_mstscax_dll_path()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

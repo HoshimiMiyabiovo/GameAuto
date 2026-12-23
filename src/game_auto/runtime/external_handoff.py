@@ -38,6 +38,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from ..services.march7th_paths import _iter_option_paths, _launcher_root
 from ..services.safe_log import safe_debug
 from .periodic_keys import weekly_flow_week_key
 
@@ -167,52 +168,15 @@ def _app_config(app_key: str) -> Dict:
         return {}
 
 
-def _iter_option_paths(app_cfg: Dict) -> Iterable[Tuple[Dict, Path]]:
-    """遍历 launcher_options + _discovery.launcher_options 里的所有路径。"""
-    seen = set()
-    options: List[Dict] = []
-    raw_options = app_cfg.get("launcher_options")
-    if isinstance(raw_options, list):
-        options.extend(o for o in raw_options if isinstance(o, dict))
-    discovery = app_cfg.get("_discovery")
-    if isinstance(discovery, dict):
-        discovered = discovery.get("launcher_options")
-        if isinstance(discovered, dict):
-            options.extend(o for o in discovered.values() if isinstance(o, dict))
-    for opt in options:
-        for field in ("launcher", "script_exe_path", "exe_path"):
-            raw = opt.get(field)
-            if not raw:
-                continue
-            path = Path(str(raw))
-            if str(path) in seen:
-                continue
-            seen.add(str(path))
-            yield opt, path
-
-
-def _launcher_root(path: Path) -> Path:
-    """launcher/exe 路径 → 安装根目录。"""
-    if path.suffix.lower() in (".exe", ".bat", ".cmd", ".lnk", ".py"):
-        return path.parent
-    return path if path.is_dir() else path.parent
-
-
 def resolve_march7th_root() -> Optional[Path]:
-    """三月七安装根目录：app_config 的 March7th launcher 或环境变量。"""
-    env = os.environ.get("GAMEAUTO_MARCH7TH_ROOT")
-    if env:
-        return Path(env)
-    cfg = _app_config("HonkaiStarRail")
-    for opt, path in _iter_option_paths(cfg):
-        name = str(opt.get("name") or "").lower()
-        display = str(opt.get("display_name") or "").lower()
-        raw = str(path).lower()
-        if name == "march7th" or "march7th" in display or "march7th" in raw:
-            root = _launcher_root(path)
-            if root.is_dir():
-                return root
-    return None
+    """三月七安装根目录：app_config 的 March7th launcher 或环境变量。
+
+    口径实现在 services/march7th_paths.py（崩铁日报解析共用同一份），
+    这里保留薄转发以维持既有调用方与 __all__ 导出不变。
+    """
+    from ..services.march7th_paths import resolve_root
+
+    return resolve_root()
 
 
 def resolve_onedragon_root() -> Optional[Path]:

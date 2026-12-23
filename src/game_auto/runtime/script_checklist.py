@@ -49,6 +49,17 @@ from ..services.file_ownership import ensure_owner_full_control
 from .ocr_click_tester import _ocr_scan, grab_screen
 from .ocr_text import normalize_ocr_text as _norm_text
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 STATE_FILE = CACHE_DIR / "script_checklist_seen.json"
@@ -242,7 +253,8 @@ def _wait_seconds(seconds: float, stop_check: Optional[Callable[[], bool]]) -> b
     for _ in range(ticks):
         if stop_check and stop_check():
             return False
-        time.sleep(0.25)
+        if not _sleep(0.25, stop_check):
+            return False
     return True
 
 
@@ -323,8 +335,10 @@ def _scroll_list_to_top(logger: logging.Logger, hwnd: int,
         if stop_check and stop_check():
             return False
         pyautogui.scroll(_TOP_RESET_DELTA)
-        time.sleep(0.05)
-    time.sleep(_LIST_SCROLL_SETTLE_SEC)
+        if not _sleep(0.05, stop_check):
+            return False
+    if not _sleep(_LIST_SCROLL_SETTLE_SEC, stop_check):
+        return False
     return True
 
 
@@ -441,7 +455,8 @@ def sync_checklist(
             results, screenshot, region = _ocr_scan(logger, hwnd=hwnd)
             if not results or screenshot is None or not region:
                 logger.warning("[清单同步] 第 %d 轮 OCR 无结果（窗口不可用？）", rounds)
-                time.sleep(1.0)
+                if not _sleep(1.0, stop_check):
+                    return (False, '用户停止')
                 continue
             rows = [
                 r for r in results
@@ -486,7 +501,8 @@ def sync_checklist(
                 _pyautogui_click_guarded(screen_x, screen_y)
                 verified = False
                 for _ in range(_VERIFY_ATTEMPTS):
-                    time.sleep(_VERIFY_INTERVAL_SEC)
+                    if not _sleep(_VERIFY_INTERVAL_SEC, stop_check):
+                        return (False, '用户停止')
                     verified_shot = grab_screen(region=region)
                     if verified_shot is None:
                         continue
@@ -522,7 +538,8 @@ def sync_checklist(
             except Exception:  # noqa: BLE001 - 光标落位失败仍尝试滚动
                 pass
             pyautogui.scroll(scroll_delta)
-            time.sleep(_LIST_SCROLL_SETTLE_SEC)
+            if not _sleep(_LIST_SCROLL_SETTLE_SEC, stop_check):
+                return (False, '用户停止')
 
         if failure:
             return False, failure

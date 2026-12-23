@@ -469,6 +469,10 @@ Item {
                                                     source: model.iconPath || ""
                                                     visible: (model.iconPath || "") !== ""
                                                     fillMode: Image.PreserveAspectCrop
+                                                    sourceSize: Qt.size(
+                                                        Math.round(32 * Math.max(1, Screen.devicePixelRatio)),
+                                                        Math.round(32 * Math.max(1, Screen.devicePixelRatio))
+                                                    )
                                                     asynchronous: true
                                                     cache: true
                                                     smooth: true

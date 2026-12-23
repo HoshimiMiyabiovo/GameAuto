@@ -61,6 +61,11 @@ venv 3.13 / 内置 3.12 双解释器、.temp / data/cache / 系统 temp 三处�
 详见 [01-workflow.md](docs/conventions/01-workflow.md) 的「工作区卫生」节。
 （2026-11-17 用户拍板，起因：根目录又堆了一堆与项目无关的临时文件。）
 
+**改前快照交给 git，不再留 `.bak`**（2026-12-23 起）：改代码/文档/测试前不留
+`.bak` / `*.bak_日期_标记` 恢复点（用 `git diff` / `git show HEAD:<path>`）；确需留档的
+本机快照放 `data/backups/`（已忽略）。只有程序自动备份 `app_config.json.bak`
+必须留在根目录。
+
 **入库文件禁止本机绝对路径**（2026-12-12 起）：`docs/`、`tests/`、本文件与 README 里
 不写 `E:\...`、`C:/Users/...`、`file:///...` 这类本机路径，改用 `Path(__file__)` 推导、
 环境变量或 `<数据盘>` / `%ProgramFiles%` 占位符。详见

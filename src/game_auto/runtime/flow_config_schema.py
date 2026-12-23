@@ -129,6 +129,16 @@ CONFIRM_TYPES: Tuple[str, ...] = (
 # run_flow 失败分支认识的 on_fail；其他值等同 retry_step（fail 与 retry_step 同义）
 ON_FAIL_VALUES: Tuple[str, ...] = ("fail", "retry_step", "retry_prev")
 
+# overlay_guard.actions 的动作类型（foreground_flow_runner._run_overlay_action 认识的
+# kind）；写错只会打一行 warning、什么都不做，遮罩照旧挡着流程。
+OVERLAY_ACTION_TYPES: Tuple[str, ...] = (
+    "key",
+    "template",
+    "click_frac",
+    "anchor_click",
+    "uia_close",
+)
+
 # 主循环里只区分 window / screen，其他值按 window 处理
 SEARCH_SCOPES: Tuple[str, ...] = ("window", "screen")
 
@@ -393,8 +403,157 @@ def _key_configuration_ok(key: str, aliases: Dict[str, int]) -> bool:
     return len(text) == 1 and text.isalnum()
 
 
-# ── 主校验入口 ────────────────────────────────────────────────────────────
+def _fraction_box_ok(value: Any) -> bool:
+    """4 个 0~1 的比例数（区域框 band/region/detect_region）。"""
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return False
+    parsed = [_as_number(v) for v in value]
+    if any(p is None for p in parsed):
+        return False
+    return all(0.0 <= float(p) <= 1.0 for p in parsed)
 
+
+def _validate_overlay_guard(
+    add: Callable[[str, int, str, str], None],
+    guard: Any,
+    *,
+    step_no: int,
+    display: str,
+    exists: Callable[[str], bool],
+    aliases: Dict[str, int],
+    check_templates: bool,
+) -> None:
+    """校验遮罩兜底配置（一组 dict，或多组列表；流程级 / 步骤级共用）。
+
+    这类配置的失效方式全是**静默**的：识别条件写空、动作类型拼错、关闭模板路径
+    不存在，运行期最多一行 warning，然后照常走到「步骤未匹配」再报失败——事后只能
+    从失败帧猜。2026-12-23 TRAE 年度报告卡片（#1011）就是弹窗压根没进该流程的判据
+    （texts 只列了双12/会员促销文案），三次重试全打在「用户面板没展开」的空页面上。
+    """
+    groups = guard if isinstance(guard, (list, tuple)) else [guard]
+    multi = isinstance(guard, (list, tuple))
+    if not groups:
+        add(
+            LEVEL_ERROR,
+            step_no,
+            display,
+            "overlay_guard 是空列表，等于没配（遮罩永不兜底），删掉该键或用 null 表达「不启用」",
+        )
+        return
+    for index, one in enumerate(groups):
+        label = f"overlay_guard[{index}]" if multi else "overlay_guard"
+        if not isinstance(one, dict):
+            add(
+                LEVEL_ERROR,
+                step_no,
+                display,
+                f"{label} 必须是对象，实际是 {type(one).__name__}",
+            )
+            continue
+        texts = one.get("texts")
+        raw_texts = texts if isinstance(texts, (list, tuple)) else [texts]
+        text_list = [str(t or "").strip() for t in raw_texts]
+        text_list = [t for t in text_list if t]
+        detect = str(one.get("detect_template") or "").strip()
+        if not text_list and not detect:
+            add(
+                LEVEL_ERROR,
+                step_no,
+                display,
+                f"{label} 既没有 texts 也没有 detect_template，运行期识别不到任何遮罩（静默失效）",
+            )
+        if detect and check_templates and not exists(detect):
+            add(
+                LEVEL_ERROR,
+                step_no,
+                display,
+                f"{label}.detect_template 指向的模板不存在: {detect}",
+            )
+        if one.get("require") is not None and not _is_positive_int(one.get("require")):
+            add(
+                LEVEL_ERROR,
+                step_no,
+                display,
+                f"{label}.require={one.get('require')!r} 必须是 ≥1 的整数（遮罩特征命中阈值）",
+            )
+        for box_key in ("band", "detect_region"):
+            if one.get(box_key) is not None and not _fraction_box_ok(one.get(box_key)):
+                add(
+                    LEVEL_ERROR,
+                    step_no,
+                    display,
+                    f"{label}.{box_key}={one.get(box_key)!r} 必须是 4 个 0~1 的比例数 (x0,y0,x1,y1)",
+                )
+        actions = one.get("actions")
+        if actions is None:
+            continue  # 缺省动作由执行器兜底成「按 ESC」
+        if not isinstance(actions, list) or not actions:
+            add(
+                LEVEL_ERROR,
+                step_no,
+                display,
+                f"{label}.actions 必须是非空列表（要「只按 ESC」请显式写 [{{\"type\": \"key\", \"key\": \"escape\"}}]）",
+            )
+            continue
+        for a_index, action in enumerate(actions):
+            alabel = f"{label}.actions[{a_index}]"
+            if not isinstance(action, dict):
+                add(
+                    LEVEL_ERROR,
+                    step_no,
+                    display,
+                    f"{alabel} 必须是对象，实际是 {type(action).__name__}",
+                )
+                continue
+            kind = str(action.get("type") or "key").strip().lower()
+            if kind not in OVERLAY_ACTION_TYPES:
+                add(
+                    LEVEL_ERROR,
+                    step_no,
+                    display,
+                    f"{alabel}.type={action.get('type')!r} 不认识（运行期只告警不执行）；"
+                    f"可用：{', '.join(OVERLAY_ACTION_TYPES)}",
+                )
+                continue
+            if kind == "template":
+                path = str(action.get("template") or "").strip()
+                if not path:
+                    add(LEVEL_ERROR, step_no, display, f"{alabel} 缺 template（关闭图标路径）")
+                elif check_templates and not exists(path):
+                    add(
+                        LEVEL_ERROR,
+                        step_no,
+                        display,
+                        f"{alabel}.template 指向的模板不存在: {path}",
+                    )
+                if action.get("region") is not None and not _fraction_box_ok(action.get("region")):
+                    add(
+                        LEVEL_ERROR,
+                        step_no,
+                        display,
+                        f"{alabel}.region={action.get('region')!r} 必须是 4 个 0~1 的比例数",
+                    )
+            elif kind == "click_frac":
+                for axis in ("x", "y"):
+                    value = _as_number(action.get(axis))
+                    if value is None or not 0.0 <= value <= 1.0:
+                        add(
+                            LEVEL_ERROR,
+                            step_no,
+                            display,
+                            f"{alabel}.{axis}={action.get(axis)!r} 必须是 0~1 的窗口比例",
+                        )
+            elif kind == "key":
+                if not _key_configuration_ok(action.get("key") or "escape", aliases):
+                    add(
+                        LEVEL_ERROR,
+                        step_no,
+                        display,
+                        f"{alabel}.key={action.get('key')!r} 无法映射成虚拟键码",
+                    )
+
+
+# ── 主校验入口 ────────────────────────────────────────────────────────────
 def validate_flow_config(
     cfg: Any,
     flow_key: str = "",
@@ -446,6 +605,18 @@ def validate_flow_config(
             0,
             "",
             "window_title_keywords 与 window_process_names 都为空，窗口等待没有过滤条件",
+        )
+
+    # 流程级遮罩兜底（步骤级可在下面覆盖）：允许一组或多组
+    if cfg.get("overlay_guard") is not None:
+        _validate_overlay_guard(
+            add,
+            cfg.get("overlay_guard"),
+            step_no=0,
+            display="",
+            exists=exists,
+            aliases=aliases,
+            check_templates=check_templates,
         )
 
     seen_names: Dict[str, int] = {}
@@ -684,6 +855,18 @@ def validate_flow_config(
                         display,
                         f"{key_label} 指向的模板文件不存在: {path}",
                     )
+
+        # 步骤级遮罩兜底（覆盖流程级）
+        if step.get("overlay_guard") is not None:
+            _validate_overlay_guard(
+                add,
+                step.get("overlay_guard"),
+                step_no=step_no,
+                display=display,
+                exists=exists,
+                aliases=aliases,
+                check_templates=check_templates,
+            )
 
         # ── 嵌套清单结构 ───────────────────────────────────────────────
         for nested in ("items", "shop_groups"):

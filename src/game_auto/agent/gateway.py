@@ -8,7 +8,7 @@
 - token 只从 Authorization: Bearer 头（兼容 X-Agent-Token）取，不接受 query 参数，
   审计日志也不记录 token 与请求体（只记 method/path/query 摘要/状态/耗时）。
 - 权限分三档：read（状态/日志/失败/事件/任务列表/截图/OCR 永远允许）、control
-  （run/stop/pause/resume/skip 受 agent.allow_control 控制）、input（租约与点击/
+  （run/stop/pause/resume/skip/reload 受 agent.allow_control 控制）、input（租约与点击/
   按键受 agent.allow_input 控制，host 里还有租约与自动化空闲校验）。
 """
 
@@ -303,6 +303,15 @@ def create_app(
     def skip():
         _require_control()
         return {"ok": True, **host.skip()}
+
+    @app.post(API_PREFIX + "/reload")
+    def reload(payload: Optional[Dict[str, Any]] = Body(default=None)):
+        """受控重启：异步投递主线程，立即返回 accepted/reloading；token 会轮换。"""
+        _require_control()
+        data = payload or {}
+        if not isinstance(data, dict):
+            raise AgentError("bad_request", "请求体必须是 JSON 对象")
+        return {"ok": True, **host.request_reload(force=bool(data.get("force", False)))}
 
     # ── 输入租约与干预 ──
 

@@ -69,6 +69,15 @@ def is_production_data_path(path) -> bool:
     except Exception:
         return False
 
+
+def windows_fonts_dir() -> str:
+    """Windows 字体目录（<SystemRoot>\\Fonts；SystemRoot 缺失/为空回退 C:\\Windows）。
+
+    Windows 不一定装在 C 盘，按环境变量拼；WOW64 只重定向 System32，Fonts 不受影响。
+    """
+    return os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "Fonts")
+
+
 LOG_DIR = DATA_DIR / "logs"
 LOG_FILE = LOG_DIR / "auto_runner.log"
 # 看门狗栈转储按故障类型分文件（原先两类硬故障混在一个 watchdog.log，事后没法区分）

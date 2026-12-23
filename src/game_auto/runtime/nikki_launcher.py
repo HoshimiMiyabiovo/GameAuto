@@ -72,6 +72,13 @@ def _stop(stop_check: Optional[Callable[[], bool]]) -> bool:
     return bool(stop_check and stop_check())
 
 
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。"""
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 def _ocr(logger, hwnd: int, region=None):
     """OCR 失败按空帧处理（启动器等待循环要能继续轮询）。"""
     return ocr_window_safe(logger, hwnd, region=region, tag="暖暖")
@@ -221,7 +228,8 @@ def _dismiss_update_done(logger, hwnd: int, marker, button, step, stop_check=Non
     while time.time() < end:
         if _stop(stop_check):
             return "clicked"
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return "clicked"
         try:
             latest = _ocr(logger, hwnd) or []
         except Exception:  # noqa: BLE001
@@ -285,7 +293,8 @@ def _handle_update_prompt(logger, hwnd: int, step, stop_check=None):
     while time.time() < end:
         if _stop(stop_check):
             return "clicked"
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return "clicked"
         try:
             latest = _ocr(logger, hwnd) or []
         except Exception:  # noqa: BLE001
@@ -381,7 +390,8 @@ def _wait_game_window(step, stop_check):
             hwnd = _wait_window_by_pid(proc.pid, timeout=min(60, remain), stop_check=stop_check)
             if hwnd:
                 return hwnd, proc.pid
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return None, None
     return None, None
 
 
@@ -400,7 +410,8 @@ def _wait_update_done(logger, hwnd: int, step, stop_check, after_prompt: bool = 
     while time.time() < end:
         if _stop(stop_check):
             return False, "用户请求停止"
-        time.sleep(3.0)
+        if not _sleep(3.0, stop_check):
+            return False, "用户请求停止"
         if not _window_alive(hwnd):
             if _find_game_process():
                 return True, "更新完成，游戏已启动"
@@ -461,7 +472,8 @@ def _launch_game_from_launcher(logger, hwnd: int, step, stop_check):
                 logger.info("[暖暖] 启动器窗口已重建，重新接管: HWND=%s → %s", hwnd, new_hwnd)
                 hwnd = new_hwnd
             else:
-                time.sleep(2.0)
+                if not _sleep(2.0, stop_check):
+                    return False, "用户请求停止"
                 continue
         _focus(hwnd)
         # 2026-11-21：新版启动器开局弹「有新版本」模态框，必须先点「立即更新」，
@@ -471,21 +483,25 @@ def _launch_game_from_launcher(logger, hwnd: int, step, stop_check):
             return _wait_update_done(logger, hwnd, step, stop_check, after_prompt=True)
         if prompt == "present":
             prompt_seen = True
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                return False, "用户请求停止"
             continue
         found = _launcher_button(logger, hwnd)
         if not found:
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return False, "用户请求停止"
             continue
         kind, item = found
         center = item.get("center")
         if kind == "运行中":
             if _find_game_process():
                 return True, "游戏已在运行"
-            time.sleep(5.0)
+            if not _sleep(5.0, stop_check):
+                return False, "用户请求停止"
             continue
         if not center:
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return False, "用户请求停止"
             continue
         _click(center)
         logger.info("[暖暖] 启动器按钮「%s」已点击 @ %s", kind, center)
@@ -598,16 +614,19 @@ def _enter_login(logger, hwnd: int, scales, confidences, step, stop_check):
         if hit and not any(k in whole for k in ("退出游戏", "账号登出")):
             _click(hit[2]["center"])
             logger.info("[暖暖] 登录页弹窗「%s」已点击", hit[2].get("text"))
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return "stopped", "用户请求停止"
             continue
         hit = _pick(items, LOGIN_TEXTS, min_conf=0.45)
         if hit:
             _click(hit[2]["center"])
             logger.info("[暖暖] 登录按钮「%s」已点击", hit[2].get("text"))
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return "stopped", "用户请求停止"
             continue
         _press_esc()
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return "stopped", "用户请求停止"
     return "timeout", "等待登录页超时"
 
 
@@ -644,12 +663,13 @@ def _pick_exact(items, text: str, min_conf: float = 0.45):
     return None
 
 
-def _exit_instance_dialog(logger, hwnd: int) -> bool:
+def _exit_instance_dialog(logger, hwnd: int, stop_check=None) -> bool:
     """ESC 后等「确认返回」弹窗点「确认」；按钮精确匹配，标题也含「确认」不能点。"""
     _press_esc()
     end = time.time() + 8
     while time.time() < end:
-        time.sleep(0.5)
+        if not _sleep(0.5, stop_check):
+            return False
         items = _ocr(logger, hwnd)
         if not any(t in str(i.get("text") or "") for i in items for t in INSTANCE_CONFIRM_TEXTS):
             continue
@@ -682,7 +702,8 @@ def _wait_main(logger, hwnd: int, scales, confidences, step, stop_check):
             hits += 1
             if hits >= 2:
                 return "ok", "已进入主界面"
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return "stopped", "用户请求停止"
             continue
         hits = 0
         rect = _window_rect(hwnd)
@@ -690,8 +711,9 @@ def _wait_main(logger, hwnd: int, scales, confidences, step, stop_check):
         if rect and time.time() - last_exit >= 6 and _instance_exit_icon(hwnd, scales, confidences):
             last_exit = time.time()
             logger.info("[暖暖] 右上门形退出图标命中，执行 ESC → 确认返回 → 确认")
-            _exit_instance_dialog(logger, hwnd)
-            time.sleep(1.0)
+            _exit_instance_dialog(logger, hwnd, stop_check)
+            if not _sleep(1.0, stop_check):
+                return "stopped", "用户请求停止"
             continue
         if rect:
             left, top, width, height = rect
@@ -733,18 +755,20 @@ def _wait_main(logger, hwnd: int, scales, confidences, step, stop_check):
                         _click(btn["center"])
                         logger.info("[暖暖] 「确认返回」弹窗已点确认（@ %s），等回主界面",
                                     btn["center"])
-                        time.sleep(1.5)
+                        if not _sleep(1.5, stop_check):
+                            return "stopped", "用户请求停止"
                 elif esc_hit and time.time() - last_exit >= 6:
                     last_exit = time.time()
                     logger.info("[暖暖] 右上角检测到「Esc」退出标志，执行 ESC → 确认返回 → 确认")
-                    _exit_instance_dialog(logger, hwnd)
+                    _exit_instance_dialog(logger, hwnd, stop_check)
                 else:
                     hit = _pick(items, CONFIRM_TEXTS, min_conf=0.45)
                     if hit:
                         _click(hit[2]["center"])
                         logger.info("[暖暖] 异常弹窗「%s」已点击", hit[2].get("text"))
             last_ocr = time.time()
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return "stopped", "用户请求停止"
     if last_percent is not None:
         return "timeout", f"等待主界面超时（最后加载进度 {last_percent}%）"
     return "timeout", "等待主界面超时"

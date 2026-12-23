@@ -37,6 +37,17 @@ from .window_ops import (
 )
 
 
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 # ── 页面文字特征（跨段共用）
 CALENDAR_TITLE = "奇想日历"
 
@@ -469,7 +480,8 @@ def _wait_for(
         items = _ocr_full(logger, hwnd)
         if predicate(items):
             return items
-        time.sleep(interval)
+        if not _sleep(interval, stop_check):
+            return None
     return None
 
 
@@ -494,7 +506,8 @@ def _dismiss_continue_screens(
         if not _click_ratio(logger, hwnd, BLANK_CONTINUE_POINT, "「空白区域继续」空白处"):
             break
         dismissed += 1
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            break
     return dismissed
 
 
@@ -684,7 +697,8 @@ def _wait_confirm(logger: logging.Logger, hwnd: int, timeout: float, stop_check=
         hit = _pick_confirm(items, region)
         if hit:
             return hit
-        time.sleep(0.8)
+        if not _sleep(0.8, stop_check):
+            return None
     return None
 
 
@@ -738,12 +752,16 @@ def _buy_one(
         if center:
             _click(center)
             logger.info("[无限暖暖·晶石兑换] 点击「%s」@ %s", confirm.get("text"), center)
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            out['detail'] = '用户停止'
+            return out
         dismissed = _dismiss_continue_screens(logger, hwnd, stop_check, max_rounds=3)
     else:
         logger.warning("[无限暖暖·晶石兑换] %s 点击后未出现确认弹窗", name)
 
-    time.sleep(0.8)
+    if not _sleep(0.8, stop_check):
+        out['detail'] = '用户停止'
+        return out
     fresh = _ocr_full(logger, hwnd)
     after_limit = _read_limit_near(fresh, name_center, rect)
     after = after_limit[0] if after_limit else None
@@ -867,7 +885,8 @@ def _return_to_main(logger: logging.Logger, hwnd: int, scales, confidences, stop
         _focus(hwnd)
         _press_esc()
         logger.info("[无限暖暖·奇想日历] 按 ESC 返回主界面（第 %s/5 次）", attempt)
-        time.sleep(1.2)
+        if not _sleep(1.2, stop_check):
+            return False
     return _has_main(hwnd, scales, confidences)
 
 

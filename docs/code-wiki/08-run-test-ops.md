@@ -42,11 +42,11 @@ setup_deps.bat
 
 | 入口 | 命令/文件 | 说明 |
 |---|---|---|
-| GUI | 根目录 `00_START_HERE_GUI_ADMIN.bat` 或 `scripts/start/00_START_GUI_ADMIN.bat` | 推荐 |
+| GUI | 根目录 `00_START_HERE_GUI_ADMIN.bat` 或 `scripts/start/00_START_GUI_ADMIN.bat` | 推荐；两者都直达 `scripts/launchers/start_gui_admin.bat` |
 | CLI | `scripts/start/00_START_CLI_ADMIN.bat` | 跑完弹 MessageBox 报告 |
 | CLI 单任务 | `python -m game_auto.app.cli <app_key> [script_choice]` | 需先 `PYTHONPATH=src` |
 | 强制重跑 | `python -m game_auto.app.cli --force` | 跳过"今日已完成" |
-| 旧 Flet | `scripts/start/00_START_FLET_ADMIN.bat` | 回退用 |
+| 旧 Flet 命名入口 | 根目录或 `scripts/start/` 下的 `*FLET_ADMIN.bat` | 兼容别名：提示 Flet 已停维护并启动 QML GUI |
 | WebUI | 设置账号后随 GUI 自动启动 `http://127.0.0.1:60171` | 也可 `python -m game_auto.ui.webui.app` |
 
 手动包模式（调试）：

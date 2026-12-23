@@ -48,6 +48,17 @@ from .baijing_flow import (
 from .baijing_scene import _ensure_main_ui
 from .foreground_flow_runner import _pyautogui_click_guarded
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 # ── 实机截图比例（2026-12-21 用户提供 6 张 16:9 截图） ──
 # 主界面底栏「精神深潜」：夹在「战术刻印」与「有猫零售」之间
 GACHA_ENTRY_TEXTS = ("精神深潜",)
@@ -237,7 +248,8 @@ def _scroll_banner_list_to_bottom(
             break
         moved = False
         if _wheel_real(logger, hwnd, sx, sy, GACHA_LIST_SCROLL_NOTCHES):
-            time.sleep(SCROLL_POST_DELAY)
+            if not _sleep(SCROLL_POST_DELAY, stop_check):
+                break
             fresh = _scene_results(logger, hwnd)
             fresh_sig = _list_region_signature(hwnd, fresh)
             if fresh_sig != prev_sig:
@@ -247,7 +259,8 @@ def _scroll_banner_list_to_bottom(
             else:
                 logger.info("[白荆回廊·免费抽] 真实滚轮后左侧卡池列表无变化，尝试 PostMessage 兜底")
                 if _wheel_post(logger, hwnd, sx, sy, GACHA_LIST_SCROLL_NOTCHES):
-                    time.sleep(SCROLL_POST_DELAY)
+                    if not _sleep(SCROLL_POST_DELAY, stop_check):
+                        break
                     fresh = _scene_results(logger, hwnd)
                     fresh_sig = _list_region_signature(hwnd, fresh)
                     if fresh_sig != prev_sig:
@@ -255,7 +268,8 @@ def _scroll_banner_list_to_bottom(
                         moved = True
                         logger.info("[白荆回廊·免费抽] PostMessage 滚轮下滚 #%s 生效", idx)
         elif _wheel_post(logger, hwnd, sx, sy, GACHA_LIST_SCROLL_NOTCHES):
-            time.sleep(SCROLL_POST_DELAY)
+            if not _sleep(SCROLL_POST_DELAY, stop_check):
+                break
             fresh = _scene_results(logger, hwnd)
             fresh_sig = _list_region_signature(hwnd, fresh)
             if fresh_sig != prev_sig:
@@ -289,7 +303,8 @@ def _open_gacha_page(logger: logging.Logger, hwnd, stop_check=None, timeout: flo
         if _gacha_page_confirmed(logger, hwnd, _scene_results(logger, hwnd)):
             logger.info("[白荆回廊·免费抽] 已确认进入精神深潜抽卡页")
             return True
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return False
     return False
 
 
@@ -317,7 +332,8 @@ def _select_bottom_sea_banner(logger: logging.Logger, hwnd, stop_check=None) -> 
             bottom["center"],
             float(bottom.get("confidence") or 0.0),
         )
-        time.sleep(1.2)
+        if not _sleep(1.2, stop_check):
+            return False, results
         fresh = _scene_results(logger, hwnd)
         if _sea_banner_confirmed(logger, hwnd, fresh):
             logger.info("[白荆回廊·免费抽] 已双证据确认进入「海域同游」卡池")
@@ -436,7 +452,8 @@ def _wait_skip_and_confirm(
         if confirm:
             _pyautogui_click_guarded(*confirm["center"])
             logger.info("[白荆回廊·免费抽] 点击结算「%s」@ %s", confirm["text"], confirm["center"])
-            time.sleep(1.5)
+            if not _sleep(1.5, stop_check):
+                return False
             _dismiss_overlay(logger, hwnd)
             return True
         if not skip_clicked:
@@ -445,7 +462,8 @@ def _wait_skip_and_confirm(
                 _pyautogui_click_guarded(*skip_hit["center"])
                 logger.info("[白荆回廊·免费抽] 点击右上「SKIP」@ %s", skip_hit["center"])
                 skip_clicked = True
-                time.sleep(1.2)
+                if not _sleep(1.2, stop_check):
+                    return False
                 continue
             anim_hit = _pick_result(
                 logger, hwnd, results, GACHA_ANIMATION_MARKERS, min_conf=0.50
@@ -453,9 +471,11 @@ def _wait_skip_and_confirm(
             if anim_hit:
                 _click_ratio(logger, hwnd, GACHA_SKIP_FALLBACK, "深潜动画「SKIP」（比例兜底）")
                 skip_clicked = True
-                time.sleep(1.2)
+                if not _sleep(1.2, stop_check):
+                    return False
                 continue
-        time.sleep(0.8)
+        if not _sleep(0.8, stop_check):
+            return False
     logger.warning("[白荆回廊·免费抽] 等待结算「确认」超时（skip_clicked=%s）", skip_clicked)
     return False
 
@@ -483,7 +503,8 @@ def _leave_gacha_page(logger: logging.Logger, hwnd, stop_check=None) -> bool:
             _focus_game_window(logger, hwnd)
             pyautogui.press("escape")
             logger.info("[白荆回廊·免费抽] 按 ESC 退出抽卡页 (#%s/%s)", attempt, MAX_CLOSE_ATTEMPTS)
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return False
     ok, _ = detect_baijing_main_ui(logger, hwnd, budget_sec=2.0)
     if not ok:
         logger.warning("[白荆回廊·免费抽] 多次尝试后仍未从精神深潜回到主界面")
@@ -545,7 +566,9 @@ def run_baijing_free_pull(logger: logging.Logger, hwnd, stop_check=None) -> Dict
 
     _pyautogui_click_guarded(*pull_btn["center"])
     logger.info("[白荆回廊·免费抽] 点击「潜航一次」（每日首次免费）@ %s", pull_btn["center"])
-    time.sleep(1.5)
+    if not _sleep(1.5, stop_check):
+        result['detail'] = '用户停止'
+        return result
 
     confirmed = _wait_skip_and_confirm(logger, hwnd, stop_check=stop_check)
     _leave_gacha_page(logger, hwnd, stop_check=stop_check)

@@ -20,6 +20,17 @@ from typing import Callable, Optional
 
 from ..services.task_heartbeat_watchdog import beat_thread_heartbeat
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 _POWERSHELL_SCRIPT = r"""
@@ -115,7 +126,8 @@ def activate_tray_icon(
                 proc.wait(timeout=3)
                 logger.warning("[托盘] 激活「%s」超时", icon_name)
                 return False
-            time.sleep(0.2)
+            if not _sleep(0.2, stop_check):
+                return False
     finally:
         if proc.poll() is None:
             proc.terminate()

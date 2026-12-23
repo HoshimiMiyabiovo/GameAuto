@@ -25,6 +25,17 @@ from .window_ops import (
     window_rect as _window_rect,
 )
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 CLAIM_TEMPLATE = str(TEMPLATES_DIR / "qoder-领取.png")
@@ -203,7 +214,8 @@ def open_campaign(logger: Optional[logging.Logger] = None, hwnd: int = 0,
         if stopped():
             return False, "用户请求停止"
         _click(avatar_center)
-        time.sleep(0.8)
+        if not _sleep(0.8, stop_check):
+            return False, '用户请求停止'
 
         menu_center = None
         end = time.time() + max(1, timeout_sec)
@@ -213,7 +225,8 @@ def open_campaign(logger: Optional[logging.Logger] = None, hwnd: int = 0,
             menu_center = _menu_center(hwnd, scales)
             if menu_center:
                 break
-            time.sleep(0.5)
+            if not _sleep(0.5, stop_check):
+                return False, '用户请求停止'
         if not menu_center:
             if attempt == 0:
                 continue
@@ -236,7 +249,8 @@ def open_campaign(logger: Optional[logging.Logger] = None, hwnd: int = 0,
             if not reload_tried and _dismiss_load_fail_and_reload(hwnd, logger):
                 reload_tried = True
                 end = max(end, time.time() + max(1, timeout_sec))
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return False, '用户请求停止'
         return False, "点击权益中心后未检测到活动页"
 
     return False, "打开权益中心失败"

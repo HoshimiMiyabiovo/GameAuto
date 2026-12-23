@@ -45,6 +45,17 @@ from .nikki_common import (
 )
 
 
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 # ── 页面文字特征 / 区域
 EXCHANGE_TITLE = "晶石兑换"
 LIMIT_KEYWORD = "本月限购"
@@ -114,7 +125,8 @@ def _exchange_crystals(logger: logging.Logger, hwnd: int, stop_check=None) -> st
         if entry:
             break
         if attempt < 3:
-            time.sleep(1.2)
+            if not _sleep(1.2, stop_check):
+                return '用户停止'
     if not entry:
         _record_failure(logger, "晶石兑换-入口", "搭配赛页未找到左侧「晶石兑换」", hwnd, items)
         return "未找到「晶石兑换」入口"
@@ -124,7 +136,8 @@ def _exchange_crystals(logger: logging.Logger, hwnd: int, stop_check=None) -> st
         "[无限暖暖·晶石兑换] 点击左侧「晶石兑换」圆形图标 @ %s（文字中心 %s 上方）",
         point, entry["center"],
     )
-    time.sleep(1.2)
+    if not _sleep(1.2, stop_check):
+        return '用户停止'
     page = _wait_for(logger, hwnd, _is_exchange_page, timeout=8.0, stop_check=stop_check)
     if not page:
         _record_failure(logger, "晶石兑换-页面", "未进入晶石兑换页", hwnd)

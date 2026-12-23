@@ -18,6 +18,7 @@ from typing import Dict, List, Optional
 from PySide6.QtCore import QObject, Signal, Property, Slot, QTimer
 
 from .bridge_views.activities import ActivitiesViewMixin
+from .bridge_views.agent_control import AgentControlView
 from .bridge_views.automation import AutomationView
 from .bridge_views.click_sequence import ClickSequenceView
 from .bridge_views.common import (
@@ -45,6 +46,7 @@ def get_active_bridge() -> "UiBridge | None":
 class UiBridge(
     QObject,
     ActivitiesViewMixin,
+    AgentControlView,
     ClickSequenceView,
     SetupWizardView,
     ToolManagerView,
@@ -194,6 +196,10 @@ class UiBridge(
         # Agent 暂停：标记哪一代批次被暂停中止（_run_automation_backend 收尾按
         # 代际号匹配后跳过邮件/关机；初值 None 表示本批正常收尾）。
         self._post_run_suppressed_generation: Optional[int] = None
+        # Agent 受控重启处理状态（host 线程读 failed 判断是否允许重试）
+        self._agent_reload_pending = False
+        self._agent_reload_failed = False
+        self._agent_reload_wait_deadline = None
         threading.Thread(target=self._prefetch_update_calendar, daemon=True).start()
 
         # ── 第三方脚本版本静默检查：启动 5s 后跑一次（TTL 内不联网）──
@@ -960,6 +966,9 @@ class UiBridge(
             return
         if kind == "agent_stop_requested":
             self.stopAutomation()
+            return
+        if kind == "agent_reload_requested":
+            self._begin_agent_reload(bool(payload.get("force", False)))
             return
         if kind == "toast":
             self._request_toast(

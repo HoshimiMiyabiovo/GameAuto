@@ -310,20 +310,31 @@ class SchedulerView:
         return RETRY_SESSION_STARTED_AT
 
     def _fence_retry_session(self, items: List[Dict]) -> tuple:
-        """丢掉上一次 GUI 会话遗留的补跑条目，返回 ``(保留条目, 是否丢弃过)``。
+        """丢掉上一次 GUI 会话遗留的补跑条目，返回 ``(保留条目, 丢弃条目列表)``。
 
         规则本体（时间比较 + fail-safe 口径）在
         ``services/update_retry_queue.split_stale_session_entries``，这里只负责
         记账：丢了哪几条要能在日志里查到，别让用户以为补跑凭空消失。
+
+        **同一条丢弃只记一次**（2026-12-23）：本方法被 30 秒定时器链路上的多个
+        调用点反复执行，而丢弃只在读路径上过滤、落盘由调用方决定；批次在跑 /
+        用户停过时 ``_check_update_retries`` 一路早退，死条目整天留在文件里，
+        于是同一行日志一天刷了 611 遍（崩铁 07:38→19:48）。计数与耗时没问题，
+        但日志该一条就够——按「丢弃条目指纹」去重。
         """
         kept, dropped = _split_stale_session_entries(items, self._retry_session_started_at())
         if dropped:
-            logger.info(
-                "[更新补跑] 放弃 %d 条上次会话遗留的补跑（补跑不跨 GUI 会话/开关机复活）: %s",
-                len(dropped),
-                ", ".join(str(e.get("app_key") or "?") for e in dropped),
+            sig = tuple(
+                f"{e.get('app_key') or '?'}@{e.get('created_at') or '?'}" for e in dropped
             )
-        return kept, bool(dropped)
+            if getattr(self, "_fence_logged_sig", None) != sig:
+                logger.info(
+                    "[更新补跑] 放弃 %d 条上次会话遗留的补跑（补跑不跨 GUI 会话/开关机复活）: %s",
+                    len(dropped),
+                    ", ".join(str(e.get("app_key") or "?") for e in dropped),
+                )
+                self._fence_logged_sig = sig
+        return kept, dropped
 
     @staticmethod
     def _parse_retry_dt(value) -> Optional[datetime]:
@@ -346,8 +357,13 @@ class SchedulerView:
         today = now.strftime("%Y-%m-%d")
         with self._update_retry_lock:
             items = self._load_update_retries()
-        # 会话围栏：上一次 GUI 会话（含上一次开机）排下的补跑不算数
-        items, _dropped = self._fence_retry_session(items)
+            # 会话围栏：上一次 GUI 会话（含上一次开机）排下的补跑不算数。
+            # 2026-12-23：丢弃必须就地落盘，不能只在这里过滤——落盘那一路
+            # （_check_update_retries）前面有 paused / running / 启动宽限三个
+            # 早退，批次一跑就是几小时，死条目会整天躺在文件里刷日志。
+            items, _dropped = self._fence_retry_session(items)
+            if _dropped:
+                self._save_update_retries(items)
         out: List[Dict] = []
         for e in items:
             if self._retry_scheduled_date(e) != today:
@@ -611,6 +627,7 @@ class SchedulerView:
         today = now.strftime("%Y-%m-%d")
         with self._update_retry_lock:
             items = self._load_update_retries()
+            total_before = len(items)
             # 会话围栏（2026-12-17）：上一次 GUI 会话 / 上一次开机留下的补跑
             # 一律不兑现——补跑只在创建它的那个会话里活着。
             items, fenced = self._fence_retry_session(items)
@@ -618,7 +635,11 @@ class SchedulerView:
             fresh = [e for e in items if self._retry_scheduled_date(e) >= today]
             changed = fenced or len(fresh) != len(items)
             if changed:
-                logger.info("[更新补跑] 清理 %d 条过期/跨会话队列", len(items) - len(fresh))
+                # 计数按「进来多少条、还剩多少条」算：围栏已从 items 里摘掉丢弃
+                # 条目，再拿 len(items) 相减会算出「清理 0 条」，误导现场排查
+                removed = total_before - len(fresh)
+                if removed:
+                    logger.info("[更新补跑] 清理 %d 条过期/跨会话队列", removed)
                 items = fresh
             due = []
             for e in items:

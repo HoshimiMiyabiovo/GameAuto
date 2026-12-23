@@ -97,6 +97,7 @@ class TeaEnv:
         return (int(ratio[0] * 1920), int(ratio[1] * 1080))
 
     def install(self):
+        fake_time = FakeTime()
         pairs = {
             "_find_row_button": lambda *a, **k: (1700, 346),
             "_pyautogui_click_guarded": lambda x, y, *a, **k: self.clicks.append((x, y)),
@@ -108,7 +109,8 @@ class TeaEnv:
             "_ensure_window": lambda logger, hwnd: hwnd,
             "_window_region": lambda hwnd: (0, 0, 1920, 1080),
             "_scene_results": lambda logger, hwnd=None: [],
-            "time": FakeTime(),
+            "time": fake_time,
+            "_sleep": lambda s, stop_check=None: (fake_time.sleep(s) or True),
         }
         for name, value in pairs.items():
             for m in (bd, bcommon, bscene, btasklist):

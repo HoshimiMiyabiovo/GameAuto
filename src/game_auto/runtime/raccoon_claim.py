@@ -78,6 +78,17 @@ from .window_ops import (
     window_rect as _window_rect,
 )
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 # 卡片锚点：确认左下角这块是每日积分卡片，而不是别处的「领取」字样。
@@ -445,7 +456,8 @@ def _wait_card(logger: logging.Logger, hwnd: int, rect, timeout_sec: float, stop
         found = judge_card(card_region_blocks(results, rect))
         if found is not None:
             return found, True
-        time.sleep(POLL_INTERVAL_SEC)
+        if not _sleep(POLL_INTERVAL_SEC, stop_check):
+            return (None, saw_any)
     return None, saw_any
 
 
@@ -510,7 +522,8 @@ def _wait_outcome(
                         "期间不操作鼠标）",
                         int(max(0.0, float(manual_wait_sec))),
                     )
-        time.sleep(POLL_INTERVAL_SEC)
+        if not _sleep(POLL_INTERVAL_SEC, stop_check):
+            return ('timeout', None)
     if captcha_seen:
         return "captcha", _snapshot_texts(last_results)
     if processing_seen:
@@ -551,11 +564,13 @@ def _close_captcha_popup(
         _heartbeat_beat()
         if stop_check and stop_check():
             return False
-        time.sleep(POLL_INTERVAL_SEC)
+        if not _sleep(POLL_INTERVAL_SEC, stop_check):
+            return False
         if not captcha_present(_ocr(logger, hwnd)):
             logger.info("[小浣熊] 安全验证弹窗已关闭")
             # 弹窗关闭动画/遮罩淡出收尾，避免紧接着的重领点击被残留遮罩吞掉。
-            time.sleep(CAPTCHA_CLOSE_SETTLE_SEC)
+            if not _sleep(CAPTCHA_CLOSE_SETTLE_SEC, stop_check):
+                return False
             return True
     logger.warning(
         "[小浣熊] 点击 × 后安全验证弹窗仍在，放弃自动关闭（当帧 OCR: %s）",
@@ -783,7 +798,8 @@ def claim_daily(
             re_found = judge_card(re_blocks)
             if re_found is not None:
                 break
-            time.sleep(POLL_INTERVAL_SEC)
+            if not _sleep(POLL_INTERVAL_SEC, stop_check):
+                return False, '用户请求停止'
         if re_found is None:
             logger.warning(
                 "[小浣熊] 关掉安全验证弹窗后卡片未回到可领态，放弃自动重领（当帧 OCR: %s）",

@@ -21,6 +21,17 @@ import pyautogui
 
 from ..settings.paths import WORKFLOW_DB_PATH
 from .foreground_flow_runner import _pyautogui_click_guarded
+
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
 from .baijing_common import (
     MAX_CLOSE_ATTEMPTS,
     _click_ratio,
@@ -222,7 +233,8 @@ def _select_featured_gift_tab(logger: logging.Logger, hwnd, stop_check=None) -> 
         return False
     _pyautogui_click_guarded(*side["point"])
     logger.info('[白荆回廊·日常] 点击左侧「精选礼包」@ %s（%s）', side['point'], side['how'])
-    time.sleep(1.5)
+    if not _sleep(1.5, stop_check):
+        return False
     tab = _ocr_best_match(
         logger, SHOP_TAB_TEXTS, hwnd, frac_region=SHOP_TAB_REGION, min_conf=0.55
     )
@@ -231,7 +243,8 @@ def _select_featured_gift_tab(logger: logging.Logger, hwnd, stop_check=None) -> 
         logger.info('[白荆回廊·日常] 点击顶部「有猫精选」tab @ %s', tab['center'])
     else:
         _click_ratio(logger, hwnd, SHOP_TAB_FALLBACK, "「有猫精选」tab（比例兜底）")
-    time.sleep(1.2)
+    if not _sleep(1.2, stop_check):
+        return False
     # 确认切到了含「每日外勤赠礼」的那一页（停在「活动限时」时首卡是「集结共鸣助力」）
     if not _wait_page_markers(logger, hwnd, SHOP_FREE_PACK_TEXTS, timeout=6.0, stop_check=stop_check):
         logger.warning("[白荆回廊·日常] 有猫精选页未出现「每日外勤赠礼」")
@@ -273,7 +286,8 @@ def _wait_purchase_settled(logger: logging.Logger, hwnd, timeout: float = 12.0, 
         if _ocr_best_match(
             logger, SHOP_DIALOG_MARKERS, hwnd, min_conf=0.55, frac_region=SHOP_DIALOG_REGION
         ):
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return 'unknown'
             continue
         # 弹窗已消失 → 关掉可能弹出的奖励弹窗，再看卡片状态
         _dismiss_overlay(logger, hwnd)
@@ -311,7 +325,8 @@ def _leave_retail_shop(logger: logging.Logger, hwnd, stop_check=None) -> bool:
             _focus_game_window(logger, hwnd)
             pyautogui.press("escape")
             logger.info('[白荆回廊·日常] 按 ESC 退出零售页 (#%s/%s)', attempt, MAX_CLOSE_ATTEMPTS)
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return False
     ok, _ = detect_baijing_main_ui(logger, hwnd, budget_sec=2.0)
     if not ok:
         logger.warning("[白荆回廊·日常] 多次尝试后仍未从零售页回到主界面")
@@ -371,13 +386,17 @@ def buy_daily_free_gift_pack(logger: logging.Logger, hwnd, stop_check=None) -> D
         # 1) 进零售页
         if not _open_retail_shop(logger, hwnd, stop_check=stop_check):
             logger.warning('[白荆回廊·日常] 第 %s/%s 次：未打开零售页', attempt, SHOP_MAX_ATTEMPTS)
-            time.sleep(1.5)
+            if not _sleep(1.5, stop_check):
+                result['detail'] = '用户停止'
+                return result
             continue
         # 2) 精选礼包 → 有猫精选 tab
         if not _select_featured_gift_tab(logger, hwnd, stop_check=stop_check):
             logger.warning('[白荆回廊·日常] 第 %s/%s 次：未切到有猫精选页', attempt, SHOP_MAX_ATTEMPTS)
             _leave_retail_shop(logger, hwnd, stop_check=stop_check)
-            time.sleep(1.5)
+            if not _sleep(1.5, stop_check):
+                result['detail'] = '用户停止'
+                return result
             continue
         # 3) 点卡底「免费」（区域限定价格行，排掉卡片顶部角标与弹窗里的同名文字）
         btn = _ocr_best_match(
@@ -407,7 +426,9 @@ def buy_daily_free_gift_pack(logger: logging.Logger, hwnd, stop_check=None) -> D
             logger.warning("[白荆回廊·日常] 点「免费」后未出现购买弹窗")
             _dismiss_overlay(logger, hwnd)
             _leave_retail_shop(logger, hwnd, stop_check=stop_check)
-            time.sleep(1.5)
+            if not _sleep(1.5, stop_check):
+                result['detail'] = '用户停止'
+                return result
             continue
         _buy_in_dialog(logger, hwnd, stop_check=stop_check)
         state = _wait_purchase_settled(logger, hwnd, timeout=12.0, stop_check=stop_check)
@@ -423,7 +444,9 @@ def buy_daily_free_gift_pack(logger: logging.Logger, hwnd, stop_check=None) -> D
         logger.warning('[白荆回廊·日常] 第 %s/%s 次购买未确认到账，重试', attempt, SHOP_MAX_ATTEMPTS)
         _dismiss_overlay(logger, hwnd)
         _leave_retail_shop(logger, hwnd, stop_check=stop_check)
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            result['detail'] = '用户停止'
+            return result
     result.update(status="failed", detail="多次尝试后仍未完成购买")
     return result
 
@@ -558,7 +581,8 @@ def process_task_list(
             _pyautogui_click_guarded(*hit["center"])
             summary["claim_all"] += 1
             logger.info('[白荆回廊·日常] 点击「一键领取」@ %s', hit['center'])
-            time.sleep(1.5)
+            if not _sleep(1.5, stop_check):
+                break
             continue
         # 2) 单个「领取」（排除「一键/全部」字样，避免重复计数）
         hit = _ocr_best_match(logger, CLAIM_TEXTS, hwnd, min_conf=0.6, exclude=CLAIM_EXCLUDE)
@@ -566,7 +590,8 @@ def process_task_list(
             _pyautogui_click_guarded(*hit["center"])
             summary["claim"] += 1
             logger.info('[白荆回廊·日常] 点击「领取」@ %s', hit['center'])
-            time.sleep(1.2)
+            if not _sleep(1.2, stop_check):
+                break
             continue
         # 3) 「前往」类未完成任务：只记录不点击（研发室/记忆烙痕/午后茶憩/显影行动已单独处理，
         #    其余前往流程未实测）
@@ -689,14 +714,16 @@ def run_baijing_daily_vision_flow(
 
     pyautogui.PAUSE = 0.1
     _focus_game_window(logger, hwnd)
-    time.sleep(0.8)
+    if not _sleep(0.8, stop_check):
+        return False
 
     # 1) 确认主界面（未识别到则 ESC 恢复一次再判）
     is_main, evidence = detect_baijing_main_ui(logger, hwnd, budget_sec=4.0)
     if not is_main and not _stopped(stop_check):
         logger.info("[白荆回廊·日常] 未识别到主界面，尝试 ESC 恢复后重判")
         pyautogui.press("escape")
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return False
         is_main, evidence = detect_baijing_main_ui(logger, hwnd, budget_sec=4.0)
     if not is_main:
         logger.error('[白荆回廊·日常] 未处于主界面，放弃本次日常（证据: %s）', evidence)

@@ -201,6 +201,20 @@ def _cmd_skip(client: AgentClient, args: argparse.Namespace) -> int:
     return _print_simple(client.skip(), args, "已请求跳过当前任务")
 
 
+def _cmd_reload(client: AgentClient, args: argparse.Namespace) -> int:
+    data = client.reload(
+        force=bool(args.force), wait=True, timeout=float(args.timeout),
+    )
+    if args.json:
+        _dump_json(data)
+    else:
+        print(
+            f"已受控重启：旧 PID {data.get('old_pid')} -> 新 PID {data.get('new_pid')}"
+            f"（等待 {data.get('waited_sec', 0)}s，新网关健康）"
+        )
+    return 0
+
+
 def _cmd_wait(client: AgentClient, args: argparse.Namespace) -> int:
     deadline = time.time() + max(0.1, float(args.timeout))
     cursor: Optional[int] = None
@@ -343,6 +357,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("skip", help="跳过当前正在执行的任务（批次继续跑后面的）")
     _add_json(p)
     p.set_defaults(func=_cmd_skip)
+
+    p = sub.add_parser("reload", help="受控重启 GUI（代码变更生效；自动等新网关并换新 token）")
+    p.add_argument("--force", action="store_true", help="运行中/暂停待恢复时先正常停止并等安全点")
+    p.add_argument("--timeout", type=float, default=45.0, help="等待新网关就绪秒数（默认 45）")
+    _add_json(p)
+    p.set_defaults(func=_cmd_reload)
 
     p = sub.add_parser("wait", help="等待事件（默认等批次结束）")
     p.add_argument("--until", choices=["batch_finished", "task_finished", "attention"],

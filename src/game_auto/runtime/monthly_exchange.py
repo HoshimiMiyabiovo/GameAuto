@@ -321,7 +321,8 @@ def _locate_ocr_region(
         center = _ocr_locate_in_window(logger, hwnd, text, search_region=search_region)
         if center:
             return center
-        time.sleep(interval)
+        if not _sleep(interval, stop_check):
+            return None
     return None
 
 
@@ -425,20 +426,25 @@ def _select_tab(
         if hit:
             logger.info('[%s] 已在「%s」（页面出现专属商品「%s」）', label, tab_text, hit)
             return True, f"已在「{tab_text}」"
-        # 页签文字被 OCR 认错（异环「迷迭兑换」→「迷送兑换」）时按固定比例坐标点，
-        # 点完仍要用专属商品验证，坐标只负责"点哪里"。
-        center = _frac_point(hwnd, tab_point_frac) if tab_point_frac else None
-        if center:
-            logger.info('[%s] 按固定比例坐标定位「%s」页签 @ %s', label, tab_text, center)
-        if center is None:
-            center = _locate_ocr(logger, hwnd, tab_text, SHORT_WAIT_SEC, stop_check)
+        # 动态定位优先（OCR 页签文字 → 相邻页签中点），防活动/联动新增临时页签把固定坐标挤歪
+        # （2026-12-23 鸣潮海市兑换新增「幻梦珊瑚」页签，旧坐标点到「余波珊瑚」）；
+        # 文字认错（如异环「迷迭兑换」→「迷送兑换」）时再回退 tab_point_frac，点完仍用专属商品校验。
+        center = _locate_ocr(logger, hwnd, tab_text, SHORT_WAIT_SEC, stop_check)
         if center is None and len(between) >= 2:
             left = _locate_ocr(logger, hwnd, between[0], SHORT_WAIT_SEC, stop_check)
             right = _locate_ocr(logger, hwnd, between[1], SHORT_WAIT_SEC, stop_check)
             if left and right:
                 center = ((left[0] + right[0]) // 2, (left[1] + right[1]) // 2)
                 logger.info(
-                    '[%s] 页签文字未识别，按相邻「%s」「%s」中点定位 @ %s', label, between[0], between[1], center
+                    '[%s] 页签文字未识别，按相邻「%s」「%s」中点定位 @ %s',
+                    label, between[0], between[1], center,
+                )
+        if center is None and tab_point_frac:
+            center = _frac_point(hwnd, tab_point_frac)
+            if center:
+                logger.info(
+                    '[%s] OCR/中点未命中，回退固定比例坐标定位「%s」页签 @ %s',
+                    label, tab_text, center,
                 )
         if center is None:
             return False, f"未找到「{tab_text}」页签"

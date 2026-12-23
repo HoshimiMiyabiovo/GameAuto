@@ -93,29 +93,15 @@ ColumnLayout {
         visible: panel.hasData
         spacing: 10
 
-        Rectangle {
+        RoundedIcon {
             width: 46
             height: 46
             radius: 23
-            color: "#f4f4f5"
-            clip: true
-
-            Image {
-                anchors.fill: parent
-                source: panel.profile.avatar || ""
-                visible: !!panel.profile.avatar
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                cache: true
-            }
-            HusText {
-                anchors.centerIn: parent
-                visible: !panel.profile.avatar
-                text: (panel.profile.name || "?").charAt(0)
-                font.pixelSize: panel.fsPx(16)
-                font.bold: true
-                color: "#71717a"
-            }
+            bgColor: "#f4f4f5"
+            source: panel.profile.avatar || ""
+            fallbackText: (panel.profile.name || "?").charAt(0)
+            fallbackPixelSize: panel.fsPx(16)
+            fallbackColor: "#71717a"
         }
 
         ColumnLayout {
@@ -407,21 +393,12 @@ ColumnLayout {
                     anchors.rightMargin: 8
                     spacing: 8
 
-                    Rectangle {
+                    RoundedIcon {
                         width: 28
                         height: 28
                         radius: 6
-                        color: "#f4f4f5"
-                        clip: true
-
-                        Image {
-                            anchors.fill: parent
-                            source: modelData.avatar || ""
-                            visible: !!modelData.avatar
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: true
-                        }
+                        bgColor: "#f4f4f5"
+                        source: modelData.avatar || ""
                     }
 
                     HusText {
@@ -528,20 +505,12 @@ ColumnLayout {
                             Repeater {
                                 model: modelData.avatars || []
 
-                                Rectangle {
+                                RoundedIcon {
                                     width: 22
                                     height: 22
                                     radius: 11
-                                    color: "#f4f4f5"
-                                    clip: true
-
-                                    Image {
-                                        anchors.fill: parent
-                                        source: modelData || ""
-                                        fillMode: Image.PreserveAspectCrop
-                                        asynchronous: true
-                                        cache: true
-                                    }
+                                    bgColor: "#f4f4f5"
+                                    source: modelData || ""
                                 }
                             }
                             HusText {

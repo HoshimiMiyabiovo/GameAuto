@@ -41,6 +41,7 @@ A~E 节点顺序解锁，点节点 → 详情面板「开始收录」→ 编队�
 （经 tests/test_suites.py 子进程跑）
 """
 
+import contextlib
 import io
 import sys
 import unittest.mock as mock
@@ -235,6 +236,16 @@ class FakeTime:
         return _real_time.localtime(self.t if t is None else t)
 
 
+@contextlib.contextmanager
+def _fake_bd_time():
+    """假时钟需同时接管模块 _sleep（2026-12-23：睡眠已改走可中断契约）。"""
+    ft = FakeTime()
+    with mock.patch.object(bd, "time", ft), \
+            mock.patch.object(bd, "_sleep",
+                              lambda s, stop_check=None: (ft.sleep(s) or True)):
+        yield ft
+
+
 def map_frame():
     """猎区地图帧（2026-11-13 截图转录：标题+重置倒计时+五个节点标签）。"""
     return [
@@ -253,7 +264,7 @@ def test_content_map_unconfirmed_fails():
     print("[7] 内容：地图双证据不满足 → failed + 落取证，零节点点击")
     clicked, recorded = [], []
     with mock.patch.object(bd, "_scene_results", return_value=[]), \
-         mock.patch.object(bd, "time", FakeTime()), \
+         _fake_bd_time(), \
          mock.patch.object(bd, "_pyautogui_click_guarded",
                            side_effect=lambda *a: clicked.append(a)), \
          mock.patch.object(bd, "_record_step_failure",
@@ -278,7 +289,7 @@ def test_content_marks_skip_and_lock_chain_end():
         return None
 
     with mock.patch.object(bd, "_scene_results", side_effect=[map_frame()] * 5), \
-         mock.patch.object(bd, "time", FakeTime()), \
+         _fake_bd_time(), \
          mock.patch.object(bd, "_echo_load_marks",
                            return_value={"period_end": "2026-12-01", "cleared": ["A"]}), \
          mock.patch.object(bd, "_echo_save_marks",
@@ -348,7 +359,7 @@ def test_fight_node_team_chain():
     clicks = []
     with mock.patch.object(bd, "_pyautogui_click_guarded",
                            side_effect=lambda *a: clicks.append(a)), \
-         mock.patch.object(bd, "time", FakeTime()), \
+         _fake_bd_time(), \
          mock.patch.object(bd, "_echo_wait_battle_settled",
                            side_effect=lambda lg, hw, sc, dl: (True, "map", [])), \
          mock.patch.object(bfit, "_wait_page",
@@ -370,7 +381,7 @@ def test_fight_node_team_chain():
 
     # 点完仍停在布阵页 → 补点满 3 次如实报败（交证据）
     with mock.patch.object(bd, "_pyautogui_click_guarded", side_effect=lambda *a: None), \
-         mock.patch.object(bd, "time", FakeTime()), \
+         _fake_bd_time(), \
          mock.patch.object(bfit, "_wait_page", return_value=(True, "team", [])), \
          mock.patch.object(bfit, "_click", side_effect=lambda lg, hw, p, label: True), \
          mock.patch.object(bfit, "_wait_deploy_settled", side_effect=lambda lg, hw, sc: True), \
@@ -382,7 +393,7 @@ def test_fight_node_team_chain():
 
     # 编队页进不去 → 如实报败（不补点不重试，交证据）
     with mock.patch.object(bd, "_pyautogui_click_guarded", side_effect=lambda *a: None), \
-         mock.patch.object(bd, "time", FakeTime()), \
+         _fake_bd_time(), \
          mock.patch.object(bfit, "_wait_page", return_value=(False, "unknown", [])):
         ok, reason = bd._echo_zone_fight_node(logging_logger(), 1, "C", (1500, 900))
     check("编队页进不去 → 报败带页面", ok is False and "编队页" in reason, (ok, reason))
@@ -390,7 +401,7 @@ def test_fight_node_team_chain():
     # 没有布阵页：作战开始后直接进战斗（deploy/battle 双等，battle 先到不点开始战斗）
     started = []
     with mock.patch.object(bd, "_pyautogui_click_guarded", side_effect=lambda *a: None), \
-         mock.patch.object(bd, "time", FakeTime()), \
+         _fake_bd_time(), \
          mock.patch.object(bd, "_echo_wait_battle_settled",
                            side_effect=lambda lg, hw, sc, dl: (True, "map", [])), \
          mock.patch.object(bfit, "_wait_page", return_value=(True, "team", [])), \
@@ -412,7 +423,7 @@ def test_battle_settle_adaptive():
     def fake_page_now(lg, hw):
         page, items = next(frames)
         return (page or "unknown"), items
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_click_ratio",
                            side_effect=lambda lg, hw, ratio, label="":
                                blanks.append(label) or True), \
@@ -425,7 +436,7 @@ def test_battle_settle_adaptive():
     check("地图帧带节点标签", any("纯净回声·A" in str(it.get("text")) for it in items))
 
     # 超时未收敛 → 如实报败带末次页面
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bfit, "_page_now", side_effect=lambda lg, hw: ("battle", [])):
         ok, state, _items = bd._echo_wait_battle_settled(
             logging_logger(), 1, None, deadline=FakeTime().time() + 1
@@ -476,7 +487,7 @@ def test_battle_settle_echo_result_and_defeat():
         page, items = next(frames)
         return (page or "unknown"), items
 
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_click_ratio",
                            side_effect=lambda lg, hw, ratio, label="":
                                blanks.append(label) or True), \
@@ -494,7 +505,7 @@ def test_battle_settle_echo_result_and_defeat():
         (None, defeat_frame()),
         (None, map_frame()),
     ])
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_click_ratio",
                            side_effect=lambda lg, hw, ratio, label="":
                                blanks.append(label) or True), \
@@ -508,7 +519,7 @@ def test_battle_settle_echo_result_and_defeat():
 
     # 战斗目标横幅含「任务失败」但无「推荐」→ 绝不点击（误报会把过场点没）
     blanks = []
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_click_ratio",
                            side_effect=lambda lg, hw, ratio, label="":
                                blanks.append(label) or True), \
@@ -523,7 +534,7 @@ def test_battle_settle_echo_result_and_defeat():
     # fight_node 收到 map_defeated → 报败（已清标记由 _echo_zone_run_content
     # 只在 ok=True 时写，报败即不写；这里锁 fight_node 的语义）
     with mock.patch.object(bd, "_pyautogui_click_guarded", side_effect=lambda *a: None), \
-         mock.patch.object(bd, "time", FakeTime()), \
+         _fake_bd_time(), \
          mock.patch.object(bd, "_echo_wait_battle_settled",
                            side_effect=lambda lg, hw, sc, dl: (True, "map_defeated", [])), \
          mock.patch.object(bfit, "_wait_page", return_value=(True, "team", [])), \
@@ -675,7 +686,7 @@ def test_boss_fight_gate_and_chain():
     guarded, ratios, fitting_clicks = [], [], []
     title_hit = {"center": (837, 543), "text": "不协和音·鱼叉将军", "confidence": 1.0}
     fight_hit = {"center": (1392, 946), "text": "开始降噪", "confidence": 1.0}
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_echo_wait_map",
                            return_value=(True, map_frame(), "2026-12-01")), \
          mock.patch.object(bd, "_ocr_best_match", side_effect=[title_hit, fight_hit]), \
@@ -700,7 +711,7 @@ def test_boss_fight_gate_and_chain():
 
     # 空编队弹窗：等编队页失败 → 「编队成员数量不足」在场 → 点确认 → 重等成功
     guarded2 = []
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_echo_wait_map",
                            return_value=(True, map_frame(), "2026-12-01")), \
          mock.patch.object(bd, "_ocr_best_match", side_effect=[title_hit, fight_hit]), \
@@ -727,7 +738,7 @@ def test_boss_fight_gate_and_chain():
 def test_boss_ladder_claim():
     print("[15] 声量阶梯领取：金额 OCR → 图标偏移点击")
     clicks = []
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_abs_region",
                            return_value=(0, 302, 192, 907)), \
          mock.patch.object(bd, "_scene_results", return_value=boss_panel_frame()), \
@@ -742,7 +753,7 @@ def test_boss_ladder_claim():
 def test_map_rewards_claim():
     print("[16] 地图左下「猎区累计分贝奖励」：入口 → 一键领取 → 关 X")
     guarded, ratios = [], []
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_ocr_best_match", side_effect=[
              {"center": (209, 1015), "text": "猎区累计分贝奖励", "confidence": 1.0},
              {"center": (1538, 877), "text": "一键领取", "confidence": 1.0},
@@ -762,7 +773,7 @@ def test_map_rewards_claim():
 
     # 奖励页双证据不满足（点入口后仍在地图）→ 不盲点一键领取
     guarded2, ratios2 = [], []
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_ocr_best_match",
                            return_value={"center": (209, 1015), "text": "猎区累计分贝奖励",
                                          "confidence": 1.0}), \

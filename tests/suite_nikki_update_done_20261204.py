@@ -82,6 +82,7 @@ def _harness(frames, clicks, launcher_button=True, repeat_last=False):
     """
     it = iter(frames)
     last = [[]]
+    _clock = FakeTime()
 
     def fake_ocr(logger, hwnd, region=None):
         try:
@@ -98,7 +99,9 @@ def _harness(frames, clicks, launcher_button=True, repeat_last=False):
         mock.patch.object(nl, "_find_game_process", return_value=None),
         mock.patch.object(nl, "_ocr", fake_ocr),
         mock.patch.object(nl, "_click", lambda center: clicks.append(tuple(center))),
-        mock.patch.object(nl, "time", FakeTime()),
+        mock.patch.object(nl, "time", _clock),
+        mock.patch.object(nl, "_sleep",
+                          lambda s, stop_check=None: (_clock.sleep(s) or True)),
     ]
     if launcher_button:
         patches.append(mock.patch.object(

@@ -54,6 +54,10 @@ class _LazyClient:
     def __getattr__(self, name: str):
         return getattr(self._get(), name)
 
+    def reset(self) -> None:
+        """丢弃已发现的网关地址/token；重启换 token 后由下一次调用重新发现。"""
+        self._instance = None
+
 
 def _text_content(data: Any, is_error: bool = False) -> Dict[str, Any]:
     text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
@@ -90,6 +94,14 @@ def _opt_int(args: Dict[str, Any], key: str) -> Optional[int]:
 def _tool_run(args: Dict[str, Any], client) -> Dict[str, Any]:
     apps = args.get("apps")
     return client.run(apps=apps, force_rerun=bool(args.get("force_rerun", False)))
+
+
+def _tool_reload(args: Dict[str, Any], client) -> Dict[str, Any]:
+    return client.reload(
+        force=bool(args.get("force", False)),
+        wait=True,
+        timeout=float(args.get("timeout_sec", 45.0) or 45.0),
+    )
 
 
 def _tool_logs(args: Dict[str, Any], client) -> Dict[str, Any]:
@@ -177,6 +189,7 @@ TOOL_HANDLERS: Dict[str, Callable[[Dict[str, Any], Any], Any]] = {
     "gameauto_pause": lambda args, client: client.pause(),
     "gameauto_resume": lambda args, client: client.resume(),
     "gameauto_skip": lambda args, client: client.skip(),
+    "gameauto_reload": _tool_reload,
     "gameauto_screenshot": _tool_screenshot,
     "gameauto_ocr": _tool_ocr,
     "gameauto_acquire_input_lease": _tool_acquire_lease,
@@ -235,6 +248,12 @@ def handle_message(msg: Any, client) -> Optional[Dict[str, Any]]:
         except Exception as exc:  # noqa: BLE001 - 单个工具失败不能打断 MCP 会话
             LOGGER.debug("[Agent][MCP] 工具 %s 异常: %s", name, exc, exc_info=True)
             return _rpc_result(msg_id, _text_content(f"工具执行异常: {exc}", is_error=True))
+        finally:
+            if name == "gameauto_reload":
+                # reload 后 token/pid 必换；丢掉旧客户端，下一次工具调用重新读发现文件。
+                reset = getattr(client, "reset", None)
+                if callable(reset):
+                    reset()
         if isinstance(result, dict) and "content" in result:
             return _rpc_result(msg_id, result)
         return _rpc_result(msg_id, _text_content(result))

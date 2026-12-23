@@ -43,6 +43,17 @@ from .nikki_common import (
 )
 
 
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 # ── 商城 → 共鸣商店（2026-11-01 截图定标，1919x1079）────────────
 # 商城左列：初始「美鸭梨优选」(0.115,0.830)，滚动后 (0.115,0.287)；
 # 「共鸣商店」滚动后 (0.105,0.787)。页面标志用 商城+购物车（主界面只有商城，没有购物车）。
@@ -239,7 +250,8 @@ def _select_serene_tab(logger: logging.Logger, hwnd: int, stop_check=None) -> bo
             return False
         _click(tab["center"])
         logger.info("[无限暖暖·共鸣商店] 点击「静谧水滴兑换」@ %s", tab["center"])
-        time.sleep(1.2)
+        if not _sleep(1.2, stop_check):
+            return False
         page = _wait_for(logger, hwnd, _serene_page_guard, timeout=5.0, stop_check=stop_check)
         if page:
             logger.info("[无限暖暖·共鸣商店] 已确认静谧水滴页：静谧独占=%s，澎湃独占=无",
@@ -277,7 +289,8 @@ def _run_resonance_shop(logger: logging.Logger, hwnd: int, stop_check=None) -> s
     _click(point)
     logger.info("[无限暖暖·共鸣商店] 点击「共鸣商店」圆形图标 @ %s（文字中心 %s 上方）",
                 point, entry["center"])
-    time.sleep(1.2)
+    if not _sleep(1.2, stop_check):
+        return '用户停止'
     page = _wait_for(logger, hwnd, _is_resonance_page, timeout=8.0, stop_check=stop_check)
     if not page:
         _record_failure(logger, "共鸣商店-页面", "未进入共鸣商店", hwnd)

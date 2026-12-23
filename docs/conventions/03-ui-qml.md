@@ -4,7 +4,7 @@
 
 ## UI Framework Notes
 
-- 项目有两套 UI：**PySide6+QML + HuskarUI**（`ui/qml/`，**当前默认入口**，`app/gui.py` → `_launch_qml_ui`）和 **Flet**（`ui/flet_app.py`，暂停维护，不再被 `start_gui_admin.bat` 调用，run_flet_gui 无任何 caller，保留仅作回退方案）。
+- 项目当前 UI 为 **PySide6+QML + HuskarUI**（`ui/qml/`，默认入口，`app/gui.py` → `_launch_qml_ui`）；旧 **Flet**（`ui/flet_app.py`）已停维护，`run_flet_gui` 无 caller，仅保留源码作历史参考，所有 Flet 命名批处理入口也已改为启动 QML GUI。
 - HuskarUI 来源：`https://github.com/mengps/HuskarUI`，QML 控件前缀 `Hus`（HusCard / HusButton / HusText / HusSelect / HusCheckBox / HusTag / HusSpin / HusEmpty / HusMenu / HusNotification / HusInput / HusIcon 等）。
 - QML 视图文件在 `ui/qml/views/`，可复用组件在 `ui/qml/components/`，主窗口在 `ui/qml/Main.qml`。
 - Python ↔ QML 桥接在 `ui/bridge.py`（UiBridge），主题令牌在 `ui/theme.py`。

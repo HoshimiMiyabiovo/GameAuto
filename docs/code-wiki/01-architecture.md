@@ -12,6 +12,7 @@
 | 客户端层 | `clients/` | 官方/社区 HTTP 接口、签到、每日数据 | 不落 UI 状态 |
 | 数据与配置层 | `storage/`、`settings/` | SQLite 访问、配置读写、路径常量、路径自动发现 | 不含业务判定 |
 | 抽卡领域 | `gacha/` | 多游戏抽卡导入、分析、统一 hub payload | 不直接画 UI |
+| 本地控制面 | `agent/` | MCP / CLI / 回环 HTTP 网关：查状态日志、启停批次、暂停/跳过、截图/OCR、租约下点击按键 | 默认关闭；不直接碰 Qt 对象（经 `host.py` 转调既有 slot） |
 
 包代码在 `src/game_auto/`（src 布局）；`assets/`、`data/`、`docs/`、`tests/`、`tools/`、`scripts/` 在仓库根。
 
@@ -25,6 +26,7 @@ sequenceDiagram
     participant QML as QQmlApplicationEngine
     participant BR as UiBridge
     participant BG as 后台线程
+    participant AG as agent.gateway（回环）
 
     BAT->>OS: net session 检测 → Start-Process -Verb RunAs
     OS->>GUI: 管理员权限 python -m game_auto.app.gui
@@ -42,12 +44,14 @@ sequenceDiagram
     GUI->>BR: UiBridge() → rootContext "bridge"
     GUI->>BG: GameShotService（1.5s 后启动热键）
     GUI->>BG: WebUI（5s 后，仅已设置账号）
+    GUI->>AG: QTimer(6s) → start_agent_gateway(bridge)（仅 agent.enabled=true）
     GUI->>BR: UILogHandler 挂到 GameAutomation logger
     GUI->>QML: apply_tokens_to_engine + load(Main.qml)
     GUI->>BR: 未完成 setup → currentView="setup_wizard"
     GUI->>BG: 3s 后读取依赖检测结果并 toast
     QML-->>GUI: app.exec()
     GUI->>GUI: aboutToQuit → _cleanup_on_quit
+    GUI->>AG: stop_agent_gateway()（停网关 + 删运行时发现文件）
     GUI->>OS: os._exit(exit_code)
 ```
 
@@ -57,6 +61,10 @@ sequenceDiagram
 - **QML 初始化内联在 `app/gui.py`**：`python -m` 跨模块导入链会导致 QML 资源加载异常，`ui/main_window.py` 仅作参考实现。
 - **`os._exit` 是刻意设计**：daemon 线程（requests/psutil/sqlite）和 subprocess 可能持有 console handle，正常退出会卡住终端；因此所有清理（停任务、等日报、回收 module runner、释放实例锁、复位 topmost、停 QueueListener）都在 `_cleanup_on_quit` 中显式执行。
 - **退出等待有界**：后台任务最多等 8s，日报线程最多等 150s，避免关机丢日报。
+- **Agent 控制面默认关闭**：`agent.enabled=false` 时根本不启网关；开启时只绑 `127.0.0.1`、
+  每请求一次性 Bearer token、权限分档 + 审计 JSONL，模块分工与路由见
+  [../agent/README.md](../agent/README.md)。重启走 `agent_reload_requested` → 换进程，
+  代码/QML 改动不靠热重载生效。
 
 CLI 路径（`app/cli.py`）更短：自提权 → 实例锁 → 依赖检查 → `AutomationController` →
 读取已保存任务或交互选择 → `run_task_batch` → MessageBox 报告 → `finally` 清理键盘监听并刷日志。

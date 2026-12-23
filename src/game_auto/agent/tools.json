@@ -160,6 +160,26 @@
     }
   },
   {
+    "name": "gameauto_reload",
+    "description": "受控重启 Game Auto GUI（代码改动生效，等价关闭后重开）：先异步接受请求，新进程等旧进程释放实例锁后接管；token 会换新。默认要求空闲，force=true 时先正常停止并在安全点等待；会丢失内存队列、暂停快照与输入租约。本工具会等新网关健康后返回新 pid/health。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "force": {
+          "type": "boolean",
+          "default": false,
+          "description": "运行中或存在暂停待恢复批次时，是否先走正常停止流程再重启"
+        },
+        "timeout_sec": {
+          "type": "number",
+          "default": 45,
+          "description": "等待新网关就绪的秒数（默认 45）"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "gameauto_screenshot",
     "description": "截取目标游戏窗口（不传 hwnd 自动找前台/最大可见游戏窗口；绝不回退全屏），返回 PNG 图片与窗口屏幕矩形。",
     "inputSchema": {

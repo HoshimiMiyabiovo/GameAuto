@@ -489,7 +489,11 @@ class Screen:
             ),
         )
         self._mset("pyautogui", FakePyAuto())
-        self._mset("time", FakeTime())
+        self._fake_time = FakeTime()
+        self._mset("time", self._fake_time)
+        # 2026-12-23：模块睡眠改走 _sleep → _sleep_interruptible（不再调模块级
+        # time.sleep），假时钟必须同步接管 _sleep 才能推进 time，否则等待循环死转。
+        self._mset("_sleep", lambda s, stop_check=None: (self._fake_time.sleep(s) or True))
         for name, fn in (extra or {}).items():
             self._mset(name, fn)
 

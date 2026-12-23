@@ -82,6 +82,13 @@ def _stopped(stop_check: Optional[Callable[[], bool]]) -> bool:
         return False
 
 
+def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。"""
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 def _texts(results: Sequence[Dict]) -> List[str]:
     out = []
     for r in results or []:
@@ -174,8 +181,7 @@ def _exit_city_fund_page(logger: logging.Logger, hwnd, stop_check) -> str:
     ry = top + int(h * _CITY_FUND_BACK_RATIO[1] / 2)
     _click_center(logger, (rx, ry))
     logger.info("%s 点活动页左上返回图标 @ (%d, %d)", LOG_TAG, rx, ry)
-    time.sleep(_ACTION_COOLDOWN_SEC)
-    if _stopped(stop_check):
+    if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
         return "stopped"
     results = ocr_window_content(logger, hwnd=hwnd) or []
     texts = _texts(results)
@@ -184,8 +190,7 @@ def _exit_city_fund_page(logger: logging.Logger, hwnd, stop_check) -> str:
     # 返回图标没点掉（图标 OCR 不可认、坐标偏移），ESC 兜底再复核一轮
     _press_escape(logger)
     logger.info("%s 返回图标点击后仍在活动页，按 ESC 兜底", LOG_TAG)
-    time.sleep(_ACTION_COOLDOWN_SEC)
-    if _stopped(stop_check):
+    if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
         return "stopped"
     results = ocr_window_content(logger, hwnd=hwnd) or []
     texts = _texts(results)
@@ -205,8 +210,7 @@ def _exit_friend_page(logger: logging.Logger, hwnd, stop_check) -> str:
     for attempt in (1, 2):
         _press_escape(logger)
         logger.info("%s 好友页按 ESC 退出（第 %d 次）", LOG_TAG, attempt)
-        time.sleep(_ACTION_COOLDOWN_SEC)
-        if _stopped(stop_check):
+        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
             return "stopped"
         results = ocr_window_content(logger, hwnd=hwnd) or []
         if _count_markers(_texts(results), FRIEND_MARKERS) < 2:
@@ -230,8 +234,7 @@ def _exit_phone_menu(logger: logging.Logger, hwnd, stop_check) -> str:
     for attempt in (1, 2):
         press_key_scancode("oem3")
         logger.info("%s 手机菜单按 ·/` 关闭（第 %d 次）", LOG_TAG, attempt)
-        time.sleep(_ACTION_COOLDOWN_SEC)
-        if _stopped(stop_check):
+        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
             return "stopped"
         results = ocr_window_content(logger, hwnd=hwnd) or []
         if _count_markers(_texts(results), PHONE_MARKERS) < 2:
@@ -273,7 +276,8 @@ def _wait_loading_scene(logger: logging.Logger, hwnd, stop_check) -> str:
     while time.time() < end:
         if _stopped(stop_check):
             return "stopped"
-        time.sleep(3.0)
+        if not _sleep(3.0, stop_check):
+            return "stopped"
         results = ocr_window_content(logger, hwnd=hwnd) or []
         texts = _texts(results)
         if (_has_word(texts, MAIN_WORLD_OCR) or _first_hit(results, LOGIN_TEXTS)
@@ -321,14 +325,16 @@ def ensure_main_world(
             _click_center(logger, popup["center"])
             logger.info("%s 第 %d 轮点掉弹窗「%s」", LOG_TAG, round_no,
                         popup.get("text"))
-            time.sleep(_ACTION_COOLDOWN_SEC)
+            if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+                return False, "用户停止"
             unknown_streak = 0
             continue
         # 规则 2：功能菜单 → 扫描码 ESC 关回大世界（11-05 实机：只吃扫描码）
         if _count_markers(texts, MENU_MARKERS) >= 2:
             _press_escape(logger)
             logger.info("%s 第 %d 轮功能菜单按 ESC 关闭", LOG_TAG, round_no)
-            time.sleep(_ACTION_COOLDOWN_SEC)
+            if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+                return False, "用户停止"
             unknown_streak = 0
             continue
         # 规则 2.5：丽都城募活动页残留（11-09 22:28 实锤：旧链路 ESC→点丽都城募
@@ -379,14 +385,17 @@ def ensure_main_world(
         if login is not None:
             _click_center(logger, login["center"])
             logger.info("%s 第 %d 轮登录页点「点击进入游戏」", LOG_TAG, round_no)
-            time.sleep(3.0)  # 进游戏有加载过场，多等一会
+            # 进游戏有加载过场，多等一会
+            if not _sleep(3.0, stop_check):
+                return False, "用户停止"
             unknown_streak = 0
             continue
         # 规则 4：商店页残留（上次任务失败遗留）→ ESC 退出
         if _shop_page_hit(logger, hwnd, scales, confidences):
             _press_escape(logger)
             logger.info("%s 第 %d 轮商店页按 ESC 退出", LOG_TAG, round_no)
-            time.sleep(_ACTION_COOLDOWN_SEC)
+            if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+                return False, "用户停止"
             unknown_streak = 0
             continue
         # 规则 5：冷启动 logo/加载过场 → 只等待到可认领场景，绝不盲点
@@ -405,7 +414,8 @@ def ensure_main_world(
         # unknown：启动容忍窗内只等待（冷启动黑屏/提示页）；窗外连续 2 轮认不出 → 落证据失败
         if time.time() < startup_deadline:
             logger.info("%s 第 %d 轮未知但游戏进程尚在启动窗，等待加载", LOG_TAG, round_no)
-            time.sleep(3.0)
+            if not _sleep(3.0, stop_check):
+                return False, "用户停止"
             continue
         unknown_streak += 1
         logger.warning("%s 第 %d 轮未知场景（连续 %d 轮）", LOG_TAG, round_no,
@@ -414,7 +424,8 @@ def ensure_main_world(
             detail = f"{context}: 连续 {unknown_streak} 轮未知场景，未到达大世界"
             _record_unknown(logger, hwnd, flow_key, results, detail)
             return False, detail
-        time.sleep(1.5)
+        if not _sleep(1.5, stop_check):
+            return False, "用户停止"
     detail = f"{context}: {SCENE_RECOVERY_ROUNDS} 轮未到达大世界"
     _record_unknown(logger, hwnd, flow_key, [], detail)
     return False, detail

@@ -20,6 +20,7 @@
 """
 
 import io
+import contextlib
 import logging
 import sys
 import unittest.mock as mock
@@ -55,6 +56,16 @@ class FakeTime:
 
     def sleep(self, s):
         self.t += float(s)
+
+
+
+@contextlib.contextmanager
+def _fake_bd_time():
+    """假时钟需同时接管模块 _sleep（2026-12-23：睡眠已改走可中断契约）。"""
+    ft = FakeTime()
+    with mock.patch.object(bd, "time", ft),             mock.patch.object(bd, "_sleep",
+                              lambda s, stop_check=None: (ft.sleep(s) or True)):
+        yield ft
 
 
 def logger():
@@ -101,7 +112,7 @@ def run_boss_fight(panel, pages=None, page_return=None, failures=None):
         {"side_effect": lambda *a, **k: failures.append(a)}
         if failures is not None else {"return_value": None}
     )
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_echo_wait_map",
                            return_value=(True, [], "2026-12-13")), \
          mock.patch.object(bd, "_abs_region", return_value=AMOUNT_REGION), \
@@ -201,7 +212,7 @@ def test_autoteam_after_start():
 def test_ladder_claim_dynamic():
     print("[5] 阶梯领取：60000~40000 按 y 序点图标")
     clicks = []
-    with mock.patch.object(bd, "time", FakeTime()), \
+    with _fake_bd_time(), \
          mock.patch.object(bd, "_abs_region", return_value=AMOUNT_REGION), \
          mock.patch.object(bd, "_scene_results", return_value=ladder_items()), \
          mock.patch.object(bd, "_pyautogui_click_guarded",

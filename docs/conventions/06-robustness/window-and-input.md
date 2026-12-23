@@ -67,9 +67,20 @@
   实锤与数值见 04-game-flows「后勤商店入口误点兜底」，回归
   `tests/suite_zzz_shop_entry_gate_20261202.py`。
 - **回归**：tests/suite_wool_overlay_guard_20261126.py（实锤帧 22 条 OCR 命中 3 条特征 / 聊天页
-  「做任务赢积分好礼」不误报 / 动作顺序与预算 / settle 被停止 / 模板门控四态 / 双份配置接线）。
+  「做任务赢积分好礼」不误报 / 动作顺序与预算 / settle 被停止 / 模板门控四态 / 双份配置接线）
+  与 tests/suite_wool_trae_yearly_report_20261223.py（多组调度与预算共用 / 文字带与 ✕ 模板
+  双判据 / schema 六种失效形态）。
 - 配置位置：flow_configs(.example).json → WORKBUDDY.overlay_guard（texts / require /
   actions / settle_sec / max_dismiss）。
+- **一个流程可以挂多组**（2026-12-23 TRAE 年度报告卡 #1011）：`overlay_guard` 写成列表时
+  逐组识别、各组执行自己那组 `actions`、`max_dismiss` 预算仍共用一份。同一应用挂着几种
+  互不相干的遮罩时别硬塞成一份——`band` / `detect_region` / `region` 只有一套，混写会
+  互相污染。每组的判据可取「文字特征 + band」或「图标模板 + detect_region」，任一命中
+  即算在场；关不掉仍只告警、按既有「未匹配 → 重试」走。
+- **配置写错是静默失效**：`flow_config_schema` 现校验 `overlay_guard`（dict 或 dict 列表；
+  空列表 / 既无 `texts` 又无 `detect_template` / 动作类型拼错 / 模板文件不存在 /
+  `band`、`region`、`click_frac` 比例越界，一律 error 级拒绝执行）。没有这层校验时，
+  守卫哑火只能等某一步反复未匹配才暴露，很容易被误读成「模板过期」。
 > 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
 ## 流程结束关闭进程 (重要)

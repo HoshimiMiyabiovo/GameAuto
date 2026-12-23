@@ -193,33 +193,17 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: 10
 
-            Rectangle {
-                // 头像这种固定尺寸块只给 Layout.preferred*，不再写 width/height
+            RoundedIcon {
                 Layout.preferredWidth: 46
                 Layout.preferredHeight: 46
+                width: 46
+                height: 46
                 radius: 23
-                color: "#f4f4f5"
-                clip: true
-
-                Image {
-                    id: profileAvatar
-                    readonly property bool hasSource: panel.txt(panel.profile.avatar_url) !== ""
-                    anchors.fill: parent
-                    source: hasSource ? panel.profile.avatar_url : ""
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    cache: true
-                    visible: hasSource && status === Image.Ready
-                }
-                // 远端图失败/无图 → 名字首字占位（不留空框）
-                HusText {
-                    anchors.centerIn: parent
-                    visible: !profileAvatar.visible
-                    text: (panel.txt(panel.profile.name) || "?").charAt(0)
-                    font.pixelSize: panel.fsPx(17)
-                    font.bold: true
-                    color: "#71717a"
-                }
+                bgColor: "#f4f4f5"
+                source: panel.txt(panel.profile.avatar_url)
+                fallbackText: (panel.txt(panel.profile.name) || "?").charAt(0)
+                fallbackPixelSize: panel.fsPx(17)
+                fallbackColor: "#71717a"
             }
 
             ColumnLayout {
@@ -458,31 +442,17 @@ ColumnLayout {
                     spacing: 9
 
                     // 头像：失败显示名字首字
-                    Rectangle {
+                    RoundedIcon {
                         Layout.preferredWidth: 44
                         Layout.preferredHeight: 44
+                        width: 44
+                        height: 44
                         radius: 8
-                        color: "#f4f4f5"
-                        clip: true
-
-                        Image {
-                            id: charAvatar
-                            readonly property bool hasSource: panel.txt(charCard.charData.avatar_url) !== ""
-                            anchors.fill: parent
-                            source: hasSource ? charCard.charData.avatar_url : ""
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: true
-                            visible: hasSource && status === Image.Ready
-                        }
-                        HusText {
-                            anchors.centerIn: parent
-                            visible: !charAvatar.visible
-                            text: (panel.txt(charCard.charData.name) || "?").charAt(0)
-                            font.pixelSize: panel.fsPx(16)
-                            font.bold: true
-                            color: panel.rarityColor(panel.txt(charCard.charData.rarity))
-                        }
+                        bgColor: "#f4f4f5"
+                        source: panel.txt(charCard.charData.avatar_url)
+                        fallbackText: (panel.txt(charCard.charData.name) || "?").charAt(0)
+                        fallbackPixelSize: panel.fsPx(16)
+                        fallbackColor: panel.rarityColor(panel.txt(charCard.charData.rarity))
                     }
 
                     ColumnLayout {
@@ -628,31 +598,17 @@ ColumnLayout {
                     anchors.margins: 9
                     spacing: 10
 
-                    Rectangle {
+                    RoundedIcon {
                         Layout.preferredWidth: 56
                         Layout.preferredHeight: 56
+                        width: 56
+                        height: 56
                         radius: 6
-                        color: "#f4f4f5"
-                        clip: true
-
-                        Image {
-                            id: areaImage
-                            readonly property bool hasSource: panel.txt(areaCard.areaData.image) !== ""
-                            anchors.fill: parent
-                            source: hasSource ? areaCard.areaData.image : ""
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: true
-                            visible: hasSource && status === Image.Ready
-                        }
-                        HusText {
-                            anchors.centerIn: parent
-                            visible: !areaImage.visible
-                            text: (panel.txt(areaCard.areaData.name) || "?").charAt(0)
-                            font.pixelSize: panel.fsPx(16)
-                            font.bold: true
-                            color: "#a1a1aa"
-                        }
+                        bgColor: "#f4f4f5"
+                        source: panel.txt(areaCard.areaData.image)
+                        fallbackText: (panel.txt(areaCard.areaData.name) || "?").charAt(0)
+                        fallbackPixelSize: panel.fsPx(16)
+                        fallbackColor: "#a1a1aa"
                     }
 
                     ColumnLayout {
@@ -838,31 +794,17 @@ ColumnLayout {
                     anchors.margins: 8
                     spacing: 10
 
-                    Rectangle {
+                    RoundedIcon {
                         Layout.preferredWidth: 56
                         Layout.preferredHeight: 56
+                        width: 56
+                        height: 56
                         radius: 6
-                        color: "#f4f4f5"
-                        clip: true
-
-                        Image {
-                            id: estateImage
-                            readonly property bool hasSource: panel.txt(estateCard.estate.image) !== ""
-                            anchors.fill: parent
-                            source: hasSource ? estateCard.estate.image : ""
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: true
-                            visible: hasSource && status === Image.Ready
-                        }
-                        HusText {
-                            anchors.centerIn: parent
-                            visible: !estateImage.visible
-                            text: (panel.txt(estateCard.estate.name) || "?").charAt(0)
-                            font.pixelSize: panel.fsPx(16)
-                            font.bold: true
-                            color: "#a1a1aa"
-                        }
+                        bgColor: "#f4f4f5"
+                        source: panel.txt(estateCard.estate.image)
+                        fallbackText: (panel.txt(estateCard.estate.name) || "?").charAt(0)
+                        fallbackPixelSize: panel.fsPx(16)
+                        fallbackColor: "#a1a1aa"
                     }
 
                     ColumnLayout {
@@ -967,31 +909,17 @@ ColumnLayout {
                     anchors.margins: 8
                     spacing: 10
 
-                    Rectangle {
+                    RoundedIcon {
                         Layout.preferredWidth: 72
                         Layout.preferredHeight: 48
+                        width: 72
+                        height: 48
                         radius: 6
-                        color: "#f4f4f5"
-                        clip: true
-
-                        Image {
-                            id: vehicleImage
-                            readonly property bool hasSource: panel.txt(vehicleCard.vehicle.image) !== ""
-                            anchors.fill: parent
-                            source: hasSource ? vehicleCard.vehicle.image : ""
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: true
-                            visible: hasSource && status === Image.Ready
-                        }
-                        HusText {
-                            anchors.centerIn: parent
-                            visible: !vehicleImage.visible
-                            text: (panel.txt(vehicleCard.vehicle.name) || "?").charAt(0)
-                            font.pixelSize: panel.fsPx(16)
-                            font.bold: true
-                            color: "#a1a1aa"
-                        }
+                        bgColor: "#f4f4f5"
+                        source: panel.txt(vehicleCard.vehicle.image)
+                        fallbackText: (panel.txt(vehicleCard.vehicle.name) || "?").charAt(0)
+                        fallbackPixelSize: panel.fsPx(16)
+                        fallbackColor: "#a1a1aa"
                     }
 
                     ColumnLayout {

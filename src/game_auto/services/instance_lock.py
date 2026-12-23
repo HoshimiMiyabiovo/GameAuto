@@ -12,6 +12,7 @@ import atexit
 import logging
 import msvcrt
 import os
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -48,14 +49,22 @@ def _read_existing_pid(lock_path: Path) -> Optional[int]:
         return None
 
 
-def acquire_instance_lock() -> Optional[int]:
+def acquire_instance_lock(
+    wait_timeout: float = 0.0,
+    poll_interval: float = 0.2,
+    lock_path: Optional[Path] = None,
+) -> Optional[int]:
     """尝试获取单例锁。
 
     返回 ``None`` 表示当前进程获得锁，可以继续启动。
     返回已有实例的 PID（或 -1 如果读取不到 PID）表示检测到重复启动。
+
+    ``wait_timeout > 0`` 时进入受控重启的“等锁启动”模式：最多等待这么多秒，
+    每 ``poll_interval`` 秒重试一次；超时返回已有 PID（由调用方决定静默退出还是弹窗）。
+    ``lock_path`` 仅测试注入用，默认走 ``get_lock_path()``。
     """
     global _lock_handle
-    lock_path = get_lock_path()
+    lock_path = Path(lock_path) if lock_path is not None else get_lock_path()
     current_pid = os.getpid()
 
     # 确保锁文件存在。创建失败时 fail-open 放行，但这是单例保护的静默失效
@@ -68,21 +77,52 @@ def acquire_instance_lock() -> Optional[int]:
             "[实例锁] 创建锁文件失败，单实例保护失效，放行启动: %s (%s)", lock_path, exc, exc_info=True)
         return None
 
-    # 读取已有 PID（用于错误消息）
-    existing_pid = _read_existing_pid(lock_path)
-
-    # 尝试打开文件并获取独占锁
     try:
-        _lock_handle = open(lock_path, "r+")
-        _lock_handle.seek(0)
-        msvcrt.locking(_lock_handle.fileno(), msvcrt.LK_NBLCK, 1)
-    except OSError:
-        # 文件锁被占用，说明有其他实例在运行
-        if _lock_handle:
-            _lock_handle.close()
-            _lock_handle = None
-        _logger.warning("[实例锁] 检测到已有实例运行 (PID=%s)", existing_pid or "未知")
-        return existing_pid if existing_pid else -1
+        timeout_sec = max(0.0, float(wait_timeout or 0.0))
+    except (TypeError, ValueError):
+        timeout_sec = 0.0
+    try:
+        interval_sec = max(0.01, float(poll_interval or 0.2))
+    except (TypeError, ValueError):
+        interval_sec = 0.2
+    deadline = (time.monotonic() + timeout_sec) if timeout_sec > 0 else None
+    started_at = time.monotonic()
+    waiting_logged = False
+
+    while True:
+        # 读取已有 PID（用于错误消息与等待日志）
+        existing_pid = _read_existing_pid(lock_path)
+        handle = None
+        # 尝试打开文件并获取独占锁
+        try:
+            handle = open(lock_path, "r+")
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            # 文件锁被占用，说明有其他实例在运行
+            if handle is not None:
+                handle.close()
+            remaining = (deadline - time.monotonic()) if deadline is not None else 0.0
+            if deadline is not None and remaining > 0:
+                if not waiting_logged:
+                    waiting_logged = True
+                    _logger.info(
+                        "[实例锁] 检测到已有实例 PID=%s，等待其释放（最长 %.0fs）",
+                        existing_pid or "未知", timeout_sec,
+                    )
+                time.sleep(min(interval_sec, max(0.01, remaining)))
+                continue
+            if waiting_logged:
+                _logger.warning(
+                    "[实例锁] 等待实例锁超时（%.1fs），已有实例 PID=%s 仍在运行",
+                    time.monotonic() - started_at, existing_pid or "未知",
+                )
+            else:
+                _logger.warning("[实例锁] 检测到已有实例运行 (PID=%s)", existing_pid or "未知")
+            return existing_pid if existing_pid else -1
+        break
+
+    _lock_handle = handle
 
     # 获取锁成功，写入当前 PID
     try:
@@ -94,6 +134,11 @@ def acquire_instance_lock() -> Optional[int]:
         _logger.warning("[实例锁] 写入 PID 失败: %s", exc)
 
     atexit.register(_release_instance_lock, lock_path)
+    if waiting_logged:
+        _logger.info(
+            "[实例锁] 等待 %.2fs 后取得锁 PID=%d",
+            time.monotonic() - started_at, current_pid,
+        )
     _logger.debug("[实例锁] 已获取锁 PID=%d", current_pid)
     return None
 

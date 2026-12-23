@@ -47,6 +47,17 @@ from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text, grab_screen, ocr_window_content
 
 
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 # ── 模板匹配参数与任务面板特征（tasklist/scene/handlers 三方共用，2026-11-14 拆分上收） ──
 # 「任务」按钮模板（1920x1080 参考分辨率裁剪，红色角标已抹除）
 TEMPLATE_REFERENCE_WIDTH = 1920
@@ -540,7 +551,8 @@ def _wait_page_markers(
             return False
         if _ocr_best_match(logger, markers, hwnd, min_conf=0.55, frac_region=frac_region):
             return True
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return False
     return False
 
 

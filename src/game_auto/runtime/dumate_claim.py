@@ -39,6 +39,17 @@ from .window_ops import (
     window_rect as _window_rect,
 )
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 CLAIM_BUTTON_TEXT = "立即签到"
@@ -419,7 +430,8 @@ def _click_claim_and_verify(logger, hwnd, rect, deadline, stop_check=None) -> Tu
         if attempt:
             # 哨兵说明遮罩已撤，重扫一帧再点：此刻可能已是已签到态（首次点击
             # 虽被遮罩吞掉，但请求可能已发出）
-            time.sleep(0.8)
+            if not _sleep(0.8, stop_check):
+                return (False, '用户请求停止')
             results = _ocr(logger, hwnd)
             already = claimed_text(results)
             if already:
@@ -489,12 +501,14 @@ def claim_daily(
     if update_overlay_present(results):
         if not _dismiss_update_overlay(logger, hwnd, rect, results):
             return False, CLIENT_UPDATING_SKIP
-        time.sleep(0.8)
+        if not _sleep(0.8, stop_check):
+            return (False, '用户请求停止')
         results = _ocr(logger, hwnd)
     if announce_title_block(results):
         # 公告弹窗带全屏遮罩，不先关掉，后面礼盒/按钮的点击全会落在遮罩上
         if _dismiss_announce_popup(logger, hwnd, rect, results):
-            time.sleep(0.8)
+            if not _sleep(0.8, stop_check):
+                return (False, '用户请求停止')
             results = _ocr(logger, hwnd)
     # 收起浮层/关掉弹窗后可能已是已签到态（点了被吞但服务端其实入账），先认一次
     if update_overlay_present(results):

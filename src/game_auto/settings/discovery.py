@@ -41,11 +41,18 @@ from ..runtime.process_supervisor import ProcessSnapshot, ProcessSupervisor
 
 DISCOVERY_KEY = "_discovery"
 # 日志监控器配置键：_ensure_monitor_log_dirs 只为这些键自动找 log_dir
+#
+# starrail_daily_log_monitor（崩铁三月七）2026-12-22 纳入：三月七 12-19 升级到
+# v2026.12.16 后把设置/记录搬进 userdata/，日志目录从 <根>/logs 迁到
+# <根>/userdata/logs，旧路径整个消失。此前该键不在本表里 → 发现层从不修它的
+# log_dir → app_config 里一直存着失效路径 → 崩铁日报解析器找不到当天日志 →
+# 监控判「游戏退出但脚本没交作业」，实际当天日常全部跑完（12-22 误判）。
 MONITOR_CONFIG_KEYS = (
     "bettergi_log_monitor",
     "ok_script_log_monitor",
     "ok_ww_log_monitor",
     "whimbox_log_monitor",
+    "starrail_daily_log_monitor",
 )
 # 已知"外壳"进程：第三方脚本用它们拉起真身（bat→cmd、py→python），
 # 缓存进程名/路径时必须跳过，否则真进程定位与清理全部错位

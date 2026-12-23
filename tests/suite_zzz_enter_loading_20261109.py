@@ -119,6 +119,8 @@ def _zzz_harness(machine, age=None, clock=None):
         patches.append(mock.patch.object(zs.time, "sleep", lambda *_: None))
     else:
         patches.append(mock.patch.object(zs, "time", clock))
+        patches.append(mock.patch.object(
+            zs, "_sleep", lambda s, stop_check=None: (clock.sleep(s) or True)))
     for p in patches:
         p.start()
     try:

@@ -37,6 +37,17 @@ import pyautogui
 from ..settings.paths import BASE_DIR
 from . import zzz_agent_state as zas
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 LOGGER = logging.getLogger("GameAutomation")
 
 LABEL = "自动战斗"
@@ -599,7 +610,8 @@ class ZzzBattleAssist:
             frame_start = time.time()
             screen = self.grab()
             if screen is None:
-                time.sleep(0.1)
+                if not _sleep(0.1, stop_check):
+                    return (END_STOPPED, f'用户停止（{self._summary()}）')
                 continue
             self.stats["frames"] += 1
             self._focus()
@@ -642,7 +654,8 @@ class ZzzBattleAssist:
 
             elapsed = time.time() - frame_start
             if elapsed < FRAME_MIN_INTERVAL:
-                time.sleep(FRAME_MIN_INTERVAL - elapsed)
+                if not _sleep(FRAME_MIN_INTERVAL - elapsed, stop_check):
+                    return (END_STOPPED, f'用户停止（{self._summary()}）')
 
     def _summary(self) -> str:
         s = self.stats

@@ -2408,7 +2408,8 @@ def confirm_disappear(
             logger.warning(
                 '[%s] ❌ [消失型] 目标元素仍存在（已等待 %ss）→ 可能未点击成功', step_name, timeout_sec)
             return False, f"元素仍存在（{timeout_sec}s 未消失）"
-        _time.sleep(2.0)
+        if not _sleep_interruptible(2.0, stop_check):
+            return False, "用户已请求停止"
 
     if confirm_templates:
         remaining_timeout = max(int(deadline - _time.time()), 2)
@@ -2458,7 +2459,8 @@ def confirm_text_change(
     logger.debug('[%s] [文字变化确认] 首次等待 %s秒，最长 %s秒...', step_name, wait_time, timeout_sec)
     logger.info('[%s] [文字变化] 期望: "%s" → "%s"', step_name, target_text_before, expected_text_after)
     deadline = _time.time() + max(int(timeout_sec), 1)
-    _time.sleep(max(0, min(int(wait_time), max(int(timeout_sec), 1))))
+    if not _sleep_interruptible(max(0, min(int(wait_time), max(int(timeout_sec), 1))), stop_check):
+        return False, "用户已请求停止"
 
     while True:
         if _stop_requested(stop_check):
@@ -2480,7 +2482,8 @@ def confirm_text_change(
                 logger.debug('[%s] OCR检测失败: %s', step_name, str(e))
         if _time.time() >= deadline:
             break
-        _time.sleep(2.0)
+        if not _sleep_interruptible(2.0, stop_check):
+            return False, "用户已请求停止"
 
     # 策略B：使用确认模板匹配（OCR 轮询耗尽剩余时间后再查）
     if confirm_templates:
@@ -3782,7 +3785,8 @@ def _wait_script_update_exe(
         newer = _find_newer_script_exe(exe_path, since_ts=since_ts)
         if newer:
             return newer
-        time.sleep(5)
+        if not _sleep_interruptible(5, stop_check):
+            return ""
     logger.info('[%s] 等待新版本 exe 超时（%ss）', flow_key, timeout_sec)
     return ""
 
@@ -4292,7 +4296,30 @@ def _dismiss_flow_overlay(
     只在流程/步骤配了 overlay_guard 时生效；支持 OCR 特征（texts/require）与
     纯图标检测模板（detect_template/detect_region）。每次识别命中算一次
     max_dismiss 预算，避免某个关不掉的遮罩把每个步骤都拖一次完整 action + settle。
+
+    **guard 可以是「多组」列表**（2026-12-23 TRAE 年度报告卡片 #1011）：同一个
+    应用常同时挂着互不相干的遮罩——TRAE 既有左下角促销浮窗（判据与 × 都在左下角），
+    又有居中的「年度报告」模态卡（判据 band、× 位置、关闭动作全不一样）。合成一份
+    texts/actions 会互相污染（band/region 只能配一套），所以允许拆成多组逐个试：
+    每组各自做一次识别，命中就按自己那组 actions 关，预算仍共用一份 state。
     """
+    if isinstance(guard, (list, tuple)):
+        dismissed = False
+        for one in guard:
+            if _dismiss_flow_overlay(
+                logger,
+                flow_key,
+                hwnd,
+                one,
+                scales,
+                confidences,
+                stop_check=stop_check,
+                state=state,
+            ):
+                dismissed = True
+            if stop_check is not None and stop_check():
+                break
+        return dismissed
     if not isinstance(guard, dict):
         return False
     texts = _normalize_target_text_candidates(guard.get("texts"))
@@ -4765,10 +4792,13 @@ def _locate_step_target(
                     )
                 center = None
                 match_method = None
-                time.sleep(1.5)  # 等弹窗关闭动画，避免下一轮 OCR 还扫到残影重复点
+                # 等弹窗关闭动画，避免下一轮 OCR 还扫到残影重复点
+                if not _sleep_interruptible(1.5, stop_check):
+                    return _StepLocateResult(None, None, hwnd, pid, local_region, stopped=True)
             if center:
                 break
-        time.sleep(spec.search_interval)
+        if not _sleep_interruptible(spec.search_interval, stop_check):
+            return _StepLocateResult(None, None, hwnd, pid, local_region, stopped=True)
 
     return _StepLocateResult(center, match_method, hwnd, pid, local_region)
 
@@ -5150,7 +5180,23 @@ def run_flow(
                 logger.info('[%s] 复用唤回的托盘主窗口 HWND=%s PID=%s，跳过启动', flow_key, hidden, pid)
     if pid is None:
         launch_ts = time.time()
-        pid = _launch_maybe_elevated(logger, exe_path)
+        try:
+            from . import genshin_unlocker as _genshin_unlocker
+
+            if _genshin_unlocker.should_use_for_exe(exe_path):
+                injected_pid, injected_ok, injected_msg = _genshin_unlocker.launch_genshin_with_unlocker(
+                    exe_path, logger=logger
+                )
+                if injected_ok and injected_pid:
+                    pid = injected_pid
+                else:
+                    logger.warning(
+                        '[%s] 原神插件注入启动失败（%s），回退普通启动', flow_key, injected_msg
+                    )
+        except Exception as exc:
+            logger.warning('[%s] 原神插件注入启动异常（回退普通启动）: %s', flow_key, exc)
+        if pid is None:
+            pid = _launch_maybe_elevated(logger, exe_path)
         if not pid:
             return False, f"[{flow_key}] 启动失败"
         logger.info('[%s] 已启动: %s PID=%s', flow_key, exe_path, pid)

@@ -73,6 +73,11 @@ PROFILE = GameProfile(
             "log_dir": "",
             # March7th Assistant 报错后停留在界面不退出，监控到日志报错即提前结束任务
             "abort_on_error": True,
+            # 2026-12-22：三月七 12-19 升级（v2026.12.16）把设置/记录搬进
+            # userdata/，日志目录从 <根>/logs 变成 <根>/userdata/logs。按名字
+            # 匹配日志文件（而不是 "*"）——三月七自带 3rdparty/Auto_Simulated_
+            # Universe/logs（游戏本体日志），宽匹配会把它当脚本日志目录。
+            "file_pattern": "20??-??-??.log",
             # 2026-11-04 07:45 误杀：March7th 刚拉起游戏时激活窗口失败
             # （Failed to set window foreground）会写一条 "ERROR ... 发生错误"，
             # 监控直接杀进程 → 崩铁日常 35 秒判失败。这类瞬时错误脚本自己能继续，

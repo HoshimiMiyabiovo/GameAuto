@@ -20,6 +20,17 @@ import time
 from typing import Callable, Optional, Tuple
 
 
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
+
 def wait_for_ocr(
     logger,
     hwnd: int,
@@ -49,7 +60,8 @@ def wait_for_ocr(
         verdict = judge(results)
         if verdict is not None:
             return verdict
-        time.sleep(interval)
+        if not _sleep(interval, stop_check):
+            return None
     return None
 
 

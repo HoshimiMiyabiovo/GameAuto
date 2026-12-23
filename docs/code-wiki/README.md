@@ -54,7 +54,7 @@ flowchart TB
 
     subgraph UI["UI 层 ui/"]
         BRIDGE["UiBridge<br/>属性/信号/事件总线"]
-        VIEWS["bridge_views × 9<br/>@Slot 实现"]
+        VIEWS["bridge_views<br/>视图 mixin/@Slot 实现"]
         BACKENDS["bridge_backends<br/>领域后端"]
         QML["qml/Main.qml<br/>14 个视图 Loader"]
         WEBUI["webui/<br/>FastAPI :60171"]

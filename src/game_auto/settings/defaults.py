@@ -175,3 +175,28 @@ DEFAULT_GAME_SHOT: Dict = {
     "toast": True,
     "min_interval_sec": 0.8,
 }
+
+
+# 原神帧率解锁配置（2026-12-23）：
+# - mode="external"（默认）：自研 WH_GETMESSAGE Stub DLL + 共享内存（参考 MIT 项目
+#   34736384/genshin-fps-unlock，源码 tools/genshin_fps_stub/fps_stub.cpp），
+#   无联网鉴权、无阻塞弹窗，可绕开新版反作弊对外部 WriteProcessMemory 的拦截；
+# - mode="island_lite"：自研离线 MinHook 内联 DLL（源码 tools/genshin_island_lite/
+#   island_lite.cpp），复刻 7.3 解帧 + 防弹窗钳制 + 关垂直同步 + 移除队伍加载条，
+#   零联网、无鉴权、无强退游戏逻辑；
+# - mode="fufu_plugin"（可选）：复用本机已安装的芙芙启动器 FufuLauncher.UnlockerIsland.dll
+#   （不随仓库分发），可同时开关解帧防弹窗 / 反虚化 / 移除队伍加载条。
+# 默认关闭，避免影响既有启动行为。
+DEFAULT_GENSHIN_UNLOCKER: Dict = {
+    "enabled": False,
+    "mode": "external",            # external | island_lite | fufu_plugin
+    "dll_path": "",                # 仅 fufu_plugin 模式：空 = 自动探测本机 DLL
+    "fps_unlock": True,            # 解锁帧率限制
+    "target_fps": 120,             # 目标帧率（30~360）
+    "power_save": False,           # 仅 external 模式：窗口失焦时降帧至 10 FPS
+    "prevent_detection_popup": True,  # island_lite / fufu_plugin：解帧防弹窗
+    "vsync_override": True,        # island_lite / fufu_plugin：禁用垂直同步
+    "disable_char_fade": True,     # 仅 fufu_plugin 模式：反角色虚化
+    "remove_team_anim": True,      # island_lite / fufu_plugin：移除队伍打开加载条
+    "game_args": "",               # 可选附加启动参数（如 -popupwindow）
+}

@@ -295,3 +295,8 @@ suite_nshm_module_tabs_20261222.py
 suite_ap_popup_guard_20261221.py
 suite_wuwa_ingame_download_gate_20261222.py
 suite_wuwa_notice_overlay_20261222.py
+suite_hsr_stale_logdir_20261222.py
+suite_launcher_scripts_20261222.py
+suite_sleep_stop_contract_20261223.py
+suite_genshin_unlocker_20261223.py
+suite_wool_trae_yearly_report_20261223.py

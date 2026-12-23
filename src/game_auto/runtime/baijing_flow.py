@@ -49,6 +49,17 @@ from .ocr_click_tester import (
     grab_screen,
 )
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 _LOGGER = logging.getLogger("GameAutomation")
 
 # 模板路径
@@ -566,7 +577,8 @@ def _wait_process(
             if isinstance(extra, (int, float)) and extra > 0:
                 deadline = max(deadline, time.time() + float(extra))
                 logger.info('[白荆回廊] 等待游戏进程的时限已延长到 %.0fs（更新/下载中）', extra)
-        time.sleep(2)
+        if not _sleep(2, stop_check):
+            return None
     logger.warning('[白荆回廊] 等待游戏本体进程超时: %s (%ss)', process_name, timeout)
     return None
 
@@ -644,7 +656,8 @@ def _confirm_launcher_update(
     while time.time() < deadline:
         if stop_check and stop_check():
             return True
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return True
         try:
             latest = ocr_window_content(logger, hwnd=hwnd) or []
         except Exception as exc:  # noqa: BLE001
@@ -753,7 +766,8 @@ def _find_and_click(
                 hwnd = fresh
                 continue
             logger.warning("[白荆回廊] 目标窗口不可用（已关闭/最小化），本轮跳过识别")
-            time.sleep(poll_interval)
+            if not _sleep(poll_interval, stop_check):
+                return False
             continue
         try:
             ratio = _window_obscured_ratio(hwnd)
@@ -765,7 +779,8 @@ def _find_and_click(
                 '[白荆回廊] 目标窗口被遮挡 %.0f%%，置顶后重试（不识别被遮挡区域，避免点到日志/控制台窗口）', ratio * 100
             )
             _focus_game_window(logger, hwnd)
-            time.sleep(0.5)
+            if not _sleep(0.5, stop_check):
+                return False
             try:
                 ratio2 = _window_obscured_ratio(hwnd)
             except Exception:
@@ -774,7 +789,8 @@ def _find_and_click(
                 logger.warning(
                     '[白荆回廊] 置顶后目标窗口仍被遮挡 %.0f%%，本轮不识别', ratio2 * 100
                 )
-                time.sleep(poll_interval)
+                if not _sleep(poll_interval, stop_check):
+                    return False
                 continue
         center, method = ocr_and_template_match(target_text, tpl, logger, hwnd=hwnd, region=region)
         if center:
@@ -782,25 +798,29 @@ def _find_and_click(
                 logger.warning(
                     '[白荆回廊] 命中点 %s 不在目标窗口内，已丢弃（疑似命中日志/控制台窗口的文字）', center
                 )
-                time.sleep(poll_interval)
+                if not _sleep(poll_interval, stop_check):
+                    return False
                 continue
             # 命中点若被别的窗口压着（控制台只盖住启动器一角时最常见），
             # 合成点击会落到那个窗口上 → 先把自己抬高再确认一次。
             if _point_covered_by_other_window(center, hwnd):
                 _focus_game_window(logger, hwnd)
-                time.sleep(0.3)
+                if not _sleep(0.3, stop_check):
+                    return False
                 if _point_covered_by_other_window(center, hwnd):
                     logger.warning(
                         '[白荆回廊] 命中点 %s 仍被别的窗口盖住，已丢弃（点下去会点到日志/控制台窗口）', center
                     )
-                    time.sleep(poll_interval)
+                    if not _sleep(poll_interval, stop_check):
+                        return False
                     continue
             _pyautogui_click_guarded(center[0], center[1])
             logger.info(
                 '[白荆回廊] 已点击启动器"%s" [方式: %s] @ (%s, %s)', target_text, method, center[0], center[1]
             )
             return True
-        time.sleep(poll_interval)
+        if not _sleep(poll_interval, stop_check):
+            return False
     logger.debug('[白荆回廊] 未找到启动器"%s" (超时 %ss)', target_text, timeout)
     return False
 
@@ -829,7 +849,8 @@ def _click_template_until(
             _pyautogui_click_guarded(center[0], center[1])
             logger.info('[白荆回廊] 已点击"%s" @ %s', label, center)
             return True
-        time.sleep(poll_interval)
+        if not _sleep(poll_interval, stop_check):
+            return False
     logger.debug('[白荆回廊] 未找到"%s" (超时 %ss)', label, timeout)
     return False
 
@@ -892,7 +913,8 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
     launcher_hwnd = _wait_launcher_window(logger, timeout=30)
     if launcher_hwnd:
         _focus_game_window(logger, launcher_hwnd)
-        time.sleep(0.5)
+        if not _sleep(0.5, stop_check):
+            return False
     else:
         logger.warning(
             "[白荆回廊] 未定位到启动器窗口，拒绝全屏识别"
@@ -910,7 +932,8 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
             logger.warning(
                 "[白荆回廊] 启动器需要更新：已确认提示，等待启动器就绪/下载完成后再点「开始游戏」"
             )
-            time.sleep(2.0)
+            if not _sleep(2.0, stop_check):
+                return False
             launcher_hwnd = _wait_launcher_window(logger, timeout=20) or launcher_hwnd
             _focus_game_window(logger, launcher_hwnd)
 
@@ -944,7 +967,8 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         if _stopped():
             logger.info("[白荆回廊] 用户停止，退出进入流程")
             return False
-        time.sleep(0.5)
+        if not _sleep(0.5, stop_check):
+            return False
 
     logger.info('[白荆回廊] 启动: 等待游戏本体进程 %s', GAME_PROCESS)
     diagnosis = {"text": ""}
@@ -999,7 +1023,8 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
             '[白荆回廊] 更新下载已完成，重新点击「开始游戏」（第 %s/%s 轮）', relaunch_state['rounds'], UPDATE_RELAUNCH_MAX_ROUNDS
         )
         _focus_game_window(logger, launcher_hwnd)
-        time.sleep(min(UPDATE_RELAUNCH_SETTLE_SEC, 3.0))
+        if not _sleep(min(UPDATE_RELAUNCH_SETTLE_SEC, 3.0), stop_check):
+            return False
         clicked = _find_and_click(
             logger,
             "launcher_start",
@@ -1069,7 +1094,8 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         if hwnd:
             logger.info('[白荆回廊] 游戏窗口已就绪 HWND=%s', hwnd)
             break
-        time.sleep(2)
+        if not _sleep(2, stop_check):
+            return False
     if not hwnd:
         logger.warning("[白荆回廊] 未找到游戏窗口句柄，后续步骤将按全屏匹配")
 
@@ -1097,7 +1123,8 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
         if _stopped():
             logger.info("[白荆回廊] 用户停止，退出进入流程")
             return False
-        time.sleep(min(1.0, ENTER_GAME_WAIT_SEC - waited))
+        if not _sleep(min(1.0, ENTER_GAME_WAIT_SEC - waited), stop_check):
+            return False
         waited += 1.0
 
     # 预热 WGC 截图（首帧初始化较慢），让 detect_baijing_main_ui 内第一帧更快；
@@ -1140,7 +1167,8 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
             _pyautogui_click_guarded(cont_c[0], cont_c[1])
             logger.info('[白荆回廊] 点击「点击屏幕继续」 @ %s（推进过场）', cont_c)
             esc_count = 0  # 出现了有效操作，重置连续 ESC 计数
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return False
             continue
 
         # 3) 关闭异常/未知弹窗
@@ -1149,7 +1177,8 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
             _pyautogui_click_guarded(close_c[0], close_c[1])
             logger.info('[白荆回廊] 点击「关闭」关闭异常界面 @ %s', close_c)
             esc_count = 0
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return False
             continue
 
         # 4) 未知态：连续按 ESC 恢复（最多 MAX_CONSECUTIVE_ESC 次）
@@ -1157,12 +1186,14 @@ def run_baijing_ingame_flow(config: dict, logger: logging.Logger, stop_check=Non
             pyautogui.press("escape")
             esc_count += 1
             logger.info('[白荆回廊] 未知态，按 ESC 恢复 (#%s/%s)', esc_count, MAX_CONSECUTIVE_ESC)
-            time.sleep(1.0)
+            if not _sleep(1.0, stop_check):
+                return False
             continue
 
         # 5) ESC 已达上限仍未知：保持对主界面/点击屏幕继续/关闭 的常态匹配，空转等待
         logger.debug('[白荆回廊] 未匹配任何态且 ESC 达上限，空转等待 (cycle #%s)', cycle + 1)
-        time.sleep(2.0)
+        if not _sleep(2.0, stop_check):
+            return False
 
     if reached_main:
         logger.info("=" * 50 + "\n[白荆回廊] 已进入主界面，游戏内流程完成\n" + "=" * 50)
@@ -1350,7 +1381,8 @@ def _play_sequence_with_verify_capture(
             hwnd = _resolve_baijing_window(logger)
         if hwnd is None:
             for _ in range(5):
-                time.sleep(1.0)
+                if not _sleep(1.0, stop_check):
+                    return False, verify_path
                 hwnd = _resolve_baijing_window(logger)
                 if hwnd:
                     break
@@ -1360,7 +1392,8 @@ def _play_sequence_with_verify_capture(
             return False, None
         # 聚焦
         _focus_game_window(logger, hwnd)
-        time.sleep(0.6)
+        if not _sleep(0.6, stop_check):
+            return False, verify_path
 
         # 适配 stop_check -> threading.Event
         stop_event = None
@@ -1397,7 +1430,8 @@ def _play_sequence_with_verify_capture(
                     logger.error('[白荆回廊] 序列 %s 步骤%s/%s: 窗口丢失，截图跳过', seq_name, idx, total)
                     continue
                 # 稍等 UI 稳定 0.5s 再抓
-                time.sleep(0.5)
+                if not _sleep(0.5, stop_check):
+                    return False, verify_path
                 _focus_game_window(logger, hwnd)
                 p = _capture_and_compress_verify(logger, hwnd)
                 if p:
@@ -1469,7 +1503,8 @@ def _play_sequence_with_verify_capture(
                     if stop_event and stop_event.is_set():
                         return False, verify_path
                     step = min(0.2, gap - slept)
-                    time.sleep(step)
+                    if not _sleep(step, stop_check):
+                        return False, verify_path
                     slept += step
         logger.info('[白荆回廊] 序列完成: %s', seq_name)
         return True, verify_path

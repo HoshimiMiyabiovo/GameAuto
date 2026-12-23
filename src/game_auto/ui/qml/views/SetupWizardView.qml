@@ -3,12 +3,14 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import HuskarUI.Basic
+import "../components"
 
-// First-run path setup wizard
+// 首次运行 / 路径配置向导
 Item {
     id: root
     objectName: "setupWizardRoot"
     readonly property real fs: Application.window ? Application.window.fontScale : 1
+    function fsPx(base) { return Math.max(11, Math.round(base * root.fs)) }
 
     property var setupItems: []
     property var scriptVersions: []
@@ -22,11 +24,27 @@ Item {
         return n
     }
 
+    readonly property int requiredMissingCount: {
+        var n = 0
+        for (var i = 0; i < setupItems.length; i++) {
+            if (setupItems[i].required && !(setupItems[i].current_value || "")) n++
+        }
+        return n
+    }
+
+    readonly property int updateCount: {
+        var n = 0
+        for (var i = 0; i < scriptVersions.length; i++) {
+            if (scriptVersions[i].status === "update" || scriptVersions[i].has_update) n++
+        }
+        return n
+    }
+
     Component.onCompleted: {
         var json = bridge.getSetupItems()
         try {
             root.setupItems = JSON.parse(json)
-        } catch(e) {
+        } catch (e) {
             root.setupItems = []
         }
         loadScriptVersions()
@@ -40,7 +58,7 @@ Item {
         function onScriptVersionsChanged(json) {
             try {
                 root.scriptVersions = JSON.parse(json)
-            } catch(e) {
+            } catch (e) {
                 root.scriptVersions = []
             }
         }
@@ -50,14 +68,13 @@ Item {
         var json = bridge.getScriptVersions()
         try {
             root.scriptVersions = JSON.parse(json)
-        } catch(e) {
+        } catch (e) {
             root.scriptVersions = []
         }
     }
 
     // status → 状态 Tag 的文案与颜色（stale 时外面再追加"（缓存）"）。
-    // 注意 HusTag 只有 Default/Success/Processing/Error/Warning 五种状态，
-    // 中性信息一律 State_Default（State_Info 不存在，赋 undefined 会报错）
+    // HusTag 只有 Default/Success/Processing/Error/Warning 五种状态（无 State_Info）。
     function statusMeta(row) {
         switch (row.status) {
             case "update":        return { text: "有更新",       state: HusTag.State_Warning }
@@ -71,9 +88,15 @@ Item {
         return { text: "未知", state: HusTag.State_Default }
     }
 
-    function groupLabelOf(key) {
-        // 分组 key → 展示名（数据里 group 即展示名，这里留作兜底）
-        return key || "其它"
+    function groupStats(groupName) {
+        var done = 0, total = 0
+        for (var i = 0; i < root.setupItems.length; i++) {
+            if (root.setupItems[i].group === groupName) {
+                total++
+                if (root.setupItems[i].current_value || "") done++
+            }
+        }
+        return { done: done, total: total }
     }
 
     function filePathFromUrl(url) {
@@ -115,7 +138,7 @@ Item {
     }
 
     // 目录类条目（module 脚本的工程根，如 ok-hna）：用文件夹选择器，
-    // 校验也按目录走（checkPathExists(path, true)）——拿 isfile 校验目录会永远显示 ✗
+    // 校验也按目录走（checkPathExists(path, true)）
     FolderDialog {
         id: folderDialog
         title: "选择目录"
@@ -131,273 +154,475 @@ Item {
         }
     }
 
-    ScrollView {
+    ColumnLayout {
         anchors.fill: parent
-        clip: true
-        contentWidth: availableWidth
+        spacing: 12
 
-        ColumnLayout {
-            width: parent.width
-            spacing: 14
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: availableWidth
 
-            // Title card
-            HusCard {
-                Layout.fillWidth: true
-                padding: 20
+            ColumnLayout {
+                width: parent.width
+                spacing: 14
 
-                contentItem: ColumnLayout {
-                    spacing: 10
-                    HusText {
-                        text: "路径配置向导"
-                        font.pixelSize: Math.round(22 * root.fs)
-                        font.bold: true
-                    }
-                    HusText {
-                        text: "配置各游戏启动所需的文件路径，以及各独立/每月流程的程序路径。\n带脚本名的行（BetterGI / ok-* / whimbox / 一条龙…）选该脚本自己的启动器；其余游戏选官方启动器或游戏本体 exe / .bat。\n可选项目可留空，随时可回到本页修改。★ = 必填，未标注 = 可选。"
-                        font.pixelSize: Math.round(13 * root.fs)
-                        color: "#71717a"
-                        wrapMode: Text.Wrap
-                        Layout.fillWidth: true
-                    }
-                    RowLayout {
-                        spacing: 10
-                        HusTag {
-                            text: "已配置 " + root.configuredCount + " / " + root.setupItems.length
-                            tagState: root.configuredCount >= root.setupItems.length
-                                      ? HusTag.State_Success : HusTag.State_Warning
+                // ── 顶部向导卡片 ──
+                HusCard {
+                    Layout.fillWidth: true
+                    padding: 18
+
+                    contentItem: ColumnLayout {
+                        spacing: 12
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+
+                            Rectangle {
+                                Layout.preferredWidth: 38
+                                Layout.preferredHeight: 38
+                                Layout.alignment: Qt.AlignVCenter
+                                radius: 10
+                                color: Theme.bgSelected
+                                border.color: "#bbf7d0"
+                                border.width: 1
+
+                                HusIconText {
+                                    anchors.centerIn: parent
+                                    iconSource: HusIcon.FolderOpenOutlined
+                                    iconSize: 19
+                                    color: Theme.accent
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                RowLayout {
+                                    spacing: 8
+                                    HusText {
+                                        text: "路径配置向导"
+                                        font.pixelSize: root.fsPx(20)
+                                        font.bold: true
+                                        color: Theme.text
+                                    }
+                                    HusTag {
+                                        text: "已配置 " + root.configuredCount + " / " + root.setupItems.length
+                                        tagState: root.configuredCount >= root.setupItems.length
+                                                  ? HusTag.State_Success : HusTag.State_Warning
+                                    }
+                                    HusTag {
+                                        visible: root.requiredMissingCount > 0
+                                        text: "必填缺 " + root.requiredMissingCount + " 项"
+                                        tagState: HusTag.State_Error
+                                    }
+                                }
+                                HusText {
+                                    text: "配置各游戏启动器及独立/月度流程的程序路径；带脚本名的行选该脚本启动器，其余选官方启动器或游戏本体。标红点为必填，其余可留空。"
+                                    font.pixelSize: root.fsPx(12)
+                                    color: Theme.textSecondary
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                }
+                            }
                         }
-                        HusText {
-                            text: "带路径的输入框表示已配置；空白则尚未配置"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#a1a1aa"
+
+                        // 配置完成度进度条
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 6
+                            radius: 3
+                            color: Theme.hairline
+
+                            Rectangle {
+                                width: parent.width * (root.setupItems.length > 0
+                                       ? root.configuredCount / root.setupItems.length : 0)
+                                height: parent.height
+                                radius: 3
+                                color: root.requiredMissingCount > 0 ? Theme.warning : Theme.accent
+                            }
                         }
-                        Item { Layout.fillWidth: true }
                     }
                 }
-            }
 
-            // Path items
-            HusCard {
-                Layout.fillWidth: true
-                title: "工具路径"
-                padding: 14
-
-                contentItem: ColumnLayout {
-                    spacing: 10
+                // ── 工具路径列表 ──
+                HusCard {
                     Layout.fillWidth: true
+                    padding: 16
 
-                    Repeater {
-                        id: pathRepeater
-                        model: root.setupItems
+                    contentItem: ColumnLayout {
+                        spacing: 8
+                        Layout.fillWidth: true
 
-                        delegate: ColumnLayout {
-                            id: pathItem
+                        RowLayout {
                             Layout.fillWidth: true
-                            spacing: 4
+                            spacing: 10
 
-                            property string pathValue: modelData.current_value || ""
-                            // want_dir = 目录类条目（module 脚本工程根）：按目录校验 + 文件夹选择器
-                            property bool wantDir: modelData.want_dir === true
-                            property bool fileValid: pathValue !== ""
-                                                    && bridge.checkPathExists(pathValue, wantDir)
+                            Rectangle {
+                                Layout.preferredWidth: 30
+                                Layout.preferredHeight: 30
+                                radius: 8
+                                color: Theme.bgSubtle
+                                border.color: Theme.border
+                                border.width: 1
 
-                            // 分组标题：本行 group 与上一行不同时显示
-                            HusText {
-                                visible: index === 0 || root.setupItems[index - 1].group !== modelData.group
-                                text: {
-                                    var done = 0, total = 0
-                                    for (var i = 0; i < root.setupItems.length; i++) {
-                                        if (root.setupItems[i].group === modelData.group) {
-                                            total++
-                                            if (root.setupItems[i].current_value || "") done++
+                                HusIconText {
+                                    anchors.centerIn: parent
+                                    iconSource: HusIcon.SettingOutlined
+                                    iconSize: 15
+                                    color: Theme.accent
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                HusText {
+                                    text: "工具与程序路径"
+                                    font.pixelSize: root.fsPx(15)
+                                    font.bold: true
+                                    color: Theme.text
+                                }
+                                HusText {
+                                    text: "输入框右侧绿色勾表示路径存在，红色叉表示路径无效"
+                                    font.pixelSize: root.fsPx(11)
+                                    color: Theme.textSecondary
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            color: Theme.hairline
+                        }
+
+                        Repeater {
+                            id: pathRepeater
+                            model: root.setupItems
+
+                            delegate: ColumnLayout {
+                                id: pathItem
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                property string pathValue: modelData.current_value || ""
+                                // want_dir = 目录类条目（module 脚本工程根）：按目录校验 + 文件夹选择器
+                                property bool wantDir: modelData.want_dir === true
+                                property bool fileValid: pathValue !== ""
+                                                        && bridge.checkPathExists(pathValue, wantDir)
+                                readonly property bool isGroupStart: index === 0 || root.setupItems[index - 1].group !== modelData.group
+
+                                // 分组标题条：本行 group 与上一行不同时显示
+                                Rectangle {
+                                    visible: pathItem.isGroupStart
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: index === 0 ? 2 : 10
+                                    Layout.preferredHeight: 30
+                                    radius: 7
+                                    color: Theme.bgSubtle
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+
+                                        Rectangle {
+                                            width: 3
+                                            height: 14
+                                            radius: 2
+                                            color: Theme.accent
+                                        }
+                                        HusText {
+                                            text: modelData.group || "其它"
+                                            font.pixelSize: root.fsPx(13)
+                                            font.bold: true
+                                            color: Theme.text
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        HusText {
+                                            readonly property var st: root.groupStats(modelData.group)
+                                            text: st.done + " / " + st.total + " 已配置"
+                                            font.pixelSize: root.fsPx(11)
+                                            font.bold: true
+                                            color: st.done >= st.total ? Theme.success : Theme.textSecondary
                                         }
                                     }
-                                    return "【" + modelData.group + "】 " + done + "/" + total + " 已配置"
                                 }
-                                font.pixelSize: Math.round(14 * root.fs)
-                                font.bold: true
-                                color: "#52525b"
-                                Layout.topMargin: index === 0 ? 0 : 10
-                            }
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                HusText {
-                                    text: {
-                                        var disp = modelData.display_name || ""
-                                        var label = modelData.label || ""
-                                        // display_name 为空或与 label 重复时不显示前缀；
-                                        // label 为空（无第三方脚本的游戏）只显示游戏名
-                                        if (!label) return disp
-                                        if (!disp || label.indexOf(disp) >= 0) return label
-                                        return disp + " · " + label
-                                    }
-                                    font.pixelSize: Math.round(13 * root.fs)
-                                    Layout.preferredWidth: Math.round(260 * root.fs)
-                                    elide: Text.ElideRight
-                                }
-                                HusText {
-                                    text: modelData.required ? "★" : ""
-                                    font.pixelSize: Math.round(13 * root.fs)
-                                    color: "#dc2626"
-                                    Layout.preferredWidth: 14
-                                }
-                                HusInput {
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    text: pathItem.pathValue
-                                    placeholderText: pathItem.wantDir
-                                                     ? "点击右侧浏览按钮选择目录..."
-                                                     : "点击右侧浏览按钮选择文件..."
-                                    onTextEdited: {
-                                        pathItem.pathValue = text
-                                        pathItem.fileValid = bridge.checkPathExists(text, pathItem.wantDir)
+                                    Layout.leftMargin: 4
+                                    Layout.rightMargin: 4
+                                    spacing: 8
+
+                                    RowLayout {
+                                        Layout.preferredWidth: Math.round(255 * root.fs)
+                                        Layout.maximumWidth: Math.round(270 * root.fs)
+                                        spacing: 6
+
+                                        Rectangle {
+                                            visible: !!modelData.required
+                                            width: 6
+                                            height: 6
+                                            radius: 3
+                                            color: Theme.danger
+                                        }
+                                        HusText {
+                                            text: {
+                                                var disp = modelData.display_name || ""
+                                                var label = modelData.label || ""
+                                                if (!label) return disp
+                                                if (!disp || label.indexOf(disp) >= 0) return label
+                                                return disp + " · " + label
+                                            }
+                                            font.pixelSize: root.fsPx(13)
+                                            color: Theme.text
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
                                     }
-                                }
-                                HusButton {
-                                    text: "浏览"
-                                    type: HusButton.Type_Outlined
-                                    onClicked: {
-                                        root.currentEditIndex = index
-                                        if (pathItem.wantDir) folderDialog.open()
-                                        else fileDialog.open()
+
+                                    HusInput {
+                                        Layout.fillWidth: true
+                                        text: pathItem.pathValue
+                                        placeholderText: pathItem.wantDir
+                                                         ? "点击右侧浏览按钮选择目录..."
+                                                         : "点击右侧浏览按钮选择文件..."
+                                        onTextEdited: {
+                                            pathItem.pathValue = text
+                                            pathItem.fileValid = bridge.checkPathExists(text, pathItem.wantDir)
+                                        }
                                     }
-                                }
-                                HusText {
-                                    text: pathItem.fileValid ? "✓" : (pathItem.pathValue !== "" ? "✗" : "")
-                                    font.pixelSize: Math.round(16 * root.fs)
-                                    color: pathItem.fileValid ? "#16a34a" : "#dc2626"
-                                    Layout.preferredWidth: 24
+
+                                    HusButton {
+                                        text: "浏览"
+                                        type: HusButton.Type_Outlined
+                                        onClicked: {
+                                            root.currentEditIndex = index
+                                            if (pathItem.wantDir) folderDialog.open()
+                                            else fileDialog.open()
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 26
+                                        Layout.preferredHeight: 26
+                                        radius: 13
+                                        color: pathItem.fileValid ? Theme.successSoft
+                                               : (pathItem.pathValue !== "" ? Theme.dangerSoft : "transparent")
+
+                                        HusIconText {
+                                            anchors.centerIn: parent
+                                            visible: pathItem.fileValid || pathItem.pathValue !== ""
+                                            iconSource: pathItem.fileValid
+                                                        ? HusIcon.CheckCircleOutlined
+                                                        : HusIcon.CloseCircleOutlined
+                                            iconSize: 15
+                                            color: pathItem.fileValid ? Theme.success : Theme.danger
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // Script version / update check
-            HusCard {
-                Layout.fillWidth: true
-                title: "脚本版本 / 更新"
-                padding: 14
-
-                contentItem: ColumnLayout {
-                    spacing: 10
+                // ── 脚本版本 / 更新检查 ──
+                HusCard {
                     Layout.fillWidth: true
+                    padding: 16
 
-                    RowLayout {
+                    contentItem: ColumnLayout {
                         spacing: 10
                         Layout.fillWidth: true
 
+                        RowLayout {
+                            spacing: 10
+                            Layout.fillWidth: true
+
+                            Rectangle {
+                                Layout.preferredWidth: 30
+                                Layout.preferredHeight: 30
+                                radius: 8
+                                color: Theme.infoSoft
+                                border.color: "#bfdbfe"
+                                border.width: 1
+
+                                HusIconText {
+                                    anchors.centerIn: parent
+                                    iconSource: HusIcon.CloudSyncOutlined
+                                    iconSize: 15
+                                    color: Theme.info
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                RowLayout {
+                                    spacing: 8
+                                    HusText {
+                                        text: "脚本版本 / 更新"
+                                        font.pixelSize: root.fsPx(15)
+                                        font.bold: true
+                                        color: Theme.text
+                                    }
+                                    HusTag {
+                                        visible: root.updateCount > 0
+                                        text: root.updateCount + " 个有更新"
+                                        tagState: HusTag.State_Warning
+                                    }
+                                }
+                                HusText {
+                                    text: "对照 GitHub 最新 Release 检测第三方脚本是否落后（每 24 小时自动检查，也可手动刷新）。"
+                                    font.pixelSize: root.fsPx(11)
+                                    color: Theme.textSecondary
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+
+                            HusButton {
+                                text: bridge.scriptCheckRunning ? "检查中..." : "检查更新"
+                                type: HusButton.Type_Outlined
+                                enabled: !bridge.scriptCheckRunning
+                                onClicked: bridge.checkScriptUpdates()
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            color: Theme.hairline
+                        }
+
                         HusText {
-                            text: "对照 GitHub 最新 Release 检测第三方脚本是否落后，建议有更新时先升级再跑日常。每 24 小时联网一次，也可手动刷新。"
-                            font.pixelSize: Math.round(12 * root.fs)
-                            color: "#a1a1aa"
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
+                            visible: root.scriptVersions.length === 0
+                            text: bridge.scriptCheckRunning ? "正在检查..." : "未获取到脚本信息"
+                            font.pixelSize: root.fsPx(12)
+                            color: Theme.textTertiary
                         }
-                        HusButton {
-                            text: bridge.scriptCheckRunning ? "检查中..." : "检查更新"
-                            type: HusButton.Type_Outlined
-                            enabled: !bridge.scriptCheckRunning
-                            onClicked: bridge.checkScriptUpdates()
-                        }
-                    }
 
-                    HusText {
-                        visible: root.scriptVersions.length === 0
-                        text: bridge.scriptCheckRunning ? "正在检查..." : "未获取到脚本信息"
-                        font.pixelSize: Math.round(13 * root.fs)
-                        color: "#a1a1aa"
-                    }
+                        Repeater {
+                            model: root.scriptVersions
 
-                    Repeater {
-                        model: root.scriptVersions
+                            delegate: Rectangle {
+                                id: verRow
+                                required property var modelData
+                                readonly property var meta: root.statusMeta(modelData)
 
-                        delegate: RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: verInner.implicitHeight + 14
+                                radius: 8
+                                color: verRow.modelData.has_update ? Theme.warningSoft : Theme.bgSubtle
+                                border.color: verRow.modelData.has_update ? "#fde68a" : Theme.hairline
+                                border.width: 1
 
-                            property var meta: root.statusMeta(modelData)
+                                RowLayout {
+                                    id: verInner
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 10
+                                    spacing: 10
 
-                            HusText {
-                                text: {
-                                    var disp = modelData.display_name || ""
-                                    var label = modelData.label || ""
-                                    if (!label) return disp
-                                    if (!disp || label.indexOf(disp) >= 0) return label
-                                    return disp + " · " + label
+                                    HusText {
+                                        text: {
+                                            var disp = verRow.modelData.display_name || ""
+                                            var label = verRow.modelData.label || ""
+                                            if (!label) return disp
+                                            if (!disp || label.indexOf(disp) >= 0) return label
+                                            return disp + " · " + label
+                                        }
+                                        font.pixelSize: root.fsPx(13)
+                                        font.bold: true
+                                        color: Theme.text
+                                        Layout.preferredWidth: Math.round(230 * root.fs)
+                                        elide: Text.ElideRight
+                                    }
+                                    HusText {
+                                        text: verRow.modelData.local ? ("本地 v" + verRow.modelData.local) : "本地版本未知"
+                                        font.family: verRow.modelData.local ? "Consolas" : ""
+                                        font.pixelSize: root.fsPx(12)
+                                        color: verRow.modelData.local ? Theme.textSecondary : Theme.textTertiary
+                                        Layout.preferredWidth: Math.round(140 * root.fs)
+                                        elide: Text.ElideRight
+                                    }
+                                    HusText {
+                                        text: verRow.modelData.latest ? ("最新 " + verRow.modelData.latest) : "—"
+                                        font.family: verRow.modelData.latest ? "Consolas" : ""
+                                        font.pixelSize: root.fsPx(12)
+                                        font.bold: !!verRow.modelData.has_update
+                                        color: verRow.modelData.has_update ? Theme.warning : Theme.textSecondary
+                                        Layout.preferredWidth: Math.round(120 * root.fs)
+                                        elide: Text.ElideRight
+                                    }
+                                    HusTag {
+                                        text: verRow.modelData.stale ? (verRow.meta.text + "（缓存）") : verRow.meta.text
+                                        tagState: verRow.meta.state
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    HusText {
+                                        id: installHint
+                                        visible: false
+                                        text: "安装中，见「脚本管理」页"
+                                        font.pixelSize: root.fsPx(11)
+                                        color: Theme.accentStrong
+                                    }
+                                    HusButton {
+                                        visible: verRow.modelData.downloadable === true && (verRow.modelData.path || "") === ""
+                                        text: "一键安装"
+                                        type: HusButton.Type_Primary
+                                        onClicked: {
+                                            bridge.installTool(verRow.modelData.tool_key)
+                                            installHint.visible = true
+                                        }
+                                    }
+                                    HusButton {
+                                        visible: (verRow.modelData.repo_url || "") !== ""
+                                        text: "发布页"
+                                        type: HusButton.Type_Outlined
+                                        onClicked: Qt.openUrlExternally(verRow.modelData.repo_url)
+                                    }
                                 }
-                                font.pixelSize: Math.round(13 * root.fs)
-                                Layout.preferredWidth: Math.round(240 * root.fs)
-                                elide: Text.ElideRight
-                            }
-                            HusText {
-                                text: modelData.local ? ("本地 v" + modelData.local) : "本地版本未知"
-                                font.pixelSize: Math.round(13 * root.fs)
-                                color: modelData.local ? "#52525b" : "#a1a1aa"
-                                Layout.preferredWidth: Math.round(150 * root.fs)
-                                elide: Text.ElideRight
-                            }
-                            HusText {
-                                text: modelData.latest ? ("最新 " + modelData.latest) : "—"
-                                font.pixelSize: Math.round(13 * root.fs)
-                                color: modelData.has_update ? "#d97706" : "#52525b"
-                                Layout.preferredWidth: Math.round(110 * root.fs)
-                                elide: Text.ElideRight
-                            }
-                            HusTag {
-                                text: modelData.stale ? (meta.text + "（缓存）") : meta.text
-                                tagState: meta.state
-                            }
-                            Item { Layout.fillWidth: true }
-                            // 首启可选自动下载：支持的未安装工具直接一键装（进度在"脚本管理"页）
-                            HusButton {
-                                visible: modelData.downloadable === true && (modelData.path || "") === ""
-                                text: "一键安装"
-                                type: HusButton.Type_Outlined
-                                onClicked: {
-                                    bridge.installTool(modelData.tool_key)
-                                    installHint.visible = true
-                                }
-                            }
-                            HusText {
-                                id: installHint
-                                visible: false
-                                text: "安装任务已开始，进度见侧边栏「脚本管理」页"
-                                font.pixelSize: Math.round(12 * root.fs)
-                                color: "#a1a1aa"
-                            }
-                            HusButton {
-                                visible: (modelData.repo_url || "") !== ""
-                                text: "发布页"
-                                type: HusButton.Type_Outlined
-                                onClicked: Qt.openUrlExternally(modelData.repo_url)
                             }
                         }
                     }
                 }
             }
+        }
 
-            // Action buttons
-            HusCard {
-                Layout.fillWidth: true
-                padding: 14
+        // ── 底部固定操作栏 ──
+        HusCard {
+            Layout.fillWidth: true
+            padding: 12
 
-                contentItem: RowLayout {
-                    spacing: 12
+            contentItem: RowLayout {
+                spacing: 12
 
-                    HusButton {
-                        text: "保存并继续"
-                        type: HusButton.Type_Primary
-                        onClicked: root.collectAndSave()
-                    }
-                    HusButton {
-                        text: "跳过（稍后配置）"
-                        type: HusButton.Type_Outlined
-                        onClicked: bridge.skipSetup()
-                    }
+                HusText {
+                    text: "已配置 " + root.configuredCount + " / " + root.setupItems.length + " 项"
+                          + (root.requiredMissingCount > 0 ? ("（缺 " + root.requiredMissingCount + " 个必填）") : "")
+                    font.pixelSize: root.fsPx(12)
+                    color: root.requiredMissingCount > 0 ? Theme.warning : Theme.textSecondary
+                    Layout.fillWidth: true
+                }
+
+                HusButton {
+                    text: "跳过（稍后配置）"
+                    type: HusButton.Type_Outlined
+                    onClicked: bridge.skipSetup()
+                }
+                HusButton {
+                    text: "保存并继续"
+                    type: HusButton.Type_Primary
+                    onClicked: root.collectAndSave()
                 }
             }
         }

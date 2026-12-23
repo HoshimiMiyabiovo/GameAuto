@@ -85,10 +85,16 @@ class OkSpConfigAdapter(JsonConfigAdapter):
         fields: List[FieldSpec] = [
             # 模块 runner 的「跑完关游戏」：app_config module_mode.close_game。
             # ok-sp 档案默认 False（一条龙跑完停在主世界），缺键按 False 回显。
+            # 2026-12-22 归属口径：False 只管「用户自己开着的实例」——本轮由 GameAuto
+            # 经启动器拉起的客户端收尾一律关闭（见 controller._settle_leftover_game_window）。
             FieldSpec(
                 "module_close_game", "跑完关游戏（模块模式）", "bool", APP_CONFIG_FILE,
                 ("apps", self.app_key, "module_mode", "close_game"),
-                help="ok-sp 模块 runner 跑完一条龙后是否关闭游戏（module_mode.close_game，缺省关）",
+                help=(
+                    "ok-sp 模块 runner 跑完一条龙后是否关闭游戏（module_mode.close_game，"
+                    "缺省关）；关时本轮由 GameAuto 自己拉起的客户端仍会跑完就关，只有你手动"
+                    "开着、被任务接管的实例保留不动"
+                ),
                 group="onedragon", default=False,
             ),
         ]

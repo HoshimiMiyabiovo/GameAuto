@@ -427,6 +427,13 @@ class AutomationController:
         # 拿不到，保持 None）。cleanup_by_pid_only 的任务靠它认领本轮进程——只认
         # 自己拉起的那个 PID，不按启动器文件名去猜（见 _launch_normal）。
         self._last_launch_pid: Optional[int] = None
+        # 本轮模块任务里游戏客户端是谁拉起的（三态，2026-12-22「一条龙打完就关」）：
+        # True  = 本轮由 GameAuto 经启动器拉起 → 收尾直接关闭，不再留在前台；
+        # False = 任务开始时游戏已在跑（用户自己的实例）→ 收尾不动它；
+        # None  = 未知（script_starts_game 交给脚本拉起等）→ 退回最小化。
+        # 见 _ensure_game_running_for_module / _settle_leftover_game_window。
+        # 测试桩 __new__ 绕过构造，读取侧一律 getattr 防御。
+        self._module_game_launch_owned: Optional[bool] = None
         # 任务线程心跳看门狗：任务线程卡死（IO 挂起/死锁）时留现场并止损。
         # 与 hang_watchdog（只盯主线程）互补，见 services/task_heartbeat_watchdog。
         from ..services.task_heartbeat_watchdog import TaskHeartbeatWatchdog
@@ -1673,11 +1680,16 @@ class AutomationController:
         """
         game_name = self._configured_game_process_name(config)
         if not game_name:
+            self._module_game_launch_owned = None
             return True
         if ProcessSupervisor.find_process_snapshot(game_name, exact_name=True) is not None:
+            # 用户自己的实例：收尾一律不动（见 _settle_leftover_game_window）
+            self._module_game_launch_owned = False
             self.logger.info("[%s] 游戏已在运行，模块任务直接接管", game_display)
             return True
         if config.get("script_starts_game"):
+            # 由脚本自己拉：拉起方不是 GameAuto，归属未知 → 收尾退回最小化
+            self._module_game_launch_owned = None
             self.logger.info(
                 "[%s] 游戏未运行；script_starts_game=true，交由脚本的启动前置任务"
                 "（ok-hna AutoStartGameTask/LauncherTask）经启动器拉起", game_display)
@@ -1705,6 +1717,11 @@ class AutomationController:
                 game_display, "用户停止" if ready is False else "超时",
             )
             return False
+        # 客户端是本轮由 GameAuto 拉起的 → 记下归属，收尾按「一条龙打完就关」处理
+        self._module_game_launch_owned = True
+        self.logger.info(
+            "[%s] 游戏客户端由 GameAuto 本轮拉起，收尾按本轮归属处理（关闭而非留前台）",
+            game_display)
         return True
 
     def _start_module_session(
@@ -1741,6 +1758,7 @@ class AutomationController:
         close_game = bool(module_cfg.get("close_game", True))
         bootstrap_task, bootstrap_timeout = self._module_bootstrap(module_cfg)
 
+        self._module_game_launch_owned = None
         if not self._ensure_game_running_for_module(config, game_display):
             return False, None
 
@@ -1986,6 +2004,11 @@ class AutomationController:
             snapshot = ProcessSupervisor.find_process_snapshot(game_name, exact_name=True)
             if snapshot is not None:
                 runtime_processes["game"] = snapshot
+                # 归属：True=本轮 GameAuto 拉起 / False=用户自己开着的 / None=未知。
+                # 收尾 _settle_leftover_game_window 据此决定关闭还是不动。
+                runtime_processes["game_owned"] = getattr(
+                    self, "_module_game_launch_owned", None
+                )
                 self._log_detected_process("游戏进程", snapshot, source="模块任务")
             elif config.get("script_starts_game"):
                 self.logger.info(
@@ -2740,8 +2763,170 @@ class AutomationController:
                 skip_pids={os.getpid(), *killed_pids},
             )
 
-        # 收尾阶段扫杀游戏关闭后弹出的原生启动器/更新窗（其进程不在游戏树内，会干扰下一个脚本）
+        # close_game=False 时游戏进程不进按名/按快照强杀列表，但收尾仍要处理残留窗口：
+        # 2026-12-22 用户口径「一条龙打完就关」——本轮由 GameAuto 自己拉起的客户端跑完
+        # 就关掉（12-22 白银之城 PID 18868 从 12:04:42 全屏占到 12:32:27，把崩铁
+        # 12:17:53 的整屏取证拍成了白银之城）；用户自己的实例不动。
+        if not include_game:
+            self._settle_leftover_game_window(config, runtime_processes)
+
+        # 收尾阶段扫杀游戏关闭后弹出的原生启动器/更新窗（其进程不在游戏树内，会干扰下一个脚本）。
+        # 放在关闭游戏之后：客户端关掉才可能弹启动器/更新窗。
         self._sweep_post_close_launcher(config, runtime_processes)
+
+    def _settle_leftover_game_window(
+        self,
+        config: dict,
+        runtime_processes: Optional[Dict[str, ProcessSnapshot]] = None,
+    ) -> None:
+        """收尾处理 close_game=False 遗留的游戏客户端。
+
+        **2026-12-22 用户口径「一条龙打完就关」**：`close_game=False` 原本是「跑完
+        停在主世界让用户接着玩」，但 GameAuto 自己经启动器拉起的客户端全屏占着前台
+        会污染下一个任务的整屏取证（12-22 崩铁 12:17:53 拍到的就是白银之城，崩铁
+        游戏 12:17:30 已自行退出）。所以按归属分开处理：
+
+        * ``game_owned is True``（本轮 GameAuto 拉起）→ **关闭**（含子进程树），
+          用户想玩再自己启动即可；
+        * ``game_owned is False``（任务开始时游戏已在跑，用户自己的实例）→ 不动，
+          既不杀进程也不动窗口；
+        * 其余（归属未知，如 script_starts_game 交给脚本拉起）或关闭失败 → 退回
+          最小化，只回收前台占用。
+        """
+        runtime_processes = runtime_processes or {}
+        snapshot = runtime_processes.get("game")
+        if snapshot is None or not snapshot.pid:
+            return
+        owned = runtime_processes.get("game_owned")
+        if owned is False:
+            self.logger.info(
+                "任务开始时游戏已由用户启动，收尾保持不动: %s",
+                ProcessSupervisor.describe_process(snapshot),
+            )
+            return
+        if owned is True and self._close_owned_game_client(config, snapshot):
+            return
+        # 归属未知或关闭没成功：至少把前台让出来（不杀进程，保留「停在主世界」语义）
+        self._minimize_leftover_game_window(config, runtime_processes)
+
+    def _close_owned_game_client(
+        self,
+        config: dict,
+        snapshot: Optional[ProcessSnapshot],
+    ) -> bool:
+        """关闭本轮由 GameAuto 拉起的游戏客户端（含子进程树）。成功/已退出返回 True。
+
+        认领口径与最小化一致：PID + 进程名双重核对，能用创建时间再核一次，PID 被
+        系统回收给别人时绝不动手。关闭走 ``ProcessSupervisor.safe_kill_process``
+        （先温和再强杀，与 close_game=True 的既有收尾同一条路径）。
+        """
+        if snapshot is None or not snapshot.pid:
+            return False
+        game_name = self._configured_game_process_name(config)
+        if not game_name:
+            return False
+        try:
+            proc = psutil.Process(int(snapshot.pid))
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            return True  # 已经自己退了，等于关掉了
+        except psutil.AccessDenied:
+            self.logger.warning("关闭游戏客户端被拒绝访问: PID=%s", snapshot.pid)
+            return False
+        try:
+            if not proc.is_running():
+                return True
+            if (proc.name() or "").strip().lower() != game_name.strip().lower():
+                self.logger.warning(
+                    "PID %s 已是别的进程（%s），不按 PID 关闭游戏客户端",
+                    snapshot.pid,
+                    proc.name(),
+                )
+                return False
+            if snapshot.create_time:
+                try:
+                    if abs(float(proc.create_time()) - float(snapshot.create_time)) > 1.0:
+                        self.logger.warning(
+                            "PID %s 创建时间与快照不符（PID 被回收），不关闭", snapshot.pid
+                        )
+                        return False
+                except (psutil.Error, OSError, TypeError, ValueError):
+                    pass
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            return True
+
+        self.logger.info(
+            "关闭本轮拉起的游戏客户端（一条龙跑完就关，不再留在前台）: %s",
+            ProcessSupervisor.describe_process(snapshot),
+        )
+        try:
+            ProcessSupervisor.safe_kill_process(int(snapshot.pid))
+        except Exception as exc:  # noqa: BLE001 - 关闭失败要退回最小化，不能中断收尾
+            self.logger.warning("关闭游戏客户端异常: %s", exc)
+            return False
+        if self._is_pid_running(int(snapshot.pid)):
+            self.logger.warning(
+                "游戏客户端关闭后仍存活（PID=%s），退回最小化", snapshot.pid
+            )
+            return False
+        return True
+
+    def _minimize_leftover_game_window(
+        self,
+        config: dict,
+        runtime_processes: Optional[Dict[str, ProcessSnapshot]] = None,
+    ) -> int:
+        """把残留的游戏窗口最小化（归属未知或关闭失败时的兜底）。
+
+        **为什么还要最小化**：``close_game=False`` 的游戏本应留在主世界，但归属确认
+        不了（例如游戏是脚本自己拉起）或关闭没成功时，它若全屏占着前台，下一个任务
+        的整屏取证就会拍到它的画面（12-22 崩铁取证拍到的就是白银之城）。最小化只
+        回收前台占用，不动游戏状态。
+
+        **只动快照里的那个**：按 PID 认领（对照 runtime_processes["game"] 快照的
+        进程名与创建时间），PID 被系统回收给别人时不动。
+        """
+        runtime_processes = runtime_processes or {}
+        snapshot = runtime_processes.get("game")
+        if snapshot is None or not snapshot.pid:
+            return 0
+        game_name = self._configured_game_process_name(config)
+        if not game_name:
+            return 0
+        try:
+            proc = psutil.Process(int(snapshot.pid))
+            if not proc.is_running():
+                return 0
+            if (proc.name() or "").strip().lower() != game_name.strip().lower():
+                # PID 已被系统回收给别的程序：不认，按名杀/最小化都可能误伤
+                return 0
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            return 0
+
+        minimized = 0
+        try:
+            import win32con
+            import win32gui
+
+            target_pid = int(snapshot.pid)
+            for _area, hwnd, pid in self._visible_window_candidates():
+                if pid != target_pid:
+                    continue
+                try:
+                    if win32gui.IsIconic(hwnd):
+                        continue
+                    win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+                    minimized += 1
+                except Exception as exc:  # noqa: BLE001 - 单个窗口失败不影响其余
+                    self.logger.debug("最小化残留游戏窗口失败: %s", exc)
+        except Exception as exc:  # noqa: BLE001 - 无窗口库/枚举失败时静默跳过
+            self.logger.debug("最小化残留游戏窗口异常（已忽略）: %s", exc)
+            return 0
+
+        if minimized:
+            self.logger.info(
+                "最小化残留游戏窗口（%s，按配置保留游戏进程）: %d 个", game_name, minimized
+            )
+        return minimized
 
     def _sweep_post_close_launcher(
         self,
@@ -3555,6 +3740,22 @@ class AutomationController:
                 # 关闭窗口/点停止时，prelaunch 可能已经跑完；绝不在这里再启动脚本
                 self.logger.info('[%s] 拉脚本前收到停止请求，不再启动脚本', game_display)
                 return False, "用户终止", 0
+
+            # 原神 FufuLauncher.UnlockerIsland 插件注入（默认关闭）：若启用且未配
+            # prelaunch_flow，拉 BetterGI 前先以挂起注入方式拉起 YuanShen.exe。
+            if app_name == "GenshinImpact" and not config.get("prelaunch_flow"):
+                try:
+                    from .genshin_unlocker import maybe_prelaunch_for_bettergi
+
+                    maybe_prelaunch_for_bettergi(
+                        self,
+                        app_name,
+                        config,
+                        game_display,
+                        stop_check=self._task_abort_requested,
+                    )
+                except Exception as exc:
+                    self.logger.warning('[%s] 原神插件预启动异常（交回 BetterGI 启动）: %s', game_display, exc)
 
             # launch_started_at 与 script_pid 必须赋在本函数帧内：finally 的出口日志靠
             # locals() 取前者算时长，看门狗回调 _on_task_stall 靠闭包读后者止损——

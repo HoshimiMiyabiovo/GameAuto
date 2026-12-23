@@ -155,4 +155,38 @@
   → 「已等待 2.0s（App 状态回填）」→ 15s 内 `claimDailyCheckin success`；若第 1 步超时
   跳过（会打 WARN），说明这台机器启动更慢或 App 改了日志文案，按新文案补 pattern 即可。
 
+## TRAE 2026-12-23：年度报告居中模态卡挡住签到（#1011）
+
+- **现象**：薅羊毛集合当天只有 TRAE ❌（集合记录 `#1012`），失败步「点击每日签到入口」
+  三次重试全空；取证帧里主窗被「TRAE 年度报告 / 2026 用户报告」居中模态卡盖着，
+  一个「签到」字都没有。
+- **判定链（`data/logs/auto_runner.log`，20:42:56 启动）**：步骤2 点头像 (77,1001)
+  模板命中 → 当时的 `confirm_type=none` 打「无验证-默认成功」→ 步骤3
+  `trae-每日签到.png` 连打 `ImageNotFoundException`、OCR 只读到卡片文案
+  （全部 `[not_target]`）→ 3 次重试耗尽。**面板没展开**才是根因（模态抢焦点），
+  不是模板过期——`trae-每日签到.png` 自 12-11 定标后没变过。
+- **接线改动**（成败判定不变，仍由末步 `wool_verify_log` 非 optional 决定）：
+  1. `overlay_guard` 支持**多组列表**：`_dismiss_flow_overlay` 逐组识别、各组用自己那组
+     `actions`，`max_dismiss` 预算仍共用一份。同一应用挂多套互不相干的遮罩时（TRAE 现在
+     是「左下角促销浮窗」+「居中年度报告卡」），合成一份 texts/actions 会互相污染——
+     `band`/`region` 只能配一套。
+  2. 年度报告组判据 = 卡片文字带（`band` 只框卡片文字区，避开左下角同主题提示卡的
+     同款标题）+ ✕ 模板 `assets/templates/trae-年度报告关闭x.png`（24×24，`detect_region`
+     限定卡片右上角；当帧自匹配 conf 1.0000，左下角促销区 0.46 / 顶栏 0.78 打不到）。
+     动作首位点这枚 ✕，`key escape` 与 `click_frac (0.602,0.272)` 兜底。
+  3. 步骤2 由 `confirm_type: none` 改 `template_match` + `confirm_templates:
+     [trae-每日签到.png]`（`confirm_timeout_sec: 8`）：点完没看到面板里的「每日签到」
+     就当场重试本步，不再把静默失败带到步骤3。
+  4. `flow_config_schema` 新增 `overlay_guard` 校验（dict 或 dict 列表；空列表 /
+     既无 `texts` 又无 `detect_template` / 动作类型拼错 / 模板不存在 / 比例越界判 error）——
+     这类配置过去全是静默失效（守卫永不触发，只在步骤未匹配时才暴露）。
+- **回归**：新增 `tests/suite_wool_trae_yearly_report_20261223.py`（多组调度与预算共用、
+  当帧 OCR 原文命中与提示卡/促销文案互不误报、band 选点、步骤2 确认两态 + 旧 `none` 对照、
+  schema 六种失效形态、关闭模板资产）；`suite_wool_overlay_guard_20261126`、
+  `suite_flow_config_schema_20261212`、`suite_wool_mandatory_verdict_20261213` ALL PASS。
+- **待实机确认**：下次薅羊毛首跑看日志出现「检测到全屏遮罩…命中 ['进入 TRAE LAND']」→
+  「遮罩兜底：点击 trae-年度报告关闭x.png @ …」→「全屏遮罩已关闭」即为生效；✕ 模板只有
+  单帧，新帧若 conf < 0.9 就按新取证帧重裁（同理，年度报告换文案时按新帧补 `texts`）。
+> 本节的事故现场、根因与逐条复盘已移到 [07-operations 事故复盘](../../notes/incidents/07-operations.md)，此处只保留判据与接线。
+
 > AI生成

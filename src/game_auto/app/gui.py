@@ -11,6 +11,7 @@ os.environ.setdefault("QT_LOGGING_RULES", "qt.qpa.mime=false")
 from ..services.dependency_manager import run_full_dependency_check
 from ..services.instance_lock import acquire_instance_lock
 from ..services.mem_reduct_detect import warn_once_at_startup
+from ..services.relaunch import relaunch_lock_wait_seconds, relaunch_source_pid
 
 
 def main():
@@ -23,9 +24,23 @@ def main():
         )
     logging.getLogger("GameAutomation").setLevel(logging.DEBUG)
 
-    existing_pid = acquire_instance_lock()
+    # 受控重启（Agent /v1/reload）拉起的新进程带等锁环境变量：旧进程还在清理时
+    # 轮询等待实例锁，拿到才开始启动；超时只记日志退出，绝不弹 MessageBox 卡住自动化。
+    wait_sec = relaunch_lock_wait_seconds()
+    if wait_sec > 0:
+        bootstrap_logger.info(
+            "[启动] 受控重启：等待实例锁释放（来源 PID=%s，最长 %.0fs）",
+            relaunch_source_pid() or "未知", wait_sec,
+        )
+    existing_pid = acquire_instance_lock(wait_timeout=wait_sec)
     if existing_pid:
         pid_str = str(existing_pid) if existing_pid > 0 else "未知"
+        if wait_sec > 0:
+            bootstrap_logger.error(
+                "[启动] 受控重启等待实例锁超时（%.0fs），已有实例 PID=%s 仍未退出，放弃启动",
+                wait_sec, pid_str,
+            )
+            return
         msg = (
             f"已有 game_auto 实例在运行 (PID {pid_str})，请先关闭它再启动新的窗口。\n\n"
             "避免多个窗口同时跑 OK 监控导致任务竞争和日志混乱。"
@@ -33,6 +48,8 @@ def main():
         bootstrap_logger.error("[启动] 拒绝启动，检测到重复实例 PID=%s", pid_str)
         ctypes.windll.user32.MessageBoxW(0, msg, "启动失败 - 已有实例", 0x10)
         return
+    if wait_sec > 0:
+        bootstrap_logger.info("[启动] 受控重启已取得实例锁，继续启动")
 
     warn_once_at_startup(bootstrap_logger)
 
@@ -308,21 +325,6 @@ def _launch_qml_ui(dep_report=None) -> None:
         except Exception:
             # 日志基础设施清理阶段，记录会递归
             pass
-        # 强制刷新所有日志 handler，确保退出前日志落盘
-        for h in logging.getLogger().handlers:
-            try:
-                h.flush()
-            except Exception:
-                # 正在刷新日志 handler，不能记录，否则递归
-                pass
-        # 手动释放实例锁：os._exit 会跳过 atexit 钩子，必须先释放
-        # 否则下次启动会误判为"已有实例在运行"
-        try:
-            from ..services.instance_lock import get_lock_path, _release_instance_lock
-            _release_instance_lock(get_lock_path())
-            ui_logger.info("[退出] 已释放实例锁")
-        except Exception as exc:
-            ui_logger.warning("[退出] 释放实例锁失败: %s", exc)
         # os._exit 同样会跳过下面这两个 atexit 钩子（审计 P2/P3）：不 unpin 的
         # 话录制中退出会让目标窗口永久 topmost（历史事故形态）；不停
         # QueueListener 的话队列里最后几行日志（含"[退出]"）会丢
@@ -333,10 +335,27 @@ def _launch_qml_ui(dep_report=None) -> None:
             ui_logger.debug("[退出] 复位置顶窗口失败: %s", exc)
         try:
             from ..runtime.automation_controller import _stop_log_listener
+            ui_logger.info("[退出] 正在停止日志 QueueListener")
             _stop_log_listener()
-            ui_logger.info("[退出] 已停止日志 QueueListener")
         except Exception as exc:
             ui_logger.debug("[退出] 停止日志 listener 失败: %s", exc)
+        # 强制刷新所有日志 handler，确保退出前日志落盘
+        for _logger in (logging.getLogger(), logging.getLogger("GameAutomation")):
+            for h in _logger.handlers:
+                try:
+                    h.flush()
+                except Exception:
+                    # 正在刷新日志 handler，不能记录，否则递归
+                    pass
+        # 实例锁必须最后释放：受控重启拉起的新进程正轮询等待这把锁，等热键/置顶/
+        # 日志/QueueListener 全部收尾后才允许它启动。os._exit 会跳过 atexit，
+        # 所以这里必须显式解锁，否则下次启动会误判为"已有实例在运行"。
+        try:
+            from ..services.instance_lock import get_lock_path, _release_instance_lock
+            _release_instance_lock(get_lock_path())
+            ui_logger.info("[退出] 已释放实例锁")
+        except Exception as exc:
+            ui_logger.warning("[退出] 释放实例锁失败: %s", exc)
 
     app.aboutToQuit.connect(_cleanup_on_quit)
 
