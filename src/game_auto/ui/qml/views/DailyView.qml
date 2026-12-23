@@ -922,6 +922,7 @@ Item {
 
                 // 状态筛选胶囊（兼具图例作用；宽屏显示，窄窗口自动隐藏给摘要文字让位）
                 RowLayout {
+                    objectName: "dailyFilterRow"
                     visible: root.width >= 760 && (root.progressData.games || []).length > 0
                     spacing: 6
 
@@ -942,8 +943,9 @@ Item {
                         Rectangle {
                             id: filterPill
                             readonly property bool active: root.statusFilter === modelData.key
-                            width: filterRow.implicitWidth + 16
-                            height: 24
+                            // RowLayout 只认 implicitWidth/Layout.preferredWidth；绑定 width 会被布局器覆盖为 0 导致胶囊重叠
+                            implicitWidth: filterRow.implicitWidth + 16
+                            implicitHeight: 24
                             radius: 12
                             color: filterPill.active ? Theme.text : Theme.bgSurface
                             border.color: filterPill.active ? Theme.text : Theme.border
@@ -1474,8 +1476,8 @@ Item {
                         // 独立流程小标记，一眼区分游戏与非游戏流程
                         Rectangle {
                             visible: root.isWorkflowItem(modelData)
-                            width: wfTagText.implicitWidth + 10
-                            height: wfTagText.implicitHeight + 4
+                            implicitWidth: wfTagText.implicitWidth + 10
+                            implicitHeight: wfTagText.implicitHeight + 4
                             radius: 4
                             color: Theme.bgSurface
                             border.color: Theme.border
@@ -1673,8 +1675,8 @@ Item {
                                 // 签到附属小标
                                 Rectangle {
                                     visible: taskCol.isSign
-                                    width: signMetaTxt.implicitWidth + 8
-                                    height: signMetaTxt.implicitHeight + 2
+                                    implicitWidth: signMetaTxt.implicitWidth + 8
+                                    implicitHeight: signMetaTxt.implicitHeight + 2
                                     radius: 4
                                     color: Theme.bgSubtle
                                     border.color: Theme.hairline
@@ -1693,8 +1695,8 @@ Item {
                                 // stale 仅展示小标
                                 Rectangle {
                                     visible: taskCol.isStale
-                                    width: staleTagTxt.implicitWidth + 8
-                                    height: staleTagTxt.implicitHeight + 2
+                                    implicitWidth: staleTagTxt.implicitWidth + 8
+                                    implicitHeight: staleTagTxt.implicitHeight + 2
                                     radius: 4
                                     color: Theme.bgSubtle
                                     border.color: Theme.hairline

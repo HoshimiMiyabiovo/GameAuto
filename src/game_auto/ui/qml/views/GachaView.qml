@@ -720,8 +720,8 @@ Item {
                                         Rectangle {
                                             objectName: "gachaPadMechanicTag"
                                             visible: String(modelData.mechanic_tag || "") !== ""
-                                            width: padMechanicTagText.implicitWidth + 10
-                                            height: 17
+                                            implicitWidth: padMechanicTagText.implicitWidth + 10
+                                            implicitHeight: 17
                                             radius: 8
                                             color: Theme.dangerSoft
                                             border.color: "#fecaca"
@@ -736,7 +736,7 @@ Item {
                                             }
                                         }
                                         Rectangle {
-                                            width: 36; height: 18; radius: 9
+                                            implicitWidth: 36; implicitHeight: 18; radius: 9
                                             color: root.categoryColor(modelData.category)
                                             HusText {
                                                 anchors.centerIn: parent
@@ -871,7 +871,7 @@ Item {
                                                 color: Theme.textSecondary
                                             }
                                             Rectangle {
-                                                width: 34; height: 18; radius: 9
+                                                implicitWidth: 34; implicitHeight: 18; radius: 9
                                                 color: root.categoryColor(modelData.category)
                                                 HusText {
                                                     anchors.centerIn: parent
@@ -892,8 +892,8 @@ Item {
                                             Rectangle {
                                                 objectName: "gachaPoolMechanicTag"
                                                 visible: String(modelData.mechanic_tag || "") !== ""
-                                                width: poolMechanicTagText.implicitWidth + 10
-                                                height: 17
+                                                implicitWidth: poolMechanicTagText.implicitWidth + 10
+                                                implicitHeight: 17
                                                 radius: 8
                                                 color: Theme.dangerSoft
                                                 border.color: "#fecaca"
@@ -1012,7 +1012,7 @@ Item {
                                                     spacing: 8
 
                                                     Rectangle {
-                                                        width: 34; height: 20; radius: 10
+                                                        implicitWidth: 34; implicitHeight: 20; radius: 10
                                                         color: "#d4a017"
                                                         HusText {
                                                             anchors.centerIn: parent
@@ -1059,8 +1059,8 @@ Item {
                                                     }
                                                     Rectangle {
                                                         visible: String(modelData.up_state || "") === "lost"
-                                                        width: rowUpText.implicitWidth + 12
-                                                        height: 19
+                                                        implicitWidth: rowUpText.implicitWidth + 12
+                                                        implicitHeight: 19
                                                         radius: 9
                                                         color: Theme.dangerSoft
                                                         border.color: "#fecaca"
@@ -1076,8 +1076,8 @@ Item {
                                                     }
                                                     Rectangle {
                                                         visible: !!modelData.twin
-                                                        width: rowTwinText.implicitWidth + 12
-                                                        height: 19
+                                                        implicitWidth: rowTwinText.implicitWidth + 12
+                                                        implicitHeight: 19
                                                         radius: 9
                                                         color: "#fce7f3"
                                                         HusText {
@@ -1091,8 +1091,8 @@ Item {
                                                     }
                                                     Rectangle {
                                                         visible: String(modelData.luck_tag || "") !== ""
-                                                        width: rowLuckText.implicitWidth + 12
-                                                        height: 19
+                                                        implicitWidth: rowLuckText.implicitWidth + 12
+                                                        implicitHeight: 19
                                                         radius: 9
                                                         color: root.luckBadgeColors(String(modelData.luck_tag || ""))[0]
                                                         HusText {
@@ -1106,8 +1106,8 @@ Item {
                                                     }
                                                     Rectangle {
                                                         visible: (modelData.pity || 0) > 0
-                                                        width: rowPityText.implicitWidth + 12
-                                                        height: 19
+                                                        implicitWidth: rowPityText.implicitWidth + 12
+                                                        implicitHeight: 19
                                                         radius: 9
                                                         color: Theme.bgHover
                                                         HusText {
@@ -1220,8 +1220,8 @@ Item {
                                         RowLayout {
                                             spacing: 6
                                             Rectangle {
-                                                width: badgeText.implicitWidth + 12
-                                                height: 19
+                                                implicitWidth: badgeText.implicitWidth + 12
+                                                implicitHeight: 19
                                                 radius: 9
                                                 color: Theme.warningSoft
                                                 border.color: "#fde68a"

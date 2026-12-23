@@ -901,6 +901,10 @@ def test_qml_load():
         stat_tags = find_visual("gachaPoolMechanicTag", scene)
         check("池机制标已渲染", len(stat_tags) == 1 and stat_tags[0].property("visible") is True,
               [tag.property("visible") for tag in stat_tags])
+        check("池机制标具备有效 implicitWidth 且无 0 宽塌陷",
+              len(stat_tags) == 1 and stat_tags[0].implicitWidth() > 0
+              and stat_tags[0].width() >= stat_tags[0].implicitWidth() - 0.5,
+              [(round(tag.width(), 1), round(tag.implicitWidth(), 1)) for tag in stat_tags])
         notes = find_visual("gachaPoolMechanicNote", scene)
         note_text = str(notes[0].property("text")) if notes else ""
         check("池机制说明已渲染", len(notes) == 1 and "60 抽" in note_text and "80 抽" in note_text,

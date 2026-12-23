@@ -288,6 +288,59 @@ def collect_texts(item):
     return out
 
 
+def check_filter_pills(root, label, min_count=4):
+    from PySide6.QtQuick import QQuickItem
+    row = root.findChild(QQuickItem, "dailyFilterRow")
+    if row is None:
+        check(f"{label}：筛选栏存在", False, "dailyFilterRow 不存在")
+        return
+    # 排除 Repeater 占位节点，但不过滤 0 宽 Rectangle，以便真抓到 0 宽塌陷
+    pills = [c for c in row.childItems()
+             if c.isVisible() and "Repeater" not in c.metaObject().className()]
+    pills.sort(key=lambda c: scene_rect(c)[0])
+    check(f"{label}：筛选胶囊数量 ≥ {min_count}", len(pills) >= min_count, f"实际 {len(pills)}")
+    if not pills:
+        return
+    sized_ok = all(
+        p.implicitWidth() > 0 and p.implicitHeight() >= 20
+        and p.width() >= p.implicitWidth() - 0.5
+        and p.height() >= p.implicitHeight() - 0.5
+        for p in pills
+    )
+    check(f"{label}：筛选胶囊具备有效 implicitSize 且未被压成 0 宽", sized_ok,
+          f"sizes={[(round(p.width(),1), round(p.implicitWidth(),1), round(p.height(),1), round(p.implicitHeight(),1)) for p in pills]}")
+    rects = [scene_rect(p) for p in pills]
+    no_overlap = all(rects[i][0] + rects[i][2] <= rects[i + 1][0] + 0.5
+                     for i in range(len(rects) - 1))
+    check(f"{label}：相邻筛选胶囊无重叠", no_overlap,
+          f"rects={[(round(x,1), round(w,1)) for x, y, w, h in rects]}")
+
+
+def check_row_badges(root, label):
+    # 验证卡片标题/任务行内的「流程」「附属」「仅展示」小标都具备有效 implicitWidth 且未被压成 0 宽
+    bad = []
+    found = set()
+
+    def walk(item):
+        try:
+            t = item.property("text")
+            if isinstance(t, str) and t in ("流程", "附属", "仅展示") and item.isVisible():
+                badge = item.parentItem()
+                if badge is not None and badge.isVisible():
+                    found.add(t)
+                    if badge.implicitWidth() <= 0 or badge.width() < badge.implicitWidth() - 0.5:
+                        bad.append((t, round(badge.width(), 1), round(badge.implicitWidth(), 1)))
+        except Exception:
+            pass
+        for ch in item.childItems():
+            walk(ch)
+
+    walk(root)
+    check(f"{label}：卡片行内小标已渲染（流程/附属/仅展示）",
+          {"流程", "附属", "仅展示"}.issubset(found), f"found={sorted(found)}")
+    check(f"{label}：卡片行内小标具备有效 implicitWidth 且无 0 宽塌陷", not bad, f"bad={bad}")
+
+
 def check_result_grid(root, expected_cols):
     from PySide6.QtQuick import QQuickItem
     grid = root.findChild(QQuickItem, "dailyResultsGrid")
@@ -371,6 +424,13 @@ def test_qml_offscreen():
 
     # 宽屏 1647 → 3 列
     check_result_grid(root, 3)
+    check_filter_pills(root, "宽屏 1647 初始")
+
+    # 切换筛选态触发加粗与重排，胶囊仍不应塌陷或重叠
+    for flt in ("completed", "failed", "pending", "all"):
+        root.setProperty("statusFilter", flt)
+        pump(app, 100)
+        check_filter_pills(root, f"切换筛选 {flt}")
 
     # 默认日期到达后自动回看（卡片不留成空壳）
     import json as _json
@@ -450,6 +510,18 @@ def test_qml_offscreen():
     view.setWidth(1647)
     pump(app, 400)
     check_result_grid(root, 3)
+    check_filter_pills(root, "拉回宽屏 1647")
+
+    # 含独立流程项时（5 枚胶囊 + 流程/附属/仅展示小标）再次验证无塌陷无重叠
+    games_with_wf = list(GAMES) + [
+        {"game_key": "wf_demo", "game_name": "示例独立流程", "is_workflow": True,
+         "completion_state": "completed", "progress_percent": 100,
+         "tasks": [_t("执行", msg="成功")], "errors": []},
+    ]
+    root.setProperty("progressData", {"date_key": "2026-12-23", "games": games_with_wf})
+    pump(app, 300)
+    check_filter_pills(root, "含独立流程 5 胶囊", min_count=5)
+    check_row_badges(root, "含独立流程")
 
     bad_end = [m for m in messages if any(k in m for k in (
         "TypeError", "ReferenceError", "Unable to assign", "recursive rearrange",
