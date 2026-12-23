@@ -150,10 +150,6 @@ storage/cache/
 # 一次性 OCR/取样截图输出目录（排查临时产物，不入库，2026-12-22 批次提交前兜底）
 /output/
 
-# C 工具编译产物（由 build.bat 编译，源码入库、DLL 不入库；套件缺 DLL 时 SKIP）
-/tools/genshin_fps_stub/*.dll
-/tools/genshin_island_lite/*.dll
-
 # PowerShell 模块分析缓存误落到仓库根的 Microsoft/ 目录（运行时产物，不入库）
 /Microsoft/
 # 白银之城 ok-sp 运行时状态目录（类比 /data/okww/ /data/okhna/，不入库）
