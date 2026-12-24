@@ -362,9 +362,19 @@ def _audit_controller_source(source):
 
 def test_hook_branches_require_evidence():
     print("[3] 控制器结构闸：每个任务入口调用都必须留证，吞异常的分支必须留证")
-    source_path = PROJECT_ROOT / "src" / "game_auto" / "runtime" / "automation_controller.py"
-    source = source_path.read_text(encoding="utf-8")
-    unguarded, naked, stats = _audit_controller_source(source)
+    ctrl_dir = PROJECT_ROOT / "src" / "game_auto" / "runtime" / "controller"
+    unguarded, naked = [], []
+    stats = {"flow_calls": 0, "handlers": 0, "funcs_with_calls": 0}
+    for path in (
+        ctrl_dir / "post_launch_hooks.py",
+        ctrl_dir / "module_mode.py",
+        ctrl_dir / "launch.py",
+    ):
+        u, n, s = _audit_controller_source(path.read_text(encoding="utf-8"))
+        unguarded.extend(u)
+        naked.extend(n)
+        for k in stats:
+            stats[k] += s[k]
     check("扫到了任务入口调用（>= 8）", stats["flow_calls"] >= 8, stats)
     check("扫到了 except 处理器（>= 5）", stats["handlers"] >= 5, stats)
     check("任务入口分布在多个方法（>= 3）", stats["funcs_with_calls"] >= 3, stats)

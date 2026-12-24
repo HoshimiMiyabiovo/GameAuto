@@ -98,7 +98,7 @@ def test_entry_wiring():
     check("run_flow 清理先于配置加载/启动", bool(clear) and bool(load_cfg) and min(clear) < min(load_cfg), (clear, load_cfg))
 
     ac_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "automation_controller.py").read_text(encoding="utf-8")
-    exec_node = _func_node(ac_src, "execute_task")
+    exec_node = _func_node(ac_src, "execute_task_outcome")
     clear_ac = _call_lines(exec_node, lambda f: isinstance(f, ast.Name) and f.id == "_clear_parked_failsafe_cursor")
     prelaunch = _call_lines(exec_node, lambda f: isinstance(f, ast.Attribute) and f.attr == "_run_prelaunch_flow")
     check("execute_task 调用清理", bool(clear_ac), clear_ac)

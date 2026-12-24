@@ -1397,7 +1397,7 @@ def test_wiring():
     check("_STEP_ACTION_SPECS 有 nshm_daily 一行", '"nshm_daily"' in runner_src)
     check("注册表目标指向 run_daily_board", "run_daily_board" in runner_src)
 
-    ctl_src = (runtime_dir / "automation_controller.py").read_text(encoding="utf-8")
+    ctl_src = (runtime_dir / "controller" / "post_launch_hooks.py").read_text(encoding="utf-8")
     check("钩子先问看板配置", "nshm_daily.load_daily_step" in ctl_src)
     check("看板优先于游历", ctl_src.find("nshm_daily.load_daily_step")
           < ctl_src.find("nshm_youli.load_daily_step"))
@@ -1423,7 +1423,7 @@ def test_wiring():
           and "claim_town_once(" not in youli_src.split("def run_youli_daily(")[-1])
     check("小镇领取有自己的入口 claim_town_once", "def claim_town_once(" in youli_src)
     check("模块内有切回游历页的入口", "def _switch_to_youli(" in youli_src)
-    branch_start = ctl_src.find('post_launch_ingame_flow") == "nshm"')
+    branch_start = ctl_src.find("def _hook_nshm_ingame(")
     branch = ctl_src[branch_start: branch_start + 14000] if branch_start >= 0 else ""
     check("找到 nshm 钩子分支", bool(branch))
     check("钩子分支内不调 run_flow(", "run_flow(" not in branch)

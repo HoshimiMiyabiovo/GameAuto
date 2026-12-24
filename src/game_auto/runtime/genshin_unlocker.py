@@ -52,6 +52,17 @@ from ..settings.paths import BASE_DIR, CONFIG_BACKUP_DIR
 
 LOGGER = logging.getLogger("GameAutomation")
 
+
+def _sleep(seconds: float, stop_check=None) -> bool:
+    """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
+
+    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
+    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    """
+    from .foreground_flow_runner import _sleep_interruptible
+
+    return _sleep_interruptible(seconds, stop_check)
+
 PLUGIN_DLL_NAME = "FufuLauncher.UnlockerIsland.dll"
 PLUGIN_CONFIG_NAME = "config.ini"
 PLUGIN_REL_PATH = Path("Plugins") / "FuFuPlugin" / PLUGIN_DLL_NAME
@@ -548,6 +559,8 @@ def inject_dll_into_process(kernel32, h_process: int, dll_path: Path) -> Tuple[b
         return False, f"VirtualAllocEx 失败 (err={ctypes.get_last_error()})"
 
     thread_handle = None
+    thread_created = False
+    wait_completed = False
     try:
         written = ctypes.c_size_t(0)
         ok = kernel32.WriteProcessMemory(
@@ -567,10 +580,12 @@ def inject_dll_into_process(kernel32, h_process: int, dll_path: Path) -> Tuple[b
         )
         if not thread_handle:
             return False, f"CreateRemoteThread 失败 (err={ctypes.get_last_error()})"
+        thread_created = True
 
         wait_rc = kernel32.WaitForSingleObject(thread_handle, INJECT_WAIT_TIMEOUT_MS)
         if wait_rc != _WAIT_OBJECT_0:
             return False, f"等待注入线程超时或失败 (wait={wait_rc})"
+        wait_completed = True
 
         exit_code = wintypes.DWORD(0)
         if not kernel32.GetExitCodeThread(thread_handle, ctypes.byref(exit_code)):
@@ -581,7 +596,10 @@ def inject_dll_into_process(kernel32, h_process: int, dll_path: Path) -> Tuple[b
     finally:
         if thread_handle:
             kernel32.CloseHandle(thread_handle)
-        kernel32.VirtualFreeEx(h_process, remote_mem, 0, _MEM_RELEASE)
+        # 远程线程已启动但未确认退出（超时或等待抛异常）时，线程可能仍在读取
+        # remote_mem，此时释放会在目标进程制造 UAF。
+        if not thread_created or wait_completed:
+            kernel32.VirtualFreeEx(h_process, remote_mem, 0, _MEM_RELEASE)
 
 
 def launch_exe_with_dll(
@@ -836,7 +854,8 @@ def maybe_prelaunch_for_bettergi(
         if controller._find_visible_window_by_pid(pid):
             controller.logger.info("[%s] 原神游戏窗口已就绪 (PID=%s)", game_display, pid)
             return True
-        time.sleep(1.0)
+        if not _sleep(1.0, stop_check):
+            return False
     controller.logger.info(
         "[%s] 原神游戏进程已启动 (PID=%s)，继续启动 BetterGI", game_display, pid
     )

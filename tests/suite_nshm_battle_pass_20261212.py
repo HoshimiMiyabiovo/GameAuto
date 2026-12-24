@@ -1099,11 +1099,13 @@ def test_wiring():
         check(f"模块入口 {name} 存在", hasattr(bp, name))
 
     # 接线锚点只锁稳定标识符（execute_task 无法在套件里真调用）
-    hooks_src = inspect.getsource(AutomationController._run_post_launch_hooks)
+    from game_auto.runtime.controller import post_launch_hooks as plh
+    hooks_src = inspect.getsource(plh._hook_nshm_ingame)
     check("控制器引用 nshm_battle_pass", "nshm_battle_pass" in hooks_src)
-    check("按 post_launch_ingame_flow == nshm 分发", 'post_launch_ingame_flow") == "nshm"' in hooks_src)
-    execute_src = inspect.getsource(AutomationController.execute_task)
-    check("execute_task 接入启动后钩子", "_run_post_launch_hooks" in execute_src)
+    check("按 post_launch_ingame_flow == nshm 分发",
+          plh.get_post_launch_hook("post_launch_ingame_flow", "nshm") is plh._hook_nshm_ingame)
+    execute_src = inspect.getsource(AutomationController.execute_task_outcome)
+    check("execute_task_outcome 接入启动后钩子", "_run_post_launch_hooks" in execute_src)
 
     # 钩子行为：成功 / 失败 / 停止 三种收口
     import game_auto.runtime.nshm_launcher as launcher_mod

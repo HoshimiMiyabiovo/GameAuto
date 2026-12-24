@@ -88,6 +88,7 @@ suite_monthly_auto_schedule_20261101.py
 suite_monthly_scroll_find_20261102.py
 suite_monthly_shop_buy_20261103.py
 suite_monthly_shop_observability_20261104.py
+suite_monthly_shop_tab_20261224.py
 suite_motw_clear_20261116.py
 suite_nikki_calendar_20261101.py
 suite_nikki_calendar_retry_20261102.py
@@ -298,5 +299,12 @@ suite_wuwa_notice_overlay_20261222.py
 suite_hsr_stale_logdir_20261222.py
 suite_launcher_scripts_20261222.py
 suite_sleep_stop_contract_20261223.py
+suite_p1_consistency_fixes_20261223.py
 suite_genshin_unlocker_20261223.py
 suite_wool_trae_yearly_report_20261223.py
+suite_security_webui_agent_20261223.py
+suite_workflow_db_init_cache_20261224.py
+suite_task_run_20261224.py
+suite_activities_risk_cooldown_20261224.py
+suite_nte_version_signin_20261224.py
+suite_hsr_version_signin_20261224.py

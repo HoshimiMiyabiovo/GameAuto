@@ -229,7 +229,7 @@ def test_calendar_attempt_order():
             _patch("_click_with_alt", side_effect=lambda *a, **k: calls.append("icon")), \
             _patch("_click", side_effect=lambda *a: calls.append("icon")), \
             _patch("_click_ratio", side_effect=lambda *a, **k: calls.append("icon-ratio")), \
-            mock.patch.object(nc.time, "sleep", lambda *_: None), \
+            mock.patch("time.sleep", lambda *_: None), \
             _patch("_record_key_no_response") as noresp:
         result = nc._open_calendar(logging.getLogger("test"), 1)
     check("三轮全失败返回 False", result is False)
@@ -280,7 +280,7 @@ def test_alt_unlock_click():
                     side_effect=lambda *a: seq.append("down" if a[2] == 0 else "up")), \
             mock.patch("win32api.MapVirtualKey", return_value=1), \
             _patch("_click", side_effect=lambda p: seq.append("click")), \
-            mock.patch.object(nc.time, "sleep", lambda *_: None):
+            mock.patch("time.sleep", lambda *_: None):
         ncommon._click_with_alt((1503, 65))
     check("顺序：Alt 按下 → 点击 → Alt 抬起", seq == ["down", "click", "up"], seq)
 
@@ -289,7 +289,7 @@ def test_alt_unlock_click():
                     side_effect=lambda *a: seq2.append("down" if a[2] == 0 else "up")), \
             mock.patch("win32api.MapVirtualKey", return_value=1), \
             _patch("_click", side_effect=RuntimeError("boom")), \
-            mock.patch.object(nc.time, "sleep", lambda *_: None):
+            mock.patch("time.sleep", lambda *_: None):
         try:
             ncommon._click_with_alt((1, 2))
         except RuntimeError:
@@ -328,7 +328,7 @@ def test_foreground_before_key():
             mock.patch("win32process.GetWindowThreadProcessId", return_value=(7, 100)), \
             mock.patch("win32process.AttachThreadInput") as attach, \
             mock.patch("win32api.GetCurrentThreadId", return_value=7), \
-            mock.patch.object(nc.time, "sleep", lambda *_: None):
+            mock.patch("time.sleep", lambda *_: None):
         ok = ncommon._ensure_game_foreground(logging.getLogger("test"), 555)
     check("目标进程已是前台 → True 且不抢焦点",
           ok is True and not setfg.called and not attach.called)
@@ -343,7 +343,7 @@ def test_foreground_before_key():
                        side_effect=lambda h: (3, 200 if h == 555 else 999)), \
             mock.patch("win32process.AttachThreadInput") as attach2, \
             mock.patch("win32api.GetCurrentThreadId", return_value=7), \
-            mock.patch.object(nc.time, "sleep", lambda *_: None):
+            mock.patch("time.sleep", lambda *_: None):
         ok2 = ncommon._ensure_game_foreground(logging.getLogger("test"), 555)
     check("抢不回前台 → False 且 attach/detach 成对",
           ok2 is False and attach2.call_count == 2, attach2.call_args_list)

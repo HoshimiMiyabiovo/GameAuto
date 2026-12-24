@@ -44,8 +44,8 @@ struct AtomicConfig {
 
 AtomicConfig g_cfg;
 bool g_isOS = false;
-std::string g_dllDir;
-std::string g_configPath;
+std::wstring g_dllDir;
+std::wstring g_configPath;
 std::atomic<bool> g_stopWorker{false};
 
 // ── 7.3 CN / OS 结构体偏移 ─────────────────────────────────────────────────
@@ -277,10 +277,10 @@ bool DetectTargetProcess(bool& outIsOS) {
     return false;
 }
 
-FILETIME GetFileWriteTime(const std::string& path) {
+FILETIME GetFileWriteTime(const std::wstring& path) {
     FILETIME ft{0, 0};
     WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &data)) {
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
         ft = data.ftLastWriteTime;
     }
     return ft;
@@ -293,14 +293,14 @@ int32_t ClampFps(int32_t fps) {
 }
 
 void LoadConfig() {
-    const char* file = g_configPath.c_str();
-    const bool debugConsole = GetPrivateProfileIntA("DebugConsole", "Value", 0, file) != 0;
-    const bool fpsUnlock = GetPrivateProfileIntA("FpsUnlock", "Value", 1, file) != 0;
-    const int32_t targetFps = ClampFps(GetPrivateProfileIntA("TargetFps", "Value", 120, file));
-    const bool preventPopup = GetPrivateProfileIntA("PreventDetectionPopup", "Value", 1, file) != 0;
-    const bool disableVsync = GetPrivateProfileIntA("VSync", "Value", 1, file) != 0;
-    const bool removeTeamAnim = GetPrivateProfileIntA("RemoveTeamAnim", "Value", 1, file) != 0;
-    const int toggleKey = GetPrivateProfileIntA("ToggleKey", "Value", VK_HOME, file);
+    const wchar_t* file = g_configPath.c_str();
+    const bool debugConsole = GetPrivateProfileIntW(L"DebugConsole", L"Value", 0, file) != 0;
+    const bool fpsUnlock = GetPrivateProfileIntW(L"FpsUnlock", L"Value", 1, file) != 0;
+    const int32_t targetFps = ClampFps(GetPrivateProfileIntW(L"TargetFps", L"Value", 120, file));
+    const bool preventPopup = GetPrivateProfileIntW(L"PreventDetectionPopup", L"Value", 1, file) != 0;
+    const bool disableVsync = GetPrivateProfileIntW(L"VSync", L"Value", 1, file) != 0;
+    const bool removeTeamAnim = GetPrivateProfileIntW(L"RemoveTeamAnim", L"Value", 1, file) != 0;
+    const int toggleKey = GetPrivateProfileIntW(L"ToggleKey", L"Value", VK_HOME, file);
 
     g_cfg.debug_console.store(debugConsole, std::memory_order_relaxed);
     g_cfg.fps_unlock.store(fpsUnlock, std::memory_order_relaxed);
@@ -423,16 +423,23 @@ bool InstallHook(const char* name, void* addr, void* detour, void** origOut) {
 
 DWORD WINAPI InitWorker(LPVOID lpParam) {
     auto hMod = static_cast<HMODULE>(lpParam);
-    char dllPath[MAX_PATH] = {};
-    DWORD len = GetModuleFileNameA(hMod, dllPath, MAX_PATH);
-    if (len > 0 && len < MAX_PATH) {
-        std::string full(dllPath, len);
-        size_t pos = full.find_last_of("\\/");
-        g_dllDir = (pos != std::string::npos) ? full.substr(0, pos) : ".";
-    } else {
-        g_dllDir = ".";
+    std::vector<wchar_t> pathBuf(MAX_PATH, L'\0');
+    DWORD len = 0;
+    while (true) {
+        len = GetModuleFileNameW(hMod, pathBuf.data(), static_cast<DWORD>(pathBuf.size()));
+        if (len == 0 || len < pathBuf.size() - 1 || pathBuf.size() >= 32768) {
+            break;
+        }
+        pathBuf.resize(pathBuf.size() * 2, L'\0');
     }
-    g_configPath = g_dllDir + "\\config.ini";
+    if (len > 0 && len < pathBuf.size()) {
+        std::wstring full(pathBuf.data(), len);
+        size_t pos = full.find_last_of(L"\\/");
+        g_dllDir = (pos != std::wstring::npos) ? full.substr(0, pos) : L".";
+    } else {
+        g_dllDir = L".";
+    }
+    g_configPath = g_dllDir + L"\\config.ini";
 
     LoadConfig();
     if (g_cfg.debug_console.load(std::memory_order_relaxed)) {

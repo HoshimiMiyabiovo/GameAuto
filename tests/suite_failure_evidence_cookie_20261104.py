@@ -230,8 +230,8 @@ def test_log_isolation():
         if flag:
             os.environ["GAMEAUTO_LOG_FILE_DISABLED"] = flag
         inst = object.__new__(ac.AutomationController)
-        with mock.patch.object(ac, "TimedRotatingFileHandler") as file_handler, \
-                mock.patch("logging.handlers.QueueListener"):
+        with mock.patch("game_auto.runtime.controller.logging_queue.OwnedTimedRotatingFileHandler") as file_handler, \
+                mock.patch("game_auto.runtime.controller.logging_queue.QueueListener"):
             inst._init_logger()
             check(f"{label} → 挂生产文件 handler = {expected}",
                   file_handler.called is expected, file_handler.called)

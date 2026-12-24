@@ -412,10 +412,12 @@ class ClickSequenceView:
             return
         try:
             from ...settings import manager as cfg_manager
-            cfg = cfg_manager.load(force=True)
-            section = cfg.setdefault("click_seq_record", {})
-            section[key] = bool(value)
-            cfg_manager.save(cfg)
+
+            def _apply(cfg: Dict) -> None:
+                section = cfg.setdefault("click_seq_record", {})
+                section[key] = bool(value)
+
+            cfg_manager.update_config(_apply)
             logger.info("[Bridge] 录制窗口偏好已保存: %s=%s", key, bool(value))
         except Exception:
             logger.exception("[Bridge] 保存录制窗口偏好失败")

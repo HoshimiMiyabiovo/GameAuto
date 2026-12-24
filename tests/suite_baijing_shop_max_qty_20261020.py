@@ -59,7 +59,7 @@ def run_case(dialog_appears: bool, verify_result: str = "currency"):
     shop._dismiss_overlay = fake_dismiss
     shop._read_shop_state = fake_state
     shop._verify_purchase = fake_verify
-    shop.time.sleep = lambda s: None
+    shop._sleep = lambda *a, **k: True
 
     target = {"name": "茶憩通用邀请函", "center": (900, 700), "text": "30"}
     result = shop._buy_one_target(DummyLogger(), 12345, target)

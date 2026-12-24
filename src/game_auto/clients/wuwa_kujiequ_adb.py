@@ -794,46 +794,51 @@ def apply_capture_to_store(capture: KujiequAdbCapture) -> Dict[str, Any]:
         credential_store.WUWA_CATEGORY, "did", capture.did,
     )
 
-    # 2) 非密钥信息写回配置
+    # 2) 非密钥信息写回配置（锁内原子读改写）
     from ..settings import manager as cfg_manager
 
-    cfg = cfg_manager.load(force=True)
-    wuwa_cfg = dict(cfg.get("wuwa_kujiequ") or {})
+    wuwa_cfg: Dict[str, Any] = {}
 
-    # profile
-    profile = dict(wuwa_cfg.get("profile") or {})
-    profile.update({
-        "is_web": False,
-        "user_id": capture.user_id,
-        "role_id": capture.role_id,
-        "role_name": capture.role_name,
-    })
-    # 旧版本曾把密钥写在 config 里，这里显式清掉（新值已入库）
-    profile.pop("token", None)
-    profile.pop("did", None)
-    wuwa_cfg["profile"] = profile
+    def _apply(cfg: Dict[str, Any]) -> None:
+        nonlocal wuwa_cfg
+        cur = dict(cfg.get("wuwa_kujiequ") or {})
 
-    # roles 列表（同步更新或新增第一条）
-    roles = list(wuwa_cfg.get("roles") or [])
-    if capture.user_id and capture.role_id:
-        new_role = {
+        # profile
+        profile = dict(cur.get("profile") or {})
+        profile.update({
+            "is_web": False,
             "user_id": capture.user_id,
             "role_id": capture.role_id,
             "role_name": capture.role_name,
-        }
-        # 替换 user_id 相同的项，否则前插
-        replaced = False
-        for i, r in enumerate(roles):
-            if r.get("user_id") == capture.user_id:
-                roles[i] = new_role
-                replaced = True
-                break
-        if not replaced:
-            roles.insert(0, new_role)
-    wuwa_cfg["roles"] = roles
+        })
+        # 旧版本曾把密钥写在 config 里，这里显式清掉（新值已入库）
+        profile.pop("token", None)
+        profile.pop("did", None)
+        cur["profile"] = profile
 
-    cfg["wuwa_kujiequ"] = wuwa_cfg
-    cfg_manager.save(cfg)
+        # roles 列表（同步更新或新增第一条）
+        roles = list(cur.get("roles") or [])
+        if capture.user_id and capture.role_id:
+            new_role = {
+                "user_id": capture.user_id,
+                "role_id": capture.role_id,
+                "role_name": capture.role_name,
+            }
+            # 替换 user_id 相同的项，否则前插
+            replaced = False
+            for i, r in enumerate(roles):
+                if r.get("user_id") == capture.user_id:
+                    roles[i] = new_role
+                    replaced = True
+                    break
+            if not replaced:
+                roles.insert(0, new_role)
+        cur["roles"] = roles
+
+        cfg["wuwa_kujiequ"] = cur
+        wuwa_cfg = cur
+
+    cfg_manager.update_config(_apply)
     LOGGER.info(
         "[库街区ADB] token/did 已加密入库，角色信息写回配置 (userId=%s roleId=%s)",
         capture.user_id, capture.role_id,

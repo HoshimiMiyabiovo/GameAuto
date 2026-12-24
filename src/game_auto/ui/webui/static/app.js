@@ -16,28 +16,24 @@ function setTab(k){
   $$(".tabs button").forEach(el=>el.classList.remove("active"));
   const t = document.getElementById("tab-"+k);
   if(t) t.classList.add("active");
-  document.querySelector(`.tabs button[data-tab="${k}"]`)?.classList.add("active");
+  document.querySelector(`.tabs button[data-tab="${CSS.escape(String(k ?? ""))}"]`)?.classList.add("active");
 }
 $$(".tabs button").forEach(b=>b.addEventListener("click",()=>setTab(b.dataset.tab)));
 
-let authToken = localStorage.getItem("webui_token")||"";
+// 清理旧版残留，会话凭据完全交给 HttpOnly Cookie
+try{ localStorage.removeItem("webui_token"); }catch{}
 function authHeaders(){
-  const h = {"Content-Type":"application/json"};
-  if(authToken) h["Authorization"] = "Bearer "+authToken;
-  return h;
+  return {"Content-Type":"application/json"};
 }
 let statusEtag = "";
 let logCursor = 0;
 async function api(path, opts={}){
   const headers = {...authHeaders(), ...(opts.headers||{})};
-  if(headers["Content-Type"]==="application/json" && opts.body && typeof opts.body==="string"){
-    // keep
-  }
   // 状态接口附带 ETag，降低空轮询传输
   if(path.startsWith("/api/apps/status") && statusEtag){
     headers["If-None-Match"] = statusEtag;
   }
-  const r = await fetch(path, {headers, ...opts});
+  const r = await fetch(path, {credentials:"same-origin", ...opts, headers});
   if(r.status===304){
     return {notModified:true, status:304};
   }
@@ -85,19 +81,21 @@ $("#btnLogin")?.addEventListener("click", async ()=>{
   const err=$("#loginErr");
   err.style.display="none";
   if(!u||!p){ err.textContent="请填写账号密码"; err.style.display="block"; return; }
-  const r = await fetch("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:u,password:p})});
+  const r = await fetch("/api/auth/login",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:u,password:p})});
   const j = await r.json();
   if(!j.ok){ err.textContent=j.error||"登录失败"; err.style.display="block"; return; }
-  authToken=j.token; localStorage.setItem("webui_token", authToken);
   hideLogin(); $("#authUser").textContent=u;
-  // 重连 WS 带 token
+  $("#btnLogout").style.display="inline-block";
+  // 重连 WS（浏览器自动携带 HttpOnly Cookie）
   if(ws){ try{ws.close();}catch{} }
   connectWS();
   refreshApps(); loadDaily(); loadWool(); loadSeq(); pollLogs(); refreshStatus(); scheduleLogs();
 });
 $("#btnLogout")?.addEventListener("click", async ()=>{
-  await fetch("/api/auth/logout",{method:"POST",headers:authHeaders()});
-  localStorage.removeItem("webui_token"); authToken="";
+  await fetch("/api/auth/logout",{method:"POST",credentials:"same-origin",headers:authHeaders()});
+  try{ localStorage.removeItem("webui_token"); }catch{}
+  if(ws){ try{ws.close();}catch{} }
+  $("#btnLogout").style.display="none";
   $("#authUser").textContent=""; showLogin(false);
 });
 
@@ -121,8 +119,9 @@ async function refreshApps(){
 $("#btnRefreshApps").onclick = refreshApps;
 $("#btnSavePrefs").onclick = async ()=>{
   const prefs = appsCache.map(a=>{
-    const chk = document.querySelector(`input[data-app="${a.app_key}"]`);
-    const sel = document.querySelector(`select[data-choice="${a.app_key}"]`);
+    const key = CSS.escape(String(a.app_key ?? ""));
+    const chk = document.querySelector(`input[data-app="${key}"]`);
+    const sel = document.querySelector(`select[data-choice="${key}"]`);
     return {app_key:a.app_key, enabled: chk?chk.checked:false, script_choice: sel?sel.value:""};
   });
   await api("/api/apps/prefs",{method:"POST",body:JSON.stringify({prefs})});
@@ -131,8 +130,8 @@ $("#btnSavePrefs").onclick = async ()=>{
 };
 $("#btnRun").onclick = async ()=>{
   const force = $("#chkForce").checked;
-  const prefs = appsCache.filter(a=> document.querySelector(`input[data-app="${a.app_key}"]`)?.checked)
-    .map(a=>({app_key:a.app_key, script_choice: document.querySelector(`select[data-choice="${a.app_key}"]`)?.value||a.script_choice}));
+  const prefs = appsCache.filter(a=> document.querySelector(`input[data-app="${CSS.escape(String(a.app_key ?? ""))}"]`)?.checked)
+    .map(a=>({app_key:a.app_key, script_choice: document.querySelector(`select[data-choice="${CSS.escape(String(a.app_key ?? ""))}"]`)?.value||a.script_choice}));
   if(!prefs.length) return alert("请先勾选任务");
   const r = await api("/api/apps/run",{method:"POST",body:JSON.stringify({apps:prefs, forceRerun:force})});
   if(!r.ok) alert(r.error||"启动失败");
@@ -266,7 +265,10 @@ async function loadSeq(){
     btn.addEventListener("click", ()=>delSeq(btn.dataset.del));
   });
 }
-window.playSeq = async (name,dry)=>{ await api(`/api/click-sequences/${encodeURIComponent(name)}/play`,{method:"POST",body:JSON.stringify({loop:1,dry})}); alert("已开始 "+name); };
+window.playSeq = async (name,dry)=>{
+  const r = await api(`/api/click-sequences/${encodeURIComponent(name)}/play`,{method:"POST",body:JSON.stringify({loop:1,dry})});
+  if(!r.ok) alert(r.error||"启动失败"); else alert("已开始 "+name);
+};
 window.delSeq = async (name)=>{
   if(!confirm(`确认删除「${name}」？`)) return;
   const r = await api(`/api/click-sequences/${encodeURIComponent(name)}`,{method:"DELETE"});
@@ -296,14 +298,13 @@ function appendLogLines(v, text){
 
 function connectWS(){
   try{
-    const tok = authToken ? `?token=${encodeURIComponent(authToken)}` : "";
-    ws = new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws/logs"+tok);
+    ws = new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws/logs");
     ws.onopen = ()=>{ wsConnected = true; };
     ws.onmessage = e=>{
       if(logMode==="login" && !e.data.includes("[WebUI][登录]") && !e.data.includes("[WebUI][登出]")) return;
       const v=$("#logView"); appendLogLines(v, e.data+"\n");
     };
-    ws.onclose = ()=>{ wsConnected = false; setTimeout(connectWS, 3000); };
+    ws.onclose = e=>{ wsConnected = false; if(e && (e.code===4401 || e.code===4403)) return; setTimeout(connectWS, 3000); };
     ws.onerror = ()=>{ wsConnected = false; };
   }catch{ wsConnected = false; }
 }
@@ -442,15 +443,15 @@ function scheduleLogs(){
   if(!st.logged_in){ showLogin(false); return; }
   hideLogin();
   $("#authUser").textContent = st.username || "";
+  $("#btnLogout").style.display="inline-block";
   refreshApps(); loadDaily(); loadWool(); loadSeq(); pollLogs(); connectWS(); refreshStatus(); scheduleLogs();
-  if(authToken) $("#btnLogout").style.display="inline-block";
   document.addEventListener("visibilitychange", ()=>{
     if(!document.hidden){ refreshStatus(); pollLogs(); }
   });
   setInterval(async()=>{
     if(document.hidden) return;
     try{
-      const s = await fetch("/api/auth/status",{headers:authHeaders()}).then(r=>r.json());
+      const s = await fetch("/api/auth/status",{credentials:"same-origin",headers:authHeaders()}).then(r=>r.json());
       $("#btnLogout").style.display = s.logged_in ? "inline-block":"none";
       if(s.logged_in) $("#authUser").textContent = s.username || "";
     }catch{}

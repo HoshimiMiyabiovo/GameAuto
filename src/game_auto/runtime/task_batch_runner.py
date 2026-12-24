@@ -63,8 +63,10 @@ from .background_template_runner import (
     run_genshin_monthly_background,
     run_hsr_monthly_background,
     run_hsr_version_shop_background,
+    run_hsr_version_signin_background,
     run_nte_monthly_background,
     run_nte_version_shop_background,
+    run_nte_version_signin_background,
     run_wool_background,
     run_wool_flow_background,
     run_wuwa_version_shop_background,
@@ -79,6 +81,13 @@ from .foreground_flow_runner import FailSafeAborted
 from .network_recovery import recover_network_before_retry
 from .ok_ww_log_monitor import OkScriptAttemptResult, run_ok_script_once
 from .process_supervisor import ProcessSupervisor
+from .task_run import (
+    ABORT_SKIP,
+    ABORT_WATCHDOG,
+    BetterGIStallMonitor,
+    CompletionLogMonitor,
+    run_task_with_outcome,
+)
 from .whimbox_log_monitor import format_whimbox_task_summary, start_infinity_nikki_log_monitor
 from ..settings import (
     MIN_RUN_TIME,
@@ -123,18 +132,32 @@ def _runner_stop_check(controller):
     return lambda: bool(getattr(controller, "stop_current_task", False))
 
 
-def _settle_watchdog_abort(controller, success: bool, message: str):
+def _manages_task_run(controller) -> bool:
+    """控制器是否自带 TaskRun 生命周期（True = 批次层不再碰任务级属性）。"""
+    return callable(getattr(controller, "execute_task_outcome", None))
+
+
+def _settle_watchdog_abort(
+    controller,
+    success: bool,
+    message: str,
+    *,
+    aborted_by: Optional[str] = None,
+):
     """任务已退出后收口看门狗止损：只判死本任务，不扩散到整批。
 
     2026-11-16 实跑事故：看门狗原先直接写批次级 stop_current_task，
     这里便把鸣潮算作 stopped（用户终止）并静默 break，后面 6 个游戏全没跑。
-    现在看门狗只置 `watchdog_aborted_task` 让当前任务的等待循环退出，
-    任务结果回来后在这里清掉标志、强制失败并去掉"用户终止"字样，
-    使其进入统一重试，后续任务照常执行。
+    新链路看 `TaskOutcome.aborted_by == "watchdog"`（不再清控制器属性）；
+    旧替身无 `execute_task_outcome` 时仍按 `watchdog_aborted_task` 兜底。
     """
-    if not getattr(controller, "watchdog_aborted_task", False):
+    triggered = aborted_by == ABORT_WATCHDOG
+    if not triggered and aborted_by is None and not _manages_task_run(controller):
+        triggered = bool(getattr(controller, "watchdog_aborted_task", False))
+        if triggered:
+            controller.watchdog_aborted_task = False
+    if not triggered:
         return success, message
-    controller.watchdog_aborted_task = False
     controller.logger.warning(
         "[一条龙] 当前任务被心跳看门狗止损，按本任务失败处理；后续任务继续"
     )
@@ -476,19 +499,31 @@ def _append_weekly_report(
 # 才跑 + 未开服顺延 + 日历不可用 42 天 CD 兜底），本层只管 enabled 短路、
 # 维护顺延与调度接线。
 _EXTRA_VERSION_CYCLE_FLOWS: Dict[str, Tuple[Tuple[str, str], ...]] = {
-    "HonkaiStarRail": (("HSR_VERSION_SHOP", "崩铁戏言成真商店"),),
+    # 2026-12-24 定案：崩铁版本七日签到（主世界 F1 旅情事记 → 巡星之礼送十连），
+    # 开服第 7 天起自动领满（open_delay_days=6），与戏言成真各自独立标记。
+    "HonkaiStarRail": (
+        ("HSR_VERSION_SHOP", "崩铁戏言成真商店"),
+        ("HSR_VERSION_SIGNIN", "崩铁版本七日签到"),
+    ),
     # 2026-12-06 定案：鸣潮海市兑换（残振珊瑚 → 浮金波纹/铸潮波纹各买满 7）
     # 限购次数随新版本重置，与自然月无关，同样走版本周期门控。
     "WutheringWaves": (("WUWA_VERSION_SHOP", "鸣潮海市兑换"),),
     # 2026-12-20 定案：异环猎人交易所随版本刷新货架（页头倒计时 ~42 天），环石 /
     # 三重钥匙 / 材料自选箱逐卡买空。与 NTE_MONTHLY（集市兑换 → 迷迭兑换，自然月）
     # 互不影响：各自标记、各自成败。
-    "NevernessToEverness": (("NTE_VERSION_SHOP", "异环猎人交易所"),),
+    # 2026-12-24 定案：异环版本七日签到（主世界 F4 活动 → 环期赠礼送十连），
+    # 开服第 7 天起自动领满（open_delay_days=6），与猎人交易所各自独立标记。
+    "NevernessToEverness": (
+        ("NTE_VERSION_SHOP", "异环猎人交易所"),
+        ("NTE_VERSION_SIGNIN", "异环版本七日签到"),
+    ),
 }
 _EXTRA_VERSION_CYCLE_RUNNERS: Dict[str, Callable[..., Tuple[bool, str]]] = {
     "HSR_VERSION_SHOP": run_hsr_version_shop_background,
+    "HSR_VERSION_SIGNIN": run_hsr_version_signin_background,
     "WUWA_VERSION_SHOP": run_wuwa_version_shop_background,
     "NTE_VERSION_SHOP": run_nte_version_shop_background,
+    "NTE_VERSION_SIGNIN": run_nte_version_signin_background,
 }
 
 # 本批次已检查过版本商店的游戏（批次开始时清空，收尾补漏不再重复触发）。
@@ -1055,6 +1090,8 @@ class _TaskExecution:
     bettergi_summary: Optional[BetterGIDailyRewardSummary] = None
     whimbox_lines: List[str] = field(default_factory=list)
     abort_result: Optional[TaskAppResult] = None
+    aborted_by: Optional[str] = None
+    module_info: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -1570,21 +1607,23 @@ def _run_monitored_stage(
     """
     bettergi_monitor = None
     nikki_completion_monitor = None
+    monitors: Dict[str, Any] = {}
     if app_key == "GenshinImpact":
         try:
             bettergi_monitor = start_bettergi_log_monitor(app_config, controller.logger)
         except Exception as exc:
             controller.logger.error('[GI监控] BetterGI 日志监控启动失败（按监控不可用处理）: %s', exc, exc_info=True)
             bettergi_monitor = None
-        if bettergi_monitor is not None and retry_short_circuit:
-            bettergi_monitor.retry_short_circuit = True
-            controller.logger.info(
-                "[GI监控] 今日已是第二遍跑：只等委托奖励/探索派遣，两项有结论即收工"
-                "（狗粮每天只能捡一次，第二遍不产出）"
-            )
-        # 挂载给 execute_task/_monitor_game：每轮 poll_stall() 轮询
-        # "等待主界面 + 日志停滞"，命中即提前强杀（2026-12-03 #629）。
-        controller.active_bettergi_monitor = bettergi_monitor
+        if bettergi_monitor is not None:
+            if retry_short_circuit:
+                bettergi_monitor.retry_short_circuit = True
+                controller.logger.info(
+                    "[GI监控] 今日已是第二遍跑：只等委托奖励/探索派遣，两项有结论即收工"
+                    "（狗粮每天只能捡一次，第二遍不产出）"
+                )
+            # 通过 monitors 参数交给 TaskRun 生命周期统一挂载/轮询/逆序拆除，
+            # 不再直接写 controller.active_bettergi_monitor，也不再两侧各清一次。
+            monitors["bettergi"] = BetterGIStallMonitor(bettergi_monitor)
     if app_key == "InfinityNikki":
         try:
             nikki_completion_monitor = start_infinity_nikki_log_monitor(
@@ -1595,21 +1634,20 @@ def _run_monitored_stage(
         except Exception as exc:
             controller.logger.error('[CJ流程] 奇想盒日志监控启动失败（完成回调不可用）: %s', exc, exc_info=True)
             nikki_completion_monitor = None
-
-    try:
-        success, message, duration = controller.execute_task(app_key, script_choice)
-    finally:
-        # 先清挂载再停监控：execute_task 的 finally 也会清一次，这里兜底
-        # 重试轮次/下一个任务不误读旧 monitor
-        controller.active_bettergi_monitor = None
-        if bettergi_monitor is not None:
-            bettergi_monitor.stop()
         if nikki_completion_monitor is not None:
-            nikki_completion_monitor.wait_for_task_results(timeout=3.5)
-            nikki_completion_monitor.stop()
+            monitors["nikki_completion"] = CompletionLogMonitor(
+                nikki_completion_monitor, settle_timeout=3.5
+            )
 
-    # 摘要必须在 monitor.stop() 之后取（超时路径先 stop 再读标记才拿得到）；
-    # 暖暖的子流程行依赖 wait_for_task_results，上面 finally 已经等过。
+    outcome = run_task_with_outcome(
+        controller,
+        app_key,
+        script_choice,
+        monitors=monitors or None,
+    )
+
+    # 摘要必须在 monitor.stop() 之后取（run_task_with_outcome 返回前 ExitStack 已拆完）；
+    # 暖暖的 CompletionLogMonitor.stop() 已先等过 wait_for_task_results(3.5)。
     bettergi_summary = None
     if app_key == "GenshinImpact":
         bettergi_summary = bettergi_monitor.build_summary() if bettergi_monitor is not None else None
@@ -1617,11 +1655,13 @@ def _run_monitored_stage(
     if app_key == "InfinityNikki":
         whimbox_lines = format_whimbox_task_summary(nikki_completion_monitor)
     return _TaskExecution(
-        success=success,
-        message=message,
-        duration=duration,
+        success=outcome.success,
+        message=outcome.message,
+        duration=outcome.duration,
         bettergi_summary=bettergi_summary,
         whimbox_lines=whimbox_lines,
+        aborted_by=outcome.aborted_by,
+        module_info=dict(outcome.module_info),
     )
 
 
@@ -1668,6 +1708,8 @@ def _execute_task_stage(
             message=ok_script_attempt.message,
             duration=ok_script_attempt.duration,
             ok_script_attempt=ok_script_attempt,
+            aborted_by=getattr(ok_script_attempt, "aborted_by", None),
+            module_info=dict(getattr(ok_script_attempt, "module_info", None) or {}),
         )
 
     return _run_monitored_stage(
@@ -1683,14 +1725,18 @@ def _apply_post_verdicts(
     success: bool,
     message: str,
     bettergi_summary: Optional[BetterGIDailyRewardSummary],
+    *,
+    aborted_by: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """跑完后的事后判定三兄弟 + 看门狗收口（只改判，不落库）。
 
-    看门狗止损在单任务层收口：ok 脚本分支和常规分支都会走到这里。清掉任务级
-    中止标志、本任务判失败；stop_current_task（用户停止整批）不动——见
+    看门狗止损在单任务层收口：ok 脚本分支和常规分支都会走到这里。优先看
+    `TaskOutcome.aborted_by`；stop_current_task（用户停止整批）不动——见
     `_settle_watchdog_abort` 的 2026-11-16 事故记录。
     """
-    success, message = _settle_watchdog_abort(controller, success, message)
+    success, message = _settle_watchdog_abort(
+        controller, success, message, aborted_by=aborted_by
+    )
     _stopped = bool(controller.stop_current_task)
     if app_key == "GenshinImpact":
         success, message = _apply_bettergi_verdict(
@@ -1766,6 +1812,7 @@ def _persist_task_outcome(
     duration: int,
     ok_script_attempt: Optional[OkScriptAttemptResult],
     started_at: float = 0.0,
+    module_info: Optional[Dict[str, Any]] = None,
 ) -> None:
     """失败取证 + 每日进度落库（CLI/QML/Flet 通用，避免只在 Flet 里记录）。
 
@@ -1834,9 +1881,15 @@ def _persist_task_outcome(
             message=message,
         )
         # 模块任务子项明细（ok-hna DailyItems：精力作战/每日目标/今日活跃/里程碑/
-        # 帮会助力/邮件），逐条落库让日报从「一条汇总」变成逐项可见
-        _module_items = getattr(controller, "last_module_task_info", None)
-        _module_items = _module_items.get("DailyItems") if isinstance(_module_items, dict) else None
+        # 帮会助力/邮件），优先取随 TaskOutcome 返回的 module_info；
+        # 仅当控制器未实现 execute_task_outcome（旧测试替身）时回退读属性。
+        if module_info:
+            _module_info = module_info
+        elif not _manages_task_run(controller):
+            _module_info = getattr(controller, "last_module_task_info", None)
+        else:
+            _module_info = None
+        _module_items = _module_info.get("DailyItems") if isinstance(_module_info, dict) else None
         if isinstance(_module_items, list) and _module_items:
             _recorded = _record_module_daily_items(
                 _tracker, resolve_game_key(app_key), display_name,
@@ -1876,13 +1929,12 @@ def _run_single_task(
 
     retry_pass=True 由统一重试传入（原神据此认定"当天第二遍"）。
     """
-    # 模块任务子项快照（ok-hna DailyItems）只对本次任务有效：execute_task 只在
-    # 模块模式下写它、从不清理，残留值会让后面每个任务把上一个游戏的子项写到
-    # 自己的 game_key 下（2026-12-07 实锤：因缘精灵 6 条子项复制到 6 个游戏）。
-    controller.last_module_task_info = {}
-    # 跳过标志只对"正在执行的任务"生效：进入新任务先清残留，避免上一个任务
-    # 收尾期间/批次间隙收到的跳过请求误伤本任务。
-    controller.skip_current_task = False
+    # 旧测试替身（无 TaskRun）仍需由批次层清理残留的任务级属性；
+    # 真 AutomationController 每次执行新建 TaskRun，批次层不碰这些属性。
+    _legacy_ctrl = not _manages_task_run(controller)
+    if _legacy_ctrl:
+        controller.last_module_task_info = {}
+        controller.skip_current_task = False
     effective_script_choice = script_choice or get_saved_script_choice(app_key)
     _maintenance_result = _maintenance_skip_result(
         controller, app_key, script_choice, effective_script_choice)
@@ -1913,11 +1965,14 @@ def _run_single_task(
     )
     if _execution.abort_result is not None:
         return _execution.abort_result
-    if getattr(controller, "skip_current_task", False):
+    _aborted_by = _execution.aborted_by
+    _legacy_skip = _legacy_ctrl and bool(getattr(controller, "skip_current_task", False))
+    if _aborted_by == ABORT_SKIP or _legacy_skip:
         # Agent 跳过当前任务：任务体已经被 _task_abort_requested 中止到安全点，
         # 这里不走事后判定/失败取证，只落一条 skipped 记录并让批次继续下一个任务。
-        controller.skip_current_task = False
-        controller.watchdog_aborted_task = False
+        if _legacy_ctrl:
+            controller.skip_current_task = False
+            controller.watchdog_aborted_task = False
         _skip_duration = max(int(getattr(_execution, "duration", 0) or 0), 0)
         _skip_msg = "已跳过当前任务（Agent 请求）"
         controller.logger.info("[%s] %s，继续执行后续任务", display_name, _skip_msg)
@@ -1953,7 +2008,14 @@ def _run_single_task(
     whimbox_lines = _execution.whimbox_lines
 
     success, message = _apply_post_verdicts(
-        controller, app_key, effective_script_choice, success, message, bettergi_summary)
+        controller,
+        app_key,
+        effective_script_choice,
+        success,
+        message,
+        bettergi_summary,
+        aborted_by=_aborted_by,
+    )
 
     # 官方 API 是每日完成的核心口径：在日志复核之前先查一次，确保
     # _load_api_key_progress_tasks 拿到的是当天最新活跃度，而不是空库。
@@ -2021,6 +2083,7 @@ def _run_single_task(
         duration=duration,
         ok_script_attempt=ok_script_attempt,
         started_at=_task_started_at,
+        module_info=_execution.module_info,
     )
 
     # 脚本状态与 API 进度分开看：成功必查；鸣潮/终末地/异环即使脚本
@@ -2083,10 +2146,11 @@ def run_task_batch(
     # 在下方 controller.stop_current_task 检查时直接返回空批次，表现为"刚启动就自动停止"；
     # 完整重启程序会新建 controller 从而恢复，历史上即"重启程序恢复"。
     controller.stop_current_task = False
-    # 任务级看门狗标志也要清：上一批次若在止损后异常退出，不能带进新批次。
-    controller.watchdog_aborted_task = False
-    # Agent 跳过标志同理：跨批残留会把新批次第一个任务误判成 skipped。
-    controller.skip_current_task = False
+    # 真 AutomationController 的看门狗/跳过标志由 TaskRun 自己管生命周期，
+    # 批次层不负责清；旧替身仍按原契约清一次遗留标志。
+    if not _manages_task_run(controller):
+        controller.watchdog_aborted_task = False
+        controller.skip_current_task = False
 
     # 新批次开始：本批次已检查过月商店的游戏清空（收尾补漏要用）。
     _MONTHLY_CHECKED.clear()

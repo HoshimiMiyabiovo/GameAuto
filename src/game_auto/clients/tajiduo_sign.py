@@ -588,15 +588,20 @@ def persist_tajiduo_token(token: str, refresh_token: str = "", uid: str = "") ->
     """
     from ..settings import manager as cfg_manager
 
-    cfg = cfg_manager.load(force=True)
-    section = cfg.setdefault(TAJIDUO_SIGN_CONFIG_KEY, {})
-    if str(token or "").strip():
-        section["token"] = str(token).strip()
-    if str(refresh_token or "").strip():
-        section["refresh_token"] = str(refresh_token).strip()
-    if str(uid or "").strip() and str(uid).strip() != "0":
-        section["uid"] = str(uid).strip()
-    cfg_manager.save(cfg)
+    tok = str(token or "").strip()
+    ref = str(refresh_token or "").strip()
+    uid_str = str(uid or "").strip()
+
+    def _apply(cfg: Dict[str, Any]) -> None:
+        section = cfg.setdefault(TAJIDUO_SIGN_CONFIG_KEY, {})
+        if tok:
+            section["token"] = tok
+        if ref:
+            section["refresh_token"] = ref
+        if uid_str and uid_str != "0":
+            section["uid"] = uid_str
+
+    cfg_manager.update_config(_apply)
     LOGGER.info("[塔吉多] 轮换后的 token/refresh_token 已加密落盘")
 
 

@@ -151,6 +151,15 @@ REGISTRY = {
     ("nte_hunter_exchange.py", "_is_hunter_page"): "页头「TYCOON LEVEL」AND「库存:N/N」卡片行 ≥1 双证据，并先排除购买弹窗/二次确认/获得物品浮层；集市兑换页的「本月库存:5/5」虽命中库存正则但没有页头，商城首页/启动器同理",
     ("nte_hunter_exchange.py", "_is_buy_dialog_page"): "购买弹窗专属标记 ≥2 的加强版：「购买数量」AND「取消」AND「购买数量」标签下方的「购买」按钮（弹窗标题也叫「购买」，只认标签下方那条）",
     ("nte_hunter_exchange.py", "_is_confirm_hint_page"): "二次确认弹窗：标题「提示」AND 正文「是否花费」AND「确认」三标记；货架页/购买弹窗都没有「是否花费」",
+    # 2026-12-24 异环「F4 活动 → 环期赠礼」版本七日签到（runtime/nte_version_signin.py）：
+    # 实帧 OCR 快照矩阵见 tests/suite_nte_version_signin_20261224.py。
+    ("nte_version_signin.py", "_is_event_page"): "左上角标题「活动」AND 左栏「限时」双证据（或已命中更具体的签到子页），并先排除「获得物品/点击空白区域关闭」浮层",
+    ("nte_version_signin.py", "_is_signin_page"): "左上角标题「活动」AND 右侧内容区「签到领取奖励/环期赠礼」AND 右侧卡片区 ≥1 个「可领取/已领取」三证据，并先排除「获得物品/点击空白区域关闭」浮层",
+    # 2026-12-24 崩铁「F1 旅情事记 → 巡星之礼」版本七日签到（runtime/hsr_version_signin.py）：
+    # 实帧 OCR 快照矩阵见 tests/suite_hsr_version_signin_20261224.py。
+    ("hsr_version_signin.py", "_is_main_world"): "模板匹配专属主界面图标 `崩铁-主界面.png`（非 OCR 关键词），实帧主世界 max=0.9983、巡星之礼/商店页 ≤0.46",
+    ("hsr_version_signin.py", "_is_event_page"): "左上角标题「旅情事记」AND（「活动札记」或左栏「巡星之礼」或「奖励进度/活动说明/开拓任务」）双证据（或已命中更具体的签到子页），并先排除「获得物品/点击空白处关闭」等窄口径浮层",
+    ("hsr_version_signin.py", "_is_signin_page"): "左上角标题「旅情事记」AND 右侧内容区「巡星之礼」AND 右侧卡片区 ≥1 个「领取/可领取/已领取/待签到」三证据，并先排除「获得物品/点击空白处关闭」等窄口径浮层",
 }
 
 FAILURES = []

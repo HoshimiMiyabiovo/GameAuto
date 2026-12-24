@@ -141,21 +141,21 @@ def start_agent_gateway(
                 if stale_server is not None:
                     try:
                         stale_server.should_exit = True
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        LOGGER.debug("[Agent] 通知未就绪的 uvicorn server 退出失败: %s", exc)
                 _state["uvicorn_server"] = None
                 try:
                     host.stop_watcher()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    LOGGER.debug("[Agent] 启动未就绪后停止 host watcher 失败: %s", exc)
                 return None
             runtime_info.write_runtime_info(info, target_runtime)
         except Exception as exc:
             LOGGER.error("[Agent] 启动网关失败: %s", exc, exc_info=True)
             try:
                 host.stop_watcher()
-            except Exception:
-                pass
+            except Exception as exc2:
+                LOGGER.debug("[Agent] 启动失败后停止 host watcher 失败: %s", exc2)
             return None
         _state.update({
             "thread": thread,

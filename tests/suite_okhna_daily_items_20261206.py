@@ -114,8 +114,12 @@ def main():
     check("无key子项未入库", "无key子项" not in got4)
 
     print("[5] controller 快照合约（execute_task module 分支保存 info）")
-    src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "automation_controller.py").read_text(encoding="utf-8")
-    check("last_module_task_info 初始化存在", "self.last_module_task_info = {}" in src)
+    src = (
+        (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "automation_controller.py").read_text(encoding="utf-8")
+        + "\n"
+        + (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "task_run.py").read_text(encoding="utf-8")
+    )
+    check("last_module_task_info 初始化存在", "self.module_info: Dict[str, Any] = {}" in src)
     check("module 分支保存 info 快照", "self.last_module_task_info = dict(result.info)" in src)
     runner_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "task_batch_runner.py").read_text(encoding="utf-8")
     check("批次层读 last_module_task_info 落库", "last_module_task_info" in runner_src

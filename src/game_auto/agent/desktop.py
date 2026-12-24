@@ -1,8 +1,8 @@
 """Agent 桌面干预原语：目标窗口解析、截图、OCR、点击、按键。
 
 安全口径（与 foreground_flow_runner / ocr_click_tester 的既有防护对齐）：
-- 只做窗口级操作：不传 hwnd 时只在「游戏库登记的进程」里找可见游戏窗口，
-  找不到就报错；绝不回退全屏 OCR/截图（全屏会被日志/别的窗口文字污染）。
+- 只做窗口级操作：无论是否传 hwnd，都只在「游戏库登记的进程」里解析可见游戏窗口，
+  非已登记游戏进程或找不到就报错；绝不回退全屏 OCR/截图（全屏会被日志/别的窗口文字污染）。
 - 点击只走 `_click_window_local`（先置顶/前台化，再按 `_foreground_click_block_reason`
   校验窗口在前台且点击点不属于别的进程），按键前用同一条前台校验复核，
   不直接调 pyautogui / PostMessage 旁路。
@@ -65,11 +65,25 @@ def _resolve_window_impl(hwnd: Optional[int]) -> int:
     import win32gui
 
     if hwnd is not None:
-        h = int(hwnd)
+        if isinstance(hwnd, bool):
+            raise AgentError("bad_request", f"无效的窗口句柄: {hwnd}")
+        try:
+            h = int(hwnd)
+        except (TypeError, ValueError):
+            raise AgentError("bad_request", f"无效的窗口句柄: {hwnd}")
         if h <= 0 or not win32gui.IsWindow(h):
             raise AgentError("bad_request", f"无效的窗口句柄: {hwnd}")
         if not win32gui.IsWindowVisible(h):
             raise AgentError("window_unavailable", f"目标窗口不可见（HWND={h}）")
+        # 发现文件对同账户非提权进程可读且 GUI 以管理员运行：显式 hwnd 必须同样
+        # 校验进程归属，防止跨窗口截图/OCR 或跨越 UIPI 向任意提权窗口注入力。
+        procs = _library_game_processes()
+        proc_name = _window_proc_name(h)
+        if not proc_name or proc_name not in procs:
+            raise AgentError(
+                "forbidden",
+                f"目标窗口进程不在已登记游戏列表中（HWND={h}, process={proc_name or 'unknown'}）",
+            )
         return h
     procs = _library_game_processes()
     fg = _foreground_hwnd()
@@ -189,7 +203,7 @@ def _press_key_scancode(key: str) -> None:
 # ── 对 host 暴露的公开原语 ─────────────────────────────────────────
 
 def resolve_window(hwnd: Optional[int] = None) -> int:
-    """显式 hwnd 校验可见性；未给时优先前台游戏窗，否则取面积最大的可见游戏窗。"""
+    """显式 hwnd 校验可见性与已登记游戏进程归属；未给时优先前台游戏窗，否则取面积最大的可见游戏窗。"""
     return _resolve_window_impl(hwnd)
 
 

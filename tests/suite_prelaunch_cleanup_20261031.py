@@ -99,13 +99,15 @@ def main():
         ac.psutil.process_iter = orig_iter
 
     print("[3] execute_task 接线")
-    source = Path(ac.__file__).read_text(encoding="utf-8")
+    source = Path(ac.__file__).read_text(encoding="utf-8") + "\n" + (
+        Path(ac.__file__).parent / "controller" / "cleanup.py"
+    ).read_text(encoding="utf-8")
     check("启动前调用统一清理",
           "self._cleanup_stale_script_before_launch(config, game_display, script_choice)" in source)
     check("清理包含启动器/附加清单",
           "include_game=False, include_script=False" in source)
     check("按安装目录补刀", "_kill_processes_under_roots" in source)
-    check("自身与祖先进程跳过", "psutil.Process(os.getpid()).parents()" in source)
+    check("自身与祖先进程跳过", "psutil.Process(" in source and ".parents()" in source)
 
     print("-" * 60)
     if FAILURES:

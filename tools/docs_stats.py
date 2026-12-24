@@ -173,9 +173,9 @@ def stat_suites() -> str:
 
 def stat_ci_list() -> str:
     # 清单末尾有 "> AI生成" 之类的非条目行，按"是否 .py"过滤，别把说明文字数进去
-    lines = [l.strip() for l in _read(ROOT / "tests/ci_suites.txt").splitlines() if l.strip()]
-    entries = [l for l in lines if not l.startswith(("!", "#")) and ".py" in l]
-    exclude = [l for l in lines if l.startswith("!") and ".py" in l]
+    lines = [line.strip() for line in _read(ROOT / "tests/ci_suites.txt").splitlines() if line.strip()]
+    entries = [line for line in lines if not line.startswith(("!", "#")) and ".py" in line]
+    exclude = [line for line in lines if line.startswith("!") and ".py" in line]
     return f"{len(entries)} include + {len(exclude)} exclude"
 
 

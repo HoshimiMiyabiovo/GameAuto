@@ -624,10 +624,16 @@ def _fetch_hsr_update_info() -> Optional[dict]:
     return _fetch_update_info("HonkaiStarRail")
 
 
-def _version_shop_open(info: dict, now: Optional[datetime] = None) -> bool:
-    """新版本公告已出但未开服 → False（顺延，别抢在关服时启动客户端）。
+def _version_shop_open(
+    info: dict,
+    now: Optional[datetime] = None,
+    open_delay_days: int = 0,
+) -> bool:
+    """新版本公告已出但未开服（或未满延迟天数）→ False（顺延，别抢在关服/未解锁时启动）。
 
-    open_at + 5min 的口径与更新日历 buffer 一致；解析失败宁可放行（由流程
+    open_at + 5min 的口径与更新日历 buffer 一致；`open_delay_days > 0` 时还要求
+    `now.date() >= open_dt.date() + timedelta(days=open_delay_days)`（如七日签到
+    取 6：开服当天算第 1 天，+6 = 第 7 个自然日）；解析失败宁可放行（由流程
     内部的失败取证兜底）。
     """
     from datetime import datetime as _dt, timedelta as _td
@@ -649,8 +655,16 @@ def _version_shop_open(info: dict, now: Optional[datetime] = None) -> bool:
         if (open_dt.tzinfo is None) != (now_dt.tzinfo is None):
             # naive/aware 混比只发生在注入时钟的测试/工具路径：统一去 tz 按挂钟比较，
             # 不能"保守放行"——那会把"未开服顺延"整个语义吞掉（套件实锤）。
-            return now_dt.replace(tzinfo=None) >= open_dt.replace(tzinfo=None) + _td(minutes=5)
-        return now_dt >= open_dt + _td(minutes=5)
+            cur_cmp = now_dt.replace(tzinfo=None)
+            open_cmp = open_dt.replace(tzinfo=None)
+        else:
+            cur_cmp = now_dt
+            open_cmp = open_dt
+        if cur_cmp < open_cmp + _td(minutes=5):
+            return False
+        if open_delay_days > 0 and cur_cmp.date() < open_cmp.date() + _td(days=open_delay_days):
+            return False
+        return True
     except (TypeError, ValueError):  # noqa: BLE001 - 仍比不了的极端情况才放行
         return True
 
@@ -663,12 +677,14 @@ def _run_version_cycle_flow(
     update_info: Optional[dict] = None,
     now: Optional[datetime] = None,
     app_key: str = "HonkaiStarRail",
+    open_delay_days: int = 0,
     stop_check: Optional[Callable[[], bool]] = None,
 ) -> Tuple[bool, str]:
     """版本周期流程通用门控 + 执行：到期才 run_flow，成功才写标记。
 
     `update_info`/`now` 可注入（测试用）；不注入时按 `app_key` 读真实日历与时钟。
     `app_key` 默认崩铁（该函数原先只服务崩铁），鸣潮等新流程显式传入。
+    `open_delay_days > 0` 表示开服后第 `(open_delay_days + 1)` 个自然日起才放行。
     """
     from datetime import datetime as _dt
 
@@ -685,7 +701,17 @@ def _run_version_cycle_flow(
     if not due:
         logger.info("[%s] %s，跳过", label, reason)
         return True, reason
-    if not _version_shop_open(info or {}, now=now_dt if isinstance(now_dt, _dt) else None):
+    if not _version_shop_open(
+        info or {},
+        now=now_dt if isinstance(now_dt, _dt) else None,
+        open_delay_days=open_delay_days,
+    ):
+        if open_delay_days > 0:
+            logger.info(
+                "[%s] 新版本未满第 %s 天，顺延（open_at=%s）",
+                label, open_delay_days + 1, (info or {}).get("open_at"),
+            )
+            return True, f"新版本未满第 {open_delay_days + 1} 天，顺延"
         logger.info("[%s] 新版本未开服，顺延（open_at=%s）", label, (info or {}).get("open_at"))
         return True, "新版本未开服，顺延"
     ok, msg = run_flow(logger, flow_key, stop_check=stop_check)
@@ -759,5 +785,44 @@ def run_nte_version_shop_background(
         "NTE_VERSION_SHOP",
         "异环猎人交易所",
         app_key="NevernessToEverness",
+        stop_check=stop_check,
+    )
+
+
+def run_nte_version_signin_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
+    """异环「F4 活动 → 环期赠礼」版本七日签到送十连（2026-12-24）。
+
+    口径（用户 12-24 定案）：每个版本更新后第 7 天开始领即可（开服当天算第 1 天，
+    `open_delay_days=6`，如 12-17 开服 → 12-23 起放行）。只有 7 张卡全部「已领取」
+    且无「可领取」才写 `version_cycle:NTE_VERSION_SIGNIN`；未领满或失败下批自动继续。
+    """
+    return _run_version_cycle_flow(
+        logger,
+        "NTE_VERSION_SIGNIN",
+        "异环版本七日签到",
+        app_key="NevernessToEverness",
+        open_delay_days=6,
+        stop_check=stop_check,
+    )
+
+
+def run_hsr_version_signin_background(
+    logger: logging.Logger, stop_check: Optional[Callable[[], bool]] = None
+) -> Tuple[bool, str]:
+    """崩铁「F1 旅情事记 → 巡星之礼」版本七日签到送十连（2026-12-24）。
+
+    口径（对齐异环 NTE_VERSION_SIGNIN）：每个版本更新后第 7 天开始领即可
+    （开服当天算第 1 天，`open_delay_days=6`，如 4.8 于 12-23 开服 → 12-29 起放行）。
+    只有无「领取」、无「待签到」且「已领取」≥7 才写 `version_cycle:HSR_VERSION_SIGNIN`；
+    未领满、仍有待签到或失败下批自动继续。
+    """
+    return _run_version_cycle_flow(
+        logger,
+        "HSR_VERSION_SIGNIN",
+        "崩铁版本七日签到",
+        app_key="HonkaiStarRail",
+        open_delay_days=6,
         stop_check=stop_check,
     )

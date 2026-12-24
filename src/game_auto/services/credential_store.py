@@ -114,7 +114,17 @@ def migrate_wuwa_secrets_from_config(
         section["profile"] = profile
         cfg[WUWA_CATEGORY] = section
         if persist:
-            cfg_manager.save(cfg)
+            def _strip_wuwa_secrets(live_cfg: Dict[str, Any]) -> None:
+                live_sec = live_cfg.get(WUWA_CATEGORY)
+                if not isinstance(live_sec, dict):
+                    return
+                live_prof = live_sec.get("profile")
+                if not isinstance(live_prof, dict):
+                    return
+                for k in moved:
+                    live_prof.pop(k, None)
+
+            cfg_manager.update_config(_strip_wuwa_secrets)
         LOGGER.info("[CredentialStore] 库街区密钥已迁移入库: %s", ", ".join(moved))
     return bool(moved)
 
@@ -154,7 +164,14 @@ def migrate_nikki_gacha_secrets_from_config(
     if moved:
         cfg[NIKKI_LEGACY_CONFIG_KEY] = section
         if persist:
-            cfg_manager.save(cfg)
+            def _strip_nikki_secrets(live_cfg: Dict[str, Any]) -> None:
+                live_sec = live_cfg.get(NIKKI_LEGACY_CONFIG_KEY)
+                if not isinstance(live_sec, dict):
+                    return
+                for k in moved:
+                    live_sec.pop(k, None)
+
+            cfg_manager.update_config(_strip_nikki_secrets)
         LOGGER.info("[CredentialStore] 暖暖 Momo 三件套已迁移入库: %s", ", ".join(moved))
     return bool(moved)
 

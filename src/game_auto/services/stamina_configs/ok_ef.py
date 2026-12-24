@@ -25,8 +25,10 @@ ONEDRAGON_TASKS = (
     ("帝江号任务", "送礼", "帝江号"),
     ("帝江号任务", "帝江号收菜", "帝江号"),
     ("其他任务", "收邮件", "其他"),
+    ("其他任务", "清理基质", "其他"),
     ("其他任务", "转交运送委托", "其他"),
     ("其他任务", "地区建设", "其他"),
+    ("其他任务", "环境监测", "其他"),
     ("其他任务", "造装备", "其他"),
     ("其他任务", "收信用", "其他"),
     ("其他任务", "买信用商店", "其他"),
@@ -36,6 +38,12 @@ ONEDRAGON_TASKS = (
     ("农牧任务", "农牧相关", "农牧"),
 )
 ONEDRAGON_TASK_KEY_PREFIX = "ef_task:"
+
+# 需要额外提醒的开关：这两个在 ok-ef 里默认关闭（清理基质会分解库存不可回滚）。
+ONEDRAGON_TASK_NOTES = {
+    "清理基质": "重点：分解未上锁武器基质，库存不可回滚；ok-ef 默认关闭",
+    "环境监测": "逐观察点拍照，需地图导航；ok-ef 默认关闭",
+}
 
 
 class OkEfConfigAdapter(JsonConfigAdapter):
@@ -88,7 +96,8 @@ class OkEfConfigAdapter(JsonConfigAdapter):
                 f"{ONEDRAGON_TASK_KEY_PREFIX}{group_name}:{task_name}",
                 f"一条龙「{task_name}」",
                 "bool", "daily", (group_name,),
-                help=f"ok-ef DailyTask 的「{group_name}」列表成员开关（{short}类）",
+                help=f"ok-ef DailyTask 的「{group_name}」列表成员开关（{short}类）"
+                + (f"；{ONEDRAGON_TASK_NOTES[task_name]}" if task_name in ONEDRAGON_TASK_NOTES else ""),
                 group="onedragon",
             ))
         fields += [

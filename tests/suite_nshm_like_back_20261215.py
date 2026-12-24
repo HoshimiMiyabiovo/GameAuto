@@ -978,10 +978,10 @@ def test_wiring():
     check("_STEP_ACTION_SPECS 有 nshm_like_back 且指向 run_like_back",
           '"nshm_like_back"' in runner_src and "run_like_back" in runner_src)
 
-    ctl_src = (runtime_dir / "automation_controller.py").read_text(encoding="utf-8")
+    ctl_src = (runtime_dir / "controller" / "post_launch_hooks.py").read_text(encoding="utf-8")
     check("钩子调用 nshm_like_back.load_like_back_step", "nshm_like_back.load_like_back_step" in ctl_src)
     check("钩子调用 run_like_back", "nshm_like_back.run_like_back" in ctl_src)
-    branch_start = ctl_src.find('post_launch_ingame_flow") == "nshm"')
+    branch_start = ctl_src.find("def _hook_nshm_ingame(")
     branch = ctl_src[branch_start: branch_start + 16000] if branch_start >= 0 else ""
     check("回赞排在战令之后",
           branch.find("claim_battle_pass(") >= 0

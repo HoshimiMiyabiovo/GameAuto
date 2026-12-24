@@ -391,7 +391,7 @@ class AutomationView:
             from ...runtime.task_batch_runner import iter_periodic_flows, periodic_specs_for_ui
             from ...runtime.background_template_runner import is_periodic_flow_enabled
             from ...runtime.foreground_flow_runner import _load_flow_config
-            from ...runtime import external_handoff, periodic_status
+            from ...runtime import external_handoff
 
             specs = {}
             try:

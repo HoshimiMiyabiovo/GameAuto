@@ -34,7 +34,6 @@ monkeypatch 按定义模块的全局变量查找，本文件不转手转发。
 from __future__ import annotations
 
 import logging
-import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .nikki_common import (
@@ -52,7 +51,6 @@ from .nikki_common import (
     _markers_present,
     _ocr_full,
     _pick,
-    _press_esc,
     _record_failure,
     _record_key_no_response,
     _return_to_main,

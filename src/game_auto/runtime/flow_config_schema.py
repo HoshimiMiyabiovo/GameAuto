@@ -49,6 +49,12 @@ BUILTIN_ACTIONS: Tuple[str, ...] = (
     # （数量拉满 → 购买 → 二次确认 → 获得物品；买空的卡片从货架消失）。见
     # runtime/nte_hunter_exchange.py；通用 monthly_exchange 表达不了同名多卡 + 三段式成交
     "nte_hunter_exchange",
+    # 异环：主世界 F4 活动 → 环期赠礼，版本更新第 7 天起领完七日签到送十连
+    # （见 runtime/nte_version_signin.py；门控 version_cycle:NTE_VERSION_SIGNIN）
+    "nte_version_signin",
+    # 崩铁：主世界 F1 旅情事记 → 巡星之礼，版本更新第 7 天起领完七日签到送十连
+    # （见 runtime/hsr_version_signin.py；门控 version_cycle:HSR_VERSION_SIGNIN）
+    "hsr_version_signin",
     "hsr_resin_craft",
     "zzz_notorious_hunt",
     "zzz_enter_main",

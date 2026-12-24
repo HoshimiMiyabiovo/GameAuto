@@ -771,7 +771,11 @@ runner_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "foreground_flow_
 # 校验要用同一份白名单），runner 只保留别名 `_BUILTIN_ACTIONS`。所以这里改查
 # 「runner 有分支 + 引用了 schema 清单 + 清单里有这个名字」，不再找字面量赋值。
 schema_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "flow_config_schema.py").read_text(encoding="utf-8")
-check("runner 注册 monthly_exchange 分发分支", 'action == "monthly_exchange"' in runner_src)
+check("runner 注册 monthly_exchange 分发分支",
+      # 2026-12-24：旧断言扫的是 `action == "monthly_exchange"` 这个 if/elif 分支字面量，
+      # 而分发早在 2026-12-12 就改成 `_STEP_ACTION_SPECS` 注册表（01-workflow 禁源码
+      # 文本锁），这条一直误报。改成查注册表的键（稳定标识符口径）。
+      "monthly_exchange" in getattr(ffr, "_STEP_ACTION_SPECS", {}))
 check("runner 引用 schema 的内建动作清单",
       "BUILTIN_ACTIONS as _BUILTIN_ACTIONS" in runner_src)
 check("内建动作清单包含该动作",

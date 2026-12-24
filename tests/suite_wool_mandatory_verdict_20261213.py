@@ -206,7 +206,7 @@ def _run_codearts(ocr_seq, wait_seq):
             patch.object(cclaim, "_wait_for", side_effect=fake_wait), \
             patch.object(cclaim, "_click", lambda h, lx, ly: clicks.append((lx, ly))), \
             patch.object(cclaim, "_hover", lambda h, lx, ly, duration=0.2: hovers.append((lx, ly))), \
-            patch.object(cclaim.time, "sleep", lambda _s: None):
+            patch.object(cclaim, "_sleep", lambda *a, **k: True):
         return cclaim.claim_daily(LOGGER, 1234, timeout_sec=30), clicks, hovers
 
 
@@ -244,7 +244,7 @@ def test_codearts_mandatory_verdict():
             ), 1, 1)]), \
             patch.object(cclaim, "_click", lambda *a, **k: None), \
             patch.object(cclaim, "_hover", lambda *a, **k: None), \
-            patch.object(cclaim.time, "sleep", lambda _s: None):
+            patch.object(cclaim, "_sleep", lambda *a, **k: True):
         pass
     # 直接测试：点击后 verify 返回 "closed" → 重悬停复核仍是可领态 → 失败！
     (ok2, msg2), _c2, hovers2 = _run_codearts(

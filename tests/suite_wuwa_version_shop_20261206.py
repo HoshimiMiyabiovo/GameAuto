@@ -186,8 +186,7 @@ def test_wiring():
           tbr._EXTRA_VERSION_CYCLE_RUNNERS.get("WUWA_VERSION_SHOP")
           is btr.run_wuwa_version_shop_background)
     check("崩铁版本商店未被挤掉",
-          tbr._EXTRA_VERSION_CYCLE_FLOWS.get("HonkaiStarRail")
-          == (("HSR_VERSION_SHOP", "崩铁戏言成真商店"),))
+          ("HSR_VERSION_SHOP", "崩铁戏言成真商店") in tbr._EXTRA_VERSION_CYCLE_FLOWS.get("HonkaiStarRail", ()))
     check("meta 键格式",
           btr.version_cycle_meta_key("WUWA_VERSION_SHOP") == "version_cycle:WUWA_VERSION_SHOP")
     src = (PROJECT_ROOT / "src/game_auto/runtime/task_batch_runner.py").read_text(encoding="utf-8")

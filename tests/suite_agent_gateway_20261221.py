@@ -1036,7 +1036,7 @@ def test_skip_behavior_and_anchors():
         ctrl.skip_current_task = False
         persisted.clear()
         orig_post = tbr._apply_post_verdicts
-        tbr._apply_post_verdicts = lambda controller, app_key, eff, success, message, summary: (False, "模拟失败")
+        tbr._apply_post_verdicts = lambda controller, app_key, eff, success, message, summary, **kw: (False, "模拟失败")
 
         def normal_stage(controller, app_key, app_config, script_choice, display_name, **kw):
             return tbr._TaskExecution(success=True, message="ok", duration=10)
@@ -1797,6 +1797,26 @@ def test_reload_cli_and_mcp(tmpdir: Path):
                 pass
 
 
+def test_audit_writer_ownership(tmpdir: Path):
+    print("[3b] AuditWriter 新建审计日志时归还属主")
+    from unittest import mock
+
+    from game_auto.services import file_ownership
+
+    audit = tmpdir / "new_audit.jsonl"
+    calls = []
+    with mock.patch.object(
+        file_ownership,
+        "ensure_owner_full_control",
+        side_effect=lambda p: calls.append(Path(p)) or True,
+    ):
+        writer = gateway.AuditWriter(audit)
+        writer.write({"ok": True, "path": "/v1/health"})
+        writer.write({"ok": True, "path": "/v1/status"})
+    check("首次新建审计文件调用 ensure_owner_full_control", calls == [audit], calls)
+    check("审计文件写入两行", len(audit.read_text(encoding="utf-8").splitlines()) == 2)
+
+
 # ── 入口 ────────────────────────────────────────────────────────────
 
 
@@ -1806,6 +1826,7 @@ def main():
         test_protocol_and_events()
         test_runtime_info(tmp)
         test_gateway(tmp)
+        test_audit_writer_ownership(tmp)
         test_host_queries(tmp)
         test_host_batch_control(tmp)
         test_host_reload(tmp)

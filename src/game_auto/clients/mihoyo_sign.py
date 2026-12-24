@@ -1587,7 +1587,6 @@ def login_by_qrcode_app() -> Dict[str, Any]:
 
     # 立即保存 stoken 到配置（即使 cookie_token 获取失败也不丢失）
     try:
-        from pathlib import Path as _Path
         cookie_parts = []
         for key in ("account_id", "stuid", "stoken", "stoken_v2", "mid",
                     "cookie_token", "cookie_token_v2", "ltuid",
@@ -1597,17 +1596,14 @@ def login_by_qrcode_app() -> Dict[str, Any]:
             if val:
                 cookie_parts.append(f"{key}={val}")
         cookie_str = "; ".join(cookie_parts)
-        config_path = _Path(__file__).resolve().parents[3] / "app_config.json"
-        if config_path.exists():
-            with open(config_path, encoding="utf-8") as f:
-                config = json.load(f)
-        else:
-            config = {}
-        mihoyo_cfg = config.setdefault("mihoyo_sign", {})
-        mihoyo_cfg["cookie"] = cookie_str
-        mihoyo_cfg["stoken_cookie"] = cookie_str
-        from ..settings.manager import atomic_write_json
-        atomic_write_json(config_path, config)
+        from ..settings import manager as cfg_manager
+
+        def _apply(cfg: Dict[str, Any]) -> None:
+            mihoyo_cfg = cfg.setdefault("mihoyo_sign", {})
+            mihoyo_cfg["cookie"] = cookie_str
+            mihoyo_cfg["stoken_cookie"] = cookie_str
+
+        cfg_manager.update_config(_apply)
         LOGGER.info("[米游社] App QR stoken 已保存到配置文件")
     except Exception as exc:
         LOGGER.warning("[米游社] App QR 保存配置失败: %s", exc)

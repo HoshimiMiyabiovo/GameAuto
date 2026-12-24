@@ -44,7 +44,6 @@ artifacts/ref_baijing_cat_exchange_20261025.png，1919x1079）：
 import difflib
 import logging
 import re
-import time
 from typing import Dict, List, Optional, Tuple
 
 import pyautogui

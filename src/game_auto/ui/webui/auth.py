@@ -6,12 +6,14 @@ import hashlib
 import hmac
 import logging
 import secrets
+import threading
 import time
 from typing import Dict, Optional
 
 LOGGER = logging.getLogger("GameAutomation.WebUI")
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
+from starlette.requests import HTTPConnection
 
 from game_auto.settings import manager as cfg_manager
 from game_auto.services.secure_store import is_available as sec_available, protect, unprotect
@@ -19,8 +21,10 @@ from game_auto.services.secure_store import is_available as sec_available, prote
 # 存储键
 WEBUI_SECTION = "webui_auth"
 TOKEN_TTL_SEC = 12 * 3600  # 12h
-# 内存会话 {token: {username, exp}}
+# 内存会话 {token: {username, exp}} 与登录尝试记录，统一加锁防止线程池并发撕裂
+_sessions_lock = threading.Lock()
 _sessions: Dict[str, dict] = {}
+_attempts_lock = threading.Lock()
 _login_attempts: Dict[str, list] = {}  # ip -> [ts, ...]
 
 def _pbkdf2_hash(password: str, salt: str) -> str:
@@ -98,7 +102,8 @@ def set_account(username: str, password: str):
     }
     _save_section(sec)
     # 改密/重设账号后让已有 WebUI 会话立即失效
-    _sessions.clear()
+    with _sessions_lock:
+        _sessions.clear()
 
 def verify_password(password: str) -> bool:
     sec = _load_section()
@@ -117,50 +122,58 @@ def verify_password(password: str) -> bool:
 
 def create_session(username: str) -> str:
     token = secrets.token_urlsafe(32)
-    _sessions[token] = {"username": username, "exp": int(time.time()) + TOKEN_TTL_SEC}
-    # 清理过期
     now = int(time.time())
-    for k in list(_sessions.keys()):
-        if _sessions[k].get("exp", 0) < now:
-            _sessions.pop(k, None)
-    # 容量上限（审计 P3）：单用户本机场景正常只有个位数会话；上限防异常
-    # 累积（改密清会话之外的唯一泄漏面是进程长期不重启+反复登录）
-    if len(_sessions) > 64:
-        for k, _ in sorted(_sessions.items(), key=lambda kv: kv[1].get("exp", 0))[: len(_sessions) - 64]:
-            _sessions.pop(k, None)
+    with _sessions_lock:
+        _sessions[token] = {"username": username, "exp": now + TOKEN_TTL_SEC}
+        # 清理过期
+        for k in list(_sessions.keys()):
+            if _sessions[k].get("exp", 0) < now:
+                _sessions.pop(k, None)
+        # 容量上限（审计 P3）：单用户本机场景正常只有个位数会话；上限防异常
+        # 累积（改密清会话之外的唯一泄漏面是进程长期不重启+反复登录）
+        if len(_sessions) > 64:
+            for k, _ in sorted(_sessions.items(), key=lambda kv: kv[1].get("exp", 0))[: len(_sessions) - 64]:
+                _sessions.pop(k, None)
     return token
 
 def verify_token(token: str) -> Optional[str]:
     if not token:
         return None
-    info = _sessions.get(token)
-    if not info:
-        return None
-    if int(info.get("exp", 0)) < int(time.time()):
-        _sessions.pop(token, None)
-        return None
-    return str(info.get("username"))
+    now = int(time.time())
+    with _sessions_lock:
+        info = _sessions.get(token)
+        if not info:
+            return None
+        if int(info.get("exp", 0)) < now:
+            _sessions.pop(token, None)
+            return None
+        return str(info.get("username"))
 
 def destroy_session(token: str):
-    _sessions.pop(token, None)
+    if not token:
+        return
+    with _sessions_lock:
+        _sessions.pop(token, None)
 
 def check_rate_limit(ip: str) -> bool:
     now = time.time()
-    lst = _login_attempts.get(ip, [])
-    # 清理 60s 外
-    lst = [t for t in lst if now - t < 60]
-    if len(lst) >= 5:
-        return False
-    lst.append(now)
-    _login_attempts[ip] = lst
-    # 容量上限（审计 P3）：只保留最近活跃的 IP 桶，防伪造源 IP 灌爆 dict
-    if len(_login_attempts) > 256:
-        for k in list(_login_attempts.keys())[: len(_login_attempts) - 256]:
-            _login_attempts.pop(k, None)
-    return True
+    with _attempts_lock:
+        lst = _login_attempts.get(ip, [])
+        # 清理 60s 外
+        lst = [t for t in lst if now - t < 60]
+        if len(lst) >= 5:
+            _login_attempts[ip] = lst
+            return False
+        lst.append(now)
+        _login_attempts[ip] = lst
+        # 容量上限（审计 P3）：只保留最近活跃的 IP 桶，防伪造源 IP 灌爆 dict
+        if len(_login_attempts) > 256:
+            for k in list(_login_attempts.keys())[: len(_login_attempts) - 256]:
+                _login_attempts.pop(k, None)
+        return True
 
-def get_token_from_request(request: Request) -> str:
-    # Header Authorization: Bearer <token>  或 Cookie webui_token
+def get_token_from_request(request: HTTPConnection) -> str:
+    # Header Authorization: Bearer <token>  或 Cookie webui_token（不接受 query 参数）
     auth = request.headers.get("authorization") or ""
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
@@ -169,7 +182,7 @@ def get_token_from_request(request: Request) -> str:
         return ck.strip()
     return ""
 
-def require_auth(request: Request) -> str:
+def require_auth(request: HTTPConnection) -> str:
     token = get_token_from_request(request)
     user = verify_token(token)
     if not user:

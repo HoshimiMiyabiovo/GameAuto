@@ -3267,6 +3267,14 @@ _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
     # runtime/nte_hunter_exchange.py
     "nte_hunter_exchange": _module_action(
         ".nte_hunter_exchange", "buy_hunter_exchange", "猎人交易所兑换完成"),
+    # 异环：主世界 F4 活动 → 环期赠礼，版本更新第 7 天起领完七日签到十连
+    # （见 runtime/nte_version_signin.py；version_cycle 门控 + open_delay_days=6）
+    "nte_version_signin": _module_action(
+        ".nte_version_signin", "claim_version_signin", "版本七日签到完成"),
+    # 崩铁：主世界 F1 旅情事记 → 巡星之礼，版本更新第 7 天起领完七日签到十连
+    # （见 runtime/hsr_version_signin.py；version_cycle 门控 + open_delay_days=6）
+    "hsr_version_signin": _module_action(
+        ".hsr_version_signin", "claim_version_signin", "崩铁版本七日签到完成"),
     # 崩铁：背包 → 贵重物 → 自塑尘脂 → 万能合成机 → 合成到本月上限
     "hsr_resin_craft": _module_action(
         ".hsr_resin_craft", "craft_self_modeling_resin", "自塑尘脂合成完成"),
@@ -3793,17 +3801,60 @@ def _wait_script_update_exe(
 
 def _delete_old_script_exe(
     old_exe_path: str, *, new_exe_path: str, logger: logging.Logger, flow_key: str
-) -> None:
-    """更新换血后删除旧版本 exe（口径：同目录新旧并存，删旧用新）。"""
+) -> bool:
+    """更新换血后删除旧版本 exe（口径：同目录新旧并存，删旧用新）。
+
+    返回 True = 旧文件已不存在（删成功或本来就没有）；False = 仍在（被占用/权限不足）。
+    失败不在这里重试，由调用方记入 `pending_old_script_exes`，流程结束后统一重试
+    （2026-12-23：11-29 CJ 2.9.1→2.9.2 删除 WinError 5 只记 warning 不重试，
+    11-14 2.8.9→2.9.1 换血启动新版本失败更是没走到删除——两个旧 exe 都永久残留）。
+    """
     if not old_exe_path or os.path.abspath(old_exe_path) == os.path.abspath(new_exe_path):
-        return
+        return True
     try:
         os.remove(old_exe_path)
         logger.info('[%s] 已删除旧版本脚本: %s', flow_key, old_exe_path)
+        return True
     except FileNotFoundError:
-        pass
+        return True
     except Exception as exc:  # noqa: BLE001 - 旧文件可能被占用/权限不足，删除失败不影响流程
         logger.warning('[%s] 删除旧版本脚本失败（不影响使用）: %s', flow_key, exc)
+        return False
+
+
+def _retry_delete_old_script_exes(
+    old_exe_paths: List[str],
+    *,
+    logger: logging.Logger,
+    flow_key: str,
+    attempts: int = 3,
+    interval_sec: float = 1.0,
+) -> None:
+    """流程结束后重试删除本轮换血遗留的旧版本 exe（2026-12-23）。
+
+    只清理本轮换血自己产生的旧 exe（调用方登记），不扫目录、不碰其它文件。
+    最多重试 attempts 次（间隔 interval_sec 秒），仍失败只记 warning 不影响流程结果。
+    """
+    for path in list(old_exe_paths or []):
+        if not path:
+            continue
+        if not os.path.exists(path):
+            continue
+        for attempt in range(1, max(1, int(attempts)) + 1):
+            try:
+                os.remove(path)
+                logger.info('[%s] 流程结束后重试删除旧版本脚本成功: %s', flow_key, path)
+                break
+            except FileNotFoundError:
+                break
+            except Exception as exc:  # noqa: BLE001
+                if attempt >= attempts:
+                    logger.warning(
+                        '[%s] 流程结束后重试删除旧版本脚本仍失败（已试 %s 次）: %s: %s',
+                        flow_key, attempts, path, exc,
+                    )
+                else:
+                    time.sleep(interval_sec)
 
 
 # ── 全屏遮罩/活动弹窗兜底（2026-11-26 WorkBuddy 成长计划事故）──────────────
@@ -5327,6 +5378,8 @@ def run_flow(
     verified_step_indices: set = set()  # 本轮真实通过（非 optional 跳过）的步骤下标
     i = start_index
     flow_ok = False
+    # 本轮换血未删掉的旧版本 exe：流程结束后在 finally 里重试（2026-12-23）
+    pending_old_script_exes: List[str] = []
     try:
         while i < len(steps):
             if i in skip_step_indices:
@@ -5376,6 +5429,9 @@ def run_flow(
                         continue
                     return False, f"[{flow_key}] 更新换血失败: 等待新版本 exe 超时"
                 old_exe = exe_path
+                # 先登记：后续任何一步提前 return（新版本启动失败/等窗口失败等）
+                # 旧 exe 都会由 finally 的重试兜底删除
+                pending_old_script_exes.append(old_exe)
                 logger.info('[%s] 检测到新版本脚本: %s，关闭旧进程并换血', flow_key, new_exe)
                 if close_on_exit or close_on_fail:
                     close_flow_processes(logger, flow_key, pid, window_process_names)
@@ -5404,9 +5460,10 @@ def run_flow(
                 if block_reason:
                     return False, f"[{flow_key}] 更新换血失败: {block_reason}"
                 _log_script_version(flow_key, new_exe, logger)
-                _delete_old_script_exe(
+                if _delete_old_script_exe(
                     old_exe, new_exe_path=new_exe, logger=logger, flow_key=flow_key
-                )
+                ) and old_exe in pending_old_script_exes:
+                    pending_old_script_exes.remove(old_exe)
                 step_local_region.clear()
                 i += 1
                 continue
@@ -5783,4 +5840,10 @@ def run_flow(
             close_flow_processes(logger, flow_key, pid, window_process_names)
         elif close_on_exit:
             logger.info('[%s] 流程未成功，按配置保留进程(close_process_on_fail=false)', flow_key)
+        # 流程结束（成功/失败/提前返回/用户停止）后，重试删除本轮换血遗留的旧版本 exe。
+        # 放在进程清理之后：若旧进程刚被关闭，文件锁可能到此刻才释放。
+        if pending_old_script_exes:
+            _retry_delete_old_script_exes(
+                pending_old_script_exes, logger=logger, flow_key=flow_key
+            )
     return True, f"[{flow_key}] 流程执行成功"

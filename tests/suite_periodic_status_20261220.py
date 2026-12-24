@@ -148,8 +148,10 @@ def test_wiring():
         "AZUR_MONTHLY",
         "ZZZ_NOTORIOUS_HUNT",   # 恶名狩猎（交一条龙）
         "HSR_VERSION_SHOP",
+        "HSR_VERSION_SIGNIN",
         "WUWA_VERSION_SHOP",
         "NTE_VERSION_SHOP",
+        "NTE_VERSION_SIGNIN",
         "EF_WAR_ECHO",
     ):
         check(f"巡检覆盖 {expected}", expected in keys, sorted(keys))

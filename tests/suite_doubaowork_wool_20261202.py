@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""DoubaoWork 薅羊毛回归（2026-12-02 接入；2026-12-17 流程改为签到核验 + 收尾关闭）。
+r"""DoubaoWork 薅羊毛回归（2026-12-02 接入；2026-12-17 流程改为签到核验 + 收尾关闭）。
 
-背景：把 `%ProgramFiles%\\DoubaoWork\\DoubaoWork.exe`（豆包工作）加进薅羊毛集合，
+背景：把 `%ProgramFiles%\DoubaoWork\DoubaoWork.exe`（豆包工作）加进薅羊毛集合，
 （2026-12-02 原口径「每天打开 5s 关闭即可」；2026-12-17 客户端新增每日签到，
 流程改为「等主界面 → doubaowork_claim_daily 签到核验 → wool_open_close_app 收尾」，
 签到细节与回归见 `suite_doubaowork_signin_20261217.py`）。它和 RACCOON 同族（收尾

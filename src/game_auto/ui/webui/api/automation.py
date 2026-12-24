@@ -125,10 +125,22 @@ def list_apps():
 @router.post("/prefs")
 def save_prefs(payload: dict):
     prefs = payload.get("prefs") or []
+    if not isinstance(prefs, list):
+        return {"ok": False, "error": "prefs 必须是列表"}
+    known_apps = get_apps()
     from game_auto.storage.workflow_db import WorkflowDB
     db = WorkflowDB(str(WORKFLOW_DB_PATH))
+    ignored = []
     for p in prefs:
-        db.save_app_launch_preference(p.get("app_key",""), bool(p.get("enabled")), p.get("script_choice",""), False)
+        if not isinstance(p, dict):
+            continue
+        ak = p.get("app_key")
+        if not isinstance(ak, str) or ak not in known_apps:
+            ignored.append(ak)
+            continue
+        db.save_app_launch_preference(ak, bool(p.get("enabled")), str(p.get("script_choice") or ""), False)
+    if ignored:
+        logger.warning("[WebUI][偏好] 忽略未知 app_key: %s", ignored)
     return {"ok": True}
 
 @router.post("/reorder")

@@ -42,7 +42,7 @@ def check(name, cond, detail=""):
 
 def test_source_has_beat():
     print("[1] 等待循环里必须有任务线程心跳")
-    src = Path(ac.__file__).read_text(encoding="utf-8")
+    src = (Path(ac.__file__).parent / "controller" / "process_probe.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     fn = next(
         n for n in ast.walk(tree)
@@ -59,11 +59,13 @@ def test_source_has_beat():
           body.find("self._heartbeat.beat()") < body.rfind("time.sleep(2)"))
     check("注释写明 11-05 三次 600s 事故", "11-05" in body and "600" in body)
 
+    monitor_src_full = (Path(ac.__file__).parent / "controller" / "monitor.py").read_text(encoding="utf-8")
+    monitor_tree = ast.parse(monitor_src_full)
     monitor = next(
-        n for n in ast.walk(tree)
+        n for n in ast.walk(monitor_tree)
         if isinstance(n, ast.FunctionDef) and n.name == "_monitor_game"
     )
-    monitor_src = ast.get_source_segment(src, monitor) or ""
+    monitor_src = ast.get_source_segment(monitor_src_full, monitor) or ""
     check("_monitor_game 主循环本来就有心跳（口径一致）",
           "self._heartbeat.beat()" in monitor_src)
 

@@ -807,7 +807,7 @@ Item {
                 }
             }
 
-            // ── 原神解帧（默认自研外部 WriteProcessMemory，可选芙芙插件 DLL） ──
+            // ── 原神解帧（默认 WH_GETMESSAGE Stub，可选离线内联 / 芙芙插件 DLL） ──
             HusCard {
                 Layout.fillWidth: true
                 padding: 16

@@ -22,6 +22,12 @@ def get_controller():
             logger.info("[WebUI] AutomationController 已初始化")
         return _controller
 
+
+def peek_controller():
+    """仅返回已初始化的 WebUI 独立控制器；未创建时返回 None，不触发懒加载。"""
+    with _controller_lock:
+        return _controller
+
 # ── 内存日志环（供轮询与 WS 推送，带单调 seq 支持增量拉取） ──
 LOG_MAX = 500
 _log_buffer: Deque[str] = deque(maxlen=LOG_MAX)
@@ -75,6 +81,7 @@ def get_logs_since(since: int, limit: int = 100) -> tuple[List[str], int]:
         return buf, cur_seq
 
 _web_handler: WebLogHandler | None = None
+_log_handler_lock = threading.Lock()
 
 def ensure_log_handler():
     global _web_handler
@@ -84,22 +91,25 @@ def ensure_log_handler():
     from ...services.logging_setup import ensure_file_log_handler
 
     ensure_file_log_handler(root)
-    # 已创建且仍挂载则直接返回；若被 AutomationController 清掉则重新挂载
-    if _web_handler is not None:
-        if _web_handler in root.handlers:
+    with _log_handler_lock:
+        # 已创建且仍挂载则直接返回；若被 AutomationController 清掉则重新挂载
+        if _web_handler is not None:
+            if _web_handler in root.handlers:
+                return
+            root.addHandler(_web_handler)
+            logger.info("[WebUI] 日志转发已重新挂载")
             return
+        _web_handler = WebLogHandler()
+        _web_handler.setLevel(logging.INFO)
+        fmt = logging.Formatter('[%(asctime)s.%(msecs)03d] [%(levelname)-8s] %(name)s - %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
+        _web_handler.setFormatter(fmt)
         root.addHandler(_web_handler)
-        logger.info("[WebUI] 日志转发已重新挂载")
-        return
-    _web_handler = WebLogHandler()
-    _web_handler.setLevel(logging.INFO)
-    fmt = logging.Formatter('[%(asctime)s.%(msecs)03d] [%(levelname)-8s] %(name)s - %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
-    _web_handler.setFormatter(fmt)
-    root.addHandler(_web_handler)
-    logger.info("[WebUI] 日志转发已挂载")
+        logger.info("[WebUI] 日志转发已挂载")
 
+_log_file_cache_lock = threading.RLock()
 _log_file_cache: Dict = {"mtime": 0, "size": 0, "path": None, "lines": []}
 _LOG_FILE_TTL = 1.5  # 秒，文件 mtime 缓存
+_login_cache_lock = threading.Lock()
 _login_cache: Dict = {"ts": 0.0, "limit": 0, "data": []}
 _LOGIN_TTL = 2.0
 
@@ -107,16 +117,18 @@ def _get_log_file_path():
     """解析当前配置的日志文件路径（兼容自定义 log.dir/file），带 1.5s 缓存"""
     import time as _t
     now = _t.time()
-    cached = _log_file_cache.get("_path_cache")
-    if cached and now - cached.get("ts", 0) < _LOG_FILE_TTL and cached.get("path") is not None:
-        return cached["path"]
+    with _log_file_cache_lock:
+        cached = _log_file_cache.get("_path_cache")
+        if cached and now - cached.get("ts", 0) < _LOG_FILE_TTL and cached.get("path") is not None:
+            return cached["path"]
     try:
         from game_auto.settings.manager import get_log_config
         cfg = get_log_config()
         d = str(cfg.get("dir", "data/logs"))
         f = str(cfg.get("file", "auto_runner.log"))
         from pathlib import Path
-        p = Path(d) / f if not Path(d).is_absolute() and not Path(f).is_absolute() else Path(f)
+        fp = Path(f)
+        p = fp if fp.is_absolute() else (Path(d) / fp)
         if not p.is_absolute():
             from game_auto.settings.paths import BASE_DIR
             p = BASE_DIR / p
@@ -126,7 +138,8 @@ def _get_log_file_path():
             p = LOG_FILE
         except Exception:
             p = None
-    _log_file_cache["_path_cache"] = {"ts": now, "path": p}
+    with _log_file_cache_lock:
+        _log_file_cache["_path_cache"] = {"ts": now, "path": p}
     return p
 
 def _tail_log_file(limit: int) -> List[str]:
@@ -145,11 +158,12 @@ def _tail_log_file(limit: int) -> List[str]:
         stat = p.stat()
         mtime = stat.st_mtime
         size = stat.st_size
-        cache = _log_file_cache
-        # 命中缓存：文件未变更则直接切片
-        if cache.get("path") == str(p) and cache.get("mtime") == mtime and cache.get("size") == size and cache.get("lines"):
-            lines = cache["lines"]
-            return lines[-limit:] if len(lines) > limit else list(lines)
+        with _log_file_cache_lock:
+            cache = _log_file_cache
+            # 命中缓存：文件未变更则直接切片
+            if cache.get("path") == str(p) and cache.get("mtime") == mtime and cache.get("size") == size and cache.get("lines"):
+                lines = cache["lines"]
+                return lines[-limit:] if len(lines) > limit else list(lines)
         # 未命中：流式读取尾部
         from collections import deque as _dq
         q: Deque[str] = _dq(maxlen=limit)
@@ -157,11 +171,13 @@ def _tail_log_file(limit: int) -> List[str]:
             for line in fh:
                 q.append(line.rstrip("\r\n"))
         lines = list(q)
-        cache["path"] = str(p)
-        cache["mtime"] = mtime
-        cache["size"] = size
-        cache["lines"] = lines
-        return lines
+        with _log_file_cache_lock:
+            cache = _log_file_cache
+            cache["path"] = str(p)
+            cache["mtime"] = mtime
+            cache["size"] = size
+            cache["lines"] = lines
+        return list(lines)
     except Exception:
         return []
 
@@ -207,15 +223,17 @@ def get_login_logs(limit: int = 200) -> List[str]:
     if limit > 500:
         limit = 500
     now = _t.time()
-    if _login_cache.get("limit") == limit and now - _login_cache.get("ts", 0) < _LOGIN_TTL and _login_cache.get("data"):
-        return list(_login_cache["data"])
+    with _login_cache_lock:
+        if _login_cache.get("limit") == limit and now - _login_cache.get("ts", 0) < _LOGIN_TTL and _login_cache.get("data"):
+            return list(_login_cache["data"])
     # 优先从内存缓冲过滤，命中足够则不读文件
     with _log_lock:
         buf = list(_log_buffer)
     filtered = [ln for ln in buf if ("[WebUI][登录]" in ln or "[WebUI][登出]" in ln)]
     if len(filtered) >= limit:
         res = filtered[-limit:]
-        _login_cache.update({"ts": now, "limit": limit, "data": list(res)})
+        with _login_cache_lock:
+            _login_cache.update({"ts": now, "limit": limit, "data": list(res)})
         return res
     # 内存不足再读文件尾部（带缓存的 _tail），按消息体去重，按时间正序合并
     file_all = _tail_log_file(2000)
@@ -240,7 +258,8 @@ def get_login_logs(limit: int = 200) -> List[str]:
     # 时间正序：文件（旧）+ 内存（新）
     combined = file_filtered + filtered
     res = combined[-limit:]
-    _login_cache.update({"ts": now, "limit": limit, "data": list(res)})
+    with _login_cache_lock:
+        _login_cache.update({"ts": now, "limit": limit, "data": list(res)})
     return res
 
 def wait_for_logs(timeout: float = 25.0) -> List[str]:
@@ -342,7 +361,7 @@ def update_queue_state(app_key: str, state: str, message: str = ""):
                 if item.get("app_key") == app_key:
                     _run_state["current"] = dict(item)
                     break
-        elif _run_state.get("current", {}).get("app_key") == app_key and state != "running":
+        elif (_run_state.get("current") or {}).get("app_key") == app_key and state != "running":
             # 若当前任务结束，current 清除或保留为最后完成的任务（前端可显示）
             pass
 
@@ -357,7 +376,13 @@ def set_last_result(report, warnings):
 
 def get_last_result():
     with _run_lock:
-        return dict(_run_state)
+        data = dict(_run_state)
+        data["queue"] = [dict(q) for q in data.get("queue", [])]
+        if data.get("current"):
+            data["current"] = dict(data["current"])
+        data["last_report"] = list(data.get("last_report") or [])
+        data["last_warnings"] = list(data.get("last_warnings") or [])
+        return data
 
 def get_run_status() -> Dict:
     import time as _time

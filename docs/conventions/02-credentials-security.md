@@ -20,6 +20,9 @@
 
 - **未设置账号不启动**：`webui_auth` 没有账号时 `app/gui.py` 不启动 WebUI；在 GUI 的 WebUI 设置页保存账号后立即后台启动（`ui.webui.app.start_webui_background`）。
 - **全接口鉴权**：除 `/api/auth/*` 与 `/api/health`，所有 `/api/*` 以及 `/ws/logs` 都必须校验 token；禁止恢复 `has_account()` 时绕过鉴权的写法。
+- **WebUI 会话仅走 HttpOnly Cookie**：`auth_api.login` 只通过 `HttpOnly`、`SameSite=Lax` Cookie 下发会话 token，禁止在响应体返回明文 token 或写入 `localStorage`/WS query；`/ws/logs` 建连前校验 `Origin` 在 `_WEBUI_ORIGINS` 白名单内且不接受 `?token=`。
+- **WebUI 并发锁**：`auth.py` 会话/限频字典与 `state.py` 日志缓存字典均加锁读写；所有执行动作（含 `clickseq.play`）入口必须先走 `try_acquire_running` 抢占运行锁并在 `finally` 释放。
+- **Agent 网关显式 hwnd 校验**：`agent/desktop.py` 的 `_resolve_window_impl` 对显式传入的 `hwnd` 必须校验 `_window_proc_name(hwnd) in _library_game_processes()`，拒绝向非游戏进程或提权系统窗口跨窗截图/OCR/注入输入。
 - **点击序列名**：统一走 `runtime/click_sequence.sequence_path()`（`Path(name).name == name`），禁止再用 `目录 / f"{name}.json"` 直接拼接。
 - **配置备份**：`settings/manager.save()` 的 `.bak` 必须写加密后的 persisted；禁止 `shutil.copy2` 旧文件，否则新增敏感字段迁移会把明文留在备份里。
 - **前端**：`ui/webui/static/app.js` 所有 innerHTML 动态值必须经 `esc()`，URL 经 `safeUrl()`；禁止用名字拼 inline onclick。

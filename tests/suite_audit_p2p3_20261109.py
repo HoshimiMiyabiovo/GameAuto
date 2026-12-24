@@ -123,7 +123,7 @@ def test_runtime_batch():
     check("确认策略透传 stop_check", "local_region=local_region,\n                    stop_check=stop_check," in fff_src)
     check("post_delay 改可中断睡眠", "time.sleep(post_delay)" not in fff_src
           and "_sleep_interruptible(spec.post_delay, stop_check)" in fff_src)
-    ctrl_src = src("runtime/automation_controller.py")
+    ctrl_src = src("runtime/controller/launch.py")
     check("_launch_normal 用 cmdline 特征精确匹配包装器",
           "_find_script_wrapper_process(launcher_stem, start_time)" in ctrl_src
           and 'ProcessSupervisor.find_process("cmd.exe") or ProcessSupervisor.find_process("python.exe")' not in ctrl_src)

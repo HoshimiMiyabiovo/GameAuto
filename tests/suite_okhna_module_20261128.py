@@ -192,7 +192,10 @@ def test_static_wiring():
     runner_src = (PROJECT_ROOT / "tools" / "okww_module" / "runner.py").read_text(encoding="utf-8")
     session_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "okww_module_session.py").read_text(encoding="utf-8")
     batch_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "task_batch_runner.py").read_text(encoding="utf-8")
-    ctrl_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "automation_controller.py").read_text(encoding="utf-8")
+    ctrl_src = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted((PROJECT_ROOT / "src" / "game_auto" / "runtime" / "controller").glob("*.py"))
+    )
     check("runner 接受 config.py 根", 'self.root / "config.py"' in runner_src)
     check("runner 暴露 --runtime-name", '"--runtime-name"' in runner_src)
     check("runner 成功标记只给 ok-ww", 'self.runtime_name == "ok-ww"' in runner_src)

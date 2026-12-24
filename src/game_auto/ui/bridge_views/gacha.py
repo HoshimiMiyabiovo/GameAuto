@@ -1076,18 +1076,18 @@ class GachaView:
 
             from ...settings import manager as cfg_manager
 
-            cfg = cfg_manager.load(force=True)
-            section = cfg.setdefault(category, {})
-
             keys = key.split(".")
-            target = section
-            for k in keys[:-1]:
-                if not isinstance(target.get(k), dict):
-                    target[k] = {}
-                target = target[k]
-            target[keys[-1]] = value
 
-            cfg_manager.save(cfg)
+            def _apply(cfg: Dict[str, Any]) -> None:
+                section = cfg.setdefault(category, {})
+                target = section
+                for k in keys[:-1]:
+                    if not isinstance(target.get(k), dict):
+                        target[k] = {}
+                    target = target[k]
+                target[keys[-1]] = value
+
+            cfg_manager.update_config(_apply)
             logger.info(
                 "[Bridge] 凭据已保存: %s.%s (类型=%s)",
                 category, key, type(value).__name__,
@@ -1114,25 +1114,31 @@ class GachaView:
 
             from ...settings import manager as cfg_manager
 
-            cfg = cfg_manager.load(force=True)
-            section = cfg.setdefault("mihoyo_sign", {})
-            old = section.get("device") if isinstance(section.get("device"), dict) else {}
+            saved_device: Dict[str, Any] = {}
 
-            # 设备身份没变时保留旧缓存（fp/device_id/seed/registered），换设备则丢弃重新生成。
-            # 只比较本次粘贴提供的字段：旧 dict 里的缓存键（fp/device_id 等）不参与比较。
-            keep_cache = bool(device) and all(
-                str(old.get(k) or "") == str(v or "") for k, v in device.items()
-            )
-            if "fp" not in device and keep_cache and old.get("fp"):
-                device["fp"] = old["fp"]
-            for cache_key in ("device_id", "seed_id", "seed_time", "registered"):
-                if cache_key not in device and keep_cache and old.get(cache_key) is not None:
-                    device[cache_key] = old[cache_key]
+            def _apply(cfg: Dict[str, Any]) -> None:
+                nonlocal saved_device
+                section = cfg.setdefault("mihoyo_sign", {})
+                old = section.get("device") if isinstance(section.get("device"), dict) else {}
+                merged = dict(device)
 
-            section["device"] = device
-            cfg_manager.save(cfg)
+                # 设备身份没变时保留旧缓存（fp/device_id/seed/registered），换设备则丢弃重新生成。
+                # 只比较本次粘贴提供的字段：旧 dict 里的缓存键（fp/device_id 等）不参与比较。
+                keep_cache = bool(merged) and all(
+                    str(old.get(k) or "") == str(v or "") for k, v in merged.items()
+                )
+                if "fp" not in merged and keep_cache and old.get("fp"):
+                    merged["fp"] = old["fp"]
+                for cache_key in ("device_id", "seed_id", "seed_time", "registered"):
+                    if cache_key not in merged and keep_cache and old.get(cache_key) is not None:
+                        merged[cache_key] = old[cache_key]
+
+                section["device"] = merged
+                saved_device = merged
+
+            cfg_manager.update_config(_apply)
             source_label = "抓包 fp" if info.get("format") == "captured_fp" else "APK 参数"
-            fp_suffix = f", fp={str(device.get('fp'))[:8]}…" if device.get("fp") else ""
+            fp_suffix = f", fp={str(saved_device.get('fp'))[:8]}…" if saved_device.get("fp") else ""
             logger.info(
                 "[Bridge] 设备指纹已保存: 格式=%s, 字段=%d 个%s",
                 info.get("format"), len(info.get("fields") or []), fp_suffix,
@@ -1152,11 +1158,17 @@ class GachaView:
         try:
             from ...settings import manager as cfg_manager
 
-            cfg = cfg_manager.load(force=True)
-            section = cfg.get("mihoyo_sign")
-            if isinstance(section, dict) and "device" in section:
-                section.pop("device")
-                cfg_manager.save(cfg)
+            removed = False
+
+            def _apply(cfg: Dict[str, Any]) -> None:
+                nonlocal removed
+                section = cfg.get("mihoyo_sign")
+                if isinstance(section, dict) and "device" in section:
+                    section.pop("device")
+                    removed = True
+
+            cfg_manager.update_config(_apply)
+            if removed:
                 logger.info("[Bridge] 设备指纹绑定已清除")
                 self.emit_event("toast", message="已清除设备指纹绑定", color="#2f7d4a")
                 self._load_credentials_backend()
@@ -1185,22 +1197,29 @@ class GachaView:
         if not cleaned:
             raise RuntimeError("没有读到可用的米游社 Cookie")
 
-        cfg = cfg_manager.load(force=True)
-        section = cfg.setdefault("mihoyo_sign", {})
-        section["cookie"] = cleaned
-        if browser:
-            section["browser"] = str(browser).strip().lower()
-        stoken = tidy_cookie(stoken_cookie)
-        if not stoken:
-            stoken = tidy_cookie(str(section.get("stoken_cookie") or ""))
-        if stoken:
-            section["stoken_cookie"] = stoken
-        cfg_manager.save(cfg)
+        saved_browser = "-"
+        has_stoken = False
+
+        def _apply(cfg: Dict[str, Any]) -> None:
+            nonlocal saved_browser, has_stoken
+            section = cfg.setdefault("mihoyo_sign", {})
+            section["cookie"] = cleaned
+            if browser:
+                section["browser"] = str(browser).strip().lower()
+            stoken = tidy_cookie(stoken_cookie)
+            if not stoken:
+                stoken = tidy_cookie(str(section.get("stoken_cookie") or ""))
+            if stoken:
+                section["stoken_cookie"] = stoken
+            saved_browser = str(section.get("browser") or "-")
+            has_stoken = bool(stoken)
+
+        cfg_manager.update_config(_apply)
         logger.info(
             "[Bridge] 米游社 Cookie 已保存: browser=%s len=%d stoken=%s",
-            section.get("browser") or "-",
+            saved_browser,
             len(cleaned),
-            bool(stoken),
+            has_stoken,
         )
         self._load_credentials_backend()
 
@@ -1371,22 +1390,25 @@ class GachaView:
                 credential_store.WUWA_CATEGORY, "did", profile.did,
             )
 
-            cfg = cfg_manager.load(force=True)
-            section = cfg.setdefault(credential_store.WUWA_CATEGORY, {})
-            section["phone"] = str(phone or "").strip()
-            section["source"] = "h5" if is_web else "android"
-            section["roles"] = roles
+            source = "h5" if is_web else "android"
             profile_data = profile_to_dict(profile)
             profile_data.pop("token", None)
             profile_data.pop("did", None)
-            section["profile"] = profile_data
-            cfg_manager.save(cfg)
+
+            def _apply(cfg: Dict[str, Any]) -> None:
+                section = cfg.setdefault(credential_store.WUWA_CATEGORY, {})
+                section["phone"] = str(phone or "").strip()
+                section["source"] = source
+                section["roles"] = roles
+                section["profile"] = profile_data
+
+            cfg_manager.update_config(_apply)
 
             self._load_credentials_backend()
             role_label = profile.role_name or profile.role_id or profile.user_id or "-"
             logger.info(
                 "[Bridge] 库街区验证码登录成功: role=%s roles=%d source=%s",
-                role_label, len(roles), section["source"],
+                role_label, len(roles), source,
             )
             self.emit_event(
                 "toast",
@@ -1414,11 +1436,13 @@ class GachaView:
 
             result = extract_token_from_browser(browser)
             token = str(result.get("token") or "").strip()
-            cfg = cfg_manager.load(force=True)
-            section = cfg.setdefault("skendfield_sign", {})
-            section["token"] = token
-            section["browser"] = browser
-            cfg_manager.save(cfg)
+
+            def _apply(cfg: Dict[str, Any]) -> None:
+                section = cfg.setdefault("skendfield_sign", {})
+                section["token"] = token
+                section["browser"] = browser
+
+            cfg_manager.update_config(_apply)
             self._load_credentials_backend()
             logger.info("[Bridge] 森空岛 token 已从 %s 读取并保存", browser)
             self.emit_event(
@@ -1444,14 +1468,23 @@ class GachaView:
         from ...settings import manager as cfg_manager
 
         cfg = cfg_manager.load(force=True)
-        section = cfg.setdefault("tajiduo_sign", {})
+        section = cfg.get("tajiduo_sign") or {}
         deviceid = str(section.get("deviceid") or "").strip()
         fp = gen_fingerprint()
         if not deviceid:
-            deviceid = str(fp.get("deviceid") or "").strip()
-            if deviceid:
-                section["deviceid"] = deviceid
-                cfg_manager.save(cfg)
+            candidate = str(fp.get("deviceid") or "").strip()
+            if candidate:
+                def _apply(live_cfg: Dict[str, Any]) -> None:
+                    nonlocal deviceid
+                    sec = live_cfg.setdefault("tajiduo_sign", {})
+                    existing = str(sec.get("deviceid") or "").strip()
+                    if existing:
+                        deviceid = existing
+                    else:
+                        sec["deviceid"] = candidate
+                        deviceid = candidate
+
+                cfg_manager.update_config(_apply)
                 logger.info("[Bridge] 塔吉多 deviceid 已生成并保存")
         return deviceid, fp
 
@@ -1465,22 +1498,31 @@ class GachaView:
         """保存登录返回的 token/deviceid/uid；密码只在本次确实输入时覆盖。"""
         from ...settings import manager as cfg_manager
 
-        cfg = cfg_manager.load(force=True)
-        section = cfg.setdefault("tajiduo_sign", {})
-        for key in ("token", "deviceid", "uid"):
-            value = str(result.get(key) or "").strip()
-            if value:
-                section[key] = value
-        if phone:
-            section["phone"] = str(phone).strip()
-        if password:
-            section["password"] = str(password)
-        cfg_manager.save(cfg)
+        saved_uid = "-"
+        has_dev = False
+        has_tok = False
+
+        def _apply(cfg: Dict[str, Any]) -> None:
+            nonlocal saved_uid, has_dev, has_tok
+            section = cfg.setdefault("tajiduo_sign", {})
+            for key in ("token", "deviceid", "uid"):
+                value = str(result.get(key) or "").strip()
+                if value:
+                    section[key] = value
+            if phone:
+                section["phone"] = str(phone).strip()
+            if password:
+                section["password"] = str(password)
+            saved_uid = str(section.get("uid") or "-")
+            has_dev = bool(section.get("deviceid"))
+            has_tok = bool(section.get("token"))
+
+        cfg_manager.update_config(_apply)
         logger.info(
             "[Bridge] 塔吉多登录凭据已保存: uid=%s deviceid=%s token=%s",
-            section.get("uid") or "-",
-            bool(section.get("deviceid")),
-            bool(section.get("token")),
+            saved_uid,
+            has_dev,
+            has_tok,
         )
         self._load_credentials_backend()
 

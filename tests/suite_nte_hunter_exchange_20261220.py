@@ -971,12 +971,12 @@ def test_wiring():
     params = inspect.signature(hx.buy_hunter_exchange).parameters
     check("入口签名：scales / confidences / stop_check 都是 keyword-only（12-12 蓝原月商店 TypeError 的教训）",
           all(params[name].kind is inspect.Parameter.KEYWORD_ONLY for name in ("scales", "confidences", "stop_check")))
-    check("注册表：NevernessToEverness → NTE_VERSION_SHOP",
-          tbr._EXTRA_VERSION_CYCLE_FLOWS.get("NevernessToEverness") == (("NTE_VERSION_SHOP", "异环猎人交易所"),),
+    check("注册表：NevernessToEverness 包含 NTE_VERSION_SHOP",
+          ("NTE_VERSION_SHOP", "异环猎人交易所") in tbr._EXTRA_VERSION_CYCLE_FLOWS.get("NevernessToEverness", ()),
           tbr._EXTRA_VERSION_CYCLE_FLOWS.get("NevernessToEverness"))
     check("runner 映射指向新入口", tbr._EXTRA_VERSION_CYCLE_RUNNERS.get("NTE_VERSION_SHOP") is btr.run_nte_version_shop_background)
     check("崩铁 / 鸣潮版本商店未被挤掉",
-          tbr._EXTRA_VERSION_CYCLE_FLOWS.get("HonkaiStarRail") == (("HSR_VERSION_SHOP", "崩铁戏言成真商店"),)
+          ("HSR_VERSION_SHOP", "崩铁戏言成真商店") in tbr._EXTRA_VERSION_CYCLE_FLOWS.get("HonkaiStarRail", ())
           and tbr._EXTRA_VERSION_CYCLE_FLOWS.get("WutheringWaves") == (("WUWA_VERSION_SHOP", "鸣潮海市兑换"),))
     check("meta 键格式", btr.version_cycle_meta_key("NTE_VERSION_SHOP") == "version_cycle:NTE_VERSION_SHOP")
     check("日历映射表有异环（传解析 key「nte」会恒 None）", APP_KEY_TO_GAME.get("NevernessToEverness") == "nte")

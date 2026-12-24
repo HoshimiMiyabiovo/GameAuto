@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import logging
 import math
-import time
 from typing import List, Optional, Sequence, Tuple
 
 from ..settings.paths import TEMPLATES_DIR

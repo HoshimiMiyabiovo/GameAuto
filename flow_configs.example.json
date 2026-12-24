@@ -1383,6 +1383,52 @@
     ],
     "close_process_on_finish": true
   },
+  "HSR_VERSION_SIGNIN": {
+    "enabled": true,
+    "_comment": "2026-12-24 用户需求：崩铁每个版本更新后，主世界 F1 旅情事记「巡星之礼」签到七天送十连。调度走 version_cycle 门控（background_template_runner.run_hsr_version_signin_background，open_delay_days=6）：开服当天算第 1 天，+6 个自然日起放行，领满 7 天才写 version_cycle:HSR_VERSION_SIGNIN。第一步复用 StarRailLauncher / HSR_VERSION_SHOP 的 starrail_enter_main 进主界面，第二步执行签到。",
+    "exe_from_app": "HonkaiStarRail",
+    "window_title_keywords": [],
+    "window_process_names": [
+      "StarRail.exe"
+    ],
+    "startup_wait_sec": 15,
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8
+    ],
+    "match_confidences": [
+      0.88,
+      0.84,
+      0.8
+    ],
+    "steps": [
+      {
+        "name": "进入崩铁主界面",
+        "action": "starrail_enter_main",
+        "login_timeout_sec": 600,
+        "timeout_sec": 600,
+        "post_delay_sec": 3.0,
+        "on_fail": "fail",
+        "max_attempts": 1,
+        "_comment": "复用 StarRailLauncher 的进入方法（复刻三月七）：点击进入 → 月卡/欢迎弹窗 → 主界面特征连续 2 次命中；已在主界面时首轮即通过。"
+      },
+      {
+        "name": "巡星之礼七日签到",
+        "action": "hsr_version_signin",
+        "log_label": "崩铁版本七日签到",
+        "tab_text": "巡星之礼",
+        "target_days": 7,
+        "max_claims": 10,
+        "timeout_sec": 300,
+        "post_delay_sec": 2.0,
+        "on_fail": "fail",
+        "max_attempts": 1,
+        "_comment": "2026-12-24 用户需求：主世界 F1 打开「旅情事记 / 活动札记」→ 左栏「巡星之礼」领满 7 天送十连（版本更新后第 7 天起自动执行，open_delay_days=6）。只有无「领取」、无「待签到」且 7 张卡全「已领取」才写 version_cycle:HSR_VERSION_SIGNIN；未领满、仍有待签到或失败保留现场取证，下批继续。"
+      }
+    ],
+    "close_process_on_finish": true
+  },
   "ZZZ_MONTHLY": {
     "enabled": true,
     "_comment_start_from_main": "2026-11-04 用户要求所有流程统一从主世界开始：已在主世界（电台图标命中）就直接跳到第 3 步兑换，不再点「点击进入游戏」。",
@@ -2442,6 +2488,141 @@
         "on_fail": "fail",
         "max_attempts": 1,
         "_comment": "2026-12-20 用户定案：猎人交易所随版本刷新货架，清单商品**逐卡买空**——环石（3 档 库存 100/160/240）、三重钥匙（3 档 8/14/18）、所有「…材料自选箱」（match=suffix：异象追猎 / 初级角色异能 / 初级弧盘突破 / 初级异象材料自选箱）。买空的卡片从货架消失、后方卡片左移上浮，所以循环「扫货架 → 买掉最左上角目标卡 → 复核（卡片消失 或 瓦斯余额减少）」，当前屏无目标再下翻，到底即收工。卡片只按 OCR 商品名点；拉满数量只有两处无文字操作（先拖滑块、再点弹窗「∧」），每步都必须读回数量 == 「库存」剩余数才算数，否则点「+」补齐，仍不对就取消不买。点「购买」前校验弹窗商品名 + 余额，二次确认文案核对「购买 N 个【商品名】」才点「确认」。不买的：永恒的螺音 / 混沌染剂 / 各级猎人攻略 / 甲硬币 / 井屑达人 / 井小屑 等。"
+      }
+    ]
+  },
+  "NTE_VERSION_SIGNIN": {
+    "enabled": true,
+    "_comment": "2026-12-24 用户需求：异环每个版本更新后，主世界 F4 活动「环期赠礼」签到七天送十连，版本更新后第 7 天开始领即可。调度走 version_cycle 门控（background_template_runner.run_nte_version_signin_background，open_delay_days=6）：开服当天算第 1 天，+6 个自然日起放行，领满 7 天才写 version_cycle:NTE_VERSION_SIGNIN。前 6 步复用与 NTE_VERSION_SHOP 相同的启动器进游戏链路（游戏已在运行则跳过启动器步骤），最后一步执行签到。",
+    "window_dead_timeout_sec": 45,
+    "_comment_window_dead": "2026-11-04：启动器与游戏本体换窗口时 HWND 会短暂失效/最小化，OCR 恒返回空结果，旧逻辑空转到 timeout_sec=1200s（实跑 12 分钟、被 GUI 退出打断后连一条失败记录都没有）。窗口连续不可用 45s 就提前收场，走正常重试/失败取证。只判「窗口不可用」，不判被遮挡——异环可后台点击，被别的窗口挡住不影响操作。设 0 可禁用止损。",
+    "_comment_start_from_main": "2026-11-04 用户要求所有流程统一从主世界开始：异环游戏本体已在运行（HTGame.exe）时不再走启动器「开始更新/开始游戏」，直接从游戏内进商城；步骤 6「进入游戏」找不到就跳过（说明已经在游戏里）。",
+    "skip_steps_if_process": {
+      "process_name": "HTGame.exe",
+      "steps": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    "exe_path": "<ProgramFiles>\\Game\\Neverness To Everness\\NTELauncher.exe",
+    "window_title_keywords": [
+      "neverness",
+      "nte",
+      "异环"
+    ],
+    "window_process_names": [
+      "NTEGame.exe",
+      "NTELauncher.exe",
+      "HTGame.exe"
+    ],
+    "startup_wait_sec": 15,
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8,
+      1.5,
+      0.67
+    ],
+    "match_confidences": [
+      0.92,
+      0.88,
+      0.84,
+      0.8
+    ],
+    "close_process_on_finish": true,
+    "_comment_close": "2026-12-24：跑完关掉本流程自己拉起的启动器/游戏（复用用户已开着的窗口时不误杀）。",
+    "steps": [
+      {
+        "name": "开始更新",
+        "action": "click_template",
+        "template": "assets/templates\\异环-开始更新.png",
+        "target_text": "开始更新",
+        "confirm_type": "none",
+        "timeout_sec": 8,
+        "clicks": 1,
+        "post_delay_sec": 2.0,
+        "optional_if_missing": true,
+        "on_fail": "fail",
+        "max_attempts": 1
+      },
+      {
+        "name": "等待开始游戏",
+        "action": "wait_template",
+        "template": "assets/templates\\异环-开始游戏.png",
+        "target_text": "开始游戏 / 进入游戏",
+        "timeout_sec": 1200,
+        "post_delay_sec": 1.0,
+        "switch_window_to_process_on_appear": "HTGame.exe",
+        "_comment": "2026-11-04：目标文字加「进入游戏」——异环更新完游戏自己起来，游戏本体登录页的按钮是「进入游戏」，启动器上的才是「开始游戏」。两个按钮任一出现即视为就绪（模板命中启动器按钮，OCR 兜底命中游戏本体按钮）。2026-12-03：补游戏自启切锚——点「开始更新」后补丁秒级应用、游戏本体自启并全屏盖住启动器，锚在启动器窗口上模板永不命中 + OCR 防护按「被遮挡 100%」拒绝识别，20min×3 盲等失败（11-30~12-03 四天同型，12-02 失败取证图即干净的游戏登录页）；等待期间探测到 HTGame.exe 即把窗口锚切到游戏窗口直接匹配。"
+      },
+      {
+        "name": "开始游戏",
+        "action": "click_template",
+        "template": "assets/templates\\异环-开始游戏.png",
+        "target_text": "开始游戏",
+        "confirm_type": "none",
+        "timeout_sec": 45,
+        "clicks": 1,
+        "post_delay_sec": 2.0,
+        "on_fail": "retry_step",
+        "max_attempts": 4,
+        "optional_if_missing": true,
+        "_comment": "2026-11-04：改成可选——游戏本体已经自己起来时启动器上没这个按钮，原来会白等 180s×4=12 分钟再失败整个流程。"
+      },
+      {
+        "name": "确定",
+        "action": "click_template",
+        "template": "assets/templates\\异环-确定.png",
+        "search_scope": "screen",
+        "confirm_type": "none",
+        "timeout_sec": 20,
+        "clicks": 1,
+        "post_delay_sec": 2.0,
+        "on_fail": "retry_step",
+        "max_attempts": 4,
+        "optional_if_missing": true,
+        "_comment": "2026-11-04：改成可选——这个「确定」弹窗在当前版本已经不出现了，找不到就跳过，别卡 45s×4。"
+      },
+      {
+        "name": "游戏启动确认",
+        "action": "wait_process",
+        "process_name": "HTGame.exe",
+        "target_text": "HTGame.exe",
+        "confirm_type": "none",
+        "timeout_sec": 180,
+        "switch_window_to_process": true,
+        "post_delay_sec": 15.0,
+        "on_fail": "retry_step",
+        "max_attempts": 1
+      },
+      {
+        "name": "进入游戏",
+        "action": "click_template",
+        "template": "assets/templates\\异环-进入游戏.png",
+        "confirm_type": "disappear",
+        "timeout_sec": 120,
+        "clicks": 1,
+        "post_delay_sec": 5.0,
+        "confirm_timeout_sec": 12,
+        "on_fail": "retry_step",
+        "max_attempts": 1,
+        "optional_if_missing": true,
+        "_comment_optional": "2026-11-04：游戏已在主世界时没有「进入游戏」按钮，跳过即可，不能把流程判死。"
+      },
+      {
+        "name": "版本七日签到",
+        "action": "nte_version_signin",
+        "log_label": "异环版本七日签到",
+        "tab_text": "环期赠礼",
+        "target_days": 7,
+        "max_claims": 10,
+        "timeout_sec": 300,
+        "post_delay_sec": 2.0,
+        "on_fail": "fail",
+        "max_attempts": 1,
+        "_comment": "2026-12-24 用户定案：主世界 F4 打开「活动」→ 左栏「限时 → 环期赠礼」领满 7 天送十连（版本更新后第 7 天起自动执行，open_delay_days=6）。只有 7 张卡全部「已领取」且无「可领取」才写 version_cycle:NTE_VERSION_SIGNIN；未领满或失败保留现场取证，下批继续。"
       }
     ]
   },

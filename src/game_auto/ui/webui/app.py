@@ -40,6 +40,7 @@ _WEBUI_ORIGINS = [
     f"http://localhost:{WEBUI_DEFAULT_PORT}",
     f"http://127.0.0.1:{WEBUI_DEFAULT_PORT}",
 ]
+_ALLOWED_WS_ORIGINS = {origin.lower() for origin in _WEBUI_ORIGINS}
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_WEBUI_ORIGINS,
@@ -118,11 +119,16 @@ def login_logs(limit: int = 100):
     limit = max(1, min(int(limit), 500))
     return {"logs": get_login_logs(limit)}
 
-# WebSocket 日志推送（需鉴权，低频轮询降低 CPU）
+# WebSocket 日志推送（校验 Origin + 仅认 Cookie/Bearer 头鉴权，低频轮询降低 CPU）
 @app.websocket("/ws/logs")
 async def ws_logs(ws: WebSocket):
-    token = ws.query_params.get("token") or ws.cookies.get("webui_token") or ws.headers.get("authorization","").replace("Bearer ","")
-    if not verify_token(token or ""):
+    origin = (ws.headers.get("origin") or "").strip().lower()
+    if origin not in _ALLOWED_WS_ORIGINS:
+        logger.warning("[WebUI][WS] 拒绝非法 Origin 连接: %r", origin or "<missing>")
+        await ws.close(code=4403)
+        return
+    token = get_token_from_request(ws)
+    if not verify_token(token):
         await ws.close(code=4401)
         return
     await ws.accept()

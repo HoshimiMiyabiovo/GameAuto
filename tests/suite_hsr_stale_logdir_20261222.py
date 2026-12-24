@@ -303,8 +303,11 @@ def test_close_owned_client_real():
 
 def test_cleanup_wiring():
     print("[7] 收尾接线（源码断言）", flush=True)
-    src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "automation_controller.py").read_text(
-        encoding="utf-8")
+    ctrl_dir = PROJECT_ROOT / "src" / "game_auto" / "runtime" / "controller"
+    src = "\n".join(
+        (ctrl_dir / name).read_text(encoding="utf-8")
+        for name in ("cleanup.py", "module_mode.py")
+    )
     settle = src.find("_settle_leftover_game_window(config, runtime_processes)")
     check("_kill_related_processes 在 include_game=False 时走 _settle_leftover_game_window",
           settle > 0)

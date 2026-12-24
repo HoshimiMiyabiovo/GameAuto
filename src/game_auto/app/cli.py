@@ -170,6 +170,10 @@ def main():
         controller.logger.critical('系统错误: %s', str(e), exc_info=True)
     finally:
         controller._cleanup_key_listener()
+        try:
+            controller.shutdown_module_runtime()
+        except Exception as exc:
+            controller.logger.warning("[退出] 回收 module runner 异常: %s", exc)
         controller.logger.info("\n" + "="*40 + "\n任务执行报告:")
         for line in report:
             controller.logger.info(line)

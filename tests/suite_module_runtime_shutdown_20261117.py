@@ -125,7 +125,7 @@ def test_wiring():
     gui_src = (PROJECT / "src/game_auto/app/gui.py").read_text(encoding="utf-8")
     check("gui._cleanup_on_quit 调 shutdown_module_runtime",
           "shutdown_module_runtime" in gui_src)
-    ctrl_src = (PROJECT / "src/game_auto/runtime/automation_controller.py").read_text(encoding="utf-8")
+    ctrl_src = (PROJECT / "src/game_auto/runtime/controller/module_mode.py").read_text(encoding="utf-8")
     check("controller 有 shutdown_module_runtime 定义",
           "def shutdown_module_runtime" in ctrl_src)
     ci = (PROJECT / "tests/ci_suites.txt").read_text(encoding="utf-8")

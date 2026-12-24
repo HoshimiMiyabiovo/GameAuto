@@ -1139,12 +1139,43 @@ def test_skill_intro_20261205():
                  "center": (1200, 400)}]
     check("任务列表「异核技能」单行不判浮层", bd._skill_intro_hit(LOG, 1, task_row) is None,
           bd._skill_intro_hit(LOG, 1, task_row))
+    # 布阵页「主动技能」提示不判浮层
     deploy = [{"text": "6/10 施放主动技能后触发", "confidence": 0.99, "center": (200, 430)},
               {"text": "开始战斗", "confidence": 1.0, "center": (1746, 980)},
               {"text": "体质", "confidence": 1.0, "center": (1100, 45)},
               {"text": "防御", "confidence": 1.0, "center": (1290, 45)}]
     check("布阵页「主动技能」提示不判浮层", bd._skill_intro_hit(LOG, 1, deploy) is None,
           bd._skill_intro_hit(LOG, 1, deploy))
+
+    # 2026-12-24 #1018：烙痕详情「技能同调」页签正文同时含「异核技能」+「主动技能」，
+    # 必须被互斥闸排除，交由后续「烙痕详情」规则点左上「返回」退出。
+    memory_synchro = [
+        {"text": "返回", "confidence": 1.0, "center": (192, 50)},
+        {"text": "基础属性", "confidence": 1.0, "center": (1044, 50)},
+        {"text": "漫巡属性", "confidence": 1.0, "center": (1220, 50)},
+        {"text": "漫巡技能", "confidence": 1.0, "center": (1395, 50)},
+        {"text": "烙痕唤醒", "confidence": 0.93, "center": (1565, 50)},
+        {"text": "技能同调", "confidence": 1.0, "center": (1735, 50)},
+        {"text": "【星霜螺旋】技能冷却时间降至10秒，且每次施放异核技能", "confidence": 1.0, "center": (1485, 315)},
+        {"text": "【集合，小鸟骑士团！】后回复1次主动技能【星霜螺旋】", "confidence": 1.0, "center": (1470, 336)},
+        {"text": "强化烙痕", "confidence": 0.94, "center": (1547, 995)},
+        {"text": "25000001", "confidence": 1.0, "center": (1661, 1068)},
+    ]
+    check("烙痕详情「技能同调」页签不判浮层", bd._skill_intro_hit(LOG, 1, memory_synchro) is None,
+          bd._skill_intro_hit(LOG, 1, memory_synchro))
+    rule_mem, _ = bd._match_scene_rule(LOG, 1, memory_synchro)
+    check("烙痕详情「技能同调」页签命中「烙痕详情」",
+          rule_mem is not None and rule_mem["name"] == "烙痕详情",
+          rule_mem["name"] if rule_mem else None)
+    for excl in bd.SKILL_INTRO_EXCLUDE_MARKERS:
+        mixed = [
+            {"text": "异核技能说明", "confidence": 0.99, "center": (1100, 650)},
+            {"text": "主动技能说明", "confidence": 0.99, "center": (1100, 550)},
+            {"text": excl, "confidence": 0.95, "center": (1500, 50)},
+        ]
+        check(f"互斥词「{excl}」排除角色技能介绍浮层",
+              bd._skill_intro_hit(LOG, 1, mixed) is None,
+              bd._skill_intro_hit(LOG, 1, mixed))
 
     # 退出：模板命中右上 X，零 ESC，关掉后不再挡路
     scr = Screen(state="skill_intro")
@@ -1219,9 +1250,59 @@ def test_trait_intro_20261208():
           bd._trait_intro_hit(LOG, 1, trial_like))
     skill_like = [{"text": "异核技能可拦截范围内的投射物", "confidence": 1.0, "center": (1146, 687)},
                   {"text": "主动技能「呜呜风暴」带有牵引效果", "confidence": 1.0, "center": (989, 542)}]
-    check("技能浮层帧不判特性弹窗（异核技能排除词，两族互斥）",
+    check("技能浮层帧不判特性弹窗（两族互斥）",
           bd._trait_intro_hit(LOG, 1, skill_like) is None,
           bd._trait_intro_hit(LOG, 1, skill_like))
+
+    # 2026-12-24 #1019：崔远之特性弹窗自带「异核技能」描述但无主动/自动技能，
+    # 旧的裸排除词「异核技能」会把它误拦；现改调 _skill_intro_hit 互斥，
+    # 技能浮层让路给技能规则，特性弹窗正常命中，且烙痕详情页仍被排除。
+    cui_trait = [
+        {"text": "崔远之", "confidence": 1.0, "center": (834, 310)},
+        {"text": "游徒", "confidence": 1.0, "center": (808, 376)},
+        {"text": "(输出·爆发)", "confidence": 0.98, "center": (966, 376)},
+        {"text": "拥有较强的爆发输出能力", "confidence": 1.0, "center": (924, 456)},
+        {"text": "可积攒“恶念”进入鬼手强化的形态，大幅提高自身伤害能力", "confidence": 1.0, "center": (1132, 498)},
+        {"text": "【鬼枪上膛】/【生死予夺】技能形态下“恶念”随时间消耗", "confidence": 0.99, "center": (1132, 538)},
+        {"text": "异核技能造成高额伤害，并在一段时间内不消耗“恶念”", "confidence": 0.99, "center": (1096, 580)},
+        {"text": "25000001", "confidence": 1.0, "center": (1660, 1068)},
+    ]
+    check("#1019 崔远之帧不判技能浮层（无主动/自动技能）",
+          bd._skill_intro_hit(LOG, 1, cui_trait) is None,
+          bd._skill_intro_hit(LOG, 1, cui_trait))
+    rule_cui, _ = bd._match_scene_rule(LOG, 1, cui_trait)
+    check("#1019 崔远之帧命中「角色特性介绍弹窗」",
+          rule_cui is not None and rule_cui["name"] == "角色特性介绍弹窗",
+          rule_cui["name"] if rule_cui else None)
+
+    ranger_skill = [
+        {"text": "游徒", "confidence": 1.0, "center": (808, 376)},
+        {"text": "主动技能造成范围伤害", "confidence": 0.98, "center": (989, 542)},
+        {"text": "异核技能造成高额伤害", "confidence": 0.99, "center": (1096, 580)},
+    ]
+    check("游徒技能浮层帧仍不判特性弹窗（_skill_intro_hit 互斥）",
+          bd._trait_intro_hit(LOG, 1, ranger_skill) is None,
+          bd._trait_intro_hit(LOG, 1, ranger_skill))
+    rule_rs, _ = bd._match_scene_rule(LOG, 1, ranger_skill)
+    check("游徒技能浮层帧命中「角色技能介绍浮层」",
+          rule_rs is not None and rule_rs["name"] == "角色技能介绍浮层",
+          rule_rs["name"] if rule_rs else None)
+
+    ranger_memory = [
+        {"text": "游徒", "confidence": 1.0, "center": (808, 376)},
+        {"text": "异核技能造成高额伤害", "confidence": 0.99, "center": (1096, 580)},
+        {"text": "主动技能冷却时间缩短", "confidence": 0.99, "center": (1096, 540)},
+        {"text": "强化烙痕", "confidence": 0.94, "center": (1547, 995)},
+        {"text": "技能同调", "confidence": 1.0, "center": (1735, 50)},
+        {"text": "烙痕唤醒", "confidence": 0.93, "center": (1565, 50)},
+    ]
+    check("带游徒+异核的烙痕详情页不判特性弹窗",
+          bd._trait_intro_hit(LOG, 1, ranger_memory) is None,
+          bd._trait_intro_hit(LOG, 1, ranger_memory))
+    rule_rm, _ = bd._match_scene_rule(LOG, 1, ranger_memory)
+    check("带游徒+异核的烙痕详情页命中「烙痕详情」",
+          rule_rm is not None and rule_rm["name"] == "烙痕详情",
+          rule_rm["name"] if rule_rm else None)
 
     # 退出：模板命中右上 X（#729 实测同位 (1548,348)），零 ESC，关掉后不再挡路
     scr = Screen(state="trait_intro")

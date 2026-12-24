@@ -108,6 +108,107 @@ def test_find_newer_script_exe():
 
 
 
+def test_retry_delete_old_script_exe():
+    print("[3] 旧版本删除失败 → 流程结束后重试（2026-12-23：11-29 WinError 5 / 11-14 未走到删除）")
+    import logging
+    from unittest.mock import patch
+
+    class _Capture(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.messages = []
+
+        def emit(self, record):
+            self.messages.append(record.getMessage())
+
+    def _logger(cap):
+        lg = logging.getLogger("GameAutomation.test_retry_delete")
+        lg.setLevel(logging.INFO)
+        lg.propagate = False
+        lg.handlers[:] = [cap]
+        return lg
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        old_exe = root / "重聚脱机巅峰【2.9.1】.exe"
+        new_exe = root / "重聚脱机巅峰【2.9.2】.exe"
+        write_minimal_pe(old_exe)
+        write_minimal_pe(new_exe)
+
+        cap = _Capture()
+        lg = _logger(cap)
+        # 正常删除：返回 True 且文件消失
+        ok = ffr._delete_old_script_exe(
+            str(old_exe), new_exe_path=str(new_exe), logger=lg, flow_key="CJ"
+        )
+        check("删除成功返回 True", ok is True, ok)
+        check("删除成功后旧文件不存在", not old_exe.exists())
+        check("删除成功日志", any("已删除旧版本脚本" in m for m in cap.messages), cap.messages)
+        # 同路径 / 文件本来就不存在：都算「已不存在」
+        check("新旧同路径 → True（不删）", ffr._delete_old_script_exe(
+            str(new_exe), new_exe_path=str(new_exe), logger=lg, flow_key="CJ") is True)
+        check("文件本就不存在 → True", ffr._delete_old_script_exe(
+            str(old_exe), new_exe_path=str(new_exe), logger=lg, flow_key="CJ") is True)
+
+        # 删除被拒绝（WinError 5）：返回 False，文件保留
+        write_minimal_pe(old_exe)
+        cap.messages.clear()
+        with patch.object(
+            ffr.os, "remove", side_effect=PermissionError("[WinError 5] 拒绝访问")
+        ):
+            ok = ffr._delete_old_script_exe(
+                str(old_exe), new_exe_path=str(new_exe), logger=lg, flow_key="CJ"
+            )
+        check("删除失败返回 False（调用方才能登记重试）", ok is False, ok)
+        check("删除失败文件仍在", old_exe.exists())
+        check("删除失败记 warning", any("删除旧版本脚本失败" in m for m in cap.messages), cap.messages)
+
+        # 流程结束后重试：第 1 次删，成功即停
+        cap.messages.clear()
+        with patch.object(ffr.time, "sleep") as sleep:
+            ffr._retry_delete_old_script_exes(
+                [str(old_exe)], logger=lg, flow_key="CJ", attempts=3, interval_sec=1.0
+            )
+        check("结束时重试删除成功", not old_exe.exists())
+        check("重试成功日志写明流程结束后重试",
+              any("流程结束后重试删除旧版本脚本成功" in m for m in cap.messages), cap.messages)
+        check("成功即停不多睡", sleep.call_count == 0, sleep.call_count)
+
+        # 一直失败：不抛异常、按时重试、最后一次记「仍失败」
+        write_minimal_pe(old_exe)
+        cap.messages.clear()
+        with patch.object(
+            ffr.os, "remove", side_effect=PermissionError("[WinError 5] 拒绝访问")
+        ), patch.object(ffr.time, "sleep") as sleep:
+            ffr._retry_delete_old_script_exes(
+                [str(old_exe)], logger=lg, flow_key="CJ", attempts=3, interval_sec=1.0
+            )
+        check("重试仍失败不抛异常且文件保留", old_exe.exists())
+        check("重试次数 = attempts（间隔 2 次）", sleep.call_count == 2, sleep.call_count)
+        check("最后一次记「仍失败」",
+              sum("流程结束后重试删除旧版本脚本仍失败" in m for m in cap.messages) == 1,
+              cap.messages)
+        # 已不在的路径直接跳过（不再尝试删）
+        cap.messages.clear()
+        ffr._retry_delete_old_script_exes(
+            [str(old_exe) + ".missing"], logger=lg, flow_key="CJ", attempts=2, interval_sec=0
+        )
+        check("不存在的路径静默跳过", not cap.messages, cap.messages)
+
+    # 静态接线断言：换血前登记 → 删除成功才摘除 → finally 里重试
+    src = inspect.getsource(ffr.run_flow)
+    swap_start = src.find('"self_update_swap"')
+    branch = src[swap_start:src.find("refreshed_hwnd = _refresh_flow_window", swap_start)]
+    check("换血分支在启动新 exe 之前登记 pending",
+          0 <= branch.find("pending_old_script_exes.append(old_exe)")
+          < branch.find("_launch_maybe_elevated(logger, new_exe)"))
+    check("删除成功才从 pending 摘除",
+          "pending_old_script_exes.remove(old_exe)" in branch)
+    finally_pos = src.rfind("finally:")
+    check("finally 里调用流程结束后重试",
+          finally_pos > 0 and "_retry_delete_old_script_exes(" in src[finally_pos:])
+
+
 def test_swap_index_advances():
     print("[4] 静态断言：换血分支跳过/成功路径都显式 i += 1（裸 continue = 死循环）")
     src = inspect.getsource(ffr.run_flow)
@@ -433,6 +534,7 @@ def test_checklist_tab_verify_and_ready():
 def main():
     test_detect_script_version()
     test_find_newer_script_exe()
+    test_retry_delete_old_script_exe()
     test_swap_index_advances()
     test_checklist_state_and_config()
     test_checklist_sync_guards()

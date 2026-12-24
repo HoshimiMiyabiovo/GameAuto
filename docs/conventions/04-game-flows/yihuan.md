@@ -4,7 +4,13 @@
 
 ## 现行口径
 
-（本篇暂无独立口径，全部内容见「历史复盘」。）
+### 版本七日签到 NTE_VERSION_SIGNIN（2026-12-24 新增，action=`nte_version_signin`）
+
+- 异环每个版本更新后，主世界按 `F4`（兜底点右上角 HUD `F4` 图标）打开「活动」→ 左栏「限时 → 环期赠礼」有累计签到七天送十连（1+1+2+1+1+1+3 = 10 颗红骰子）。
+- 调度走 `version_cycle:NTE_VERSION_SIGNIN`（`app_key="NevernessToEverness"`，`open_delay_days=6`：开服当天算第 1 天，+6 个自然日起放行，如 12-17 开服 → 12-23 起领）。
+- 实现在 `runtime/nte_version_signin.py`：进入活动页先排除/关闭登录奖励浮层；判据 `_is_event_page` / `_is_signin_page` 已登记 `tests/suite_page_judgement_policy.py`；逐张点击右侧卡片区「可领取」，每次领后走落定状态机（关闭晚到的「获得物品 / 点击空白区域关闭」浮层并等按钮计数变化稳定）。
+- **只有无「可领取」且「已领取」≥7 才返回成功并写版本标记**；未领满或失败时不关闭活动页（保留取证现场），下次批次自动继续领。
+- 参考图：`data/artifacts/ref_nte_main_20261224.png`、`data/artifacts/ref_nte_version_signin_20261224.png`；回归：`tests/suite_nte_version_signin_20261224.py`（已登记 CI）。**未实机验证**。
 
 ## 历史复盘
 
@@ -224,6 +230,12 @@
   同调线索×5、一刹闪回×5、心迹`），月度 meta `monthly_sequence:baijing_cat_exchange=2026-11` 已写。
 - **重聚 CJ 的更新**：用户 2026-11-02 手动处理过 —— 点「自动更新」→ 下载 → 删旧 exe → 起新 exe。
   自动化侧目前只能识别到更新公告页（步骤1 连着重试 3 次失败）；要自动化需等客户端更新完再跑。
+- **旧版本 exe 删除失败会在流程结束后重试**（2026-12-23）：`flow_exe_paths.CJ` 通配符按 mtime 取最新，
+  目录里历次残留的 `重聚脱机巅峰【x.y.z】.exe` 会被 `_delete_old_script_exe` 尽力删除；11-14 换血启动
+  失败（WinError 32）根本没走到删除、11-29 删除 WinError 5 只记 warning，导致 2.8.9/2.9.1 长期残留。
+  现在换血启动新 exe 前先登记 `pending_old_script_exes`，删除成功才摘除，`run_flow` 的 `finally`
+  （进程清理之后）最多重试 3 次×1s，仍失败只记 warning 不改流程结论。回归
+  `tests/suite_cj_script_update_20261107.py` [3]。
 - **重聚 CJ「一键刷任务」点完必须验开打**（2026-12-06 实机）：第 7 步
   `confirm_type=none` 只保证模板/OCR 找到按钮并发出点击，CJ 流程到这一步就结束，
   点空也报成功（18:24 截图任务表空、`剩余：/10` 无数字仍算成功）。成功帧

@@ -283,14 +283,28 @@ def _launch_qml_ui(dep_report=None) -> None:
                 ui_logger.info("[退出] 已请求停止自动化任务")
         except Exception as exc:
             ui_logger.warning("[退出] 停止自动化任务时异常: %s", exc)
+        # WebUI 独立控制器与 GUI 控制器分离，未做懒加载时不创建；已初始化则同步置停
+        try:
+            from ..ui.webui.state import peek_controller as _peek_webui_ctrl
+            ws_ctrl = _peek_webui_ctrl()
+            if ws_ctrl is not None:
+                ws_ctrl.stop_current_task = True
+                ui_logger.info("[退出] 已请求停止 WebUI 独立控制器任务")
+        except Exception as exc:
+            ui_logger.warning("[退出] 停止 WebUI 独立控制器任务时异常: %s", exc)
         # 等后台任务收尾（杀游戏/脚本进程）再退出。2026-11-04 19:44 关闭窗口时
         # 后台重试刚好在启动 BetterGI，os._exit 直接杀解释器 → BetterGI 变孤儿进程，
         # 用户以为"关不掉、还在开脚本"。
         try:
+            from ..ui.webui.state import is_running as _webui_is_running
+
+            def _any_task_running() -> bool:
+                return bool(bridge._is_running or _webui_is_running())
+
             deadline = time.time() + 8.0
-            while bridge._is_running and time.time() < deadline:
+            while _any_task_running() and time.time() < deadline:
                 time.sleep(0.1)
-            if bridge._is_running:
+            if _any_task_running():
                 ui_logger.warning("[退出] 后台任务 8 秒内未收尾，强制退出（可能残留子进程）")
             else:
                 ui_logger.info("[退出] 后台任务已收尾")
@@ -319,6 +333,14 @@ def _launch_qml_ui(dep_report=None) -> None:
                 ui_logger.info("[退出] 已回收 ok-ww 常驻 runner")
         except Exception as exc:
             ui_logger.warning("[退出] 回收 ok-ww 常驻 runner 异常: %s", exc)
+        try:
+            from ..ui.webui.state import peek_controller as _peek_webui_ctrl
+            ws_ctrl = _peek_webui_ctrl()
+            if ws_ctrl is not None:
+                ws_ctrl.shutdown_module_runtime()
+                ui_logger.info("[退出] 已回收 WebUI 控制器常驻 runner")
+        except Exception as exc:
+            ui_logger.warning("[退出] 回收 WebUI 控制器常驻 runner 异常: %s", exc)
         try:
             # 移除日志 handler 防止 Qt 对象被回收后回调崩溃
             game_logger.removeHandler(ui_log_handler)

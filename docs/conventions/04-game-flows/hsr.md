@@ -28,6 +28,14 @@
   改成 `starrail_enter_main`（去月卡/欢迎弹窗 + 主界面连续 2 次命中），第 2 步是
   `monthly_exchange` 余烬兑换（见「商店兑换每月采购」一节）。
 
+### 版本七日签到 HSR_VERSION_SIGNIN（2026-12-24 新增，action=`hsr_version_signin`）
+
+- 崩铁每个版本更新后，主世界按 `F1` 打开「旅情事记 / 活动札记」→ 左栏「巡星之礼」有累计签到七天送十连活动（行1 第1~3天 `1+1+3`，行2 第4~6天 `1+1+3` 共 10 张星轨专票，第 7 天为当期奖励）。
+- 调度走 `version_cycle:HSR_VERSION_SIGNIN`（`app_key="HonkaiStarRail"`，`open_delay_days=6`：开服当天算第 1 天，+6 个自然日起放行，如 4.8 于 12-23 开服 → 12-29 起领），与 `HSR_VERSION_SHOP` 各自独立标记。
+- 实现在 `runtime/hsr_version_signin.py`：进入前先排除/关闭「获得物品 / 点击空白处关闭」等窄口径浮层；非主世界（`崩铁-主界面.png` 未命中）且非活动页时第 2 次起先按 `ESC` 清一层再按 `F1`；判据 `_is_event_page` / `_is_signin_page` 已登记 `tests/suite_page_judgement_policy.py`；逐张点击右侧卡片区「领取 / 可领取」，每次领后走落定状态机（关晚到浮层并等按钮计数变化稳定）。
+- **只有无「领取」、无「待签到」且「已领取」≥7 才返回成功并写版本标记**；仍有「待签到」、未领满或失败时不关闭旅情事记（保留取证现场），下次批次自动继续领。关闭时优先点右上「×」（OCR 未识时回退 `1919x1079` 实测亮像素质心 `(0.970, 0.061)`），兜底 `ESC`。
+- 参考图：`data/artifacts/ref_hsr_main_20261224.png`、`data/artifacts/ref_hsr_version_signin_20261224.png`；回归：`tests/suite_hsr_version_signin_20261224.py`（已登记 CI）。**未实机验证**（`已领取` 卡片实际 OCR 形态与「获得物品」浮层待首跑确认）。
+
 ### 崩铁日报解析：三月七日志目录自愈（2026-12-22）
 
 - **三月七 12-19 升级 v2026.12.16 后把设置/账号/记录搬进 `userdata/`**，日志目录随之

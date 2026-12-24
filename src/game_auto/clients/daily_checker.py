@@ -1658,8 +1658,6 @@ def format_daily_result(result: DailyCheckResult) -> str:
 
 def _qr_login_and_update_config() -> bool:
     """扫码登录获取 stoken 并更新 app_config.json。"""
-    import json as _json
-    from pathlib import Path
     # 包内相对导入（审计 P2-6）：旧写法 `from clients.mihoyo_sign import ...`
     # 只有从 src/game_auto 目录裸跑脚本才成立，`python -m game_auto.clients.
     # daily_checker --qr-login` 必 ModuleNotFoundError
@@ -1702,22 +1700,18 @@ def _qr_login_and_update_config() -> bool:
             cookie_parts.append(f"{key}={val}")
     cookie_str = "; ".join(cookie_parts)
 
-    # 更新 app_config.json
-    config_path = Path(__file__).resolve().parents[3] / "app_config.json"
-    if config_path.exists():
-        with open(config_path, encoding="utf-8") as f:
-            config = _json.load(f)
-    else:
-        config = {}
+    # 更新 app_config.json（走 manager.update_config 锁内原子写）
+    from ..settings import manager as cfg_manager
+    from ..settings.paths import APP_CONFIG_PATH
 
-    mihoyo_cfg = config.setdefault("mihoyo_sign", {})
-    mihoyo_cfg["cookie"] = cookie_str
-    mihoyo_cfg["stoken_cookie"] = cookie_str
+    def _apply(cfg: Dict[str, Any]) -> None:
+        mihoyo_cfg = cfg.setdefault("mihoyo_sign", {})
+        mihoyo_cfg["cookie"] = cookie_str
+        mihoyo_cfg["stoken_cookie"] = cookie_str
 
-    from ..settings.manager import atomic_write_json
-    atomic_write_json(config_path, config)
+    cfg_manager.update_config(_apply)
 
-    print(f"\nCookie 已保存到 {config_path}")
+    print(f"\nCookie 已保存到 {APP_CONFIG_PATH}")
     print(f"Cookie 字段: {list(cookies.keys())}")
     return True
 

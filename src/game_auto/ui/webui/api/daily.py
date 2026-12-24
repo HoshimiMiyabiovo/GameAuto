@@ -140,7 +140,7 @@ def verify_image(name: str):
     p = _safe_image_path(BAIJING_VERIFY_DIR, name)
     if p is None or not p.is_file():
         return {"error": "not found"}
-    return FileResponse(str(p), media_type="image/jpeg")
+    return FileResponse(str(p))
 
 
 # ── 失败诊断记录（flow_failures 表 + artifacts/flow_failures 截图） ──
@@ -179,4 +179,4 @@ def failure_image(name: str):
     p = _safe_image_path(FLOW_FAILURE_DIR, name)
     if p is None or not p.is_file():
         return {"error": "not found"}
-    return FileResponse(str(p), media_type="image/jpeg")
+    return FileResponse(str(p))

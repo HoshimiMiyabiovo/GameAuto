@@ -268,7 +268,7 @@ def test_sidebar_title_same_name_replay():
             patch.object(cclaim, "_locate_avatar", lambda *a, **k: (1794, 19)), \
             patch.object(cclaim, "_click", lambda h, lx, ly: clicks.append((lx, ly))), \
             patch.object(cclaim, "_hover", lambda h, lx, ly, duration=0.2: hovers.append((lx, ly))), \
-            patch.object(cclaim.time, "sleep", lambda _s: None):
+            patch.object(cclaim, "_sleep", lambda *a, **k: True):
         ok, msg = cclaim.claim_daily(log, 1234)
     check("回放 #812/#818：入口预检修复后走「点头像→悬停面板行→点领取」",
           ok is True, (ok, msg))

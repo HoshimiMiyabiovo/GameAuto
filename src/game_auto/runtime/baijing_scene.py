@@ -569,6 +569,11 @@ def _scene_exit_trial_team_page(logger: logging.Logger, hwnd, results, stop_chec
 # 「6/10 施放主动技能后触发」有「主动技能」但无「异核技能」，都不串页。
 SKILL_INTRO_MARKERS = ("异核技能", "主动技能", "自动技能")
 
+# 互斥排除词（2026-12-24 #1018 取证）：烙痕详情「技能同调」页签的「烙痕加成」
+# 文案可能同时包含「异核技能」和「主动技能」，且本规则排在「烙痕详情」之前；
+# 命中任一烙痕详情特征即让路给「烙痕详情」，避免误点右侧空白。
+SKILL_INTRO_EXCLUDE_MARKERS = MEMORY_DETAIL_MARKERS + ("强化烙痕", "技能同调")
+
 # 右上 X 实测：2026-12-05 #665 当帧「白荆回廊-关闭.png」模板 conf 0.882
 # @ (1548,348)@1920x1080。区域限定把宿主面板右上角 X（fx≈0.962/fy≈0.147）排除。
 SKILL_INTRO_CLOSE = (0.806, 0.322)
@@ -576,8 +581,10 @@ SKILL_INTRO_CLOSE_REGION = (0.55, 0.18, 0.92, 0.45)
 
 
 def _skill_intro_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
-    """角色技能介绍浮层 = 「异核技能」+（「主动技能」或「自动技能」）双证据。"""
+    """角色技能介绍浮层 = 「异核技能」+（「主动技能」或「自动技能」）双证据，排除烙痕详情页。"""
     texts = [str(r.get("text") or "") for r in (results or [])]
+    if any(m in t for m in SKILL_INTRO_EXCLUDE_MARKERS for t in texts):
+        return None
     if not any(SKILL_INTRO_MARKERS[0] in t for t in texts):
         return None
     aux = [m for m in SKILL_INTRO_MARKERS[1:] if any(m in t for t in texts)]
@@ -631,14 +638,18 @@ def _scene_exit_skill_intro(logger: logging.Logger, hwnd, results, stop_check=No
 # - 辅证据 ≥1：特性句机制词（异核/元素反应/输出·爆发 定位标签）——「输出·爆发」
 #   取自定位标签前两段（整行「元素区域」与正文「雷元素区域」重叠，不作辅证）；
 # - 排除词任一命中即不判：编队页（作战开始/编队队长）、试玩页（开始试玩/
-#   体验角色）、技能浮层（异核技能）各自独占词，保证两族浮层互斥、不会在
-#   试玩页/编队页上误点特性弹窗的 X。
+#   体验角色）、烙痕详情（SKILL_INTRO_EXCLUDE_MARKERS）；与技能浮层的互斥改由
+#   `_trait_intro_hit` 直接调 `_skill_intro_hit(...) is not None` 判定（2026-12-24
+#   #1019 实锤：崔远之特性弹窗自带「异核技能造成高额伤害…」但无主动/自动技能，
+#   旧的裸排除词「异核技能」把特性弹窗误拦，试玩与恢复双双落 unknown）。
 # ⚠ v1 边界：试玩角色每期轮换（14 天），下期角色/职业不同时主证据会失效——
 #   判不中会照常落取证帧，按新帧把新职业名补进 TRAIT_INTRO_MARKERS 即可
 #   （登记表一贯的取证驱动演进，#664→#704 即此模式）。
 TRAIT_INTRO_MARKERS = ("游徒",)
 TRAIT_INTRO_AUX_MARKERS = ("异核", "元素反应", "输出·爆发")
-TRAIT_INTRO_EXCLUDE_MARKERS = ("作战开始", "编队队长", "开始试玩", "体验角色", "异核技能")
+TRAIT_INTRO_EXCLUDE_MARKERS = (
+    ("作战开始", "编队队长", "开始试玩", "体验角色") + SKILL_INTRO_EXCLUDE_MARKERS
+)
 
 # 右上 X (0.806,0.323)@1920x1080：#729（12-09 11:34）与 #704（12-08 10:16）两帧
 # 「白荆回廊-关闭.png」模板匹配最佳点均在 (1548,348)——特性弹窗的 X 与技能浮
@@ -648,14 +659,17 @@ TRAIT_INTRO_EXCLUDE_MARKERS = ("作战开始", "编队队长", "开始试玩", "
 # region 与技能浮层一致（0.92 上限同样排除宿主面板右上角 X fx≈0.962）；模板
 # 阈值放 0.80——特性面板底色与技能浮层不同，同模板两帧实测最佳分 0.813 <
 # 技能浮层 0.882，卡 0.85 会在模板路径落空白走兜底（#729 当天实锤）。
+# 2026-12-24 #1019（崔远之特性弹窗）实测同模板最佳分 0.8175 @ (1548,348)，一致。
 TRAIT_INTRO_CLOSE = (0.806, 0.323)
 TRAIT_INTRO_CLOSE_REGION = (0.55, 0.18, 0.92, 0.45)
 
 
 def _trait_intro_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
-    """特性介绍弹窗 = 职业名 + 特性机制词 ≥1（铁律双证据），排除词任一在场即让路。"""
+    """特性介绍弹窗 = 职业名 + 特性机制词 ≥1（铁律双证据），与技能浮层/烙痕详情等互斥。"""
     texts = [str(r.get("text") or "") for r in (results or [])]
     if any(m in t for m in TRAIT_INTRO_EXCLUDE_MARKERS for t in texts):
+        return None
+    if _skill_intro_hit(logger, hwnd, results) is not None:
         return None
     if not any(TRAIT_INTRO_MARKERS[0] in t for t in texts):
         return None

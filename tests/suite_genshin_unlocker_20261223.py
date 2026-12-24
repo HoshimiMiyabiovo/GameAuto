@@ -446,15 +446,132 @@ def test_island_lite_offline_contract_and_dll() -> None:
         k32.FreeLibrary(h)
 
 
+def test_maybe_prelaunch_stops_fast() -> None:
+    """等待窗口期间收到 stop_check=True 时走 _sleep 秒级返回 False，不裸睡。"""
+    import logging
+    import time
+    import types
+
+    tmp = _make_temp_dir()
+    try:
+        fake_exe = tmp / "YuanShen.exe"
+        fake_exe.write_bytes(b"MZ")
+        ctrl = types.SimpleNamespace(
+            logger=logging.getLogger("test-genshin-unlocker"),
+            _find_visible_window_by_pid=lambda pid: None,
+        )
+        calls = {"n": 0}
+
+        def _flip_stop() -> bool:
+            calls["n"] += 1
+            return calls["n"] > 1
+
+        from game_auto.runtime import process_supervisor as ps
+
+        with mock.patch.object(gu, "_get_effective_config", return_value=gu.normalize_config({"enabled": True})), \
+                mock.patch.object(ps.ProcessSupervisor, "find_process_snapshot", return_value=None), \
+                mock.patch.object(gu, "launch_genshin_with_unlocker", return_value=(4321, True, "ok")):
+            t0 = time.time()
+            ok = gu.maybe_prelaunch_for_bettergi(
+                ctrl,
+                "GenshinImpact",
+                {"game": {"exe_path": str(fake_exe)}},
+                "原神",
+                stop_check=_flip_stop,
+            )
+            elapsed = time.time() - t0
+        _assert(ok is False, f"收到停止应返回 False，实际 {ok}")
+        _assert(elapsed < 0.8, f"等待期间应秒级响应停止，实际耗时 {elapsed:.2f}s")
+    finally:
+        for p in sorted(tmp.rglob("*"), reverse=True):
+            try:
+                if p.is_file():
+                    p.unlink()
+                else:
+                    p.rmdir()
+            except OSError:
+                pass
+        try:
+            tmp.rmdir()
+        except OSError:
+            pass
+
+
+def test_inject_remote_mem_lifetime_on_timeout() -> None:
+    """等待超时/异常时不释放 remote_mem（防目标进程 UAF）；未建线程或正常结束才释放。"""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    import types
+
+    def _make_fake_k32(*, create_handle=777, wait_rc=0, wait_exc=None, exit_code=0x1000):
+        calls = {"free": [], "close": []}
+
+        def _get_exit_code(_th, out_ptr):
+            out_ptr._obj.value = exit_code
+            return True
+
+        def _wait(_th, _timeout):
+            if wait_exc is not None:
+                raise wait_exc
+            return wait_rc
+
+        k32 = types.SimpleNamespace(
+            VirtualAllocEx=lambda *_a: 0x200000,
+            WriteProcessMemory=lambda *_a: True,
+            GetModuleHandleW=lambda _name: 0x100000,
+            GetProcAddress=lambda _mod, _sym: 0x100100,
+            CreateRemoteThread=lambda *_a: create_handle,
+            WaitForSingleObject=_wait,
+            GetExitCodeThread=_get_exit_code,
+            CloseHandle=lambda h: calls["close"].append(h) or True,
+            VirtualFreeEx=lambda h, addr, sz, ft: calls["free"].append((h, addr, sz, ft)) or True,
+        )
+        return k32, calls
+
+    dll = Path("X:/fake/plugin.dll")
+    # 1) 等待超时（WAIT_TIMEOUT = 0x102）：不得释放 remote_mem
+    k32_to, calls_to = _make_fake_k32(wait_rc=0x102)
+    ok_to, msg_to = gu.inject_dll_into_process(k32_to, 123, dll)
+    _assert(ok_to is False and "超时" in msg_to, f"超时应失败: {ok_to}, {msg_to}")
+    _assert(calls_to["close"] == [777], f"超时仍须关闭线程句柄: {calls_to}")
+    _assert(calls_to["free"] == [], f"超时禁止释放 remote_mem (UAF 风险): {calls_to}")
+
+    # 2) 等待抛异常：同样不得释放 remote_mem
+    k32_ex, calls_ex = _make_fake_k32(wait_exc=RuntimeError("wait boom"))
+    raised = False
+    try:
+        gu.inject_dll_into_process(k32_ex, 123, dll)
+    except RuntimeError:
+        raised = True
+    _assert(raised and calls_ex["close"] == [777] and calls_ex["free"] == [],
+            f"等待异常不应释放 remote_mem: {raised}, {calls_ex}")
+
+    # 3) 线程正常完成：应关闭句柄并释放 remote_mem
+    k32_ok, calls_ok = _make_fake_k32(wait_rc=0, exit_code=0x5555)
+    ok_done, _msg_done = gu.inject_dll_into_process(k32_ok, 123, dll)
+    _assert(ok_done is True and calls_ok["close"] == [777] and len(calls_ok["free"]) == 1,
+            f"正常完成后应释放 remote_mem: {ok_done}, {calls_ok}")
+
+    # 4) CreateRemoteThread 失败：线程未启动，应释放 remote_mem
+    k32_cf, calls_cf = _make_fake_k32(create_handle=0)
+    with mock.patch.object(ctypes, "get_last_error", return_value=5):
+        ok_cf, _msg_cf = gu.inject_dll_into_process(k32_cf, 123, dll)
+    _assert(ok_cf is False and calls_cf["close"] == [] and len(calls_cf["free"]) == 1,
+            f"未创建线程时应释放 remote_mem: {ok_cf}, {calls_cf}")
+
+
 def main() -> int:
     tests = [
         test_defaults_and_normalize,
         test_ini_sync_preserves_other_sections_and_inserts_before_dev,
         test_resolve_dll_and_should_use,
         test_win32_ctypes_pointer_safety,
+        test_inject_remote_mem_lifetime_on_timeout,
         test_external_pe_scanner_and_guards,
         test_external_win32_ctypes_pointer_safety,
         test_island_lite_offline_contract_and_dll,
+        test_maybe_prelaunch_stops_fast,
         test_live_yuanshen_rva_scan_optional,
     ]
     for fn in tests:

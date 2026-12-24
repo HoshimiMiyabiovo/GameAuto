@@ -78,8 +78,13 @@ class AuditWriter:
             path.parent.mkdir(parents=True, exist_ok=True)
             line = json.dumps(record, ensure_ascii=False, default=str)
             with self._lock:
+                is_new = not path.exists()
                 with open(path, "a", encoding="utf-8") as fh:
                     fh.write(line + "\n")
+                if is_new:
+                    from ..services.file_ownership import ensure_owner_full_control
+
+                    ensure_owner_full_control(path)
         except Exception as exc:
             if not self._warned:
                 self._warned = True

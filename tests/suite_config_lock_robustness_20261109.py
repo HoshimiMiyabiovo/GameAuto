@@ -256,7 +256,11 @@ def test_heartbeat_wiring():
     check("confirm_text_change 轮询循环心跳",
           'return False, "用户已请求停止"\n        _heartbeat_beat()\n        if enable_ocr and expected_text_after:' in fff_src)
 
-    ctrl_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "automation_controller.py").read_text(encoding="utf-8")
+    ctrl_src = (
+        (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "automation_controller.py").read_text(encoding="utf-8")
+        + "\n"
+        + (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "controller" / "process_probe.py").read_text(encoding="utf-8")
+    )
     check("execute_task 入口挂载 thread-local 心跳",
           "set_thread_heartbeat(self._heartbeat.beat)" in ctrl_src)
     check("execute_task finally 清除挂载",

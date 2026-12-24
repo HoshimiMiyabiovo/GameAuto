@@ -282,9 +282,15 @@ def test_monthly_meta_key_shared():
     check("meta key 格式", btr.monthly_flow_meta_key("HSR_MONTHLY") == "monthly_flow:HSR_MONTHLY")
     src = Path(btr.__file__).read_text(encoding="utf-8")
     check("_run_monthly_flow 复用同一 key 函数", src.count("monthly_flow_meta_key(flow_key)") >= 1)
-    # 硬编码拼接只允许留在 monthly_flow_meta_key 内部这一处，别处一律走函数
-    check("硬编码拼 key 仅剩定义处一处", src.count('f"monthly_flow:{flow_key}"') == 1,
-          src.count('f"monthly_flow:{flow_key}"'))
+    # 硬编码拼接只允许留在 monthly_flow_meta_key 内部这一处，别处一律走函数。
+    # 2026-12-24：拼接实体随 2026-12 的 periodic_keys 抽取搬到
+    # runtime/periodic_keys.py（btr 只 re-export），旧断言扫 btr 文件恒为 0 → 一直误报。
+    # 改成扫定义模块，口径不变。
+    import game_auto.runtime.periodic_keys as periodic_keys
+
+    keys_src = Path(periodic_keys.__file__).read_text(encoding="utf-8")
+    check("硬编码拼 key 仅剩定义处一处", keys_src.count('f"monthly_flow:{flow_key}"') == 1,
+          keys_src.count('f"monthly_flow:{flow_key}"'))
 
 
 def test_standalone_tasks_removed():

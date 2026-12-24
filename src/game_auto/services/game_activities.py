@@ -15,6 +15,16 @@
 - 米游社限流极敏感：getPostFull 约 30 连发触发 429，持续高频升级为 1034 风控
   （整 IP 冷却 1~2 小时）。因此请求间隔 ≥0.75s 且带 429 指数退避；三页列表 +
   全量正文的完整抓取约 2~4 分钟，调用方必须放后台线程。
+- **风控靠冷却止住、不靠重试（2026-12-24 复盘）**：此前每开一次 GUI 就
+  `force=True` 全量抓一轮（早/晚各一次、每轮 60 连发），而
+  `_cache_stale_for_auto` 又把 `sources` 里的 risk-controlled/skipped 当成
+  "失败需重试"，于是形成「今天风控 → 明天照样全量重抓 → 继续风控」的自持循环
+  （12-12~12-24 每天稳定撞两次，首撞都在当天第一轮）。现在四件事：
+  ① 风控时把 `miyousho_cooldown_until`（+2h）写进缓存，冷却期内 fetch_all
+     即使 force 也直接回缓存、一个请求都不发；
+  ② `sources` 里风控/熔断标记不算"脏"，同日有缓存就不重抓（见 bridge mixin）；
+  ③ 已抓过正文的帖子按「标题+摘要」指纹短期复用，只有新帖/标题变化才 getPostFull；
+  ④ 页数降到 2 页、间隔 1.75s、每 20 条停 45s（更像真人翻页）。
 - 米游社 forum_id 是全站共享 ID：原神 28 / 崩铁 53 / 绝区零 58（gids 只是过滤参数）。
   单页上限 20 条，翻页靠响应里的 last_id 游标。
 - 公告正文里常见「X版本更新后 ~ 2027/01/12 03:59」写法：起点不是日期，
@@ -50,10 +60,27 @@ logger = logging.getLogger("GameAutomation.GameActivities")
 
 # 缓存新鲜窗口：6 小时内直接用缓存，不重复抓（活动数据一天变一次足够）
 CACHE_FRESH_HOURS = 6
-# 米游社正文请求间隔（秒）：实测 0.22s 在 30+ 连发后触发 429，0.75s 平衡速度与风控
-MIYOUSHO_REQUEST_GAP = 0.75
-# 米游社公告区翻页页数：3 页 × 20 条 = 60 条，足够覆盖当前版本全部活动帖
-MIYOUSHO_MAX_PAGES = 3
+# 米游社正文请求间隔（秒）：0.22s 在 30+ 连发后触发 429；0.75s 仍会在
+# "每天两轮全量抓取"的节奏下被 IP 级 1034 盯上（2026-12-24 复盘），
+# 放缓到 1.5~2s 区间取 1.75
+MIYOUSHO_REQUEST_GAP = 1.75
+# 米游社公告区翻页页数：2 页 × 20 条 = 40 条，覆盖当前版本活动帖；
+# 3 页时每轮 60 条正文让连发量翻倍，是 1034 的放大器（2026-12-24 降到 2 页）
+MIYOUSHO_MAX_PAGES = 2
+# 连发节流：每抓 N 条正文就停 M 秒，打断"一分钟内数十次详情请求"的机器节奏
+MIYOUSHO_BURST_SIZE = 20
+MIYOUSHO_BURST_PAUSE = 45.0
+# 1034 风控后整 IP 冷却时长（小时）：米游社实测 1~2 小时，取上限
+# 以免下一轮正好撞在恢复边缘、把冷却重新续上
+MIYOUSHO_RISK_COOLDOWN_HOURS = 2.0
+# 已抓过正文的帖子复用期（天）：标题+摘要没变就不重复请求正文。
+# 活动条目由 fetch_all 的"合并旧缓存、只增不减"保留，所以复用不会丢数据；
+# 3 天覆盖公告改期的常见窗口，又不至于让时间表更新漏太久
+MIYOUSHO_POST_REVISIT_DAYS = 3
+# 缓存文档里的字段名（QML 不读，只有本模块与 bridge mixin 用）
+COOLDOWN_UNTIL_KEY = "miyousho_cooldown_until"
+COOLDOWN_REASON_KEY = "miyousho_cooldown_reason"
+POST_INDEX_KEY = "miyousho_posts"
 
 _HTTP_HEADERS = {
     "User-Agent": (
@@ -82,6 +109,39 @@ class MiyoushoRiskControl(RuntimeError):
 _CACHED_CLIENT: Optional[httpx.Client] = None
 _CLIENT_LOCK = threading.Lock()
 
+# 本轮米游社帖指纹索引（{游戏名: {post_id: {"digest", "title", "checked"}}}）。
+# 由 _fetch_all_unlocked 在持 _FETCH_LOCK 时装载与回收，fetch_miyousho_game
+# 只在锁内读写它——保持"函数签名不变"，套件里按 5 个位置参数打桩仍然有效。
+_ROUND_POST_INDEX: Dict[str, Dict[str, Dict[str, Any]]] = {}
+
+
+def _iso(dt: datetime) -> str:
+    """缓存文档里所有时刻的统一写法。"""
+    return dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _parse_iso(text: Any) -> Optional[datetime]:
+    """解析缓存里的 ISO 时刻；缺字段/坏值返回 None（视作"没有限制"）。"""
+    try:
+        return datetime.strptime(str(text or ""), "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+
+
+def miyousho_in_cooldown(doc: Optional[Dict[str, Any]],
+                        now: Optional[datetime] = None) -> bool:
+    """缓存文档是否处于米游社风控冷却期（冷却期内一个请求都不发）。
+
+    公开给 `ui/bridge_views/activities.py` 用：自动刷新判定必须把"已知风控"
+    和"真失败"分开——风控是 IP 级持久状态，拿它当重试理由就是自持循环
+    （2026-12-24 复盘）。
+    """
+    if not doc:
+        return False
+    until = _parse_iso(doc.get(COOLDOWN_UNTIL_KEY))
+    if until is None:
+        return False
+    return (now or datetime.now()) < until
 
 def _get_client() -> httpx.Client:
     """进程内共享一个 httpx.Client（连接池复用，带重定向跟随）。"""
@@ -262,12 +322,41 @@ def _miyoushe_list_page(client: httpx.Client, gid: int, forum_id: int,
     return (rd.get("posts") or rd.get("list") or []), rd.get("last_id")
 
 
+def _post_digest(p: Dict[str, Any]) -> str:
+    """列表项的内容指纹：标题 + 摘要前 120 字。
+
+    列表接口自带摘要，不需要正文就能判断"这帖变没变"——只有新帖或标题/摘要
+    变化才值得再拉一次 getPostFull（2026-12-24 降请求量的主要手段）。
+    """
+    title = str(p.get("title") or p.get("subject") or "").strip()
+    digest = str(p.get("content") or p.get("pre") or "")[:120]
+    return f"{title}\u0001{digest}"
+
+
+def _post_reusable(prev: Optional[Dict[str, Any]], digest: str, today: datetime) -> bool:
+    """上一轮抓过的同一帖是否还能复用（指纹没变且在复用期内）。"""
+    if not prev or not digest:
+        return False
+    if str(prev.get("digest") or "") != digest:
+        return False
+    checked = _parse_iso(prev.get("checked"))
+    if checked is None:
+        return False
+    return (today - checked) < timedelta(days=MIYOUSHO_POST_REVISIT_DAYS)
+
+
 def fetch_miyousho_game(client: httpx.Client, name: str, gid: int, forum_id: int,
                         today: datetime) -> List[Dict[str, Any]]:
-    """一款米哈游游戏：公告区翻 3 页 + 全量抓正文提取时间区间。
+    """一款米哈游游戏：公告区翻 2 页 + 增量抓正文提取时间区间。
 
-    注意：函数内部按 MIYOUSHO_REQUEST_GAP 限速，3 页 × 20 帖约 2~3 分钟，
-    必须放后台线程调用。
+    增量口径（2026-12-24）：帖子指纹（标题+摘要）在 MIYOUSHO_POST_REVISIT_DAYS
+    内没变就不重复请求正文——活动条目由 fetch_all 的"合并旧缓存、只增不减"
+    保留，所以复用不丢数据，却能把每轮几十次正文请求压到只剩新帖/改过的帖。
+    指纹索引经模块级 `_ROUND_POST_INDEX` 与 fetch_all 交换，函数签名保持不变
+    （套件里按 5 个位置参数打桩仍然有效）。
+
+    节流：正文间隔 MIYOUSHO_REQUEST_GAP，每 MIYOUSHO_BURST_SIZE 条停
+    MIYOUSHO_BURST_PAUSE 秒。必须放后台线程调用。
     """
     posts: Dict[str, Dict[str, Any]] = {}
     last_id = None
@@ -281,9 +370,18 @@ def fetch_miyousho_game(client: httpx.Client, name: str, gid: int, forum_id: int
             break
         time.sleep(0.5)
 
+    prev_index = _ROUND_POST_INDEX.get(name) or {}
+    new_index: Dict[str, Dict[str, Any]] = {}
     rows: List[Dict[str, Any]] = []
+    fetched = 0
     for pid, p in posts.items():
         title = str(p.get("title") or p.get("subject") or "").strip()
+        digest = _post_digest(p)
+        prev = prev_index.get(pid) or {}
+        if _post_reusable(prev, digest, today):
+            # 指纹没变：复用上一轮的正文结论（条目仍在缓存里），跳过请求
+            new_index[pid] = prev
+            continue
         try:
             rr = _http_get_retry(client, f"https://bbs-api.miyoushe.com/post/wapi/getPostFull?post_id={pid}")
             payload = rr.json()
@@ -296,9 +394,14 @@ def fetch_miyousho_game(client: httpx.Client, name: str, gid: int, forum_id: int
         except MiyoushoRiskControl:
             raise
         except Exception as exc:
-            # 单帖失败只丢这一帖（常见：正文被删/临时网络抖动），不影响其余帖子
+            # 单帖失败只丢这一帖（常见：正文被删/临时网络抖动），不影响其余帖子；
+            # 不写指纹，下一轮会重试（别把"没抓到"记成"已抓过"）
             logger.debug("[Activities] 米游社帖 %s 正文获取失败: %s", pid, exc)
+            if prev:
+                new_index[pid] = prev
             continue
+        new_index[pid] = {"digest": digest, "title": title, "checked": _iso(today)}
+        fetched += 1
         txt = _strip_html(body)
         for iv in _extract_future(txt, today):
             rows.append({
@@ -311,6 +414,11 @@ def fetch_miyousho_game(client: httpx.Client, name: str, gid: int, forum_id: int
                 **iv,
             })
         time.sleep(MIYOUSHO_REQUEST_GAP)
+        if fetched % MIYOUSHO_BURST_SIZE == 0:
+            logger.info("[Activities] 米游社 %s 已抓 %d 条正文，停 %.0fs 避开连发风控",
+                        name, fetched, MIYOUSHO_BURST_PAUSE)
+            time.sleep(MIYOUSHO_BURST_PAUSE)
+    _ROUND_POST_INDEX[name] = new_index
     return rows
 
 
@@ -568,11 +676,27 @@ def fetch_wuwa(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
 # ── 聚合与缓存 ───────────────────────────────────────────────────
 
 def _fetch_all_unlocked(force: bool, today: datetime) -> Dict[str, Any]:
-    """fetch_all 的实际实现（调用方持模块锁）。返回缓存文档结构。"""
+    """fetch_all 的实际实现（调用方持模块锁）。返回缓存文档结构。
+
+    `force` 只跳过"新鲜窗口"这一层，跳不过风控冷却：1034 是 IP 级持久状态，
+    冷却期内发请求既拿不到数据、又把冷却续上（2026-12-24 复盘）。
+    """
     if not force:
         cached = load_cache()
         if cached and _cache_is_fresh(cached, today):
             return cached
+
+    cached_doc = load_cache()
+    if miyousho_in_cooldown(cached_doc, today):
+        logger.info("[Activities] 米游社风控冷却中（至 %s），本轮不发请求，直接回缓存",
+                    (cached_doc or {}).get(COOLDOWN_UNTIL_KEY))
+        return cached_doc
+
+    global _ROUND_POST_INDEX
+    _ROUND_POST_INDEX = {
+        k: dict(v) for k, v in ((cached_doc or {}).get(POST_INDEX_KEY) or {}).items()
+        if isinstance(v, dict)
+    }
 
     client = _get_client()
     activities: List[Dict[str, Any]] = []
@@ -580,6 +704,7 @@ def _fetch_all_unlocked(force: bool, today: datetime) -> Dict[str, Any]:
     # 风控按 IP 生效：任一米哈游游戏触发 1034 后，其余米哈游游戏直接跳过
     # （列表接口虽未封，正文接口必触发，再打只会加深冷却）
     miyousho_risk = False
+    cooldown_until: Optional[datetime] = None
 
     tasks = (
         (lambda: fetch_miyousho_game(client, "原神", 2, 28, today), "原神"),
@@ -601,10 +726,12 @@ def _fetch_all_unlocked(force: bool, today: datetime) -> Dict[str, Any]:
             sources[label] = "ok"
             logger.info("[Activities] %s 抓取成功：%d 条活动", label, len(rows))
         except MiyoushoRiskControl as exc:
-            # 风控熔断：不再重试，等下一轮新鲜窗口自然恢复
+            # 风控熔断：记下冷却终点写进缓存，冷却期内连 force 刷新也不再发请求
             miyousho_risk = True
+            cooldown_until = today + timedelta(hours=MIYOUSHO_RISK_COOLDOWN_HOURS)
             sources[label] = f"risk-controlled: {exc}"
-            logger.warning("[Activities] %s 触发米游社风控熔断: %s", label, exc)
+            logger.warning("[Activities] %s 触发米游社风控熔断（冷却至 %s）: %s",
+                           label, _iso(cooldown_until), exc)
             time.sleep(0.5)
             continue
         except Exception as exc:
@@ -630,11 +757,19 @@ def _fetch_all_unlocked(force: bool, today: datetime) -> Dict[str, Any]:
 
     activities = [a for a in merged.values() if _still_valid(a)]
     activities.sort(key=lambda a: (a["end"], a["start"] or "9999"))
-    doc = {
-        "fetched_at": today.strftime("%Y-%m-%dT%H:%M:%S"),
+    doc: Dict[str, Any] = {
+        "fetched_at": _iso(today),
         "sources": sources,
         "activities": activities,
     }
+    # 帖指纹索引：只保留本轮列表里出现过的帖，避免缓存文档无限增长
+    index = {k: v for k, v in _ROUND_POST_INDEX.items() if v}
+    if index:
+        doc[POST_INDEX_KEY] = index
+    # 风控轮写冷却终点；没风控就不带该字段（自然清掉上一轮的冷却）
+    if miyousho_risk and cooldown_until is not None:
+        doc[COOLDOWN_UNTIL_KEY] = _iso(cooldown_until)
+        doc[COOLDOWN_REASON_KEY] = "米游社 1034 风控（IP 级冷却），期内不发请求"
     try:
         GAME_ACTIVITIES_CACHE.parent.mkdir(parents=True, exist_ok=True)
         GAME_ACTIVITIES_CACHE.write_text(

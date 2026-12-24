@@ -72,6 +72,12 @@ MENU_ATTEMPTS = 3            # ESC 打开主菜单的尝试次数（三次都见
 MENU_WAIT_SEC = 10           # 单次找商店入口超时
 ESC_HOLD_SEC = 0.15          # 扫描码 ESC 的按住时长（2026-11-05 绝区零实机值）
 NAV_WAIT_SEC = 20            # 商店页里找左侧导航超时（页面加载有过渡动画）
+# 商店顶层页签（崩铁「推荐商店 / 常驻商店」）：2026-12-24 实锤——4.8 开服后点
+# 「商店」默认落在「推荐商店」时装促销页，左侧兑换导航与顶部子页签只挂在
+# 「常驻商店」下，旧流程当场搜不到「兑换商店」。step 配 `shop_tab_text` 才启用。
+SHOP_TAB_ATTEMPTS = 2        # 顶层页签点击重试次数
+SHOP_TAB_PROBE_SEC = 2       # 探针超时：先看导航行在不在（在就不用切页签）
+SHOP_TAB_CONFIRM_SEC = 8     # 点完顶层页签后等左侧导航行出现
 TAB_WAIT_SEC = 15            # 找目标页签超时
 TAB_SWITCH_SEC = 8           # 点页签后等「未选中态」消失的超时
 TAB_ATTEMPTS = 2             # 页签点击重试次数
@@ -558,6 +564,85 @@ def _dismiss_login_popup_if_present(
                 return
 
 
+def _ensure_shop_tab(
+    logger: logging.Logger,
+    hwnd: int,
+    step: Dict,
+    label: str,
+    nav_text: str,
+    nav_region: Optional[Sequence[float]],
+    stop_check: Optional[Callable[[], bool]],
+) -> Tuple[bool, str]:
+    """确认商店停在「带目标左侧导航」的顶层页签上（崩铁：推荐商店 / 常驻商店）。
+
+    2026-12-24 实锤（12-23 4.8 开服后连续两次失败，取证图是推荐商店时装页
+    「时若浮光」）：崩铁点「商店」进来默认停在「推荐商店」，「兑换商店 /
+    聚灵铸星 / 外观商店 / 协议商店 / 捕获梦华 / 星琼购买」六行导航与顶部
+    「星芒兑换…戏言成真」子页签**只挂在常驻商店下**；推荐商店左栏是装扮卡片、
+    顶栏只有两个页签。旧流程在该页面上搜 20 秒「兑换商店」零命中，连带
+    「戏言成真」判未找到、整步失败。
+
+    口径：只有 step 配了 `shop_tab_text` 才启用（其它游戏不配 = 行为完全不变）。
+    ① 先探一次 `nav_text`，已经在目标子页就不点（客户端会记住上次停留的页签，
+       省一次挥动，也不把已在正确页面的流程推去重选）；
+    ② 点了必须等 `nav_text` 真的出现才算切过去——切页属 B 类操作，允许
+       `shop_tab_point_frac` 兜底点击，但一定由导航行接住，绝不放行到购买；
+    ③ 两轮都确认不了 → 整步失败，原因写清是哪个顶层页签没切过去。
+    """
+    from .foreground_flow_runner import _click_window_local
+
+    tab_text = str(step.get("shop_tab_text") or "").strip()
+    if not tab_text:
+        return True, ""
+    if not nav_text:
+        # 没有左侧导航就没有「切没切过去」的判据：不点，交给后续页签判据（模板/
+        # 内容标记）兜底。这里点一下等于制造一次无法验证的盲点。
+        logger.debug('[%s] 配了 shop_tab_text 但没有 nav_text，跳过顶层页签切换', label)
+        return True, ""
+    point_frac = step.get("shop_tab_point_frac")
+    region = _region_frac(step, "shop_tab_region_frac")
+
+    def _probe_nav(timeout_sec: int) -> Optional[Tuple[int, int]]:
+        if not nav_text:
+            return None
+        if nav_region:
+            return _locate_ocr_region(logger, hwnd, nav_text, timeout_sec, nav_region, stop_check)
+        return _locate_ocr(logger, hwnd, nav_text, timeout_sec, stop_check)
+
+    if _probe_nav(SHOP_TAB_PROBE_SEC):
+        logger.info('[%s] 商店已在含「%s」的顶层页，无需切换「%s」', label, nav_text, tab_text)
+        return True, ""
+
+    target = nav_text or "目标导航"
+    last_reason = f"未识别到商店顶层页签「{tab_text}」"
+    for attempt in range(1, SHOP_TAB_ATTEMPTS + 1):
+        if stop_check is not None and stop_check():
+            return False, "用户停止"
+        if region:
+            center = _locate_ocr_region(logger, hwnd, tab_text, SHORT_WAIT_SEC, region, stop_check)
+        else:
+            center = _locate_ocr(logger, hwnd, tab_text, SHORT_WAIT_SEC, stop_check)
+        if center is None and point_frac:
+            center = _frac_point(hwnd, point_frac)
+            if center:
+                logger.info(
+                    '[%s] OCR 未认到「%s」，回退固定比例坐标 @ %s（点完仍用「%s」校验）',
+                    label, tab_text, center, target,
+                )
+        if center is None:
+            # 同一画面再搜一次也是零命中，交给上层按失败收工（省一轮 20s 导航搜索）
+            return False, last_reason
+        _click_window_local(hwnd, center[0], center[1], clicks=1)
+        logger.info('[%s] 已点击商店顶层页签「%s」@ %s（第 %s 次）', label, tab_text, center, attempt)
+        _sleep(PAGE_SETTLE_SEC, stop_check)
+        if _probe_nav(SHOP_TAB_CONFIRM_SEC):
+            logger.info('[%s] 已切到含「%s」的顶层页（「%s」确认）', label, target, tab_text)
+            return True, ""
+        last_reason = f"点「{tab_text}」后仍看不到「{target}」"
+        logger.warning('[%s] %s（第 %s 次）', label, last_reason, attempt)
+    return False, last_reason
+
+
 def _open_exchange_page(
     logger: logging.Logger,
     hwnd: int,
@@ -620,7 +705,17 @@ def _open_exchange_page(
     if isinstance(nav_drag, dict) and nav_drag:
         _drag_shop_nav(logger, hwnd, nav_drag, stop_check)
 
+    # 商店顶层页签（崩铁：推荐商店/常驻商店）：左侧兑换导航与顶部子页签只挂在
+    # 常驻商店下，4.8 起点「商店」默认落在推荐商店 → 不先切过来，下面整段
+    # 导航搜索必然空转（2026-12-24 两次失败）。未配 shop_tab_text 的游戏直接放行。
+    shop_tab_ok, shop_tab_reason = _ensure_shop_tab(
+        logger, hwnd, step, label, nav_text, nav_region, stop_check,
+    )
+    if not shop_tab_ok:
+        return False, shop_tab_reason
+
     last_reason = ""
+    nav_seen = False
     for attempt in range(1, PAGE_ATTEMPTS + 1):
         if stop_check is not None and stop_check():
             return False, "用户停止"
@@ -640,6 +735,7 @@ def _open_exchange_page(
                     stop_check,
                 )
             if nav:
+                nav_seen = True
                 _click_window_local(hwnd, nav[0], nav[1], clicks=1)
                 logger.info('[%s] 已点击左侧「%s」@ %s', label, nav_text, nav)
                 _sleep(PAGE_SETTLE_SEC, stop_check)
@@ -665,6 +761,13 @@ def _open_exchange_page(
             # 连导航文字都认不到，再重试也是同一画面，直接收工
             break
 
+    if nav_text and not nav_seen:
+        # 旧口径只说「未找到页签」，把「商店压根没停在正确顶层页」这层原因藏掉了
+        # （2026-12-23/24 复盘两次都在这里绕圈）。失败文案直接点出导航缺失。
+        return False, (
+            f"商店页未识别到「{nav_text}」"
+            f"（左侧导航缺失：商店可能停在其它顶层页签，核对 shop_tab_text / nav_region_frac）"
+        )
     return False, last_reason or "未能进入目标页面"
 
 
@@ -1429,6 +1532,9 @@ def buy_monthly_exchange(
     - log_label: 日志前缀（如「信源兑换」「余烬兑换」）
     - shop_entry_template / shop_entry_text: 主菜单商店入口（模板优先，OCR 兜底）
     - nav_text / nav_region_frac: 左侧导航文字；region 为 [fx1, fy1, fx2, fy2] 窗口相对区域
+    - shop_tab_text / shop_tab_region_frac / shop_tab_point_frac: 商店**顶层**页签
+      （崩铁「常驻商店」：左侧兑换导航与顶部子页签只挂在这一层，4.8 起「商店」默认
+      停在推荐商店时装页）。配了才启用；点完必须等 nav_text 出现才算切过去
     - nav_drag: 底部横向分类条拖动（蓝色星原）：{from_frac, to_frac, times, settle_sec}
     - tab_text / tab_template: 顶部页签（模板必须是未选中态，用于验证切换成功）
     - tab_between_texts: 目标页签左右邻居文字，OCR 认错目标文字时按两者中点定位

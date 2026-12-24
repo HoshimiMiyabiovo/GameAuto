@@ -849,11 +849,13 @@ def test_wiring():
     # execute_task 拆分起在启动后钩子 _run_post_launch_hooks 里。
     from game_auto.runtime.automation_controller import AutomationController
 
-    hooks_src = inspect.getsource(AutomationController._run_post_launch_hooks)
+    from game_auto.runtime.controller import post_launch_hooks as plh
+    hooks_src = inspect.getsource(plh._hook_nshm_ensure_main)
     check("控制器引用 nshm_launcher", "nshm_launcher" in hooks_src)
-    check("控制器按配置键分发", "post_launch_ensure_main" in hooks_src)
-    execute_src = inspect.getsource(AutomationController.execute_task)
-    check("execute_task 接入启动后钩子", "_run_post_launch_hooks" in execute_src)
+    check("控制器按配置键分发",
+          plh.get_post_launch_hook("post_launch_ensure_main", "nshm") is plh._hook_nshm_ensure_main)
+    execute_src = inspect.getsource(AutomationController.execute_task_outcome)
+    check("execute_task_outcome 接入启动后钩子", "_run_post_launch_hooks" in execute_src)
 
     # 通用名 Launcher.exe 绝不能进按名清理名单（蓝原 12-03 误杀教训）
     joined = repr(app)

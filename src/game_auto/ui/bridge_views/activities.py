@@ -15,15 +15,32 @@ from datetime import datetime
 from PySide6.QtCore import Slot
 
 from ...services.game_activities import (
+    COOLDOWN_UNTIL_KEY,
     filter_ending_soon,
     fetch_all,
     load_cache,
+    miyousho_in_cooldown,
 )
 from ...services.file_ownership import ensure_owner_full_control
 from .common import logger
 
 # 自动刷新延迟：启动 20s 后跑（错开首屏渲染与网络预检）
 AUTO_REFRESH_DELAY_MS = 20_000
+
+
+def _source_needs_retry(value) -> bool:
+    """某个游戏的 sources 标记是否值得再抓一轮。
+
+    ok=成功；`risk-controlled:` 与「米游社风控熔断」是 IP 级已知状态，要等
+    冷却而不是重试——把它当脏就是自持循环（2026-12-24 复盘：每天开机必撞）；
+    其余 `failed:` 才算真失败，才值得重抓。
+    """
+    text = str(value or "")
+    if text.startswith("ok"):
+        return False
+    if text.startswith("risk-controlled") or "风控熔断" in text:
+        return False
+    return True
 
 
 class ActivitiesViewMixin:
@@ -77,11 +94,20 @@ class ActivitiesViewMixin:
             self._activities_last_request_ts = ""
             return
 
+        # 冷却期回退时 fetch_all 只回缓存（一个请求都没发），日志必须说实话，
+        # 否则复盘时会把"沿用缓存"读成"又抓了一轮"
+        doc = doc or {}
         self._set_game_activities(doc)
-        logger.info(
-            "[Bridge] 活动抓取完成：%d 条（来源 %s）",
-            len(doc.get("activities") or []), doc.get("sources"),
-        )
+        if miyousho_in_cooldown(doc, datetime.now()):
+            logger.info(
+                "[Bridge] 米游社风控冷却中（至 %s），本轮沿用缓存 %d 条、不发请求",
+                doc.get(COOLDOWN_UNTIL_KEY), len(doc.get("activities") or []),
+            )
+        else:
+            logger.info(
+                "[Bridge] 活动抓取完成：%d 条（来源 %s）",
+                len(doc.get("activities") or []), doc.get("sources"),
+            )
         self._activities_refreshing = False
         self._maybe_remind_ending_soon(doc)
 
@@ -123,13 +149,19 @@ class ActivitiesViewMixin:
 
     @staticmethod
     def _cache_stale_for_auto(doc: dict) -> bool:
-        """启动自动刷新的判定：缓存缺 fetched_at 或抓取日不是今天或带失败源。
+        """启动自动刷新的判定：缓存缺 fetched_at 或抓取日不是今天或带真失败源。
 
         只判「日期不同」而非小时数——启动场景下昨天的数据也要重抓（活动
         截止状态会变），凌晨跑批的机器才依赖 6h 新鲜窗口由 fetch_all 兜底。
+
+        2026-12-24：米游社 1034 是 IP 级持久状态，不能当"失败需重试"——
+        risk-controlled /「米游社风控熔断」标记不算脏，冷却期直接判新鲜。
+        否则每次开机都为一轮注定撞墙的全量抓取买单（复盘：每天稳定撞两次）。
         """
         fetched = str(doc.get("fetched_at") or "")[:10]
         if fetched != datetime.now().strftime("%Y-%m-%d"):
             return True
+        if miyousho_in_cooldown(doc, datetime.now()):
+            return False
         sources = doc.get("sources") or {}
-        return any(not str(v).startswith("ok") for v in sources.values())
+        return any(_source_needs_retry(v) for v in sources.values())

@@ -338,9 +338,13 @@ def main():
         return mock.MagicMock()
 
     def fake_ok(name):
+        # 截止时间必须相对"真实当前时钟"取未来：_fetch_all_unlocked 的
+        # _still_valid 用 datetime.now() 过滤，写死日期会让套件随日历腐烂
+        # （2026-12-24 实测：写死 12-20 后本段三条断言全红，与代码改动无关）
+        future_end = (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d %H:%M")
         return lambda client, t: [{
             "game": name, "title": f"{name}活动", "source": "stub",
-            "url": "", "start": "2026-12-01 00:00", "end": "2026-12-20 00:00",
+            "url": "", "start": "2026-12-01 00:00", "end": future_end,
             "context": "x",
         }]
 

@@ -148,7 +148,11 @@ def test_runner_end_to_end():
             tmp, (True, "x"), {"version": "4.0", "open_at": OPEN_FUTURE})
         check("新版本未开服 → 顺延且不执行", ok4 and n4 == 0 and "未开服" in msg4, (ok4, n4, msg4))
         # 日历不可用 + 无记录 → 到期执行
-        ok5, _, _, n5 = _run_flow_env(tmp / "b", (True, "ok"), None)
+        # 2026-12-24：原先靠「真实日历取不到」来造这个场景，但套件注入了 now=11-12，
+        # 真实日历一旦公告了 open_at 更晚的新版本就会先被「未开服顺延」拦掉（当天
+        # 就红了）。改成显式把日历打桩成不可用，别让网络数据左右这条断言。
+        with mock.patch.object(btr, "_fetch_update_info", return_value=None):
+            ok5, _, _, n5 = _run_flow_env(tmp / "b", (True, "ok"), None)
         check("日历不可用+无记录 → 到期执行", ok5 and n5 == 1, (ok5, n5))
 
 
@@ -212,9 +216,8 @@ def test_dispatch_layer():
 
 def test_wiring_static():
     print("[7] 接线静态锁：调用点/收尾补漏/清场")
-    check("注册表：HonkaiStarRail → HSR_VERSION_SHOP",
-          tbr._EXTRA_VERSION_CYCLE_FLOWS.get("HonkaiStarRail")
-          == (("HSR_VERSION_SHOP", "崩铁戏言成真商店"),))
+    check("注册表：HonkaiStarRail 包含 HSR_VERSION_SHOP",
+          ("HSR_VERSION_SHOP", "崩铁戏言成真商店") in tbr._EXTRA_VERSION_CYCLE_FLOWS.get("HonkaiStarRail", ()))
     check("runner 映射", tbr._EXTRA_VERSION_CYCLE_RUNNERS.get("HSR_VERSION_SHOP")
           is btr.run_hsr_version_shop_background)
     src = (PROJECT_ROOT / "src/game_auto/runtime/task_batch_runner.py").read_text(encoding="utf-8")

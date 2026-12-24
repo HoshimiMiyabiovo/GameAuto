@@ -182,6 +182,23 @@ def test_text_matrix():
           bt.classify_trial_page(_items(*team_frame_with_trait)))
     check("技能浮层帧带「异核技能」不判特性介绍弹窗（两族互斥）",
           bt.classify_trial_page(_items(*SKILL_INTRO_FRAME)) == "skill_intro")
+    # 2026-12-24 #1019：崔远之特性弹窗自带「异核技能」描述但无主动/自动技能，
+    # 必须判 trait_intro（改前被裸排除词「异核技能」误拦落 unknown）。
+    cui_trait_frame = [
+        "崔远之", "游徒", "(输出·爆发)",
+        "拥有较强的爆发输出能力",
+        "可积攒“恶念”进入鬼手强化的形态，大幅提高自身伤害能力",
+        "【鬼枪上膛】/【生死予夺】技能形态下“恶念”随时间消耗",
+        "异核技能造成高额伤害，并在一段时间内不消耗“恶念”",
+        "25000001", "305-00-00001",
+    ]
+    check("#1019 崔远之特性弹窗分类为 trait_intro",
+          bt.classify_trial_page(_items(*cui_trait_frame)) == "trait_intro",
+          bt.classify_trial_page(_items(*cui_trait_frame)))
+    ranger_skill_frame = ["游徒", "主动技能造成范围伤害", "异核技能造成高额伤害"]
+    check("游徒技能浮层帧仍分类为 skill_intro（两族互斥）",
+          bt.classify_trial_page(_items(*ranger_skill_frame)) == "skill_intro",
+          bt.classify_trial_page(_items(*ranger_skill_frame)))
 
     # 2026-12-06 #675：目标制 HUD（教学关暂停帧）判 battle；双证据缺一不可
     got = bt.classify_trial_page(_items(*TRIAL_BATTLE_PAUSED_FRAME))

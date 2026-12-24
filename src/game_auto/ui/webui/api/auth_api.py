@@ -53,9 +53,9 @@ def login(payload: LoginIn, request: Request, response: Response):
         return JSONResponse(status_code=401, content={"ok": False, "error": "账号或密码错误"})
     token = create_session(uname)
     webui_logger.info("[WebUI][登录] 成功 ip=%s user=%s", ip, uname)
-    # HttpOnly Cookie + 返回 token 供 JS 存储
+    # 仅通过 HttpOnly Cookie 下发会话凭据，不再在响应体透传明文 token
     response.set_cookie("webui_token", token, httponly=True, samesite="lax", max_age=12*3600, path="/")
-    return {"ok": True, "token": token}
+    return {"ok": True}
 
 @router.post("/logout")
 def logout(request: Request, response: Response):

@@ -2,14 +2,38 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List, Optional, Sequence
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set
 
 from ..settings.paths import is_production_data_path, is_test_process
 from ..services.file_ownership import ensure_owner_full_control
 
 _logger = logging.getLogger("GameAutomation.WorkflowDB")
+
+# 模块级初始化缓存：同一规范化库路径在进程生命周期内只执行一次建表、
+# WAL 切换与 Win32 ACL 修正，避免高频实例化重复申请写锁与做权限检查。
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_PATHS: Set[str] = set()
+
+
+def _normalize_db_path(db_path: str) -> Optional[str]:
+    """规范化数据库路径作为初始化缓存键；内存库返回 None（不缓存）。"""
+    raw = os.fspath(db_path)
+    if not raw or raw == ":memory:":
+        return None
+    if isinstance(raw, str) and raw.startswith("file:") and "mode=memory" in raw:
+        return None
+    return os.path.normcase(os.path.realpath(os.path.abspath(raw)))
+
+
+def _db_file_exists_nonempty(db_path: str) -> bool:
+    """检查数据库文件仍存在且非空，防止文件被删或清空后误跳过初始化。"""
+    try:
+        return os.path.getsize(db_path) > 0
+    except OSError:
+        return False
 
 
 class WorkflowDB:
@@ -21,13 +45,25 @@ class WorkflowDB:
 
     def __init__(self, db_path: str):
         self.db_path = db_path
-        os.makedirs(os.path.dirname(db_path), exist_ok=True) if os.path.dirname(db_path) else None
-        self._init_schema()
-        self._enable_wal()
-        # 提权进程首次建库时 workflow.sqlite3 默认归 Administrators 组，普通权限下
-        # 备份/删除会受限；建库后立刻把主库与可能存在的 wal/shm 边车归给登录用户。
-        for suffix in ("", "-wal", "-shm"):
-            ensure_owner_full_control(f"{db_path}{suffix}")
+        norm_path = _normalize_db_path(db_path)
+        if norm_path is None:
+            # 内存库每次连接都是独立空库，不做进程级缓存
+            self._init_schema()
+            return
+        with _INIT_LOCK:
+            if norm_path in _INITIALIZED_PATHS and _db_file_exists_nonempty(db_path):
+                return
+            db_dir = os.path.dirname(db_path)
+            if db_dir:
+                os.makedirs(db_dir, exist_ok=True)
+            self._init_schema()
+            self._enable_wal()
+            # 提权进程首次建库时 workflow.sqlite3 默认归 Administrators 组，普通权限下
+            # 备份/删除会受限；建库后立刻把主库与可能存在的 wal/shm 边车归给登录用户。
+            for suffix in ("", "-wal", "-shm"):
+                ensure_owner_full_control(f"{db_path}{suffix}")
+            if _db_file_exists_nonempty(db_path):
+                _INITIALIZED_PATHS.add(norm_path)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -40,6 +76,9 @@ class WorkflowDB:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         try:
+            # 受限 TEMP 环境下 ORDER BY / 临时表落盘会触发 unable to open database file，
+            # 强制使用内存临时存储（详见 docs/conventions/01-workflow.md）。
+            conn.execute("PRAGMA temp_store = MEMORY")
             yield conn
             conn.commit()
         except Exception:
@@ -304,6 +343,15 @@ class WorkflowDB:
                 ),
             )
             return int(cur.lastrowid)
+
+    def get_image_template_path(self, template_key: str) -> Optional[str]:
+        """按 template_key 查询模板图片路径；不存在或为空时返回 None。"""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT image_path FROM image_templates WHERE template_key = ? LIMIT 1",
+                (template_key,),
+            ).fetchone()
+            return str(row["image_path"]) if row and row["image_path"] else None
 
     def upsert_resolution_profile(self, profile: Dict[str, Any]) -> int:
         with self._connect() as conn:
@@ -979,30 +1027,22 @@ class WorkflowDB:
                        gi.source_path,
                        gi.imported_at,
                        gi.total_records,
-                       COUNT(*) AS import_count
+                       latest.import_count AS import_count
                 FROM gacha_imports gi
                 INNER JOIN (
-                    SELECT uid, MAX(id) AS latest_id
+                    SELECT uid,
+                           MAX(id) AS latest_id,
+                           COUNT(*) AS import_count
                     FROM gacha_imports
                     WHERE game_code = ?
                     GROUP BY uid
                 ) latest ON latest.latest_id = gi.id
                 WHERE gi.game_code = ?
-                GROUP BY gi.uid, gi.lang, gi.timezone, gi.source_path, gi.imported_at, gi.total_records
                 ORDER BY gi.imported_at DESC, gi.uid ASC
                 """,
                 (game_code, game_code),
             ).fetchall()
-            results: List[Dict[str, Any]] = []
-            for row in rows:
-                import_count_row = conn.execute(
-                    "SELECT COUNT(*) AS count FROM gacha_imports WHERE game_code = ? AND uid = ?",
-                    (game_code, row["uid"]),
-                ).fetchone()
-                item = dict(row)
-                item["import_count"] = int(import_count_row["count"] if import_count_row else 0)
-                results.append(item)
-            return results
+            return [dict(row) for row in rows]
 
     def get_latest_gacha_import(self, game_code: str, uid: str) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:

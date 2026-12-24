@@ -109,12 +109,22 @@ def update_log_config() -> bool:
     cfg = cfg_manager.load()
     log_cfg = cfg.get("log") if isinstance(cfg.get("log"), dict) else {}
     current = str(log_cfg.get("dir") or "").replace("\\", "/").strip("/")
-    if current == "logs":
-        log_cfg["dir"] = "data/logs"
-        cfg["log"] = log_cfg
-        cfg_manager.save(cfg)
-        return True
-    return False
+    if current != "logs":
+        return False
+
+    changed = False
+
+    def _apply(live_cfg: dict) -> None:
+        nonlocal changed
+        live_log = live_cfg.get("log") if isinstance(live_cfg.get("log"), dict) else {}
+        cur = str(live_log.get("dir") or "").replace("\\", "/").strip("/")
+        if cur == "logs":
+            live_log["dir"] = "data/logs"
+            live_cfg["log"] = live_log
+            changed = True
+
+    cfg_manager.update_config(_apply)
+    return changed
 
 
 def main() -> int:

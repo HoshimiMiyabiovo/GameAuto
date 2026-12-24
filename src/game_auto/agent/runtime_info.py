@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import tempfile
@@ -16,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+LOGGER = logging.getLogger("GameAutomation.Agent")
 RUNTIME_FILE_ENV = "GAMEAUTO_AGENT_RUNTIME_FILE"
 DEFAULT_HOST = "127.0.0.1"
 
@@ -49,8 +51,8 @@ def write_runtime_info(info: Dict[str, Any], path: Optional[Path] = None) -> Pat
 
             ensure_owner_full_control(tmp)
             ensure_owner_full_control(target.parent)
-        except Exception:
-            pass
+        except Exception as exc:
+            LOGGER.debug("[Agent] 归还发现文件属主失败（不阻断写入）: %s", exc)
         os.replace(tmp, target)
     except Exception:
         try:

@@ -133,30 +133,35 @@ def test_wiring():
     print("[6] 接线锚点")
     import inspect
 
-    # 接线锚点例外：巨型入口函数（execute_task/_monitor_game/_run_single_task）
+    # 接线锚点例外：巨型入口函数（execute_task_outcome/_monitor_game/_run_single_task）
     # 无法在测试里真调用，允许 inspect.getsource 检查稳定标识符
     monitor_src = inspect.getsource(ac.AutomationController._monitor_game)
-    check("_monitor_game 轮询 poll_stall", "poll_stall" in monitor_src)
-    check("_monitor_game 返回 bettergi_stall", '"bettergi_stall"' in monitor_src)
+    check("_monitor_game 统一轮询 run.poll_monitors", "poll_monitors" in monitor_src)
+    check("BetterGIStallMonitor 适配器暴露 poll_stall 与 bettergi_stall",
+          "poll_stall" in inspect.getsource(ac.BetterGIStallMonitor)
+          and ac.BetterGIStallMonitor.end_reason == "bettergi_stall")
 
-    execute_src = inspect.getsource(ac.AutomationController.execute_task)
-    check("execute_task finally 清理挂载", "active_bettergi_monitor = None" in execute_src)
+    execute_src = inspect.getsource(ac.AutomationController.execute_task_outcome)
+    check("execute_task_outcome 挂载 monitors 到 TaskRun", "run.attach(" in execute_src)
+    check("execute_task_outcome finally 关闭 TaskRun", "run.close()" in execute_src)
     # 状态文案映射自 2026-12-12 execute_task 拆分起在 _settle_task_result 里
     settle_src = inspect.getsource(ac.AutomationController._settle_task_result)
     check("结果判定 helper 映射 bettergi_stall 状态", '"bettergi_stall"' in settle_src)
-    check("execute_task 接入结果判定 helper", "_settle_task_result" in execute_src)
+    check("execute_task_outcome 接入结果判定 helper", "_settle_task_result" in execute_src)
 
     init_src = inspect.getsource(ac.AutomationController.__init__)
-    check("__init__ 初始化挂载槽", "active_bettergi_monitor" in init_src)
+    check("__init__ 初始化 _current_run 槽", "_current_run" in init_src)
 
-    # 2026-12-12 起常规脚本分支拆进 _run_monitored_stage：挂载/清理锚点跟过去，
-    # _run_single_task 只保留编排，用"调用了执行阶段"的锚点防回退。
+    # 2026-12-12 起常规脚本分支拆进 _run_monitored_stage；2026-12-24 起改为经
+    # monitors 参数把 BetterGIStallMonitor 交给 TaskRun 生命周期统一管理与卸载。
     runner_src = inspect.getsource(tbr._run_single_task)
-    monitor_src = inspect.getsource(tbr._run_monitored_stage)
+    mon_stage_src = inspect.getsource(tbr._run_monitored_stage)
     check("单任务入口只做编排（调用 _execute_task_stage）",
           "_execute_task_stage" in runner_src)
-    check("批次挂载 monitor", "active_bettergi_monitor = bettergi_monitor" in monitor_src)
-    check("批次 finally 清理挂载", "active_bettergi_monitor = None" in monitor_src)
+    check("批次经 BetterGIStallMonitor 传入", "BetterGIStallMonitor" in mon_stage_src)
+    check("批次走 run_task_with_outcome 统一拆除", "run_task_with_outcome" in mon_stage_src)
+    check("批次不再直接写 active_bettergi_monitor",
+          "active_bettergi_monitor =" not in mon_stage_src)
 
     factory_src = inspect.getsource(bm.start_bettergi_log_monitor)
     check("工厂读取 stall_threshold_sec", "stall_threshold_sec" in factory_src)
@@ -267,13 +272,13 @@ def test_evidence_wiring():
     # 锚点例外：监控循环无法在测试里真跑，用 getsource 的顺序断言锁住关键不变量
     timeout_frag = src[src.find("游戏监控超时"):]
     check("timeout 出口先截图后杀进程",
-          timeout_frag.find("_capture_monitor_evidence") < timeout_frag.find("_kill_related_processes"))
-    stall_frag = src[src.find("BetterGI 等待主界面停滞"):]
-    check("bettergi_stall 出口先截图后杀进程",
-          stall_frag.find("_capture_monitor_evidence") < stall_frag.find("_kill_related_processes"))
-    unconfirmed_frag = src[src.find("游戏进程已退出，但脚本未确认"):]
+          0 <= timeout_frag.find("_capture_monitor_evidence") < timeout_frag.find("_kill_related_processes"))
+    stall_frag = src[src.find("run.poll_monitors()"):]
+    check("监控器中止出口先截图后杀进程",
+          0 <= stall_frag.find("_capture_monitor_evidence") < stall_frag.find("_kill_related_processes"))
+    unconfirmed_frag = src[src.find("游戏进程已退出，但脚本本次没有产出报告"):]
     check("game_exited_unconfirmed 出口先截图后杀进程",
-          unconfirmed_frag.find("_capture_monitor_evidence") < unconfirmed_frag.find("_kill_related_processes"))
+          0 <= unconfirmed_frag.find("_capture_monitor_evidence") < unconfirmed_frag.find("_kill_related_processes"))
 
 
 def main():

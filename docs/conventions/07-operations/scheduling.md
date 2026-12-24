@@ -198,6 +198,13 @@
   app_key=`NevernessToEverness`（日历源是官网公告，版本号形如 1.6）。与 NTE_MONTHLY
   （集市兑换 → 迷迭兑换，自然月）互不影响。回归
   `tests/suite_nte_hunter_exchange_20261220.py`。
+- **第四个版本周期流程：异环版本七日签到（`NTE_VERSION_SIGNIN`，2026-12-24）**。主世界
+  `F4` 活动 → 左栏「限时 → 环期赠礼」累计签到 7 天送十连。`_version_shop_open` /
+  `_run_version_cycle_flow` 新增可选 `open_delay_days`（默认 0，现有流程零变化）；
+  `NTE_VERSION_SIGNIN` 取 `open_delay_days=6`（开服当天算第 1 天，第 7 个自然日起放行，
+  如 12-17 开服 → 12-23 起领），只有 7/7 全「已领取」才写 `version_cycle:NTE_VERSION_SIGNIN`。
+  口径见 [04-game-flows/yihuan.md](../04-game-flows/yihuan.md)，回归
+  `tests/suite_nte_version_signin_20261224.py`。
 
 ## 外部脚本交接进度监控（2026-12-20 定案，12-21 落地）
 

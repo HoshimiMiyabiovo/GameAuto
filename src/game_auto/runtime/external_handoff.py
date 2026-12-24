@@ -36,7 +36,7 @@ import os
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..services.march7th_paths import _iter_option_paths, _launcher_root
 from ..services.safe_log import safe_debug

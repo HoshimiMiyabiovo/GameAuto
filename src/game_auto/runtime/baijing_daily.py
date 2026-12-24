@@ -886,7 +886,8 @@ def run_baijing_daily_vision_flow(
             },
         )
     logger.info(
-        '[白荆回廊·日常] 视觉版日常流程完成: %s 活跃度 %s/%s（领满线 %s） 周常领取=%s 叶脉联结领取=%s 免费礼包=%s(%s) 免费单抽=%s(%s) 回主界面=%s',
+        '[白荆回廊·日常] 视觉版日常流程完成: %s 活跃度 %s/%s（领满线 %s） '
+        '周常领取=%s 叶脉联结领取=%s 免费礼包=%s(%s) 免费单抽=%s(%s) 回主界面=%s',
         message,
         summary['activity_earned'],
         summary['activity_max'],
