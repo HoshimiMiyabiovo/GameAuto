@@ -45,7 +45,7 @@ IMPORT_NAME_BY_PACKAGE: Dict[str, str] = {
 # requirements.txt 不可读时的兜底（打包/裁剪环境）。正常源码运行不会走到。
 _FALLBACK_PIP_PACKAGES: Tuple[str, ...] = (
     "psutil", "pyautogui", "pytesseract", "pywin32", "opencv-python", "Pillow",
-    "flet", "PySide6", "pyhuskarui", "browser-cookie3", "qrcode", "openpyxl",
+    "PySide6", "pyhuskarui", "browser-cookie3", "qrcode", "openpyxl",
     "rsa", "genshin", "pycryptodome", "pynput", "fastapi", "uvicorn", "websockets",
     "pydantic", "onnxruntime-gpu", "windows-capture", "numpy",
 )

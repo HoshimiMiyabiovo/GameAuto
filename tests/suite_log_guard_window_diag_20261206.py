@@ -45,6 +45,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 import game_auto.runtime.automation_controller as act  # noqa: E402
+import game_auto.runtime.controller.logging_queue as lq  # noqa: E402
 import game_auto.runtime.foreground_flow_runner as ffr  # noqa: E402
 import game_auto.runtime.flow_diagnostics as flow_diag  # noqa: E402
 
@@ -60,6 +61,12 @@ def check(label, ok, detail=None):
 
 
 
+# 2026-12-25 controller 拆分：日志队列实现搬到 runtime/controller/logging_queue.py，
+# automation_controller 只是门面重导出（导入时取值，之后不再同步）。
+# 本套件要 patch 实现本体并读它的全局，所以统一打到 lq 上。
+_IMPL = lq
+
+
 def _cleanup_logger(logger):
     """测试收尾：清掉测试挂上去的 handler，恢复模块全局。"""
     for h in logger.handlers[:]:
@@ -68,8 +75,8 @@ def _cleanup_logger(logger):
             h.close()
         except Exception:
             pass
-    listener = act._LOG_LISTENER
-    act._LOG_LISTENER = None
+    listener = _IMPL._LOG_LISTENER
+    _IMPL._LOG_LISTENER = None
     if listener is not None:
         try:
             listener.stop()
@@ -85,10 +92,10 @@ def _cleanup_logger(logger):
 def test_rebuild_atomicity():
     print("[2] _rebuild_log_queue 原子性：file handler 构造失败不断流")
     logger = logging.getLogger("GameAutomation")
-    with patch.object(act, "_file_log_disabled", return_value=True), \
-         patch.object(act, "_LOG_GUARD_STOP", threading.Event()):
-        act._rebuild_log_queue(logger)
-        old_listener = act._LOG_LISTENER
+    with patch.object(_IMPL, "_file_log_disabled", return_value=True), \
+         patch.object(_IMPL, "_LOG_GUARD_STOP", threading.Event()):
+        _IMPL._rebuild_log_queue(logger)
+        old_listener = _IMPL._LOG_LISTENER
         check("重建后 logger 上有 QueueHandler",
               any(h.__class__.__name__ == "QueueHandler" for h in logger.handlers),
               [h.__class__.__name__ for h in logger.handlers])
@@ -99,23 +106,23 @@ def test_rebuild_atomicity():
             def __init__(self, *a, **k):
                 raise OSError("模拟文件被独占锁住")
 
-        with patch.object(act, "_file_log_disabled", return_value=False), \
-             patch.object(act, "LOG_FILE", str(Path(tempfile.gettempdir()) / "guard_test.log")), \
-             patch.object(act, "TimedRotatingFileHandler", _Boom):
+        with patch.object(_IMPL, "_file_log_disabled", return_value=False), \
+             patch.object(_IMPL, "LOG_FILE", str(Path(tempfile.gettempdir()) / "guard_test.log")), \
+             patch.object(_IMPL, "OwnedTimedRotatingFileHandler", _Boom):
             raised = False
             try:
-                act._rebuild_log_queue(logger)
+                _IMPL._rebuild_log_queue(logger)
             except OSError as exc:
                 raised = "独占" in str(exc)
             except Exception:
                 raised = False
             check("构造失败时异常向调用方抛出（WebUI 懒初始化会看到真实错误）", raised)
         check("构造失败后 _LOG_LISTENER 仍是旧对象（未被动过）",
-              act._LOG_LISTENER is old_listener,
-              f"{act._LOG_LISTENER!r} vs {old_listener!r}")
+              _IMPL._LOG_LISTENER is old_listener,
+              f"{_IMPL._LOG_LISTENER!r} vs {old_listener!r}")
         check("构造失败后 logger 上 QueueHandler 仍在（日志继续可用）",
               any(h.__class__.__name__ == "QueueHandler" for h in logger.handlers))
-        check("构造失败后旧 listener 判活", act._log_listener_alive())
+        check("构造失败后旧 listener 判活", _IMPL._log_listener_alive())
         logger.info("[guard_test] 断流防护验证：这条应能正常入队并被旧 listener 消费")
     _cleanup_logger(logger)
 
@@ -129,22 +136,22 @@ def test_listener_alive():
     class _FakeListener:
         _monitor = dead
 
-    with patch.object(act, "_LOG_LISTENER", _FakeListener()):
-        check("monitor 已死的 listener 判假", act._log_listener_alive() is False)
-    with patch.object(act, "_LOG_LISTENER", None):
-        check("listener 为 None 判假", act._log_listener_alive() is False)
-    with patch.object(act, "_LOG_LISTENER", object()):
+    with patch.object(_IMPL, "_LOG_LISTENER", _FakeListener()):
+        check("monitor 已死的 listener 判假", _IMPL._log_listener_alive() is False)
+    with patch.object(_IMPL, "_LOG_LISTENER", None):
+        check("listener 为 None 判假", _IMPL._log_listener_alive() is False)
+    with patch.object(_IMPL, "_LOG_LISTENER", object()):
         # 拿不到 _monitor 引用时不误判（QueueListener 启动初期 _monitor 尚未赋值）
-        check("无 _monitor 属性时判真（不误杀）", act._log_listener_alive() is True)
+        check("无 _monitor 属性时判真（不误杀）", _IMPL._log_listener_alive() is True)
 
     # _stop_log_listener 必须先置位哨兵停止令（否则退出时哨兵会把 listener 重挂回来）
-    stop_event_backup = act._LOG_GUARD_STOP
+    stop_event_backup = _IMPL._LOG_GUARD_STOP
     try:
-        act._LOG_GUARD_STOP = threading.Event()
-        act._stop_log_listener()
-        check("_stop_log_listener 置位哨兵停止令", act._LOG_GUARD_STOP.is_set())
+        _IMPL._LOG_GUARD_STOP = threading.Event()
+        _IMPL._stop_log_listener()
+        check("_stop_log_listener 置位哨兵停止令", _IMPL._LOG_GUARD_STOP.is_set())
     finally:
-        act._LOG_GUARD_STOP = stop_event_backup
+        _IMPL._LOG_GUARD_STOP = stop_event_backup
 
 
 class _FakeProc:

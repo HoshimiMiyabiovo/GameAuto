@@ -3,7 +3,7 @@
 import json
 import subprocess
 import threading
-from typing import Dict, List, Optional
+from typing import ClassVar, Dict, List, Optional
 
 from PySide6.QtCore import Slot
 
@@ -567,7 +567,7 @@ class AutomationView:
 
     # ── 薅羊毛集合 slots ─────────────────────────────────────────
 
-    _WOOL_FLOW_META = {
+    _WOOL_FLOW_META: ClassVar[Dict[str, str]] = {
         "MINIMAX": "MiniMax Code 每日签到",
         "WORKBUDDY": "WorkBuddy 每日领取",
         "TRAE": "Trae CN 每日签到",
@@ -580,6 +580,7 @@ class AutomationView:
         "DOUBAOWORK": "豆包工作 每日签到",
         "LINGXI": "灵犀AI助手 每日算力豆",
         "AUTOCLAW": "AutoClaw 每日打开",
+        "SCNET": "SCNet 计算服务 每日领取",
     }
 
     @Slot(result=str)
@@ -842,6 +843,8 @@ class AutomationView:
             # 批次开始即起算「最近任务动静」；启动前签到阶段也算动静
             self._post_run().note_progress()
 
+            from ...runtime import task_batch_runner as _tbr  # noqa: F401  注册默认批次执行器
+
             runner = BatchRunner(
                 controller,
                 _BridgeBatchObserver(self),
@@ -948,10 +951,6 @@ class AutomationView:
         两条触发线：收尾推迟满 30min，或批次中途 30min 无任务动静且缓冲非空。
         """
         self._post_run().check_stuck()
-
-    def _finalize_run_actions(self) -> bool:
-        """当天全部任务结束后的统一收尾（实现在 services/post_run.py）。"""
-        return self._post_run().finalize()
 
     def _schedule_pending_shutdown(self, generation: Optional[int] = None) -> bool:
         return self._post_run().schedule_pending_shutdown(generation)

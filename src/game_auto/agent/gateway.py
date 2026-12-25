@@ -21,7 +21,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Annotated, Any, Dict, Optional
 
 from fastapi import Body, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -279,7 +279,7 @@ def create_app(
     # ── 批次控制 ──
 
     @app.post(API_PREFIX + "/run")
-    def run(payload: Optional[Dict[str, Any]] = Body(default=None)):
+    def run(payload: Annotated[Optional[Dict[str, Any]], Body()] = None):
         _require_control()
         data = payload or {}
         if not isinstance(data, dict):
@@ -310,7 +310,7 @@ def create_app(
         return {"ok": True, **host.skip()}
 
     @app.post(API_PREFIX + "/reload")
-    def reload(payload: Optional[Dict[str, Any]] = Body(default=None)):
+    def reload(payload: Annotated[Optional[Dict[str, Any]], Body()] = None):
         """受控重启：异步投递主线程，立即返回 accepted/reloading；token 会轮换。"""
         _require_control()
         data = payload or {}
@@ -321,7 +321,7 @@ def create_app(
     # ── 输入租约与干预 ──
 
     @app.post(API_PREFIX + "/input/lease")
-    def acquire_lease(payload: Optional[Dict[str, Any]] = Body(default=None)):
+    def acquire_lease(payload: Annotated[Optional[Dict[str, Any]], Body()] = None):
         _require_input()
         data = payload or {}
         if not isinstance(data, dict):
@@ -329,7 +329,7 @@ def create_app(
         return {"ok": True, **host.acquire_lease(ttl_sec=data.get("ttl_sec"))}
 
     @app.post(API_PREFIX + "/input/release")
-    def release_lease(payload: Optional[Dict[str, Any]] = Body(default=None)):
+    def release_lease(payload: Annotated[Optional[Dict[str, Any]], Body()] = None):
         _require_input()
         data = payload or {}
         if not isinstance(data, dict):
@@ -337,7 +337,7 @@ def create_app(
         return {"ok": True, **host.release_lease(data.get("lease_id"))}
 
     @app.post(API_PREFIX + "/input/click")
-    def input_click(payload: Optional[Dict[str, Any]] = Body(default=None)):
+    def input_click(payload: Annotated[Optional[Dict[str, Any]], Body()] = None):
         _require_input()
         data = payload or {}
         if not isinstance(data, dict):
@@ -352,7 +352,7 @@ def create_app(
         return {"ok": True, **result}
 
     @app.post(API_PREFIX + "/input/click_text")
-    def input_click_text(payload: Optional[Dict[str, Any]] = Body(default=None)):
+    def input_click_text(payload: Annotated[Optional[Dict[str, Any]], Body()] = None):
         _require_input()
         data = payload or {}
         if not isinstance(data, dict):
@@ -367,7 +367,7 @@ def create_app(
         return {"ok": True, **result}
 
     @app.post(API_PREFIX + "/input/key")
-    def input_key(payload: Optional[Dict[str, Any]] = Body(default=None)):
+    def input_key(payload: Annotated[Optional[Dict[str, Any]], Body()] = None):
         _require_input()
         data = payload or {}
         if not isinstance(data, dict):

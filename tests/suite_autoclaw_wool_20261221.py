@@ -159,8 +159,10 @@ def test_configs():
 def test_wiring():
     print("[2] 接线锁：WOOL_FLOW_KEYS / 显示名 meta / 向导页 / 路径映射")
     check(f"WOOL_FLOW_KEYS 含 {KEY}", KEY in btr.WOOL_FLOW_KEYS, btr.WOOL_FLOW_KEYS)
-    check("WOOL_FLOW_KEYS 末位是 AUTOCLAW（2026-12-21 接入，后接入的不打断既有顺序）",
-          btr.WOOL_FLOW_KEYS[-1] == KEY, btr.WOOL_FLOW_KEYS)
+    check("WOOL_FLOW_KEYS 中 AUTOCLAW 在 SCNET 之前（2026-12-25 SCNET 接入后让出末位，末位锁移交 scnet 套件）",
+          "SCNET" in btr.WOOL_FLOW_KEYS
+          and btr.WOOL_FLOW_KEYS.index(KEY) < btr.WOOL_FLOW_KEYS.index("SCNET"),
+          btr.WOOL_FLOW_KEYS)
     check("schema 与 runner 同源", list(schema.WOOL_FLOW_KEYS) == list(btr.WOOL_FLOW_KEYS))
 
     from game_auto.ui.bridge_views.automation import AutomationView

@@ -129,16 +129,42 @@ ENTRY_TEXTS = ("进入游戏",)
 SHELL_ANCHORS = ("当前版本", "新世界")
 LOGIN_ANCHORS = ("使用其他账号登录", "退出")
 # 加载页：12-07 记的是「进入游戏中 xx%」，12-18 实机帧变成「加载游戏中 80.00%」
-# （同一轮加载前半段还是「正在初始化游戏 55.00%」，后半段换文案）。三种写法都要认——
-# 12-18 只认旧文案，加载帧掉到兜底的「公告」判据里被判成公告面板，45s 后被强杀
-# 在 80%（flow_failures #901）。
-LOADING_ANCHORS = ("进入游戏中", "加载游戏中", "加载中", "正在初始化", "初始化游戏")
-# 进度百分比行（`80%` / `55.00%` / `加载游戏中80.00%`）：必须是「短前缀 + 数字%」的
-# 独立进度条文本；公告/协议正文里的长句百分比不算。用于「进度还在涨就别止损」。
+# （同一轮加载前半段还是「正在初始化游戏 55.00%」，后半段换文案），12-25 版本更新后
+# 又出现「着色器渲染中 20.02%」「清理废弃资源文件」「删除废弃配置资源」「正在更新表数据」
+# 「正在同步资源」「校验预下载补丁文件」「正在为您准备加载游戏」。这些维护/初始化画面
+# 同帧必带 `%` 或 `资源版本`，一起认才能避免掉进「公告/未知页面」误判。
+LOADING_ANCHORS = (
+    "进入游戏中",
+    "加载游戏中",
+    "加载中",
+    "正在初始化",
+    "初始化游戏",
+    "着色器渲染中",
+    "清理废弃资源文件",
+    "删除废弃配置资源",
+    "正在更新表数据",
+    "正在同步资源",
+    "校验预下载补丁文件",
+    "正在为您准备加载游戏",
+)
+# 进度百分比行：
+# ① 非锚点行仍走严格正则（`80%` / `55.00%` / `加载进度校验中80.00%`）：必须是
+#   「短前缀 + 数字%」的独立进度条文本；公告/协议正文里的长句百分比不算。
+# ② 命中已知 `LOADING_ANCHORS` 的行允许长前缀、尾随提示（「，可能需要几分钟…」）
+#   和逗号小数点（`60,30%`）——12-25 实机「着色器渲染中 20.02%，可能需要几分钟…」
+#   与「正在清理废弃资源文件，请稍候0.02%」都会被严格正则漏掉。
 LOADING_PROGRESS_RE = re.compile(r"^[^\d%]{0,8}(\d{1,3}(?:\.\d+)?)\s*%$")
+LOADING_ANCHOR_PERCENT_RE = re.compile(r"(\d{1,3}(?:[.,]\d+)?)\s*%")
 # 进度最后一次变化的时刻在这么久以内 → 认定加载仍在推进。加载页实机约 1 分钟，
 # 留 2 倍余量；真公告面板不会有进度条在涨。
 LOADING_PROGRESS_HOLD_SEC = 120.0
+# 加载/着色器/清理阶段确认有真实前进（新阶段或同阶段百分比严格上涨）时，允许把
+# `deadline` 往后顺延到 `now + LOADING_EXTEND_GRACE_SEC`，总顺延不超过
+# `MAX_LOADING_EXTEND_SEC`（15 分钟）。这样版本更新后的着色器渲染不会被 480s 固定预算
+# 半路强杀（12-25 #1032/#1039），进度真卡死或超封顶仍诚实超时收口。
+# 任务心跳在 `_sleep` 里每 0.25s 自动续拍，不会撞 600s 看门狗。
+LOADING_EXTEND_GRACE_SEC = 180.0
+MAX_LOADING_EXTEND_SEC = 900.0
 CHARACTER_SELECT_ANCHORS = ("登录展示", "资讯")
 # 主世界 HUD：默认按键提示 + 坐骑/技能图标，命中 2 个即算（UI 缩放/改键后仍稳）。
 MAIN_HUD_ANCHORS = ("跳跃", "冲刺", "上马", "承影")
@@ -528,20 +554,50 @@ def is_esc_menu(texts: Sequence[str]) -> bool:
     return sum(1 for t in texts or [] if str(t or "") in labels) >= ESC_MENU_GRID_MIN
 
 
+def _parse_percent_value(raw: str) -> Optional[float]:
+    try:
+        value = float(str(raw).replace(",", "."))
+    except ValueError:
+        return None
+    if 0.0 <= value <= 100.0:
+        return value
+    return None
+
+
+def parse_loading_progress(items: Sequence[Dict[str, Any]]) -> Optional[Tuple[str, float]]:
+    """提取加载/维护阶段进度 `(阶段标签, 百分比)`；没有返回 None。
+
+    优先匹配 `LOADING_ANCHORS` 行（允许长前缀、尾随提示和逗号小数点），避免同帧里
+    `Neac Protect Starting 31%` 抢走 `正在初始化游戏60.30%` 的百分比引发来回震荡。
+    非锚点行退回严格的 `LOADING_PROGRESS_RE`，挡住公告正文里的百分比长句。
+    """
+    texts = _stage_texts(items)
+    for text in texts:
+        for anchor in LOADING_ANCHORS:
+            if anchor in text:
+                match = LOADING_ANCHOR_PERCENT_RE.search(text)
+                if match:
+                    val = _parse_percent_value(match.group(1))
+                    if val is not None:
+                        return (anchor, val)
+    for text in texts:
+        match = LOADING_PROGRESS_RE.match(text)
+        if match:
+            val = _parse_percent_value(match.group(1))
+            if val is not None:
+                return ("progress", val)
+    return None
+
+
 def parse_loading_percent(items: Sequence[Dict[str, Any]]) -> Optional[float]:
     """取加载进度百分比（`加载游戏中80.00%` → 80.0）；没有进度行返回 None。
 
-    只认「短前缀 + 数字%」的整条进度文本：公告/协议正文里的百分比写在长句里，
-    前缀超长不匹配——否则公告面板会被当成"还在加载"，45s 止损永远不生效。
+    只认「已知加载/维护锚点行」或「短前缀 + 数字%」的独立进度文本：公告/协议
+    正文里的百分比写在长句里，不会误采信——否则公告面板会被当成"还在加载"，
+    45s 止损永远不生效。
     """
-    for text in _stage_texts(items):
-        match = LOADING_PROGRESS_RE.match(text)
-        if match:
-            try:
-                return float(match.group(1))
-            except ValueError:
-                continue
-    return None
+    progress = parse_loading_progress(items)
+    return progress[1] if progress is not None else None
 
 
 def loading_progress_alive(now: float, changed_at: float) -> bool:
@@ -879,9 +935,12 @@ def _drive_to_main(
     last_items: List[Dict[str, Any]] = []
     logged_stage = ""
     shell_since: Optional[float] = None
-    # 加载进度：最新读到的百分比 + 它最后一次变化的时刻（进度在涨=资源还在装）。
+    # 加载进度：最新读到的百分比 + 最后变化时刻 + 各阶段已见最大进度（防 OCR 抖动）。
     loading_pct: Optional[float] = None
     loading_pct_at = 0.0
+    loading_stage_max: Dict[str, float] = {}
+    hard_deadline = deadline + max(0.0, float(MAX_LOADING_EXTEND_SEC))
+    extended_logged_at = 0.0
 
     while time.time() < deadline:
         if _stop(stop_check):
@@ -910,10 +969,32 @@ def _drive_to_main(
 
         # 进度采样与阶段判定解耦：即使这一帧被别的判据认走（12-18 就是被判成公告
         # 面板），只要进度条在涨，就说明游戏仍在加载，不该按「找不到按钮」止损。
-        pct = parse_loading_percent(items)
-        if pct is not None and pct != loading_pct:
-            loading_pct = pct
-            loading_pct_at = now
+        progress = parse_loading_progress(items)
+        pct_advanced = False
+        if progress is not None:
+            prog_label, pct = progress
+            if pct != loading_pct:
+                loading_pct = pct
+                loading_pct_at = now
+            prev_max = loading_stage_max.get(prog_label)
+            if prev_max is None or pct > prev_max:
+                loading_stage_max[prog_label] = pct
+                pct_advanced = True
+        # 仅在确实处于加载/维护页且看到真实前进（新阶段或百分比严格创新高）时顺延
+        # deadline：12-25 版本更新后的清理/着色器渲染超 480s 但仍在推进，不能半路强杀；
+        # 进度停住不再顺延，到点或达 hard_deadline 照常诚实超时收口。
+        if stage == STAGE_LOADING and pct_advanced and now + LOADING_EXTEND_GRACE_SEC > deadline:
+            new_deadline = min(hard_deadline, now + LOADING_EXTEND_GRACE_SEC)
+            if new_deadline > deadline:
+                deadline = new_deadline
+                if now - extended_logged_at >= 30.0:
+                    extended_logged_at = now
+                    logger.info(
+                        "[逆水寒] 加载/更新仍在推进（%s %.2f%%），顺延超时至最多 +%.0fs",
+                        progress[0],
+                        progress[1],
+                        max(0.0, hard_deadline - now),
+                    )
 
         if stage == STAGE_ACCOUNT_CONFLICT:
             # 「该账号已经登录，是否顶号？」：点右侧「确认」顶掉旧会话。这是登录

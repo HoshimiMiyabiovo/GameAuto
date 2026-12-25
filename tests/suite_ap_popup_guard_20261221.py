@@ -319,11 +319,18 @@ def test_guard_behaviour():
 def test_wiring():
     print("\n[D] 接线")
     src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "automation_controller.py").read_text(encoding="utf-8")
-    check("D1 监控阶段挂守卫", "_start_ap_popup_guard(" in src and "self._monitor_game(" in src)
+    # 2026-12-24 拆包后 `_monitor_game` / `_start_ap_popup_guard` 搬进 controller/monitor.py，
+    # 锚点跟着搬（门面仍是 automation_controller，守卫对象与开关在那里重导出）
+    monitor_src = (
+        PROJECT_ROOT / "src" / "game_auto" / "runtime" / "controller" / "monitor.py"
+    ).read_text(encoding="utf-8")
+    check("D1 监控阶段挂守卫",
+          "_start_ap_popup_guard(" in monitor_src and "def _monitor_game(" in monitor_src
+          and "self._monitor_game(" in src)
     check("D2 守卫经 TaskRun.attach 登记并在 finally 统一 close 卸载",
-          "ApPopupGuardMonitor(" in src and "run.attach(" in src
+          "ApPopupGuardMonitor(" in monitor_src and "run.attach(" in monitor_src
           and "finally:" in src and "run.close()" in src)
-    check("D3 只对蓝色星原挂", '"AzurPromilia"' in src and "AP_POPUP_GUARD_ENABLED" in src)
+    check("D3 只对蓝色星原挂", '"AzurPromilia"' in monitor_src and "AP_POPUP_GUARD_ENABLED" in src)
     guard_src = (PROJECT_ROOT / "src" / "game_auto" / "runtime" / "ap_popup_guard.py").read_text(encoding="utf-8")
     check("D4 守卫线程是 daemon（不许拖住进程退出）", "daemon=True" in guard_src)
     check("D5 轮询间隔是常量不是魔法数散落", "POLL_INTERVAL_SEC" in guard_src and "interval: float = POLL_INTERVAL_SEC" in guard_src)

@@ -267,7 +267,10 @@ def test_oksp_project():
     positions = {}
     missing = []
     for key in DEFAULT_ON + DEFAULT_OFF:
-        needle = f'_cfg_bool("{key}"'
+        # ok-sp 2026-12 起配置键改中文、英文键退为兼容别名：
+        # `_cfg_bool("商城月度采购", "Run Mall Monthly", True)`。英文名仍出现在
+        # run() 里作兜底，按它的出现位置判顺序即可。
+        needle = f'"{key}"'
         index = body.find(needle)
         positions[key] = index
         if index < 0:
@@ -293,18 +296,27 @@ def test_oksp_project():
         check("OneDragonTask.json 合法", False, exc)
         return
     check("OneDragonTask.json 是对象", isinstance(cfg, dict), type(cfg))
+    # 2026-12 ok-sp 改中文配置键（英文键作兼容兜底）。这里用别名表对应回去；
+    # 「默认关」的项在新 schema 里是「实验性项目」列表，关闭态就是不在列表里。
+    _ZH_ALIAS = {
+        "Run Mall Monthly": "商城月度采购",
+        "Run Todo Daily": "待办事项",
+        "Claim Mail": "邮箱领取",
+        "Run Estate": "城市地产收益",
+        "Run Stamina": "历练清体力",
+        "Run Detective Pass": "侦探行令",
+    }
     for key in DEFAULT_ON:
-        check(f"默认开：{key}", cfg.get(key) is True, cfg.get(key))
+        zh = _ZH_ALIAS.get(key)
+        value = cfg.get(zh) if zh else cfg.get(key)
+        check(f"默认开：{key}", value is True, value)
     for key in DEFAULT_OFF:
-        check(f"默认关：{key}", cfg.get(key) is False, cfg.get(key))
-    check("Max Dungeon Runs >= 1",
-          isinstance(cfg.get("Max Dungeon Runs"), int) and cfg["Max Dungeon Runs"] >= 1,
-          cfg.get("Max Dungeon Runs"))
-    check("Fight In Dungeon 是布尔", isinstance(cfg.get("Fight In Dungeon"), bool),
-          cfg.get("Fight In Dungeon"))
-    check("Dungeon Timeout > 0",
-          isinstance(cfg.get("Dungeon Timeout"), int) and cfg["Dungeon Timeout"] > 0,
-          cfg.get("Dungeon Timeout"))
+        zh = _ZH_ALIAS.get(key)
+        value = cfg.get(zh) if zh else cfg.get(key)
+        check(f"默认关：{key}", value is not True, value)
+    _experimental = cfg.get("实验性日常项目"), cfg.get("实验性活动项目")
+    check("实验性项目默认不掺进日常",
+          all(not item for item in _experimental), _experimental)
 
     check("OneDragonTask.json 不含本机盘符路径",
           re.search(r"[A-Za-z]:[\\/]", cfg_path.read_text(encoding="utf-8")) is None)

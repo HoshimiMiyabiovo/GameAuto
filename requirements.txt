@@ -9,7 +9,6 @@ pywin32>=306
 opencv-python>=4.8.0
 Pillow>=10.0.0
 # GUI 框架（PySide6 版本敏感：6.10 会炸 PyHuskarUI 的 QML，见 AGENTS.md）
-flet>=0.28.0
 PySide6>=6.8.3,<6.9
 pyhuskarui>=0.6.0
 browser-cookie3>=0.20.1

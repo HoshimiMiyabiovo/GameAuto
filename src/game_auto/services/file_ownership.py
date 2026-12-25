@@ -495,7 +495,7 @@ def _default_repair_targets() -> List[Path]:
     data/okww、data/reference、data/models 等第三方/素材大目录（okww 就有 3 万+文件）
     不扫：逐项改所有者会拖慢启动，安装器装完会自己递归修。
     """
-    from ..settings import paths as _paths
+    from ..settings import _layout as _paths
 
     targets: List[Path] = [
         _paths.APP_CONFIG_PATH,
@@ -601,7 +601,7 @@ def start_ownership_repair_async() -> Optional[threading.Thread]:
     if os.name != "nt":
         return None
     try:
-        from ..settings.paths import is_test_process
+        from ..settings._layout import is_test_process
 
         if is_test_process():
             return None

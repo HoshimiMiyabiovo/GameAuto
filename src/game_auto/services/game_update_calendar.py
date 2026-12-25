@@ -23,7 +23,7 @@ import threading
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ..settings.paths import CACHE_DIR
 from .file_ownership import ensure_owner_full_control
@@ -118,7 +118,10 @@ _SOURCES: Dict[str, Dict[str, Any]] = {
 }
 
 # app_key / game_key → 公告解析 key（崩铁用 "hsr"）。由 games 注册表的
-# update_key 生成，新增游戏不再需要手改这张表。
+# update_key 惰性生成，避免导入本模块即在顶层扫描 games 注册表。
+_APP_KEY_TO_GAME_CACHE: Optional[Dict[str, str]] = None
+
+
 def _build_app_key_to_game() -> Dict[str, str]:
     from ..games import iter_profiles
 
@@ -131,7 +134,18 @@ def _build_app_key_to_game() -> Dict[str, str]:
     return out
 
 
-APP_KEY_TO_GAME = _build_app_key_to_game()
+def _get_app_key_to_game() -> Dict[str, str]:
+    global _APP_KEY_TO_GAME_CACHE
+    if _APP_KEY_TO_GAME_CACHE is None:
+        _APP_KEY_TO_GAME_CACHE = _build_app_key_to_game()
+        globals()["APP_KEY_TO_GAME"] = _APP_KEY_TO_GAME_CACHE
+    return _APP_KEY_TO_GAME_CACHE
+
+
+def __getattr__(name: str) -> Any:
+    if name == "APP_KEY_TO_GAME":
+        return _get_app_key_to_game()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # 公告写法实测：
 #   原神：〓更新时间〓 2026/09/23 06:00 开始，预计5个小时完成
@@ -192,7 +206,8 @@ _MEM_CACHE: Optional[Dict[str, Any]] = None
 def _normalize_app_key(app_key: str) -> Optional[str]:
     if not app_key:
         return None
-    return APP_KEY_TO_GAME.get(str(app_key)) or APP_KEY_TO_GAME.get(str(app_key).lower())
+    mapping = _get_app_key_to_game()
+    return mapping.get(str(app_key)) or mapping.get(str(app_key).lower())
 
 
 def _strip_html(text: str) -> str:
@@ -656,3 +671,34 @@ def refresh_all() -> Dict[str, Any]:
         cache["fetched_at"] = now.isoformat(timespec="seconds")
         _save_cache(cache)
         return cache
+
+
+def build_maintenance_hint(app_key: str, logger) -> Optional[Callable[[], bool]]:
+    """米游系/鸣潮/暖暖/终末地：官方公告处于维护窗口时快速跳过等待。"""
+    def _hint() -> bool:
+        state = get_maintenance_state(app_key)
+        if not state:
+            return False
+        open_dt = state.get("open_at_dt")
+        open_txt = open_dt.strftime("%H:%M") if open_dt else "?"
+        logger.info(
+            "[%s] 官方公告维护中（%s），预计 %s 开服，本次跳过等待",
+            app_key,
+            state.get("version") or "版本更新",
+            open_txt,
+        )
+        return True
+
+    return _hint
+
+
+def build_nte_progress_hint(app_key: str, logger) -> Optional[Callable[[], bool]]:
+    """异环更新日快速跳过：ok-nte 日志出现更新行，或官方公告处于维护窗口。"""
+    from .ok_nte_daily_parser import is_update_in_progress
+
+    def _hint() -> bool:
+        if is_update_in_progress():
+            return True
+        return bool(get_maintenance_state(app_key))
+
+    return _hint

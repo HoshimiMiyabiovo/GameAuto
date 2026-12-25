@@ -81,6 +81,30 @@ LOADING_INIT_FRAME = make_items(
     ("资源版本：261115000704107p11 引擎版本：1901558@1901558.8dfeC4Bd9EBcf4A3DEAe7E7EE348clf7", (1327, 1048)),
 )
 
+# 12-25 版本更新后的实机维护/着色器帧（#1032/#1039）。
+SHADER_COMPILE_FRAME = make_items(
+    ("G500", (1749, 911)),
+    ("(每个账号限领一次)更新后获得绑玉和神秘配饰", (1460, 976)),
+    ("着色器渲染中20.02%，可能需要几分钟(Wifi环境会同时进行资源下载，下载速度2M/S)Bd9EBcf4A3DEAe7E7EE348clf7", (950, 1046)),
+)
+CLEAN_UNUSED_RESOURCE_FRAME = make_items(
+    ("正在清理废弃资源文件，请稍候0.02%", (320, 1046)),
+    ("资源版本：261212125213962p11", (1000, 1048)),
+)
+DELETE_UNUSED_CONFIG_FRAME = make_items(
+    ("正在删除废弃配置资源，请稍后0.00%", (320, 1046)),
+    ("资源版本：261212125213962p11", (1000, 1048)),
+)
+UPDATE_TABLE_FRAME = make_items(
+    ("15.16M/15.19M 8.40M/s", (278, 974)),
+    ("正在更新表数据", (232, 1046)),
+    ("资源版本：261212125213962p11", (1000, 1048)),
+)
+SYNC_RESOURCE_FRAME = make_items(
+    ("正在同步资源..", (225, 1043)),
+    ("资源版本：261212125213962p11", (1000, 1048)),
+)
+
 # 12-13 19:39 真实公告面板帧（正文 + 底部「进入游戏」）：判据不能被新锚点吃掉。
 ANNOUNCEMENT_FRAME = make_items(
     ("问题修正及功能优化公告", (900, 200)),
@@ -101,17 +125,39 @@ def test_anchor_and_helpers():
     check("锚点含「加载游戏中」", "加载游戏中" in nl.LOADING_ANCHORS)
     check("锚点含「加载中」", "加载中" in nl.LOADING_ANCHORS)
     check("锚点仍含旧文案「进入游戏中」", "进入游戏中" in nl.LOADING_ANCHORS)
+    check("锚点含「着色器渲染中」", "着色器渲染中" in nl.LOADING_ANCHORS)
+    check("锚点含「清理废弃资源文件」", "清理废弃资源文件" in nl.LOADING_ANCHORS)
+    check("锚点含「删除废弃配置资源」", "删除废弃配置资源" in nl.LOADING_ANCHORS)
+    check("锚点含「正在更新表数据」", "正在更新表数据" in nl.LOADING_ANCHORS)
+    check("锚点含「正在同步资源」", "正在同步资源" in nl.LOADING_ANCHORS)
 
     cases = [
         ("加载游戏中80.00%", 80.0),
         ("正在初始化游戏55.00%", 55.0),
+        ("正在初始化游戏60,30%", 60.3),
         ("进入游戏中40%", 40.0),
+        ("着色器渲染中20.02%，可能需要几分钟(Wifi环境会同时进行资源下载，下载速度2M/S)", 20.02),
+        ("正在清理废弃资源文件，请稍候0.02%", 0.02),
+        ("正在删除废弃配置资源，请稍后0.00%", 0.0),
         ("80%", 80.0),
         ("99.5%", 99.5),
     ]
     for text, want in cases:
         got = nl.parse_loading_percent(make_items((text, (100, 900))))
-        check(f"进度行 {text} → {want}", got == want, got)
+        check(f"进度行 {text[:24]} → {want}", got == want, got)
+
+    # 同帧同时有 Neac Protect Starting 31% 与锚点行时，必须优先取锚点行。
+    mixed = make_items(
+        ("Neac Protect", (1746, 903)),
+        ("Starting", (1714, 964)),
+        ("31%", (1895, 975)),
+        ("正在初始化游戏60,30%", (298, 1046)),
+    )
+    check(
+        "同帧存在 Neac 31% 时优先采信锚点行 60.3%",
+        nl.parse_loading_progress(mixed) == ("正在初始化", 60.3),
+        nl.parse_loading_progress(mixed),
+    )
 
     not_progress = [
         "本次更新礼包最高立减50%折扣，详情见公告正文",
@@ -134,6 +180,15 @@ def test_stage_detection():
     check("12-18 实机帧（加载游戏中80%）→ 加载页", got == nl.STAGE_LOADING, got)
     got = nl.detect_stage(LOADING_INIT_FRAME)
     check("旧文案（正在初始化游戏55%）→ 加载页", got == nl.STAGE_LOADING, got)
+    for label, frame in (
+        ("12-25 着色器渲染中 20.02%", SHADER_COMPILE_FRAME),
+        ("12-25 清理废弃资源文件", CLEAN_UNUSED_RESOURCE_FRAME),
+        ("12-25 删除废弃配置资源", DELETE_UNUSED_CONFIG_FRAME),
+        ("12-25 正在更新表数据", UPDATE_TABLE_FRAME),
+        ("12-25 正在同步资源", SYNC_RESOURCE_FRAME),
+    ):
+        got = nl.detect_stage(frame)
+        check(f"{label} → 加载页", got == nl.STAGE_LOADING, got)
     got = nl.detect_stage(ANNOUNCEMENT_FRAME)
     check("真公告面板仍判公告面板", got == nl.STAGE_ANNOUNCEMENT, got)
 
@@ -271,7 +326,49 @@ def test_static_guards():
     )
     check("公告面板分支先看进度是否仍在推进",
           "if loading_progress_alive(now, loading_pct_at):" in source)
-    check("每帧都采样加载进度", "pct = parse_loading_percent(items)" in source)
+    check("每帧都采样加载进度", "progress = parse_loading_progress(items)" in source)
+
+
+def test_loading_deadline_extension():
+    print("[6] 加载/着色器进度真实上涨时顺延超时；卡死时不再顺延、诚实收口")
+    orig = (nl.LOADING_EXTEND_GRACE_SEC, nl.MAX_LOADING_EXTEND_SEC)
+    nl.LOADING_EXTEND_GRACE_SEC = 0.25
+    nl.MAX_LOADING_EXTEND_SEC = 0.8
+    try:
+        # 20 帧持续推进（总耗时 ~0.2s+，初始 timeout=0.06s）：顺延后能顺利走到主世界。
+        prog_frames = [
+            make_items((f"着色器渲染中{5 + k * 4}.00%，可能需要几分钟", (300, 1045)))
+            for k in range(12)
+        ]
+        ok, msg, _ = run_drive(prog_frames + [MAIN_FRAME, MAIN_FRAME, MAIN_FRAME], timeout=0.06)
+        check("着色器进度上涨 → 顺延后走到主世界", ok is True, msg)
+
+        # 卡在 20.02% 不动：超过 grace 后不再顺延，必须诚实超时而不是死循环。
+        stuck = [
+            make_items(("着色器渲染中20.02%，可能需要几分钟", (300, 1045)))
+        ] * 200
+        ok, msg, _ = run_drive(stuck, timeout=0.08)
+        check(
+            "着色器进度卡死 → 诚实超时收口（页面=加载页）",
+            ok is False and "当前页面：加载页" in msg,
+            msg,
+        )
+
+        # 超过 MAX_LOADING_EXTEND_SEC 硬封顶：即便一直在涨也必须收口，不无限挂起。
+        nl.MAX_LOADING_EXTEND_SEC = 0.15
+        nl.LOADING_EXTEND_GRACE_SEC = 0.5
+        forever = [
+            make_items((f"着色器渲染中{min(99.99, k * 0.5):.2f}%", (300, 1045)))
+            for k in range(200)
+        ]
+        ok, msg, _ = run_drive(forever, timeout=0.05)
+        check(
+            "超过硬封顶 → 强制收口（不无限挂起）",
+            ok is False and "当前页面：加载页" in msg,
+            msg,
+        )
+    finally:
+        nl.LOADING_EXTEND_GRACE_SEC, nl.MAX_LOADING_EXTEND_SEC = orig
 
 
 def main():
@@ -280,6 +377,7 @@ def main():
     test_progress_hold_chain()
     test_announcement_timer_resets()
     test_static_guards()
+    test_loading_deadline_extension()
     print()
     if FAILURES:
         print(f"共 {len(FAILURES)} 项失败: {FAILURES}")

@@ -298,18 +298,9 @@ def _recovery_ports() -> Dict[str, Callable]:
 
 
 def _texts(results: Sequence[Dict]) -> List[str]:
-    out: List[str] = []
-    for r in results or []:
-        try:
-            conf = float(r.get("confidence") or 0)
-        except (TypeError, ValueError):
-            conf = 0.0
-        if conf < MIN_CONF:
-            continue
-        t = _norm(str(r.get("text") or ""))
-        if t:
-            out.append(t)
-    return out
+    from .ocr_text import extract_ocr_texts
+
+    return extract_ocr_texts(results, MIN_CONF)
 
 
 def _count_markers(texts: Sequence[str], words: Sequence[str]) -> int:

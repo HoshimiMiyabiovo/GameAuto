@@ -340,6 +340,27 @@ class ApPopupGuardMonitor:
         self.guard.stop()
 
 
+class AzurActivityProbeMonitor:
+    """蓝色星原「日常活跃度」旁路读屏探针适配器：start 拉起线程，stop 出结论。
+
+    与 ApPopupGuardMonitor 同形：探针自带线程、不参与 poll；stop 时把
+    「读到多少 / 没读到」写进主日志（未满用 WARNING），并已落盘给日报用。
+    """
+
+    def __init__(self, probe: Any, *, game_pid: int = 0):
+        self.probe = probe
+        self.game_pid = int(game_pid or 0)
+
+    def start(self) -> bool:
+        return bool(self.probe.start(game_pid=self.game_pid))
+
+    def poll(self) -> Optional[str]:
+        return None
+
+    def stop(self) -> None:
+        self.probe.stop()
+
+
 # ----------------------------------------------------------------------
 # 调用方助手（批次层 / ok 脚本层用；兼容只实现三元组接口的测试替身）
 # ----------------------------------------------------------------------

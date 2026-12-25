@@ -10,6 +10,11 @@ ok-ap 有两代汇总落点，都要扫：
 （2026-12-13 事故：日报里只剩一行「默认脚本」，看不出是委托每日挂了）。汇总按
 「执行状态」区分完成、部分失败、异常结束和未开始；只有状态为「完成」且至少一项
 成功、没有失败项才判成功。
+
+活跃度不在汇总里（ok-ap 的 ClaimDailyTask 从不打印这个数，2026-12-24 查证）：
+`parse_latest_ok_ap_report` 会把旁路探针当天的读数（`services/azur_activity_record`，
+来源 `runtime/azur_promilia_activity_probe`）补成一行「日常活跃」，让"活跃度没满
+但脚本报成功"这种情况在日报里看得见。
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .utils import today_key
+from . import azur_activity_record
 
 LOGGER = logging.getLogger("GameAutomation")
 RESET_HOUR = 4
@@ -291,6 +297,74 @@ def parse_ok_ap_report(file_path: str | Path) -> Optional[Dict[str, Any]]:
 
 
 def parse_latest_ok_ap_report() -> Optional[Dict[str, Any]]:
-    """解析今天最新的 ok-ap 汇总；今天没跑则返回 None。"""
+    """解析今天最新的 ok-ap 汇总；今天没跑则返回 None。
+
+    汇总本身没有活跃度（ok-ap 不读也不打印），这一行来自旁路探针的落盘
+    （`services/azur_activity_record`，见 `runtime/azur_promilia_activity_probe`）。
+    """
     report = find_today_ok_ap_report()
-    return parse_ok_ap_report(report) if report else None
+    if not report:
+        return None
+    data = parse_ok_ap_report(report)
+    if data is None:
+        return None
+    return attach_activity_task(data)
+
+
+def attach_activity_task(
+    data: Dict[str, Any],
+    record: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """把当天旁路读到的活跃度补成一行任务（原地改 data 并返回）。
+
+    口径（2026-12-24 用户口径："活跃没满也算成功根本不知道"）：
+
+    - status：满 100 → success；未满 → pending（**不是 failed**：日常该领的都领了，
+      只是活跃度没刷满，不能因此触发整轮重试或者把卡片染红）；
+    - message：``60/100（未满，差 40）``，一眼看出差多少；
+    - progress_percent / progress_source：有读数时用真实比例（60%）并把来源标成
+      这一行，避免卡片仍显示 "脚本 100%" 与"未完成"打架；
+    - 读不到（record 为空）就原样返回，**不加占位行**——没有就是没有。
+
+    刻意**没有**把「日常活跃」登记进 `KEY_PROGRESS_TASKS`：那会让完成判定、
+    历史完成率统计和「今日已完成跳过」全部改口径，影响面远超"看得见"这个需求。
+    """
+    if record is None:
+        record = azur_activity_record.load_record()
+    if not record:
+        return data
+    current = int(record.get("current") or 0)
+    total = int(record.get("total") or 0)
+    if total <= 0:
+        return data
+    name = azur_activity_record.TASK_NAME
+    task = {
+        "task_key": name,
+        "task_name": name,
+        "status": "success" if current >= total else "pending",
+        "message": azur_activity_record.describe(record),
+        "source": str(record.get("source") or "screen_ocr"),
+        "extra": {
+            "current": current,
+            "total": total,
+            "source": str(record.get("source") or "screen_ocr"),
+        },
+    }
+    tasks = list(data.get("tasks") or [])
+    tasks = [t for t in tasks if (t.get("task_name") or t.get("task_key")) != name]
+    tasks.append(task)
+    data["tasks"] = tasks
+    try:
+        data["progress_percent"] = min(int(current / total * 100), 100)
+        data["progress_source"] = name
+    except (TypeError, ValueError, ZeroDivisionError):
+        pass
+    data["activity"] = {
+        "current": current,
+        "total": total,
+        "source": task["source"],
+        "raw": str(record.get("raw") or ""),
+        "updated_at": str(record.get("updated_at") or ""),
+    }
+    return data
+

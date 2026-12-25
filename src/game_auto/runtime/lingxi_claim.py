@@ -38,6 +38,7 @@ from .ocr_text import normalize_ocr_text as _norm_text
 from .window_ops import (
     click_window_local as _click,
     ensure_visible as _ensure_visible,
+    item_in_region as _in_region,
     ocr_window as _ocr,
     to_local as _to_local,
     window_rect as _window_rect,
@@ -89,17 +90,12 @@ CARD_WAIT_SEC = 30.0      # 主界面出来后等卡片（WebView 首帧渲染�
 VERIFY_POLL_SEC = 20.0    # 点击后等「领取成功」/已领取态
 CLOSE_WAIT_SEC = 5.0      # 关闭成功弹窗的等待预算
 
-
-def _in_region(item: dict, rect, x_min: float, x_max: float, y_min: float, y_max: float) -> bool:
-    if not rect:
-        return False
-    left, top, width, height = rect
-    center = (item or {}).get("center")
-    if not center or len(center) < 2:
-        return False
-    fx = (center[0] - left) / max(1, int(width))
-    fy = (center[1] - top) / max(1, int(height))
-    return x_min <= fx <= x_max and y_min <= fy <= y_max
+# 点击后立即复核：仍 claimable 且最新按钮位与已点坐标偏差超过该阈值 → 认为点偏
+# （2026-12-25 LINGXI 实锤：点击前更新条未渲染、按钮在 (363,850)，0.5s 后
+# 「新版本1.12.2」条弹出把卡片上顶 53px 到 (362,797)，导致点空并白等 20s 超时）。
+# 与 raccoon_claim.CLICK_MISALIGN_RETRY_PX / CLICK_RETRY_MAX 保持同口径。
+CLICK_MISALIGN_RETRY_PX = 40.0
+CLICK_RETRY_MAX = 1
 
 
 def card_region_blocks(results: Sequence[dict], rect) -> List[dict]:
@@ -299,9 +295,11 @@ def claim_daily(
 
     契约：成功 (True, 说明)；失败 (False, 原因)。全程尊重 stop_check，且共享
     timeout_sec 总预算（分相等待按剩余预算封顶，防 OCR 变慢时两段等待叠加穿透
-    上层步骤超时）。幂等：卡片已是「已领取，去查看」/上次弹窗还开着都按今日
-    已领通过；**卡片完全找不到不按幂等成功**（有独立 × 关闭按钮，缺席不能
-    证明已领）。
+    上层步骤超时）。点击后立即复核一帧：若按钮仍 claimable 且现位与已点坐标
+    偏差 >= CLICK_MISALIGN_RETRY_PX，按最新帧补点（最多 CLICK_RETRY_MAX 次），
+    防更新条等动态布局插入把卡片顶偏。幂等：卡片已是「已领取，去查看」/上次
+    弹窗还开着都按今日已领通过；**卡片完全找不到不按幂等成功**（有独立 × 关闭
+    按钮，缺席不能证明已领）。
     """
     logger = logger or LOGGER
     del scales, confidences
@@ -347,7 +345,7 @@ def claim_daily(
         logger.info("[灵犀] 卡片显示「已领取」，今日已领（幂等通过）")
         return True, "卡片显示「已领取」，今日已领"
 
-    # ── Phase 2：点击「立即领取」──
+    # ── Phase 2：点击「立即领取」（含点击后位移复核补点）──
     point = claim_click_point(btn)
     if not point:
         return False, "「立即领取」块缺少 center 坐标，无法换算点击点"
@@ -360,6 +358,59 @@ def claim_daily(
         point[1],
         str((btn or {}).get("text"))[:48],
     )
+    clicked_point = point
+
+    def _finish_success() -> Tuple[bool, str]:
+        closed = _close_success_dialog(logger, hwnd, rect, stop_check)
+        msg = "领取成功（已看到「领取成功/发放算力豆」弹窗）"
+        if not closed:
+            msg += "，但成功弹窗未能关闭"
+        logger.info("[灵犀] 领取核验通过: %s", msg)
+        return True, msg
+
+    def _finish_claimed() -> Tuple[bool, str]:
+        msg = "点击后卡片变为「已领取」"
+        logger.info("[灵犀] 领取核验通过: %s", msg)
+        return True, msg
+
+    # 点击后立即复核一帧：若卡片因动态插条（如版本更新条）位移导致按钮仍在
+    # claimable 且现位与已点坐标偏差超过 CLICK_MISALIGN_RETRY_PX，直接按最新帧
+    # 坐标补点一次（CLICK_RETRY_MAX 次封顶），不再干等 20s 判定窗口。
+    for _attempt in range(CLICK_RETRY_MAX):
+        if stopped():
+            return False, "用户请求停止"
+        recheck = _ocr(logger, hwnd)
+        if not recheck:
+            break  # 整帧为空 → 交给 Phase 3 轮询
+        if success_dialog_state(recheck, rect) == "success":
+            return _finish_success()
+        recheck_blocks = card_region_blocks(recheck, rect)
+        recheck_state = card_state(recheck_blocks)
+        if recheck_state == "claimed":
+            return _finish_claimed()
+        if recheck_state != "claimable":
+            break  # 卡片消失/过渡中 → 交给 Phase 3 轮询
+        latest_btn = claim_button_block(recheck_blocks)
+        latest_point = claim_click_point(latest_btn) if latest_btn is not None else None
+        if not latest_point:
+            break
+        drift = max(abs(latest_point[0] - clicked_point[0]), abs(latest_point[1] - clicked_point[1]))
+        if drift < CLICK_MISALIGN_RETRY_PX:
+            break  # 位置一致（±CLICK_MISALIGN_RETRY_PX 内）→ 认为已点中，正常等结果
+        logger.warning(
+            "[灵犀] 复核发现点击位与按钮现位偏差 %dpx（疑似点偏），按最新帧补点",
+            int(drift),
+        )
+        rlx, rly = _to_local(rect, latest_point)
+        _click(hwnd, rlx, rly)
+        logger.info(
+            "[灵犀] 已补点「%s」 @ (%d, %d) [块: %s]",
+            CLAIM_BUTTON_TEXT,
+            latest_point[0],
+            latest_point[1],
+            str((latest_btn or {}).get("text"))[:48],
+        )
+        clicked_point = latest_point
 
     # ── Phase 3：核验（fail-closed）：成功弹窗 或 卡片已领取 才算成功 ──
     def verify_judge(ocr_results):
@@ -376,16 +427,9 @@ def claim_daily(
     if stopped():
         return False, "用户请求停止"
     if verdict == "success":
-        closed = _close_success_dialog(logger, hwnd, rect, stop_check)
-        msg = "领取成功（已看到「领取成功/发放算力豆」弹窗）"
-        if not closed:
-            msg += "，但成功弹窗未能关闭"
-        logger.info("[灵犀] 领取核验通过: %s", msg)
-        return True, msg
+        return _finish_success()
     if verdict == "claimed":
-        msg = "点击后卡片变为「已领取」"
-        logger.info("[灵犀] 领取核验通过: %s", msg)
-        return True, msg
+        return _finish_claimed()
 
     anchor = card_anchor_present(card_region_blocks(_ocr(logger, hwnd), rect))
     extra = "" if anchor else "（且卡片锚点词也不见了，可能点到别处）"

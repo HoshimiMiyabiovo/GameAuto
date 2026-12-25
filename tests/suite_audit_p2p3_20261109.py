@@ -143,7 +143,7 @@ def test_runtime_batch():
     check("释放锁不再 unlink（防双实例窗口）", "lock_path.unlink(missing_ok=True)" not in lock_src)
     check("fail-open 提级 ERROR", "单实例保护失效，放行启动" in lock_src)
     check("辅助互斥锁 acquire_aux_lock 存在", "def acquire_aux_lock(name: str) -> bool:" in lock_src)
-    ocr_src = src("runtime/ocr_click_tester.py")
+    ocr_src = src("services/screen_capture.py")
     check("WGC 线程退出清帧", "_wgc_frame_ts = 0.0" in ocr_src and "_wgc_latest = None" in ocr_src)
     check("WGC 等首帧校验时间戳", "_wgc_frame_ts >= start_ts" in ocr_src)
     check("WGC 启动串行化", "_wgc_lock = threading.Lock()" in ocr_src)
@@ -194,9 +194,6 @@ def test_services_batch():
           and "回退明文: %s\", exc)\n            return value" not in ss_src)
     tr_src = src("services/daily_progress_tracker.py")
     check("extra_json 损坏回退 {}", "_safe_extra_json(row[\"extra_json\"])" in tr_src)
-    dbg_src = src("maintenance/debug_github.py")
-    check("github token 走环境变量", 'os.environ.get("GITHUB_TOKEN", "")' in dbg_src
-          and "YOUR_GITHUB_TOKEN_HERE" not in dbg_src)
 
 
 def test_games_clients_batch():
@@ -215,9 +212,6 @@ def test_games_clients_batch():
     check("协议站分页首条恒定熔断 + 上限", "page 参数被忽略" in ep_src and "if page > 200:" in ep_src)
     nk_src = src("gacha/nikki_resonance_fetch.py")
     check("暖暖分页页数上限", "达到页数硬上限 200" in nk_src)
-    flet_src = src("ui/flet_app.py")
-    check("nikki 导入先删 uid 再 upsert", 'delete_gacha_records_by_uid("nikki", uid)' in flet_src)
-    check("wuwa 导入先删 uid 再 upsert", 'delete_gacha_records_by_uid("wuwa", uid)' in flet_src)
     dc_src = src("clients/daily_checker.py")
     check("DailyCheckResult.failed_games 补齐", "def failed_games(self)" in dc_src)
     check("QR 登录改包内相对导入", "from .mihoyo_sign import complete_qrcode_login" in dc_src
@@ -251,8 +245,6 @@ def test_maintenance_p3_batch():
           and 'parser.add_argument("--token", required=True)' not in runner_src)
     ff_src = (PROJECT_ROOT / "tools" / "flow_failure_report.py").read_text(encoding="utf-8")
     check("purge 加确认 + --yes", "将删除 {args.purge} 天前的失败记录与截图" in ff_src)
-    wb_src = src("maintenance/workflow_bootstrap.py")
-    check("演示流程直写生产库加确认", "将向生产库写入演示流程" in wb_src)
 
 
 def test_watchdog_generation_behavior():

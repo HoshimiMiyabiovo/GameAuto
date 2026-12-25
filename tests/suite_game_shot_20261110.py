@@ -59,7 +59,7 @@ def _patched_capture(svc, img=None, front=(123, "原神", "GenshinImpact.exe"), 
     img = img or Image.new("RGB", (320, 180), (12, 34, 56))
     with mock.patch.object(gss, "_front_window_info", return_value=front), \
          mock.patch.object(gss, "_window_region", return_value=region), \
-         mock.patch("game_auto.runtime.ocr_click_tester.grab_screen", return_value=img) as grab:
+         mock.patch("game_auto.services.screen_capture.grab_screen", return_value=img) as grab:
         path = svc.capture()
         return path, grab
 
@@ -137,7 +137,7 @@ def test_debounce_and_errors():
 
     with tempfile.TemporaryDirectory() as td:
         svc, events = _service(td)
-        with mock.patch("game_auto.runtime.ocr_click_tester.grab_screen", side_effect=RuntimeError("WGC 挂了")):
+        with mock.patch("game_auto.services.screen_capture.grab_screen", side_effect=RuntimeError("WGC 挂了")):
             path = svc.capture()
         check("抓屏异常不抛出", path is None)
         check("失败发红色 toast", any(c == "#b04b44" for _, c in events), events)

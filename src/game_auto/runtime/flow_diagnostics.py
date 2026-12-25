@@ -35,7 +35,7 @@ from ..settings.paths import (
     WOOL_SUCCESS_DIR,
     WORKFLOW_DB_PATH,
     is_production_data_path,
-    is_test_process,  # noqa: F401  - 对外仍从本模块导入（既有调用/套件）
+    is_test_process as is_test_process,  # 对外仍从本模块导入（既有调用/套件）
     windows_fonts_dir,
 )
 from ..services.file_ownership import ensure_owner_full_control

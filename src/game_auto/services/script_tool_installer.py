@@ -243,7 +243,7 @@ def describe_running_processes(app_cfg: Dict[str, Any]) -> str:
     三路都查：script_process_name（含 launcher_options 里的）、游戏主进程、
     cleanup_cmd_patterns（pyappify 的 pythonw 引擎按名杀不到，必须查命令行）。
     """
-    from ..runtime.process_supervisor import ProcessSupervisor
+    from .process_supervisor import ProcessSupervisor
 
     hits: List[str] = []
     name_candidates: List[tuple] = []

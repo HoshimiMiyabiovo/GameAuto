@@ -46,14 +46,21 @@ def _logger():
 
 def test_minimax_dismiss_no_unpack():
     print("[1] wool_dismiss_update 不再按 tuple 解包")
+    # 2026-12-25：动作实现从 foreground_flow_runner 搬进 wool_claim_logs（内建动作
+    # 注册表化），调用点跟着搬家。两处都扫：runner 里不该再出现解包写法，
+    # wool_claim_logs 里必须是单值接收。
     src = (PROJECT_ROOT / "src/game_auto/runtime/foreground_flow_runner.py").read_text(
         encoding="utf-8"
     )
+    wcl_src = (PROJECT_ROOT / "src/game_auto/runtime/wool_claim_logs.py").read_text(
+        encoding="utf-8"
+    )
     check("没有 `dismissed, dismiss_msg = dismiss_minimax_update_popup`",
-          "dismissed, dismiss_msg = dismiss_minimax_update_popup" not in src)
+          "dismissed, dismiss_msg = dismiss_minimax_update_popup" not in src
+          and "dismissed, dismiss_msg = dismiss_minimax_update_popup" not in wcl_src)
     # 2026-12-04 #652 起多传一个 wait_sec（公告卡比第一步晚渲染），仍必须是单值接收
-    check("改成单值接收", "dismissed = dismiss_minimax_update_popup(" in src
-          and "dismissed, " not in src)
+    check("改成单值接收", "dismissed = dismiss_minimax_update_popup(" in wcl_src
+          and "dismissed, " not in wcl_src)
 
     from game_auto.runtime.wool_claim_logs import dismiss_minimax_update_popup
 

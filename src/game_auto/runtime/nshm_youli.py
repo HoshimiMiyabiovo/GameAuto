@@ -289,18 +289,9 @@ def _norm(text: str) -> str:
 
 
 def _texts(results: Sequence[Dict]) -> List[str]:
-    out: List[str] = []
-    for r in results or []:
-        try:
-            conf = float(r.get("confidence") or 0)
-        except (TypeError, ValueError):
-            conf = 0.0
-        if conf < MIN_CONF:
-            continue
-        t = _norm(str(r.get("text") or ""))
-        if t:
-            out.append(t)
-    return out
+    from .ocr_text import extract_ocr_texts
+
+    return extract_ocr_texts(results, MIN_CONF)
 
 
 def _count_markers(texts: Sequence[str], words: Iterable[str]) -> int:
@@ -1405,7 +1396,7 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect,
     """
     timeout = float(step.get("step_timeout_sec") or DEFAULT_STEP_TIMEOUT_SEC)
     try:
-        from .foreground_flow_runner import _locate_template_in_window  # noqa: F401
+        from .foreground_flow_runner import _locate_template_in_window
         _ = _locate_template_in_window
     except Exception:  # noqa: BLE001 - 缺依赖时仍允许候选点通道
         pass

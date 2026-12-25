@@ -26,9 +26,9 @@ def _sleep(seconds: float, stop_check=None) -> bool:
     唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
     续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
     """
-    from .foreground_flow_runner import _sleep_interruptible
+    from .flow_primitives import sleep_interruptible
 
-    return _sleep_interruptible(seconds, stop_check)
+    return sleep_interruptible(seconds, stop_check)
 
 
 def wait_for_ocr(
@@ -49,7 +49,7 @@ def wait_for_ocr(
     - 每轮先打任务心跳（06 分篇 2026-11-05 起：长等待必须续命）并尊重 stop_check；
     - timeout_sec 下限 1s（让 judge 至少跑一轮再判超时），与旧实现一致。
     """
-    from .foreground_flow_runner import _heartbeat_beat
+    from .flow_primitives import heartbeat_beat as _heartbeat_beat
 
     end = time.time() + max(1.0, float(timeout_sec))
     while time.time() < end:

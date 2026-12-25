@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Dict, List
+from typing import ClassVar, Dict, List
 
 from fastapi import APIRouter, Request
 
@@ -29,14 +29,14 @@ class WebBatchObserver:
     ``BatchRunner``，这里只保留「WebUI 状态怎么更新」。
     """
 
-    _WS_STATE = {
+    _WS_STATE: ClassVar[Dict[str, str]] = {
         "success": "completed",
         "failed": "failed",
         "skipped": "skipped",
         "stopped": "stopped",
         "warning": "completed",
     }
-    _GUI_STATE = {
+    _GUI_STATE: ClassVar[Dict[str, str]] = {
         "completed": "已完成",
         "failed": "失败",
         "pending": "待执行",
@@ -228,6 +228,7 @@ def run(payload: dict):
     # 后台任务体：先定义再引用（run 函数体内 Thread target 需要名字已绑定）
     def _bg():
         try:
+            from game_auto.runtime import task_batch_runner as _tbr  # noqa: F401  注册默认批次执行器
             from game_auto.services.automation_batch import BatchRunner
             from game_auto.services.update_retry_queue import make_preflight_scheduler
 

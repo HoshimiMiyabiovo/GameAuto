@@ -13,11 +13,6 @@ class SetupWizardView:
     """配置向导：路径探测、保存、跳过。"""
     # ── Setup wizard slots ─────────────────────────────────────────
 
-    @Slot(result=bool)
-    def isSetupCompleted(self) -> bool:
-        from ...settings.manager import is_setup_completed
-        return is_setup_completed()
-
     # 注意：QML 会使用这几个方法的返回值，@Slot 必须声明 result 类型，
     # 否则 Qt 按 void slot 处理，QML 拿到 undefined
     # （2026-09-29 事故：@Slot() 丢返回值 → 向导列表全空、保存后不跳转）
@@ -219,6 +214,14 @@ class SetupWizardView:
             "field": "flow_exe.AUTOCLAW",
             "label": "AutoClaw 程序（薅羊毛集合）",
             "current_value": flow_overrides.get("AUTOCLAW", ""),
+            "required": False,
+        })
+        items.append({
+            "app_key": "",
+            "display_name": "",
+            "field": "flow_exe.SCNET",
+            "label": "SCNet 计算服务 程序（薅羊毛集合）",
+            "current_value": flow_overrides.get("SCNET", ""),
             "required": False,
         })
         for flow_key, flow_label in (

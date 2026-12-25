@@ -135,24 +135,9 @@ def merge_api_daily_log(
 
 
 def build_maintenance_hint(app_key: str, logger) -> Optional[Callable[[], bool]]:
-    """米游系/鸣潮/暖暖：官方公告处于维护窗口时快速跳过等待。"""
-    try:
-        from ..services.game_update_calendar import get_maintenance_state
-    except Exception:
-        return None
-
-    def _hint():
-        state = get_maintenance_state(app_key)
-        if not state:
-            return False
-        open_dt = state.get("open_at_dt")
-        open_txt = open_dt.strftime("%H:%M") if open_dt else "?"
-        logger.info(
-            '[%s] 官方公告维护中（%s），预计 %s 开服，本次跳过等待', app_key, state.get('version') or '版本更新', open_txt
-        )
-        return True
-
-    return _hint
+    """兼容转发：真实实现位于 ``services.game_update_calendar``，通过延迟引用加载以保持 games 层零跨层导入。"""
+    builder = load_ref("game_auto.services.game_update_calendar:build_maintenance_hint")
+    return builder(app_key, logger) if builder is not None else None
 
 
 @dataclass(frozen=True)

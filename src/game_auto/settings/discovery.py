@@ -32,11 +32,13 @@ import copy
 import os
 import time
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Tuple
 
 from . import manager as cm
 from .paths import BASE_DIR
-from ..runtime.process_supervisor import ProcessSnapshot, ProcessSupervisor
+
+if TYPE_CHECKING:
+    from ..services.process_supervisor import ProcessSnapshot
 
 
 DISCOVERY_KEY = "_discovery"
@@ -423,6 +425,8 @@ def _search_running_launcher(target_cfg: Dict, target_cache: Dict) -> Optional[P
         name = Path(_as_str(value)).name
         if name and name.lower() not in WRAPPER_PROCESS_NAMES and name not in candidate_names:
             candidate_names.append(name)
+
+    from ..services.process_supervisor import ProcessSupervisor
 
     for name in candidate_names:
         snapshot = ProcessSupervisor.find_process_snapshot(name, exact_name=True)
@@ -1002,6 +1006,8 @@ def remember_process_snapshot(
     """
     if snapshot is None:
         return False
+
+    from ..services.process_supervisor import ProcessSupervisor
 
     config = cm.load(force=True)
     apps = config.get("apps")

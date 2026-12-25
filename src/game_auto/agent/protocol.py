@@ -8,18 +8,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from ..settings.defaults import DEFAULT_AGENT_CONFIG
+
 API_VERSION = "1"
 API_PREFIX = "/v1"
-
-# app_config.json 的 agent 段默认值。enabled 默认关闭；allow_input 还要再开一道闸
-# （截图/OCR 只读，点击/按键必须在 allow_input=true 且持有未过期的输入租约时才放行）。
-DEFAULT_AGENT_CONFIG: Dict[str, Any] = {
-    "enabled": False,
-    "port": 60172,
-    "allow_control": True,
-    "allow_input": False,
-    "input_lease_ttl_sec": 120,
-}
 
 # 权限范围：网关按动作检查配置开关。
 SCOPE_READ = "read"

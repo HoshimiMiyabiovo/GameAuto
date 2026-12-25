@@ -241,9 +241,19 @@ def test_runner_wiring():
     check("wait_for_log 登记为内建动作", "wait_for_log" in ffr._BUILTIN_ACTIONS)
     # 2026-12-12 起 dispatch 是注册表驱动，动作名落在 _STEP_ACTION_SPECS 的键上，
     # 不再以字符串常量出现在 _dispatch_step_action 的 co_consts 里。
+    # 2026-12-13 起 spec.target 改成「模块内函数名」字符串（模块由 spec.module 指向），
+    # 不再是可调用对象：这里按「名字对上 + 模块解析得到同名函数」判定。
+    _wait_spec = ffr._STEP_ACTION_SPECS.get("wait_for_log")
+    _wait_impl = None
+    if _wait_spec is not None:
+        import importlib
+
+        _mod = importlib.import_module(f"{ffr.__package__}{_wait_spec.module}")
+        _wait_impl = getattr(_mod, _wait_spec.target, None)
     check("_dispatch_step_action 接 wait_for_log 分支",
-          "wait_for_log" in ffr._STEP_ACTION_SPECS
-          and callable(ffr._STEP_ACTION_SPECS["wait_for_log"].target),
+          _wait_spec is not None
+          and _wait_spec.target == "act_wait_for_log"
+          and callable(_wait_impl),
           sorted(ffr._STEP_ACTION_SPECS))
     check("_dispatch_step_action 接收 steps_hit_ts",
           "steps_hit_ts" in ffr._dispatch_step_action.__code__.co_varnames)

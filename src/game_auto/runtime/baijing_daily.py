@@ -910,7 +910,7 @@ def run_baijing_daily_vision_flow(
 # baijing_daily.X 引用面不变（shop/cat_exchange/多数测试套件零改动）。
 # 注意：mock 必须打在符号归属模块上，patch baijing_daily 不再生效。
 
-from .baijing_common import (  # noqa: F401
+from .baijing_common import (
     DAILY_LIST_SNAPSHOT_MAX_WIDTH as DAILY_LIST_SNAPSHOT_MAX_WIDTH,
     DAILY_LIST_SNAPSHOT_QUALITY as DAILY_LIST_SNAPSHOT_QUALITY,
     MAX_OPEN_ATTEMPTS as MAX_OPEN_ATTEMPTS,
@@ -935,7 +935,7 @@ from .baijing_common import (  # noqa: F401
     _window_valid as _window_valid,
 )
 
-from .baijing_scene import (  # noqa: F401
+from .baijing_scene import (
     CAT_RETAIL_MARKERS as CAT_RETAIL_MARKERS,
     EVENT_ANNOUNCE_BLANK as EVENT_ANNOUNCE_BLANK,
     EVENT_ANNOUNCE_MARKERS as EVENT_ANNOUNCE_MARKERS,
@@ -986,7 +986,7 @@ from .baijing_scene import (  # noqa: F401
     recover_scene as recover_scene,
 )
 
-from .baijing_tasklist import (  # noqa: F401
+from .baijing_tasklist import (
     ACTIVITY_NUMBER_ATTEMPTS as ACTIVITY_NUMBER_ATTEMPTS,
     ACTIVITY_NUMBER_INTERVAL as ACTIVITY_NUMBER_INTERVAL,
     ACTIVITY_NUMBER_MAX as ACTIVITY_NUMBER_MAX,
@@ -1017,7 +1017,7 @@ from .baijing_tasklist import (  # noqa: F401
     _wait_task_list as _wait_task_list,
 )
 
-from .baijing_task_handlers import (  # noqa: F401
+from .baijing_task_handlers import (
     FRIEND_ENTRY_FALLBACK as FRIEND_ENTRY_FALLBACK,
     FRIEND_GIFT_TEXTS as FRIEND_GIFT_TEXTS,
     FRIEND_PAGE_MARKERS as FRIEND_PAGE_MARKERS,
@@ -1094,7 +1094,6 @@ from .baijing_task_handlers import (  # noqa: F401
     WEEKLY_TAB_TEXTS as WEEKLY_TAB_TEXTS,
     _back_to_memory_list as _back_to_memory_list,
     _capture_stage_battle_dialog as _capture_stage_battle_dialog,
-    _claim_weekly_rewards as _claim_weekly_rewards,
     _click_quick_battle_entry as _click_quick_battle_entry,
     _close_lab_dialog as _close_lab_dialog,
     _confirm_action_power_use as _confirm_action_power_use,
@@ -1113,7 +1112,7 @@ from .baijing_task_handlers import (  # noqa: F401
     _wait_weekly_tab as _wait_weekly_tab,
 )
 
-from .baijing_echo import (  # noqa: F401
+from .baijing_echo import (
     CLUB_ACTIVITY_DETECT_REGION as CLUB_ACTIVITY_DETECT_REGION,
     CLUB_ACTIVITY_ECHO_TEXTS as CLUB_ACTIVITY_ECHO_TEXTS,
     CLUB_ACTIVITY_SNAPSHOT_PREFIX as CLUB_ACTIVITY_SNAPSHOT_PREFIX,

@@ -100,6 +100,7 @@ from ..settings import (
 )
 from ..settings.discovery import prepare_app_for_runtime
 from ..settings.paths import WORKFLOW_DB_PATH
+from ..services.automation_batch import TaskBatchHooks, register_batch_executor
 from ..services.file_ownership import ensure_owner_full_control
 from ..services.daily_progress_tracker import get_tracker
 from ..services.launch_task_catalog import is_standalone_task
@@ -1094,21 +1095,7 @@ class _TaskExecution:
     module_info: Dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
-class TaskBatchHooks:
-    """bridge 注入的进度回调（QML/WebUI 实时刷新用，全部可选）。
-
-    on_startup_lines: 启动前签到输出；on_before_app: 单任务即将开始（UI 置
-    running 态）；on_before_ok_retry: ok 系脚本重试前；on_after_app: 单任务
-    结束（写报告行）；on_before_cj: CJ 流程开始前。
-    """
-    on_startup_lines: Optional[Callable[[List[str]], None]] = None
-    on_before_app: Optional[Callable[[str, str, str], None]] = None
-    on_before_ok_retry: Optional[
-        Callable[[str, str, str, int, float, OkScriptAttemptResult], None]
-    ] = None
-    on_after_app: Optional[Callable[[TaskAppResult], None]] = None
-    on_before_cj: Optional[Callable[[], None]] = None
+# TaskBatchHooks 定义已下沉至 services.automation_batch（此处已在顶部导入并保持同名导出）
 
 
 @dataclass
@@ -2353,3 +2340,11 @@ def run_task_batch(
         controller.logger.debug('[批次收尾] OCR 引擎释放异常（不影响结果）: %s', exc)
 
     return TaskBatchResult(report=report, warnings=warnings, startup_lines=startup_lines)
+
+
+def _registered_batch_executor(controller, target_apps, **kwargs) -> TaskBatchResult:
+    """动态解析模块全局 run_task_batch，兼容测试对 task_batch_runner.run_task_batch 的打桩。"""
+    return run_task_batch(controller, target_apps, **kwargs)
+
+
+register_batch_executor(_registered_batch_executor)

@@ -19,7 +19,7 @@ nshm_launcher 去间隔点、`ocr_click_tester._normalize_text` 只去空白+小
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Dict, List, Sequence
 
 # 首尾装饰符（旧 codearts_claim 的 _EDGE_SYMBOLS，原样保留并补上句点）。
 _EDGE_SYMBOLS = "·•●○>›»→✓×"
@@ -37,3 +37,19 @@ def normalize_ocr_text(text: Any) -> str:
     raw = _STRIP_ANYWHERE_RE.sub("", str(text or ""))
     raw = raw.replace("…", "").lower()
     return raw.strip(_EDGE_STRIP)
+
+
+def extract_ocr_texts(results: Sequence[Dict[str, Any]], min_conf: float = 0.5) -> List[str]:
+    """按置信度过滤 OCR 项并提取归一化非空文本列表（纯函数）。"""
+    out: List[str] = []
+    for item in results or []:
+        try:
+            conf = float(item.get("confidence") or 0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < min_conf:
+            continue
+        text = normalize_ocr_text(str(item.get("text") or ""))
+        if text:
+            out.append(text)
+    return out

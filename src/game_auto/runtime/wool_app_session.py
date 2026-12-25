@@ -63,9 +63,9 @@ def _sleep(seconds: float, stop_check=None) -> bool:
     唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
     续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
     """
-    from .foreground_flow_runner import _sleep_interruptible
+    from .flow_primitives import sleep_interruptible
 
-    return _sleep_interruptible(seconds, stop_check)
+    return sleep_interruptible(seconds, stop_check)
 
 DEFAULT_HOLD_SEC = 10.0
 DEFAULT_CLOSE_TIMEOUT_SEC = 20.0
@@ -304,3 +304,18 @@ def open_close_app_once(
         logger.warning('[%s] %s 进程仍在 PID=%s，本次按已打开记成功（不影响奖励口径）', flow_key, app_label, pid)
         return True, f"{app_label} 已打开（关闭未完成，进程保留）"
     return True, f"{app_label} 已打开并关闭"
+
+
+def act_open_close_app(ctx):
+    """内建动作入口（context 形态）：打开一次再关闭型羊毛任务的收尾动作。"""
+    ok, msg = open_close_app_once(
+        ctx.logger,
+        ctx.flow_key,
+        hwnd=ctx.hwnd,
+        pid=ctx.pid,
+        reused_window=bool(ctx.reused_window),
+        launched_after=float(ctx.launched_after or 0.0),
+        step=ctx.step,
+        stop_check=ctx.stop_check,
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid

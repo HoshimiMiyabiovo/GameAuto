@@ -344,8 +344,6 @@ class UiBridge(
     def emailConfigured(self) -> bool:
         return self._check_email_configured()
 
-    dpapiAvailableChanged = Signal()
-
     @Property(bool, constant=True)
     def dpapiAvailable(self) -> bool:
         """DPAPI 是否可用（Windows + pywin32）。constant 因为进程内不变。"""
@@ -443,15 +441,6 @@ class UiBridge(
             masked_sender, len(new_section["recipients"]), bool(new_section["password"]),
         )
         self._request_toast("邮件配置已保存（密码已加密）", "#2f7d4a")
-
-    @Slot(result=bool)
-    def isDpapiAvailable(self) -> bool:
-        """UI 检查 DPAPI 是否可用（Windows 才有）。"""
-        try:
-            from ..services.email_reporter import is_dpapi_available
-            return bool(is_dpapi_available())
-        except Exception:
-            return False
 
     @Property(str, notify=statusTitleChanged)
     def statusTitle(self) -> str:

@@ -26,8 +26,7 @@ from typing import Any, Callable, Dict, List, Optional
 LOGGER = logging.getLogger("GameAutomation")
 
 from .defaults import (
-    DEFAULT_APPS,
-    DEFAULT_APP_ORDER,
+    DEFAULT_AGENT_CONFIG,
     DEFAULT_BAIJING_CAT_EXCHANGE,
     DEFAULT_GAME_SHOT,
     DEFAULT_GENSHIN_UNLOCKER,
@@ -35,11 +34,12 @@ from .defaults import (
     DEFAULT_NIKKI_RESONANCE_SHOP,
     DEFAULT_QBITTORRENT,
     DEFAULT_SCRIPT_TOOLS,
+    get_default_app_order,
+    get_default_apps,
     prune_retired_launcher_options,
 )
 from .paths import APP_CONFIG_PATH
 from ..services.file_ownership import ensure_owner_full_control
-from ..agent.protocol import DEFAULT_AGENT_CONFIG
 
 try:
     from ..services.secure_store import is_encrypted, resolve as _sec_resolve, try_protect
@@ -185,7 +185,7 @@ def _default_config() -> Dict:
         "_version": "1.0",
         "_comment": "用户配置覆盖文件；默认 apps 定义已内置在代码中，这里只保存差异项。",
         "setup_completed": False,
-        "app_order": list(DEFAULT_APP_ORDER),
+        "app_order": get_default_app_order(),
         "qbittorrent": copy.deepcopy(DEFAULT_QBITTORRENT),
         "script_tools": copy.deepcopy(DEFAULT_SCRIPT_TOOLS),
         "game_shot": copy.deepcopy(DEFAULT_GAME_SHOT),
@@ -205,7 +205,7 @@ def _default_config() -> Dict:
             "crystal_exchange": copy.deepcopy(DEFAULT_NIKKI_CRYSTAL_EXCHANGE),
             "resonance_shop": copy.deepcopy(DEFAULT_NIKKI_RESONANCE_SHOP),
         },
-        "apps": copy.deepcopy(DEFAULT_APPS),
+        "apps": get_default_apps(),
     }
 
 

@@ -133,6 +133,16 @@ def test_drain_after_batch():
 
 
 def make_sched_host(due_entry):
+    # 2026-12-17 起执行侧有「会话围栏」：created_at 早于本次 GUI 会话起点的补跑
+    # 一律丢弃（`services/update_retry_queue.split_stale_session_entries`）。
+    # 本套件测的是「到点该不该跑」，所以条目必须打上当前会话时间戳；
+    # 跨会话丢弃由 suite_update_retry_session_fence_20261217 单独锁。
+    # 会话起点带微秒，条目按秒级时间戳落盘会算出「早于起点」被丢弃；
+    # 这里显式取「起点 + 1 秒」，明确属于本会话。
+    due_entry.setdefault(
+        "created_at",
+        (sv.RETRY_SESSION_STARTED_AT + timedelta(seconds=1)).isoformat(timespec="seconds"),
+    )
     host = sv.SchedulerView.__new__(sv.SchedulerView)
     host.logger = FakeLogger()
     host._auto_run_paused = False

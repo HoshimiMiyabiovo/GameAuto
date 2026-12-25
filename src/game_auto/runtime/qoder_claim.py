@@ -32,9 +32,9 @@ def _sleep(seconds: float, stop_check=None) -> bool:
     唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
     续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
     """
-    from .foreground_flow_runner import _sleep_interruptible
+    from .flow_primitives import sleep_interruptible
 
-    return _sleep_interruptible(seconds, stop_check)
+    return sleep_interruptible(seconds, stop_check)
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -279,3 +279,12 @@ def verify_claim(logger: Optional[logging.Logger] = None, timeout_sec: int = 60)
     if last_message:
         return False, f"未确认领取成功（{last_message}）"
     return False, "未找到 Qoder 活动日志，无法确认领取状态"
+
+
+def act_verify_claim(ctx):
+    """内建动作入口（context 形态）：以 Qoder 自身日志为准核验领取结果。"""
+    ok, msg = verify_claim(
+        ctx.logger,
+        timeout_sec=int(ctx.step.get("timeout_sec", 60)),
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid

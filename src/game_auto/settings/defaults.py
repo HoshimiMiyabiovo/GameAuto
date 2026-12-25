@@ -1,39 +1,82 @@
 """默认配置。
 
 游戏身份与默认项（DEFAULT_APPS / app_key 别名 / game_key 映射）统一由
-``game_auto.games`` 注册表按插件模块生成，这里只保留注册表以外的全局默认值
-（qbittorrent、白荆有猫兑换、暖暖晶石/共鸣商店清单）。
+``game_auto.games`` 注册表按插件模块惰性生成，这里只保留注册表以外的全局默认值
+（qbittorrent、脚本安装器、白荆有猫兑换、暖暖晶石/共鸣商店清单、游戏截图、原神解帧、Agent）。
+
+惰性初始化约定（2026-12-25）：
+- 导入 ``settings.defaults`` 自身**不会**立刻触发 ``games`` 插件扫描；
+- 首次读取 ``DEFAULT_APPS`` / ``DEFAULT_APP_ORDER`` / ``GAME_KEYS`` 等属性或调用
+  ``get_default_apps()`` 时才查询注册表并缓存到模块全局，彻底消除配置层与游戏插件
+  注册表之间的导入顺序敏感性。
 """
 
+from __future__ import annotations
+
 import copy
-from typing import Dict, List
+import threading
+from typing import Any, Dict, List
 
-from ..games import (
-    aliases_map,
-    app_key_to_game_key,
-    game_key_display_names,
-    game_key_to_sign_section,
-    iter_profiles,
-)
+_DEFAULTS_LOCK = threading.RLock()
+_GAME_DEFAULTS_LOADED = False
+
+_GAME_DERIVED_ATTRS = frozenset({
+    "DEFAULT_APP_ORDER",
+    "APP_KEY_ALIASES",
+    "GAME_KEYS",
+    "APP_KEY_TO_GAME_KEY",
+    "GAME_KEY_TO_SIGN_SECTION",
+    "DEFAULT_APPS",
+})
 
 
-DEFAULT_APP_ORDER: List[str] = [p.app_key for p in iter_profiles()]
+def _ensure_game_defaults() -> None:
+    """首次访问游戏衍生默认项时从 games 注册表构建并写入模块全局。"""
+    global _GAME_DEFAULTS_LOADED
+    if _GAME_DEFAULTS_LOADED:
+        return
+    with _DEFAULTS_LOCK:
+        if _GAME_DEFAULTS_LOADED:
+            return
+        from ..games import (
+            aliases_map,
+            app_key_to_game_key,
+            game_key_display_names,
+            game_key_to_sign_section,
+            iter_profiles,
+        )
+
+        profiles = iter_profiles()
+        g = globals()
+        g["DEFAULT_APP_ORDER"] = [p.app_key for p in profiles]
+        g["APP_KEY_ALIASES"] = aliases_map()
+        # ── 标准 game_key 体系 ──────────────────────────────────────────
+        # 内部统一使用小写式 game_key（如 "genshin", "nikki", "endfield"），
+        # 与 APPS 字典的大驼峰式 app_key（如 "GenshinImpact"）通过映射表互转。
+        g["GAME_KEYS"] = game_key_display_names()
+        g["APP_KEY_TO_GAME_KEY"] = app_key_to_game_key()
+        g["GAME_KEY_TO_SIGN_SECTION"] = game_key_to_sign_section()
+        g["DEFAULT_APPS"] = {
+            p.app_key: copy.deepcopy(p.default_app) for p in profiles
+        }
+        _GAME_DEFAULTS_LOADED = True
 
 
-APP_KEY_ALIASES = aliases_map()
+def __getattr__(name: str) -> Any:
+    if name in _GAME_DERIVED_ATTRS:
+        _ensure_game_defaults()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-# ── 标准 game_key 体系 ──────────────────────────────────────────────
-# 内部统一使用小写式 game_key（如 "genshin", "nikki", "endfield"），
-# 与 APPS 字典的大驼峰式 app_key（如 "GenshinImpact"）通过下方映射表互转。
-# 所有 tracker / parser / daily_checker / bridge 模块统一使用 game_key。
-GAME_KEYS: Dict[str, str] = game_key_display_names()
+def get_default_app_order() -> List[str]:
+    _ensure_game_defaults()
+    return list(globals()["DEFAULT_APP_ORDER"])
 
-# app_key（大驼峰）→ game_key（小写）反向映射
-APP_KEY_TO_GAME_KEY: Dict[str, str] = app_key_to_game_key()
 
-# game_key → 签到配置节名（app_config.json 中的顶层键）
-GAME_KEY_TO_SIGN_SECTION: Dict[str, str] = game_key_to_sign_section()
+def get_default_apps() -> Dict[str, Dict]:
+    _ensure_game_defaults()
+    return copy.deepcopy(globals()["DEFAULT_APPS"])
 
 
 DEFAULT_QBITTORRENT: Dict[str, str] = {
@@ -52,15 +95,18 @@ DEFAULT_SCRIPT_TOOLS: Dict = {
 }
 
 
+# app_config.json 的 agent 段默认值。enabled 默认关闭；allow_input 还要再开一道闸
+# （截图/OCR 只读，点击/按键必须在 allow_input=true 且持有未过期的输入租约时才放行）。
+DEFAULT_AGENT_CONFIG: Dict[str, Any] = {
+    "enabled": False,
+    "port": 60172,
+    "allow_control": True,
+    "allow_input": False,
+    "input_lease_ttl_sec": 120,
+}
+
+
 # 白荆回廊「有猫零售 · 有猫兑换 · 小猫礼品」每月购买（2026-11-01 定案清单）
-# 定案：只换两张抽卡券（同调线索 / 一刹闪回）+ 心迹，别的都不换。
-# 两张券每月库存各 5（单价 40），按定案「买满库存」逐件购买（qty=5）；
-# 心迹库存 1（单价 160）。items 每项支持两种写法：
-#   "心迹"                                             → 只写商品名（买 1 件）
-#   {"name": "同调线索", "qty": 5, "tab": "小猫礼品"}   → 带数量与页签
-# max_price = 单次购买弹窗总价上限（有猫）；max_qty = 一次点「最大」买满（默认 false，
-# 本页签的「最大」按钮未实测，优先用 qty 逐件买）。
-# 清单为空 → 每月任务只报「待定」，不进商店、不买东西（runtime/baijing_cat_exchange.py）。
 DEFAULT_BAIJING_CAT_EXCHANGE: Dict = {
     "enabled": True,
     "tab": "小猫礼品",
@@ -73,9 +119,6 @@ DEFAULT_BAIJING_CAT_EXCHANGE: Dict = {
 
 
 # 无限暖暖「晶石兑换」每月兑换抽卡道具（2026-11-01 定案）
-# 共鸣水晶 / 启示水晶各本月限购 3 个（单价 120 晶石），按既定习惯买满库存。
-# 由 NikkiLauncher 的 action=nikki_calendar 在进主界面后执行；按月门控
-# （meta 键 monthly_sequence:nikki_crystal_exchange），逐件购买并以「本月限购」递减到账。
 DEFAULT_NIKKI_CRYSTAL_EXCHANGE: Dict = {
     "enabled": True,
     "items": [
@@ -86,9 +129,6 @@ DEFAULT_NIKKI_CRYSTAL_EXCHANGE: Dict = {
 
 
 # 无限暖暖「商城 → 共鸣商店 → 静谧水滴兑换」每月兑换（2026-11-01 定案）
-# 必须切到「静谧水滴兑换」页签（用万象星实/棱镜等专属商品校验），只换两张抽卡道具：
-# 启示水晶 / 共鸣水晶，各买满本月限购 5 个（单价 40）。按月门控
-# monthly_sequence:nikki_resonance_shop；**澎湃浪花兑换页不碰**。
 DEFAULT_NIKKI_RESONANCE_SHOP: Dict = {
     "enabled": True,
     "items": [
@@ -98,20 +138,8 @@ DEFAULT_NIKKI_RESONANCE_SHOP: Dict = {
 }
 
 
-# 每个游戏的默认配置由注册表提供（games/<game>.py 的 default_app）
-DEFAULT_APPS: Dict[str, Dict] = {
-    p.app_key: copy.deepcopy(p.default_app) for p in iter_profiles()
-}
-
-
 def prune_retired_launcher_options(config: Dict) -> bool:
     """就地剔除已退役且 launcher 为空的启动方案；返回是否有改动。
-
-    背景（2026-12-12）：绝区零 OneDragonBat 自 2026-11-07 直连方案上线后
-    已无调用方，模板里 launcher 一直为空；但老 app_config 的 launcher_options
-    列表会被整体保留，路径配置向导仍把它当必填项列出，永远显示「未配置」。
-    模板删项只能影响新装，所以在配置加载/保存时再按各游戏档案的
-    ``retired_launcher_options`` 收一次口。
 
     契约：
     - 只剔除 launcher 为空的项；用户填过路径的旧方案保留，不误删可用配置；
@@ -122,6 +150,8 @@ def prune_retired_launcher_options(config: Dict) -> bool:
     apps = config.get("apps")
     if not isinstance(apps, dict):
         return False
+    from ..games import iter_profiles
+
     changed = False
     for profile in iter_profiles():
         retired = set(profile.retired_launcher_options)
@@ -155,14 +185,6 @@ def prune_retired_launcher_options(config: Dict) -> bool:
 
 
 # 全局热键游戏截图（2026-11-10）：GUI 启动即常驻待命，按热键截当前前台窗口。
-# hotkey 用用户可读写法（services/game_shot_service.to_pynput_hotkey 转 pynput）；
-# 默认 Ctrl+Alt+S 而不是 Win+Alt+PrtSc —— 后者被 Xbox Game Bar 自己占着，注册会失败。
-# capture: window=只截前台窗口 / screen=整屏；format: png / jpg；
-# sound 必须在：游戏独占全屏时 GUI 窗口在后台，应用内 toast 用户根本看不见。
-# game_window_only（2026-12-01 加）：只在前台进程命中游戏档案
-# （games/registry 的 game.process_name + app_config 本机值）时才截图。想用单个
-# "-" 之类裸键当热键就该开——否则打字每敲一个减号都落一张图。默认关：组合键
-# 不会误触，没必要改变已有机器的行为。
 DEFAULT_GAME_SHOT: Dict = {
     "enabled": True,
     "hotkey": "ctrl+alt+s",
@@ -177,16 +199,7 @@ DEFAULT_GAME_SHOT: Dict = {
 }
 
 
-# 原神帧率解锁配置（2026-12-23）：
-# - mode="external"（默认）：自研 WH_GETMESSAGE Stub DLL + 共享内存（参考 MIT 项目
-#   34736384/genshin-fps-unlock，源码 tools/genshin_fps_stub/fps_stub.cpp），
-#   无联网鉴权、无阻塞弹窗，可绕开新版反作弊对外部 WriteProcessMemory 的拦截；
-# - mode="island_lite"：自研离线 MinHook 内联 DLL（源码 tools/genshin_island_lite/
-#   island_lite.cpp），复刻 7.3 解帧 + 防弹窗钳制 + 关垂直同步 + 移除队伍加载条，
-#   零联网、无鉴权、无强退游戏逻辑；
-# - mode="fufu_plugin"（可选）：复用本机已安装的芙芙启动器 FufuLauncher.UnlockerIsland.dll
-#   （不随仓库分发），可同时开关解帧防弹窗 / 反虚化 / 移除队伍加载条。
-# 默认关闭，避免影响既有启动行为。
+# 原神帧率解锁配置（2026-12-23）：默认关闭，避免影响既有启动行为。
 DEFAULT_GENSHIN_UNLOCKER: Dict = {
     "enabled": False,
     "mode": "external",            # external | island_lite | fufu_plugin

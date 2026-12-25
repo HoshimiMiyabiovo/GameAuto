@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
 from .process_supervisor import ProcessSupervisor
-from ..services.utils import read_file_with_timeout, safe_mtime_key
+from ..services.utils import read_file_with_timeout, safe_mtime_key, snapshot_file_sizes
 
 
 WRAPPER_PROCESS_NAMES = {
@@ -123,13 +123,7 @@ class FileCompletionMonitor:
         return sorted(files, key=safe_mtime_key)
 
     def _snapshot_offsets(self) -> dict[str, int]:
-        offsets: dict[str, int] = {}
-        for path in self._matching_files():
-            try:
-                offsets[str(path)] = path.stat().st_size
-            except OSError:
-                continue
-        return offsets
+        return snapshot_file_sizes(self._matching_files())
 
     def _maybe_invoke_completion_callback(self):
         if self._completion_callback_invoked or self.on_complete is None:

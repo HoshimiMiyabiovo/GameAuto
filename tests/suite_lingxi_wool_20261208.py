@@ -190,6 +190,10 @@ def test_constants():
           15 <= lclaim.CARD_WAIT_SEC <= 60, lclaim.CARD_WAIT_SEC)
     check("点击后核验预算 10-60s（成功弹窗 0.4s 内出现，留足 OCR 冷启动）",
           10 <= lclaim.VERIFY_POLL_SEC <= 60, lclaim.VERIFY_POLL_SEC)
+    check("位移补点阈值与小浣熊对齐（40px）",
+          lclaim.CLICK_MISALIGN_RETRY_PX == 40.0, lclaim.CLICK_MISALIGN_RETRY_PX)
+    check("位移补点次数封顶 1 次",
+          lclaim.CLICK_RETRY_MAX == 1, lclaim.CLICK_RETRY_MAX)
 
 
 def _install_claim_stubs(ocr_sequence, clicks):
@@ -262,11 +266,15 @@ def test_claim_daily_behavior():
         restore()
 
     clicks = []
-    restore = _install_claim_stubs([[], rect_blocks_claimable, rect_blocks_claimable], clicks)
+    restore = _install_claim_stubs(
+        [[], rect_blocks_claimable, rect_blocks_claimable, rect_blocks_claimable],
+        clicks,
+    )
     try:
         ok, msg = lclaim.claim_daily(None, 123)
         check("点击后无成功证据：必须失败（不假成功）", not ok, (ok, msg))
         check("点击后无成功证据：说明含「未见」", "未见" in msg, msg)
+        check("点击后无成功证据且未位移：只点 1 次", len(clicks) == 1, clicks)
     finally:
         restore()
 
@@ -299,6 +307,105 @@ def test_claim_daily_behavior():
         restore()
 
 
+def test_click_misalign_retry():
+    print("[5.5] 点击后位移复核补点（2026-12-25 更新条顶偏 53px 回归）")
+    # 窗口原点 (120, 40)，1260x879；y=797/850 均在卡片区域 (y >= 0.70h)。
+    card_low = [
+        {"text": "AI每日畅想计划", "center": (235, 800)},
+        {"text": "200算力豆免费领", "center": (235, 821)},
+        {"text": "立即领取", "center": (213, 850), "box": (183, 839, 243, 861)},
+    ]
+    card_shifted = [
+        {"text": "AI每日畅想计划", "center": (235, 747)},
+        {"text": "200算力豆免费领", "center": (235, 768)},
+        {"text": "立即领取", "center": (212, 797), "box": (182, 786, 242, 808)},
+    ]
+    card_jitter = [
+        {"text": "AI每日畅想计划", "center": (235, 780)},
+        {"text": "200算力豆免费领", "center": (235, 801)},
+        {"text": "立即领取", "center": (213, 830), "box": (183, 819, 243, 841)},
+    ]
+    card_claimed = [
+        {"text": "AI每日畅想计划", "center": (235, 747)},
+        {"text": "已领取，去查看", "center": (231, 797)},
+    ]
+    success_dialog = [
+        {"text": "领取成功", "center": (663, 433)},
+        {"text": "发放算力豆", "center": (668, 494)},
+        {"text": "关闭", "center": (959, 582)},
+    ]
+
+    # 1. 复核帧位移 53px (>=40px) → 按最新帧补点一次 → 弹窗确认成功
+    clicks = []
+    restore = _install_claim_stubs([[], card_low, card_shifted, success_dialog], clicks)
+    try:
+        ok, msg = lclaim.claim_daily(None, 123)
+        check("位移 53px：补点后成功", ok, (ok, msg))
+        check("位移 53px：点击坐标依次为初点 (93,810) 与补点 (92,757)",
+              clicks == [(93, 810), (92, 757)], clicks)
+    finally:
+        restore()
+
+    # 2. 补点后仍未领且继续漂移 → 严格封顶 2 次点击（1+CLICK_RETRY_MAX）并失败
+    clicks = []
+    restore = _install_claim_stubs([[], card_low, card_shifted, card_low, card_low], clicks)
+    try:
+        ok, msg = lclaim.claim_daily(None, 123)
+        check("补点封顶：仍失败且只点 2 次",
+              (not ok) and len(clicks) == 1 + lclaim.CLICK_RETRY_MAX,
+              (ok, msg, clicks))
+    finally:
+        restore()
+
+    # 3. 轻微抖动 20px (<40px) → 不补点，正常进 Phase 3 等结果
+    clicks = []
+    restore = _install_claim_stubs([[], card_low, card_jitter, success_dialog], clicks)
+    try:
+        ok, msg = lclaim.claim_daily(None, 123)
+        check("轻微抖动 20px：不补点仍成功", ok and clicks == [(93, 810)], (ok, msg, clicks))
+    finally:
+        restore()
+
+    # 4. 复核帧直接见到「已领取」→ 零补点直接成功
+    clicks = []
+    restore = _install_claim_stubs([[], card_low, card_claimed], clicks)
+    try:
+        ok, msg = lclaim.claim_daily(None, 123)
+        check("复核帧已领取：零补点直接成功", ok and clicks == [(93, 810)], (ok, msg, clicks))
+        check("复核帧已领取：文案含「已领取」", "已领取" in msg, msg)
+    finally:
+        restore()
+
+    # 5. 复核帧无卡片（过渡中/整帧空）→ 不补点，交 Phase 3 轮询
+    clicks = []
+    restore = _install_claim_stubs([[], card_low, [], success_dialog], clicks)
+    try:
+        ok, msg = lclaim.claim_daily(None, 123)
+        check("复核帧无卡片：不补点并交 Phase 3 成功",
+              ok and clicks == [(93, 810)], (ok, msg, clicks))
+    finally:
+        restore()
+
+    # 6. 初点后、复核前收到停止信号 → 不补点直接停止
+    clicks = []
+    stop_flag = {"hit": False}
+    restore = _install_claim_stubs([[], card_low, card_shifted, success_dialog], clicks)
+    orig_click = lclaim._click
+
+    def stopping_click(hwnd, lx, ly):
+        orig_click(hwnd, lx, ly)
+        stop_flag["hit"] = True
+
+    lclaim._click = stopping_click
+    try:
+        ok, msg = lclaim.claim_daily(None, 123, stop_check=lambda: stop_flag["hit"])
+        check("复核前停止：只点 1 次并返回停止",
+              (not ok) and ("停止" in msg) and len(clicks) == 1,
+              (ok, msg, clicks))
+    finally:
+        restore()
+
+
 def test_close_dialog():
     print("[6] 成功弹窗关闭：点「关闭」并确认消失")
     dialog = [
@@ -325,6 +432,7 @@ def main():
     test_pure_functions()
     test_constants()
     test_claim_daily_behavior()
+    test_click_misalign_retry()
     test_close_dialog()
     print("-" * 60)
     if FAILURES:

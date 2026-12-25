@@ -10,7 +10,6 @@
 """
 
 import json
-import re
 import sqlite3
 import sys
 import tempfile
@@ -108,16 +107,7 @@ def main():
         finally:
             credential_store._db = original_db
 
-    print("[3] flet 接线静态护栏")
-    flet_src = (PROJECT_ROOT / "src" / "game_auto" / "ui" / "flet_app.py").read_text(encoding="utf-8")
-    check("预填走 load_nikki_gacha_credentials", "credential_store.load_nikki_gacha_credentials()" in flet_src)
-    check(
-        "快照三件套写库",
-        flet_src.count("credential_store.set_secret(credential_store.NIKKI_GACHA_CATEGORY") >= 3,
-    )
-    match = re.search(r"def _apply_nikki_config_to_controls.*?(?=\n    def )", flet_src, re.S)
-    body = match.group(0) if match else ""
-    check("预填体不读 config 旧 momo 键", body != "" and 'config.get("momo_token")' not in body and 'config.get("momo_id")' not in body)
+    print("[3] 凭据迁移静态护栏")
     store_src = (PROJECT_ROOT / "src" / "game_auto" / "services" / "credential_store.py").read_text(encoding="utf-8")
     check("迁移读 legacy 键 nikki", 'cfg.get(NIKKI_LEGACY_CONFIG_KEY)' in store_src)
 

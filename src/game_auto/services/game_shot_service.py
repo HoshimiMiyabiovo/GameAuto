@@ -295,7 +295,7 @@ class GameShotService:
 
     def _warmup(self) -> None:
         try:
-            from ..runtime.ocr_click_tester import grab_screen
+            from .screen_capture import grab_screen
 
             grab_screen()
             LOGGER.info("[游戏截图] WGC 预热完成，首次按键可即时截图")
@@ -332,7 +332,7 @@ class GameShotService:
                 return None
             self._last_shot = now
         try:
-            from ..runtime.ocr_click_tester import grab_screen
+            from .screen_capture import grab_screen
 
             hwnd, title, proc = _front_window_info()
             region = None

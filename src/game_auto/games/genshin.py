@@ -15,7 +15,7 @@ PROFILE = GameProfile(
     monthly_flow="GENSHIN_MONTHLY",
     monthly_label="原神每月商店",
     update_key="genshin",
-    progress_hint="game_auto.games.base:build_maintenance_hint",
+    progress_hint="game_auto.services.game_update_calendar:build_maintenance_hint",
     supports_stamina=True,
     script_tools=(ScriptToolSpec(
         label="BetterGI", repo="babalae/better-genshin-impact",

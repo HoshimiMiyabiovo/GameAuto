@@ -69,6 +69,7 @@ BUILTIN_ACTIONS: Tuple[str, ...] = (
     "astudio_claim_daily",
     "dumate_claim_daily",
     "lingxi_claim_daily",
+    "scnet_claim_daily",
     "raccoon_claim_daily",
     "doubaowork_claim_daily",
     "wool_open_close_app",
@@ -177,6 +178,9 @@ WOOL_FLOW_KEYS: Tuple[str, ...] = (
     # 2026-12-21：AutoClaw（智谱 AI 桌面端，AutoClaw2.exe）——用户口径「每天打开
     # 5s 关闭即可」，只开合不签到；跨天未重启的复用实例判红（严格每天重新打开）。
     "AUTOCLAW",
+    # 2026-12-25：SCNet 计算服务（曙光智算桌面端，计算服务.exe）——每日免费领
+    # 3000 万 Tokens；客户端 v4.4.1 走左下铃铛/通知与动态（兼容 v4.2.2 活动福利）。
+    "SCNET",
 )
 
 # 薅羊毛「领取/签到成败核验」动作（非 optional 终验）
@@ -188,6 +192,7 @@ WOOL_CLAIM_VERIFY_ACTIONS: Tuple[str, ...] = (
     "astudio_claim_daily",
     "dumate_claim_daily",
     "lingxi_claim_daily",
+    "scnet_claim_daily",
     "raccoon_claim_daily",
     "doubaowork_claim_daily",
     "wait_template",
@@ -387,9 +392,9 @@ def _known_key_aliases() -> Dict[str, int]:
     延迟导入：本模块要在套件里被单独导入，不该因为 win32/pyautogui 缺失而失败。
     """
     try:
-        from .foreground_flow_runner import _SCANCODE_VK_ALIASES
+        from .flow_primitives import SCANCODE_VK_ALIASES
 
-        return dict(_SCANCODE_VK_ALIASES)
+        return dict(SCANCODE_VK_ALIASES)
     except Exception:  # noqa: BLE001 - 导入环境不全时退化为形状校验
         return {}
 

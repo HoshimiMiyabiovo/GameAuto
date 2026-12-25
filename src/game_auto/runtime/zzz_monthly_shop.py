@@ -24,7 +24,7 @@ import re
 import time
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from ..settings.paths import BASE_DIR
+from ..settings.paths import resolve_template_path as _abs_template
 from .monthly_shop_evidence import capture_shop_evidence
 from .ui_coords import CONFIRM_MIN_Y_RATIO
 
@@ -156,16 +156,6 @@ AFFORD_CURRENCY_REGION_FRAC = (0.60, 0.0, 1.0, 0.065)  # 顶部货币条（窗�
 # 签名很贵（整窗 OCR ~250ms），0.6s 足够覆盖面板刷新又不烧 CPU。
 PURCHASE_NUMBER_POLL_SEC = 0.6
 QUANTITY_MAX_TIMEOUT_SEC = 3       # 找弹窗数量 MAX 的模板轮询上限（失配马上转比例兜底）
-
-
-def _abs_template(path: str) -> str:
-    """相对模板路径锚定到项目根目录；绝对路径原样返回。"""
-    if not path:
-        return ""
-    if os.path.isabs(path):
-        return path
-    cand = os.path.join(str(BASE_DIR), path)
-    return cand if os.path.exists(cand) else path
 
 
 def _locate(

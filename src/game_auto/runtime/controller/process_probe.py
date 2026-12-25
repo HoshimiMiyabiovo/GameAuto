@@ -205,46 +205,6 @@ class ProcessProbeMixin:
         candidates.sort(reverse=True)
         return candidates
 
-    def _detect_game_process_snapshot(
-        self,
-        configured_name: str,
-        launch_started_at: float,
-        *,
-        script_snapshot: Optional[ProcessSnapshot] = None,
-        launcher_name: str = "",
-    ) -> Optional[ProcessSnapshot]:
-        preferred_name = str(configured_name or "").strip().lower()
-        script_name = (script_snapshot.name.lower() if script_snapshot and script_snapshot.name else "")
-        launcher_name = str(launcher_name or "").strip().lower()
-        best_snapshot = None
-        best_score = None
-        for area, _, pid in self._visible_window_candidates():
-            snapshot = ac().ProcessSupervisor.snapshot_pid(pid)
-            if snapshot is None or snapshot.pid == os.getpid():
-                continue
-
-            name_lower = snapshot.name.lower()
-            if preferred_name and name_lower == preferred_name:
-                return snapshot
-            if snapshot.create_time and snapshot.create_time < launch_started_at - 2:
-                continue
-            if self._is_wrapper_snapshot(snapshot):
-                continue
-            if script_name and name_lower == script_name:
-                continue
-            if launcher_name and name_lower == launcher_name:
-                continue
-
-            score = (
-                area,
-                snapshot.create_time,
-            )
-            if best_score is None or score > best_score:
-                best_score = score
-                best_snapshot = snapshot
-
-        return best_snapshot
-
     @staticmethod
     def _script_engine_patterns(config: dict) -> List[Tuple[str, str]]:
         """从 cleanup_cmd_patterns 提取脚本引擎的 (进程名, 命令行特征) 列表。

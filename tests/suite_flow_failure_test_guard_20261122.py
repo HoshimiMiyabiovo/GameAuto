@@ -212,9 +212,14 @@ def test_wiring():
     db_src = (PROJECT / "src/game_auto/storage/workflow_db.py").read_text(encoding="utf-8")
     check("task_meta 门控有同款守卫",
           "is_test_process() and is_production_data_path(self.db_path)" in db_src)
-    paths_src = (PROJECT / "src/game_auto/settings/paths.py").read_text(encoding="utf-8")
+    # 2026-12-25 settings 拆成 `_layout.py`（实现）+ `paths.py`（门面重导出）后，
+    # 守卫工具的定义搬进了 `_layout.py`，对外仍是 `settings.paths` 的属性。
+    # 这里按「从 paths 引得出来吗」判定，不绑死定义落在哪个文件。
+    from game_auto.settings import paths as _paths_mod
+
     check("守卫工具在 paths（runtime/services/storage 共用）",
-          "def is_test_process()" in paths_src and "def is_production_data_path(" in paths_src)
+          callable(getattr(_paths_mod, "is_test_process", None))
+          and callable(getattr(_paths_mod, "is_production_data_path", None)))
     suite_src = (PROJECT / "tests/suite_baijing_joint_training_20261115.py").read_text(encoding="utf-8")
     check("联合训练场套件已打桩 _record_failure",
           'mock.patch.object(bjt, "_record_failure"' in suite_src)

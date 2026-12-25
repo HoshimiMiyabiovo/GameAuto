@@ -8,7 +8,6 @@ import os
 import random
 import re
 import subprocess
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +20,12 @@ import win32api
 import win32con
 import win32process
 from . import flow_vision as _flow_vision
+from .flow_primitives import (
+    FailSafeAborted,
+    SCANCODE_VK_ALIASES as _SCANCODE_VK_ALIASES,
+    expire_topmost_impl,
+    focus_window_impl,
+)
 from .flow_config_schema import (
     BUILTIN_ACTIONS as _BUILTIN_ACTIONS,
     WOOL_FLOW_KEYS as _WOOL_FLOW_KEYS,
@@ -90,24 +95,7 @@ TEXT_TEMPLATE_OCR_MEMORY: Dict[str, Tuple[str, ...]] = {
 
 
 def _normalize_target_text_candidates(target_text: Any) -> List[str]:
-    if target_text is None:
-        return []
-    if isinstance(target_text, str):
-        values = [target_text]
-    elif isinstance(target_text, (list, tuple, set)):
-        values = list(target_text)
-    else:
-        values = [str(target_text)]
-
-    unique_values: List[str] = []
-    seen = set()
-    for value in values:
-        text = str(value or "").strip()
-        if not text or text in seen:
-            continue
-        seen.add(text)
-        unique_values.append(text)
-    return unique_values
+    return _flow_vision._normalize_target_text_candidates(target_text)
 
 
 def _template_has_ocr_memory(template_path: str) -> bool:
@@ -1228,99 +1216,14 @@ def _handle_wuwa_launcher_update_modal(
 # 被遮挡 100% 时 OCR 防护一直拒绝，流程空转 20 分钟/次）。等待循环每轮调用
 # _focus_window 会续租；停止调用后 _TOPMOST_LEASE_SEC 秒自动取消，避免窗口
 # 永久 topmost 挡住其他窗口。
-_TOPMOST_LEASE_SEC = 1.5
-_TOPMOST_LOCK = threading.Lock()
-_TOPMOST_TIMER: Optional[threading.Timer] = None
-_TOPMOST_HWND: Optional[int] = None
-
-
-def _restore_topmost(hwnd: int) -> None:
-    try:
-        win32gui.SetWindowPos(
-            hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
-            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
-        )
-    except Exception as exc:
-        _LOGGER.debug("[窗口] 取消置顶失败: %s", exc)
-
-
+# 置顶租约与前台唤醒状态已下沉至 runtime.flow_primitives；此处转发本模块的
+# win32gui / win32api 全局引用，兼容测试对 ffr.win32gui / ffr._focus_window 的打桩。
 def _expire_topmost(hwnd: int) -> None:
-    global _TOPMOST_TIMER, _TOPMOST_HWND
-    with _TOPMOST_LOCK:
-        if _TOPMOST_HWND != hwnd:
-            return
-        _TOPMOST_HWND = None
-        timer, _TOPMOST_TIMER = _TOPMOST_TIMER, None
-    if timer is not None:
-        timer.cancel()
-    _restore_topmost(hwnd)
+    expire_topmost_impl(hwnd, gui=win32gui)
 
 
-def _hold_topmost(hwnd: int) -> None:
-    global _TOPMOST_TIMER, _TOPMOST_HWND
-    old = None
-    with _TOPMOST_LOCK:
-        if _TOPMOST_TIMER is not None:
-            _TOPMOST_TIMER.cancel()
-        if _TOPMOST_HWND is not None and _TOPMOST_HWND != hwnd:
-            old = _TOPMOST_HWND
-        _TOPMOST_HWND = hwnd
-        timer = threading.Timer(_TOPMOST_LEASE_SEC, _expire_topmost, args=(hwnd,))
-        timer.daemon = True
-        _TOPMOST_TIMER = timer
-        timer.start()
-    if old is not None:
-        _restore_topmost(old)
-
-
-def _focus_window(hwnd: int):
-    # 置顶与抢前台分成两步、各自独立 try：SetForegroundWindow 受前台锁/窗口
-    # 状态影响会直接抛异常（2026-12-01 NTE_MONTHLY 实跑报 error 5），若把
-    # SetWindowPos 放在它后面，异常会整块跳过置顶——OCR 随即按「被遮挡」拒绝，
-    # 流程空转 20 分钟/次。置顶不依赖前台权限，必须无条件执行。
-    try:
-        if win32gui.IsIconic(hwnd):
-            win32gui.ShowWindow(hwnd, 9)
-    except Exception as exc:
-        _LOGGER.debug("[窗口] 还原最小化失败: %s", exc)
-
-    # 先置顶并保持一个短租约；取消交给定时器或下一次续租，OCR/点击期间
-    # 窗口保持在上层。抢前台失败也不影响置顶。
-    try:
-        win32gui.SetWindowPos(
-            hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
-            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
-        )
-        _hold_topmost(hwnd)
-    except Exception as exc:
-        _LOGGER.debug("[窗口] SetWindowPos 置顶失败: %s", exc)
-
-    # 再尝试抢前台；失败不影响已经完成的置顶
-    try:
-        # 绕过 Windows 前台锁限制：模拟 ALT 键让系统认为用户在操作
-        try:
-            win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
-            win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
-        except Exception as exc:
-            _LOGGER.debug("[窗口] 模拟 Alt 键失败: %s", exc)
-        win32gui.SetForegroundWindow(hwnd)
-    except Exception as exc:
-        _LOGGER.debug("[窗口] SetForegroundWindow 失败（置顶已单独执行）: %s", exc)
-
-
-_SCANCODE_VK_ALIASES = {
-    "esc": 27, "escape": 27, "enter": 13, "return": 13, "tab": 9,
-    "space": 32, "backspace": 8,
-    # 数字 1 左边的 ·/`/~ 物理键（VK_OEM_3）：绝区零大世界用它打开「手机」，
-    # 后勤商店入口就在手机菜单里（2026-11-09 拍板纠错，原先误走 ESC 功能菜单
-    # →「丽都城募」活动页）。中文输入法下该键显示为「·」，别名都收进来方便配置改写。
-    "oem3": 0xC0, "grave": 0xC0, "tilde": 0xC0,
-    "~": 0xC0, "`": 0xC0, "·": 0xC0,
-    # 修饰键：恶名狩猎闪避键 = shift（2026-11-07 恶名狩猎换扫描码时补，
-    # 否则 press_key_scancode("shift") 直接 ValueError）
-    "shift": win32con.VK_SHIFT, "ctrl": win32con.VK_CONTROL, "alt": win32con.VK_MENU,
-    **{f"f{i}": 111 + i for i in range(1, 13)},  # VK_F1=112 ... VK_F12=123
-}
+def _focus_window(hwnd: int) -> None:
+    focus_window_impl(hwnd, gui=win32gui, api=win32api)
 
 
 def _scancode_vk(key: str) -> int:
@@ -2053,13 +1956,7 @@ def _hover_window_local(hwnd: int, x_local: int, y_local: int, duration: float =
     return True
 
 
-class FailSafeAborted(Exception):
-    """自动化紧急停止收口（watchdog 心跳丢失 / GUI 停止 / stop_check 触发）。
-
-    历史：pyautogui 的 fail-safe 把"鼠标顶在屏幕左上角"当急停，2026-11-10 起
-    已全局关闭（模块级 `pyautogui.FAILSAFE = False`），本异常只由项目自己的
-    停止链路抛出，原样接 task_batch_runner 的 should_stop_batch 收口。
-    """
+# FailSafeAborted 已在顶部从 flow_primitives 导入（与底层模块共享同一异常类型）
 
 
 _FAILSAFE_HINT = (
@@ -2835,6 +2732,7 @@ _STYLE_STEP = "step"
 _STYLE_TIMEOUT = "timeout"
 _STYLE_BARE = "bare"
 _STYLE_ENTER = "enter"
+_STYLE_CONTEXT = "context"
 _STYLE_CUSTOM = "custom"
 
 # (是否成功, 原始说明, 最新 hwnd, 最新 pid)；失败说明的前缀由 dispatch 统一加
@@ -2939,127 +2837,20 @@ def _call_enter_style(fn, spec: _StepActionSpec, ctx: _StepActionContext) -> _St
     return True, str(msg or ""), (new_hwnd or ctx.hwnd), (new_pid or ctx.pid)
 
 
+def _call_context_style(fn, _spec: _StepActionSpec, ctx: _StepActionContext) -> _StepActionResult:
+    return fn(ctx)
+
+
 _STEP_ACTION_STYLES: Dict[str, Callable[..., _StepActionResult]] = {
     _STYLE_STEP: _call_step_style,
     _STYLE_TIMEOUT: _call_timeout_style,
     _STYLE_BARE: _call_bare_style,
     _STYLE_ENTER: _call_enter_style,
+    _STYLE_CONTEXT: _call_context_style,
 }
 
 
-# ── 形态套不上的动作：直方 ────────────────────────────────────────────────
-
-def _act_qoder_verify_claim(ctx: _StepActionContext) -> _StepActionResult:
-    """Qoder 领取结果以 App 自身日志为准；UI 空跑不再算成功（不需要窗口）。"""
-    from .qoder_claim import verify_claim
-
-    ok, msg = verify_claim(
-        ctx.logger,
-        timeout_sec=int(ctx.step.get("timeout_sec", 60)),
-    )
-    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
-
-
-def _act_raccoon_claim_daily(ctx: _StepActionContext) -> _StepActionResult:
-    """商汤小浣熊：左下角「今日积分待领取 300」卡片 → 点「领取积分」→ 识别三态。
-
-    2026-12-09 起积分不再随打开自动入账，必须手动领（见 runtime/raccoon_claim.py
-    模块注释）。命中阿里云安全验证只在 manual_verify_wait_sec 内等人拖滑块，不解
-    验证码。`card_wait_sec` / `manual_verify_wait_sec` 允许显式写 null，「配了但
-    不是数字」折成 None 交给实现取默认值，别让 float() 在运行期抛。
-    """
-    from .raccoon_claim import claim_daily
-
-    def _as_float(value: Any) -> Optional[float]:
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return None
-
-    ok, msg = claim_daily(
-        ctx.logger,
-        ctx.hwnd,
-        timeout_sec=int(ctx.step.get("timeout_sec", 240)),
-        stop_check=ctx.stop_check,
-        card_wait_sec=_as_float(ctx.step.get("card_wait_sec")),
-        manual_verify_wait_sec=_as_float(ctx.step.get("manual_verify_wait_sec")),
-    )
-    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
-
-
-def _act_wool_open_close_app(ctx: _StepActionContext) -> _StepActionResult:
-    """「打开一次再关闭」型羊毛任务的收尾动作（商汤小浣熊 / 豆包工作）。
-
-    2026-12-09 起小浣熊的积分要先手动领取（见 `_act_raccoon_claim_daily`），本动作
-    只负责收尾；豆包工作 2026-12-17 起也先走 `doubaowork_claim_daily` 签到核验
-    （卡片「今日签到领 200 额度」→ 点「立即签到」），本动作只负责收尾关闭。
-    三条安全闸在 wool_app_session：复用实例不关 / 宿主祖先进程不关 / 非本轮拉起的进程不关。
-    """
-    from .wool_app_session import open_close_app_once
-
-    ok, msg = open_close_app_once(
-        ctx.logger,
-        ctx.flow_key,
-        hwnd=ctx.hwnd,
-        pid=ctx.pid,
-        reused_window=bool(ctx.reused_window),
-        launched_after=float(ctx.launched_after or 0.0),
-        step=ctx.step,
-        stop_check=ctx.stop_check,
-    )
-    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
-
-
-def _act_wool_dismiss_update(ctx: _StepActionContext) -> _StepActionResult:
-    """MiniMax：关掉「更新已来」公告弹窗（恒成功，关不掉也继续走）。
-
-    2026-11-02 实锤：公告只在**更新后第一次启动**弹（17:05 复盘重开后就没再弹，
-    只剩左上角一个「更新」角标），但那一次恰好把自动化点「签到得」的点击吞了——
-    api 日志有 signin/config+status、零个 signin/claim，同一按钮手动点却成功。
-    所以在签到流程**第一步**就先关掉，别等末步日志核验失败才救火。
-
-    wait_sec：公告卡可能比本步晚渲染几秒（2026-12-04 #652：11:29:46 启动、
-    11:30:01 扫不到、11:30:12 已在场），配了就多等几眼再下结论。
-    """
-    from .wool_claim_logs import dismiss_minimax_update_popup
-
-    try:
-        wait_sec = float(ctx.step.get("wait_sec") or 0.0)
-    except (TypeError, ValueError):
-        wait_sec = 0.0
-    dismissed = dismiss_minimax_update_popup(ctx.logger, ctx.hwnd, wait_sec=wait_sec)
-    # 非致命：关不掉也继续走（末步日志核验会再兜一次），这里只留痕
-    return True, ("已关闭" if dismissed else "未检测到/未关闭（继续）"), ctx.hwnd, ctx.pid
-
-
-def _act_wool_verify_log(ctx: _StepActionContext) -> _StepActionResult:
-    """MiniMax/TRAE/WorkBuddy 以接口日志为准，避免 UI 确认误报。"""
-    from .wool_claim_logs import verify as verify_wool_log
-
-    ok, msg = verify_wool_log(
-        ctx.logger,
-        str(ctx.step.get("source") or ""),
-        ctx.hwnd,
-        ctx.scales,
-        ctx.confidences,
-        ctx.step,
-        int(ctx.step.get("timeout_sec", 30)),
-    )
-    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
-
-
-def _act_script_checklist_sync(ctx: _StepActionContext) -> _StepActionResult:
-    """脚本任务清单同步：点标签页 → 滚动扫描 → 勾选新出现条目（XM/CJ）。"""
-    from .script_checklist import sync_checklist
-
-    ok, msg = sync_checklist(
-        logger=ctx.logger,
-        flow_key=ctx.flow_key,
-        step=ctx.step,
-        hwnd=ctx.hwnd,
-        stop_check=ctx.stop_check,
-    )
-    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
+# ── 通用流程动作：本模块直方（业务类动作统一走 _STEP_ACTION_SPECS 延迟加载） ──
 
 
 def _act_press_key(ctx: _StepActionContext) -> _StepActionResult:
@@ -3106,51 +2897,6 @@ def _act_press_key(ctx: _StepActionContext) -> _StepActionResult:
             '[%s] 步骤%s按 %s 后 %.0fs 未见 %s，重按', ctx.flow_key, ctx.step_no, key, verify_timeout, verify_texts
         )
     return False, f"按 {key} ×{attempts} 轮后未见 {verify_texts}", ctx.hwnd, ctx.pid
-
-
-def _act_wait_for_log(ctx: _StepActionContext) -> _StepActionResult:
-    """以应用自己的日志为准的等待/核验步（2026-12-09 WorkBuddy 引入）。
-
-    为什么需要：WorkBuddy 的签到是账号级动作，界面上的「立即领取 / 今日已领取」
-    来自轮播推广卡，卡片换页就会消失——12-05~12-08 连续四天 OCR 等不到「今日已
-    领取」判 ❌，而 App 日志 today_checked_in 也一直是 false，说明确实没领到；
-    反过来 12-06 人工领取后卡片也没显示已领取文案。所以「领没领到」只能看日志里
-    的 claimDailyCheckin success / today_checked_in。
-
-    since 取值优先级：`since_step` 命中时刻 > `since_epoch`（步骤显式给的）> 本轮
-    流程开始时刻。只认本轮之后的行，避免把昨天/人工代领的旧记录当成本次成果
-    （12-08 12:22 那轮日志里全是人工领取留下的 true）。
-    """
-    from .wool_claim_logs import verify as verify_wool_log
-
-    step = ctx.step
-    hit_ts = ctx.steps_hit_ts or {}
-    since_epoch = None
-    since_step = str(step.get("since_step") or "").strip()
-    if since_step and since_step in hit_ts:
-        since_epoch = hit_ts[since_step]
-    if since_epoch is None:
-        since_epoch = step.get("since_epoch") or ctx.flow_started_ts
-    ok, msg = verify_wool_log(
-        ctx.logger,
-        str(step.get("source") or ctx.flow_key),
-        ctx.hwnd,
-        ctx.scales,
-        ctx.confidences,
-        {**step, "since_epoch": since_epoch},
-        int(step.get("timeout_sec", 30)),
-    )
-    if ok:
-        return True, str(msg or ""), ctx.hwnd, ctx.pid
-    # 2026-12-10：`optional_if_missing` 对 wait_for_log 也生效——「等状态就绪」这类
-    # 前置等待等不到就当没看见继续跑（后面还有非 optional 的终验兜底），别为了一个
-    # 提速用的前置步把整条流程判死。
-    if bool(step.get("optional_if_missing", False)):
-        ctx.logger.warning(
-            '[%s] 步骤%s日志等待未命中，按 optional 跳过: %s (%s)', ctx.flow_key, ctx.step_no, ctx.name, msg
-        )
-        return True, "", ctx.hwnd, ctx.pid
-    return False, str(msg or ""), ctx.hwnd, ctx.pid
 
 
 def _act_wait_text_absent(ctx: _StepActionContext) -> _StepActionResult:
@@ -3292,7 +3038,8 @@ _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
         ".qoder_claim", "open_campaign", "权益中心已打开",
         style=_STYLE_TIMEOUT, timeout_default=20),
     # Qoder：领取结果以 App 自己的日志为准，UI 空跑不算成功（不需要窗口）
-    "qoder_verify_claim": _custom_action(_act_qoder_verify_claim, "领取状态确认"),
+    "qoder_verify_claim": _module_action(
+        ".qoder_claim", "act_verify_claim", "领取状态确认", style=_STYLE_CONTEXT),
     # 码道 Agent Space：点头像 → 悬停「活动福利」→ 从两四边形连接处进浮层 →
     # 点「每日领取」。轨迹要求（实测）见 codearts_claim 模块注释。
     "codearts_claim_daily": _module_action(
@@ -3312,19 +3059,28 @@ _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
     "lingxi_claim_daily": _module_action(
         ".lingxi_claim", "claim_daily", "灵犀每日算力豆领取完成",
         style=_STYLE_TIMEOUT, timeout_default=90),
+    # SCNet 计算服务：v4.4.1 左下铃铛「通知与动态」/ 事件卡片（兼容 v4.2.2 活动福利）→
+    # 点「立即领取」→ fail-closed 核验「领取成功 / 今日已领取」。
+    "scnet_claim_daily": _module_action(
+        ".scnet_claim", "claim_daily", "SCNet 每日免费 Tokens 领取完成",
+        style=_STYLE_TIMEOUT, timeout_default=90),
     # 商汤小浣熊：左下角「今日积分待领取 300」卡片 → 点「领取积分」→ 三态识别
-    "raccoon_claim_daily": _custom_action(_act_raccoon_claim_daily, "小浣熊每日积分领取完成"),
+    "raccoon_claim_daily": _module_action(
+        ".raccoon_claim", "act_claim_daily", "小浣熊每日积分领取完成", style=_STYLE_CONTEXT),
     # 豆包工作：左侧栏底部「今日签到领 200 额度」卡片 → 点「立即签到」→
     # 核验卡片消失 / 已签态 / 应用前端日志今日签到记录（全 OCR 零模板）
     "doubaowork_claim_daily": _module_action(
         ".doubaowork_claim", "claim_daily", "豆包工作每日签到完成",
         style=_STYLE_TIMEOUT, timeout_default=90),
     # 「打开一次再关闭」型羊毛任务的收尾（商汤小浣熊 / 豆包工作）
-    "wool_open_close_app": _custom_action(_act_wool_open_close_app, "打开即关完成"),
+    "wool_open_close_app": _module_action(
+        ".wool_app_session", "act_open_close_app", "打开即关完成", style=_STYLE_CONTEXT),
     # MiniMax：关掉「更新已来」公告弹窗（非致命，关不掉也继续）
-    "wool_dismiss_update": _custom_action(_act_wool_dismiss_update, "公告弹窗"),
+    "wool_dismiss_update": _module_action(
+        ".wool_claim_logs", "act_dismiss_update", "公告弹窗", style=_STYLE_CONTEXT),
     # MiniMax/TRAE/WorkBuddy：以接口日志为准，避免 UI 确认误报
-    "wool_verify_log": _custom_action(_act_wool_verify_log, "日志确认成功"),
+    "wool_verify_log": _module_action(
+        ".wool_claim_logs", "act_verify_log", "日志确认成功", style=_STYLE_CONTEXT),
     # 绝区零：场景登记表校正——把画面从任意状态（登录页/月卡弹窗/功能菜单/商店页
     # 残留）拉回大世界（2026-11-08 #219/#220：后台月/周任务假设冷启动登录态，异常
     # 收尾的画面状态下进入段语义全面失效），会换窗口句柄。
@@ -3357,11 +3113,13 @@ _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
     "nshm_like_back": _module_action(
         ".nshm_like_back", "run_like_back", "回赞完成"),
     # 脚本任务清单同步：点标签页 → 滚动扫描 → 勾选新出现条目（XM/CJ）
-    "script_checklist_sync": _custom_action(_act_script_checklist_sync, "清单同步完成"),
+    "script_checklist_sync": _module_action(
+        ".script_checklist", "act_sync_checklist", "清单同步完成", style=_STYLE_CONTEXT),
     # 通用扫描码按键（内部自带 OCR 复验与重按循环，成功日志由实现自己打）
     "press_key": _custom_action(_act_press_key),
     # 以应用自己的日志为准的等待/核验步（含 optional_if_missing 跳过语义）
-    "wait_for_log": _custom_action(_act_wait_for_log, "日志核验通过"),
+    "wait_for_log": _module_action(
+        ".wool_claim_logs", "act_wait_for_log", "日志核验通过", style=_STYLE_CONTEXT),
     # 通用「等界面忙态消失」前置闸（2026-12-22 鸣潮 4.0 更新日）：版本更新日客户端
     # 进游戏后还要下游戏内资源包，主世界就绪步 ESC 全空判失败、一次下载撞 4 轮留
     # 8 张取证图（#998/#999/#1001/#1003）。窗口 OCR 看到 target_text 就静默轮询等

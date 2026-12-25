@@ -308,3 +308,5 @@ suite_task_run_20261224.py
 suite_activities_risk_cooldown_20261224.py
 suite_nte_version_signin_20261224.py
 suite_hsr_version_signin_20261224.py
+suite_azur_activity_probe_20261224.py
+suite_scnet_wool_20261225.py

@@ -121,13 +121,17 @@ def _records():
 
 
 def _patch_env(frames_for_ocr=None, zone_waits=None, ensure_main=True, ft=None,
-               entry_hit=True, template_hit=True):
+               entry_hit=True, template_hit=True, active_event=False):
     """一次性打桩：窗口/OCR/模板/点击/快照/主界面恢复。
 
     frames_for_ocr: ocr_window_content side_effect（_wait_zone_page 的轮询帧）
     zone_waits: 若给定，patch bjt._wait_zone_page 的 side_effect（3 元组）
     entry_hit: False 时 OCR 永远未命中（入口未命中禁点用）
     template_hit: False 时模板匹配永远未命中
+    active_event: True 时把 EVENT_END 推到远期（活动还在）。
+        活动真实结束日 2026-12-21 已过，不推远的话「进外勤页」这类用例会被
+        run_joint_training_recon 的过期 skip 提前拦掉，测不到真实链路；
+        过期分支由 test_event_expired 单独锁。
     """
     rec = _records()
     ft = ft or FakeTime()
@@ -191,6 +195,8 @@ def _patch_env(frames_for_ocr=None, zone_waits=None, ensure_main=True, ft=None,
     if zone_waits is not None:
         patches.append(mock.patch.object(bjt, "_wait_zone_page",
                                          side_effect=list(zone_waits)))
+    if active_event:
+        patches.append(mock.patch.object(bjt, "EVENT_END", "2099-12-31"))
     return patches, rec, ft
 
 
@@ -251,7 +257,8 @@ def test_parse():
 
 def test_no_entry_no_click():
     print("[4] 入口未命中禁点（模板 + OCR 双未命中 → 零点击）")
-    patches, rec, _ft = _patch_env(frames_for_ocr=None, entry_hit=False, template_hit=False)
+    patches, rec, _ft = _patch_env(frames_for_ocr=None, entry_hit=False,
+                                   template_hit=False, active_event=True)
     with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
     check("未命中 → skipped", res["status"] == "skipped", res["detail"])
@@ -277,6 +284,7 @@ def test_success_path():
     patches, rec, _ft = _patch_env(
         frames_for_ocr=None,
         zone_waits=[(True, ZONE_FRAME, "")],
+        active_event=True,
     )
     with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
@@ -302,6 +310,7 @@ def test_icon_fallback():
     patches, rec, _ft = _patch_env(
         frames_for_ocr=None,
         zone_waits=[(False, HUB_FRAME, ""), (False, HUB_FRAME, ""), (True, ZONE_FRAME, "")],
+        active_event=True,
     )
     with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
@@ -319,6 +328,7 @@ def test_entry_never_opens():
     patches, rec, _ft = _patch_env(
         frames_for_ocr=None,
         zone_waits=[(False, HUB_FRAME, ev), (False, HUB_FRAME, ev), (False, HUB_FRAME, ev)],
+        active_event=True,
     )
     with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
@@ -339,6 +349,7 @@ def test_exit_fail():
         frames_for_ocr=None,
         zone_waits=[(True, ZONE_FRAME, "")],
         ensure_main=[True, False],   # 进流程时回得到主界面，退出时回不去
+        active_event=True,
     )
     with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
@@ -353,7 +364,10 @@ def test_wiring():
     check("baijing_flow 调用 run_joint_training_recon", "run_joint_training_recon" in flow_src)
     check("baijing_flow 写 joint_training 卡片", '"joint_training"' in flow_src)
     game_src = (PROJECT / "src/game_auto/games/baijing.py").read_text(encoding="utf-8")
-    check("games/baijing.py 有 joint_training 占位", '"task_key": "joint_training"' in game_src)
+    # 2026-12-19 用户定案「不要占位，没有就是没有」：档案不再预置 joint_training 占位卡，
+    # 卡片只由 baijing_flow 真跑出来（上面两条已锁）。这里改成反向断言，防占位回潮。
+    check("games/baijing.py 不再预置 joint_training 占位",
+          '"task_key": "joint_training"' not in game_src)
     policy_src = (PROJECT / "tests/suite_page_judgement_policy.py").read_text(encoding="utf-8")
     check("policy REGISTRY 登记防区页判定",
           '("baijing_joint_training.py", "_is_joint_zone_page")' in policy_src)

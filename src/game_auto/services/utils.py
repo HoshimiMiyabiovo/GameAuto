@@ -15,10 +15,6 @@ from ..storage.workflow_db import WorkflowDB
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT_READS: set = set()
 
-def clear_keyboard_buffer():
-    # 键盘监听功能已移除，保留空实现以兼容旧调用
-    return
-
 def format_duration(seconds: int) -> str:
     minutes = seconds // 60
     seconds = seconds % 60
@@ -108,7 +104,6 @@ def get_saved_target_apps() -> List[Tuple[str, Optional[str]]]:
     return targets
 
 def get_user_selection() -> List[Tuple[str, str]]:
-    clear_keyboard_buffer()
     order = get_app_order()
     code_len = len(order)
     print(f"\n请选择要执行的任务（输入{code_len}位数字代码，1表示执行，0表示不执行）：")
@@ -181,6 +176,17 @@ def safe_mtime_key(path):
         return (path.stat().st_mtime, path.name)
     except OSError:
         return (0.0, path.name)
+
+
+def snapshot_file_sizes(paths) -> Dict[str, int]:
+    """记录一组日志文件的当前字节偏移；单文件 stat 失败时跳过。"""
+    offsets: Dict[str, int] = {}
+    for path in paths:
+        try:
+            offsets[str(path)] = path.stat().st_size
+        except OSError:
+            continue
+    return offsets
 
 # ── 解析器共享 IO 助手（2026-11-09 审计 P2-4） ───────────────────────
 _LOG_TAIL_MAX_BYTES = 32 * 1024 * 1024  # 32MB：一条龙当天日志尾部语义已足够

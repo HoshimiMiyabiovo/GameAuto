@@ -34,18 +34,6 @@ ENDFIELD_SKLAND_TTL = 300
 WUWA_DAILY_TTL = 300
 
 
-def _mask_address(addr: str) -> str:
-    """日志中脱敏邮箱地址：a*c@example.com。"""
-    if not addr or "@" not in addr:
-        return "***"
-    name, domain = addr.split("@", 1)
-    if len(name) <= 2:
-        masked = "*" * len(name)
-    else:
-        masked = name[0] + "*" * (len(name) - 2) + name[-1]
-    return f"{masked}@{domain}"
-
-
 def _refresh_daily_snapshot_for_report(bridge, tracker_factory, timeout_sec: float = 120.0):
     """发报告前实时拉取各游戏每日进度，写入 tracker 并返回最新快照。
 

@@ -103,6 +103,50 @@ ok-ap 的 `claim_home`（`working/src/home/harvest.py`）是**白名单式**画�
 - **未实机验证**：外部注入点击能否落到游戏窗口、点完 ok-ap 是否顺畅接上，还差一次真跑。
   「取消」分支也没实测——「确认后翻收获页」有 13:39 实证，「取消后直接回家园页」只是推断。
 
+## 日常活跃度旁路读数（2026-12-24）
+
+用户口径：「蓝原在领取日常的时候是多少活跃度？现在活跃没满也算成功，根本不知道。」
+查证结论是**两侧都没有这个数**：
+
+- ok-ap 的 `ClaimDailyTask` 进 `page_active` 后只按坐标点一次
+  `active_daily_claim_task` + 一次 `active_daily_exclamation_mark`
+  （`data/apps/ok-ap/working/logs/ok-script*.log` 2026-12-18/19/22/23/24 五天同形态），
+  **没有任何 OCR 读数输出**；
+- 本仓库只解析「一键日常」汇总（成功/失败/跳过），`is_all_success` 与活跃度无关。
+
+顺带查出的第二个事实：**ok-ap 每天只领一条活跃任务 + 一个活跃宝箱**——同一帧里常有两行
+「领取」，`active_daily_claim_task` 的点击 y 每天不同（172/236/508/644），但每次只点一次，
+所以活跃度本来也领不满。这一版**只解决"看得见"**，"领不全"另议。
+
+做法（只读，不点不管游戏）：
+
+- `runtime/azur_promilia_activity_probe.py`：监控阶段起线程，0.8s 轮询游戏窗口左下角
+  （rel=(0.16,0.86,0.34,0.98)）那块「60/100 日常活跃度」。挂载点
+  `controller/monitor.py::_start_azur_activity_probe`（仅 `AzurPromilia`，经
+  `TaskRun.attach` 登记，任务结束卸载；游戏进程消失线程自己退出）。总开关
+  `automation_controller.AZUR_ACTIVITY_PROBE_ENABLED`。
+- `services/azur_activity_record.py`：落盘 `data/azur_activity/<date_key>.json`
+  （当天只记最大值 + 首末采样；4:00 分界；损坏/跨天/超龄一律读不到）。
+- `services/ok_ap_daily_parser.py::attach_activity_task`：给日报补一行「日常活跃」。
+  未满 → `pending` + `60/100（未满，差 40）`（**不是 failed**：该领的都领了，只是没刷满，
+  不能因此重跑或把卡片染红）；满 100 → `success` + `已满`。有读数时 `progress_percent`
+  用真实比例、`progress_source` 标这一行，免得卡片一边写"脚本 100%"一边写"未完成"。
+  读不到就**不加占位行**。
+
+判据来自实机截图实测（不是推测）：
+
+- 1919×1079 截图按上面的 rel 裁出区域 `(307,928,345,129)`，喂仓库 onnxocr v6 引擎，
+  实测输出 `['60'] ['日活跃度'] ['/100'] ['3小时51分钟']`，单轮 0.16~0.81s；
+  整链（区域换算 → OCR → 判据）跑通读出 `60/100`；
+- **数字、分母、标签是三块独立文本**，标签稳定被读成「日活跃度」（少「常」字），
+  不能要求 `日常活跃度` 整串；分子取「分母左侧、同一行（行高容差 3% 窗高）的纯数字块」；
+- **周常活跃页签上限也是 100**：整块文本出现「周」就整帧放弃，绝不串成日常；
+- 读不到就认不出（缺「日…活跃」标签、跨行错配、分母不是 /100 都返回 None），不猜。
+
+刻意没做：不把「日常活跃」登记进 `KEY_PROGRESS_TASKS`（那会连带改完成判定、历史完成率
+统计与「今日已完成跳过」），也不点任何按钮。回归
+`tests/suite_azur_activity_probe_20261224.py`（21 组）。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

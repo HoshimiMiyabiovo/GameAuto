@@ -625,6 +625,24 @@ class CleanupMixin:
 
         return len(killed)
 
+    def _cleanup_key_listener(self) -> None:
+        """CLI 收尾：停掉可能挂在控制器上的键盘监听（热键/紧急停止钩子）。
+
+        2026-12-25 controller 拆成 `runtime/controller/*` 后，监听器不再由控制器
+        自己创建，但 `app/cli.py` 的 finally 仍按老契约调用本方法（有套件锁定
+        这个调用）。这里按「有就停、没有就跳过」收口：既不会因为方法缺失让
+        finally 抛 AttributeError 盖掉真正的退出原因，也不会假装清理了东西。
+        """
+        listener = getattr(self, "_key_listener", None)
+        if listener is None:
+            return
+        try:
+            listener.stop()
+        except Exception as exc:  # pragma: no cover - 监听器已停/已释放
+            self.logger.warning("[退出] 停止键盘监听异常: %s", exc)
+        finally:
+            self._key_listener = None
+
     def _cooldown_before_next_task(self, app_key: str, delay_sec: float) -> None:
         """上一个游戏任务收尾后、下一个脚本启动前的静默冷却期。
 

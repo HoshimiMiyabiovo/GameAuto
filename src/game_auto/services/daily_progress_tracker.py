@@ -98,11 +98,6 @@ def _today_key() -> str:
     return today_key(RESET_HOUR)
 
 
-def _is_same_day(ts: float) -> bool:
-    """判断时间戳是否属于当前日期周期（按 4:00 分界）。"""
-    return _day_key(ts) == _today_key()
-
-
 def _day_key(ts: float) -> str:
     """获取时间戳对应的日期键（按 4:00 分界）。"""
     tm = time.localtime(ts)

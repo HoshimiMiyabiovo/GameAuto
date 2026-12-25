@@ -118,13 +118,6 @@ def _find_popup_anchor(results, rect):
     return None, ""
 
 
-def _refine_popup_close_glyph(logger, hwnd, sx: int, sy: int):
-    """预测点附近小区域再 OCR 一次，返回命中的 ×/X 屏幕坐标（找不到 None）。"""
-    from .flow_vision import refine_glyph_near
-
-    return refine_glyph_near(logger, hwnd, sx, sy, _UPDATE_POPUP_GLYPHS, (180, 140))
-
-
 def _popup_present(logger, hwnd) -> bool:
     """当帧窗口里还摆着公告弹窗吗（只用于失败诊断文案，绝不抛）。"""
     if not hwnd:
@@ -844,3 +837,57 @@ def verify(
             step.get("since_epoch") if step else None,
         )
     return False, f"不支持的日志核验来源: {source or '空'}"
+
+
+def act_dismiss_update(ctx):
+    """内建动作入口（context 形态）：MiniMax 关闭「更新已来」公告弹窗（非致命）。"""
+    try:
+        wait_sec = float(ctx.step.get("wait_sec") or 0.0)
+    except (TypeError, ValueError):
+        wait_sec = 0.0
+    dismissed = dismiss_minimax_update_popup(ctx.logger, ctx.hwnd, wait_sec=wait_sec)
+    return True, ("已关闭" if dismissed else "未检测到/未关闭（继续）"), ctx.hwnd, ctx.pid
+
+
+def act_verify_log(ctx):
+    """内建动作入口（context 形态）：MiniMax/TRAE/WorkBuddy 以接口日志为准核验。"""
+    ok, msg = verify(
+        ctx.logger,
+        str(ctx.step.get("source") or ""),
+        ctx.hwnd,
+        ctx.scales,
+        ctx.confidences,
+        ctx.step,
+        int(ctx.step.get("timeout_sec", 30)),
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
+
+
+def act_wait_for_log(ctx):
+    """内建动作入口（context 形态）：以应用自身日志为准的等待/核验步。"""
+    step = ctx.step
+    hit_ts = ctx.steps_hit_ts or {}
+    since_epoch = None
+    since_step = str(step.get("since_step") or "").strip()
+    if since_step and since_step in hit_ts:
+        since_epoch = hit_ts[since_step]
+    if since_epoch is None:
+        since_epoch = step.get("since_epoch") or ctx.flow_started_ts
+    ok, msg = verify(
+        ctx.logger,
+        str(step.get("source") or ctx.flow_key),
+        ctx.hwnd,
+        ctx.scales,
+        ctx.confidences,
+        {**step, "since_epoch": since_epoch},
+        int(step.get("timeout_sec", 30)),
+    )
+    if ok:
+        return True, str(msg or ""), ctx.hwnd, ctx.pid
+    if bool(step.get("optional_if_missing", False)):
+        ctx.logger.warning(
+            "[%s] 步骤%s日志等待未命中，按 optional 跳过: %s (%s)",
+            ctx.flow_key, ctx.step_no, ctx.name, msg,
+        )
+        return True, "", ctx.hwnd, ctx.pid
+    return False, str(msg or ""), ctx.hwnd, ctx.pid

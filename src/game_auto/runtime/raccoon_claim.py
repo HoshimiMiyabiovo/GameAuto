@@ -68,11 +68,13 @@ import logging
 import time
 from typing import List, Optional, Sequence, Tuple
 
+from .flow_primitives import heartbeat_beat as _heartbeat_beat, sleep_interruptible
 from .ocr_poll import claim_budget
 from .ocr_text import normalize_ocr_text as _norm_text
 from .window_ops import (
     click_window_local as _click_window_local,
     ensure_visible as _ensure_visible,
+    item_in_region as _in_region,
     ocr_window as _ocr,
     to_local as _to_local,
     window_rect as _window_rect,
@@ -82,12 +84,9 @@ from .window_ops import (
 def _sleep(seconds: float, stop_check=None) -> bool:
     """可中断等待（统一契约）：True=完整睡完，False=期间收到停止请求。
 
-    唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
-    续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
+    保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
     """
-    from .foreground_flow_runner import _sleep_interruptible
-
-    return _sleep_interruptible(seconds, stop_check)
+    return sleep_interruptible(seconds, stop_check)
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -172,18 +171,6 @@ ANCHOR_BUTTON_MAX_GAP_FRAC = 0.20
 # 坐标补点一次，而不是干等判定窗口。
 CLICK_MISALIGN_RETRY_PX = 40.0
 CLICK_RETRY_MAX = 1
-
-
-def _in_region(item: dict, rect, x_min: float, x_max: float, y_min: float, y_max: float) -> bool:
-    if not rect:
-        return False
-    left, top, width, height = rect
-    center = (item or {}).get("center")
-    if not center or len(center) < 2:
-        return False
-    fx = (center[0] - left) / max(1, int(width))
-    fy = (center[1] - top) / max(1, int(height))
-    return x_min <= fx <= x_max and y_min <= fy <= y_max
 
 
 def card_region_blocks(results: Sequence[dict], rect) -> List[dict]:
@@ -442,7 +429,6 @@ def _wait_card(logger: logging.Logger, hwnd: int, rect, timeout_sec: float, stop
     这段时间里整窗 OCR **是否读到过任何文字**——全程全空说明引擎/窗口异常，
     不能拿"卡片没出现"去当「今日已领」（见 claim_daily 的 miss 分支）。
     """
-    from .foreground_flow_runner import _heartbeat_beat
 
     saw_any = False
     end = time.time() + max(1.0, float(timeout_sec))
@@ -478,7 +464,6 @@ def _wait_outcome(
     False 保持原口径（等人工拖滑块，命中后把窗口延长到 manual_wait_sec）。
     返回 (verdict, payload)：verdict ∈ success / claimed / processing / captcha / error / timeout。
     """
-    from .foreground_flow_runner import _heartbeat_beat
 
     start = time.time()
     deadline = start + max(1.0, float(base_wait_sec))
@@ -544,7 +529,6 @@ def _close_captcha_popup(
     关掉（定位不到 × / 点完弹窗还在 / 用户停止）——调用方退回人工拖滑块兜底，
     绝不假装关掉后继续瞎点。
     """
-    from .foreground_flow_runner import _heartbeat_beat
 
     point = captcha_close_point(results, rect)
     if not point:
@@ -754,7 +738,6 @@ def claim_daily(
         return False, click_error
 
     # ── Phase 3：识别结果；命中安全验证 → 关掉弹窗、重新点「领取积分」再领 ──
-    from .foreground_flow_runner import _heartbeat_beat
 
     def _auto_wait():
         """关弹窗重领阶段的结果判定：一见验证码立即返回，不原地等人工。"""
@@ -870,3 +853,22 @@ def claim_daily(
         "点击「领取积分」后既没看到「积分已到账」也没看到失败提示（可能弹窗未渲染/OCR 漏字）；"
         f"当帧 OCR: {payload}"
     )
+
+
+def act_claim_daily(ctx):
+    """内建动作入口（context 形态）：商汤小浣熊每日积分卡片领取与三态核验。"""
+    def _as_float(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    ok, msg = claim_daily(
+        ctx.logger,
+        ctx.hwnd,
+        timeout_sec=int(ctx.step.get("timeout_sec", 240)),
+        stop_check=ctx.stop_check,
+        card_wait_sec=_as_float(ctx.step.get("card_wait_sec")),
+        manual_verify_wait_sec=_as_float(ctx.step.get("manual_verify_wait_sec")),
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid

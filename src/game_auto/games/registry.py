@@ -20,6 +20,7 @@ _PACKAGE = __name__.rsplit(".", 1)[0]
 _REGISTRY: Dict[str, GameProfile] = {}
 _LOOKUP: Dict[str, GameProfile] = {}
 _LOADED = False
+_DISCOVERING = False
 
 _MODULE_EXCLUDES = {"base", "registry"}
 
@@ -29,18 +30,25 @@ def register(profile: GameProfile) -> GameProfile:
     if profile.game_key in _REGISTRY:
         raise ValueError(f"重复注册 game_key: {profile.game_key}")
     _REGISTRY[profile.game_key] = profile
+    # 新档案入表后立即失效查找索引，防止部分模块先被单独 import 时缓存了半截表
+    _LOOKUP.clear()
     return profile
 
 
 def _discover() -> None:
-    global _LOADED
+    global _LOADED, _DISCOVERING
     if _LOADED:
         return
+    if _DISCOVERING:
+        raise RuntimeError(
+            "games 注册表正在扫描插件模块时被重入：请勿在 games/*.py 顶层访问依赖注册表的配置项"
+        )
     # 失败时回滚标记重试（2026-11-09 审计 P2-2）：先置位后 import 的话，任一
     # games 模块顶层抛错（新模块有 bug/可选依赖缺失）会让注册表停留在半
     # 初始化状态且永不重试，消费方在宽 except 里降级成"部分游戏悄无声息
     # 消失"。回滚后下次访问重新尝试导入并显式报错。已成功的模块
     # importlib 会命中 sys.modules 缓存，重试不会重复执行顶层代码。
+    _DISCOVERING = True
     try:
         for mod in pkgutil.iter_modules(importlib.import_module(_PACKAGE).__path__):
             if mod.name.startswith("_") or mod.name in _MODULE_EXCLUDES:
@@ -49,7 +57,10 @@ def _discover() -> None:
     except Exception:
         _LOADED = False
         raise
+    finally:
+        _DISCOVERING = False
     _LOADED = True
+    _LOOKUP.clear()
 
 
 def _ensure_loaded() -> None:

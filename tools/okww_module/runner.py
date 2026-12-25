@@ -95,6 +95,14 @@ def _read_log_since(path: Optional[Path], offset: int) -> str:
         return ""
 
 
+_EVIDENCE_LINE_MARKERS = ("失败取证全量 OCR", "失败取证（")
+
+
+def _is_evidence_line(line: str) -> bool:
+    """排除取证旁路日志，避免其中的「失败」二字覆盖真正的异常原因。"""
+    return any(marker in line for marker in _EVIDENCE_LINE_MARKERS)
+
+
 def _extract_task_disabled_error(delta: str) -> str:
     """ok-script 用 TaskDisabledException 表示任务被框架中止（含 ok-hna 的
     `_raise_with_evidence` 失败）。这个异常不会设置 task.info['Error']，
@@ -104,13 +112,21 @@ def _extract_task_disabled_error(delta: str) -> str:
     if not delta or "TaskDisabledException" not in delta:
         return ""
     lines = [line.strip() for line in delta.splitlines() if line.strip()]
+    # ok-sp 的恢复日志也会打印 "...：TaskDisabledException: <原因>"；优先定位
+    # executor 的中止标记，避免误停在恢复行上并把更早的取证行当成原因。
     index = next(
-        (i for i, line in enumerate(lines) if "TaskDisabledException" in line), None
+        (i for i, line in enumerate(lines) if "TaskDisabledException, continue" in line),
+        None,
     )
     if index is None:
+        index = next(
+            (i for i, line in enumerate(lines) if "TaskDisabledException" in line), None
+        )
+    if index is None:
         return ""
-    context = lines[index - 1] if index > 0 else ""
-    for line in reversed(lines[max(0, index - 8):index]):
+    window = [line for line in lines[max(0, index - 8):index] if not _is_evidence_line(line)]
+    context = window[-1] if window else ""
+    for line in reversed(window):
         if any(key in line for key in ("❌", "失败", "超时", "权限", "未找到", "无法")):
             context = line
             break

@@ -180,6 +180,31 @@
   因此只管「你自己开着的实例」：关掉它时本轮拉起的客户端照样会关。
   回归 `tests/suite_hsr_stale_logdir_20261222.py` [4]~[7]（30 项）。
 
+- 2026-12-25 **GameAuto 提权实机复测白银之城一条龙（含 `bootstrap_task=LauncherTask` 与领奖闭环核验，两轮）**：
+  ① **通过段**：`SilverPalaceLauncher` 前置流程（模板命中「开始游戏」→ 拉起 `SilverPalaceClient-Win64-Shipping.exe`）
+  与 `module_mode.bootstrap_task=LauncherTask`（首次实机验收：编译着色器检测 → 标题页唤醒/CLICK TO START →
+  小月卡自动领取 28 天并关闭回主世界 → 主世界确认，约 60–73s）两轮均稳定通过；一条龙内记住 4 角色头像、
+  商城月度跳过（2026-12 已购）、待办「城中漫游」领取 1 项、城市地产领取核验（88410→105951，+17541=预览，
+  冷却 299s）、增强历练页读右上角场景精力（`195/240`，按清空体力规划 6 场）及进入「实战锻炼」自动战斗通关
+  （含音频/视觉黄光右键化解）均实机跑通。
+  ② **首轮失败并已修复（ok-sp 侧）**：邮箱有未领补偿邮件时点「领取全部」弹出「已获得」浮层并领完附件，
+  但 `OneDragonTask` 多继承 MRO 中 `MallFlowMixin._close_reward_overlay` 排在 `MailClaimMixin._close_reward_overlay`
+  之前，关浮层后误调商城 `_wait_overlay_closed` 死等回到商城页超时（`mall_reward_close_failed`，截图确认已回邮件页）。
+  已将 ok-sp `tasks/mall.py` 重命名为 `_close_mall_reward_overlay` / `_wait_mall_overlay_closed` 并在
+  `tests/test_one_dragon.py` 补 MRO 回归测试；次轮邮箱空列表按默认口径顺利通过。另静态审计 MRO 发现
+  `RoamGiftFlowMixin` 与 `SignInFlowMixin` 亦存在 `read_view`/`decide`/`verify`/`action_effect` 同名覆盖隐患
+  （当前均属默认未勾选的实验性日常，启用前需拆分）。
+  ③ **次轮卡点（历练领奖闭环未跑通）**：第 1 轮副本通关回主世界后，模板命中屏幕左边缘离屏书页徽记 `< 📖`
+  （初始 `(322,368)`），但 `TrainingClaimFlowMixin._turn_camera_step` 连续发送 36 步
+  `SendInput(MOUSEEVENTF_MOVE, dx=-260)`（含 2 轮 `S` 后退恢复）未能将沙漏转入视野，标记停在椭圆最左端
+  `(272,442)` 纹丝不动，行走 0 步后在 `training_claim_prompt_not_found` 失败取证（未发领奖输入、无
+  `daily-pending.json` 残留）；后续 F 弹窗/选档/确认领奖/「再来一次」续战/侦探行令本轮未跑到。待后续专门
+  查明 UE + ACE 环境下白银之城转镜头生效方式（小步长 / `mouse_event` / 键位移动 + 视角复位等）后再复测。
+  ④ **GameAuto 侧旁路观察（未改）**：本轮冷启动由 `prelaunch_flow` 拉起客户端后，进入
+  `_ensure_game_running_for_module` 时客户端进程已存在，`_module_game_launch_owned` 被记为 `False`
+  （「任务开始时游戏已由用户启动，收尾保持不动」），与 12-22「本轮拉起的客户端打完就关」口径存在归属脱节，
+  留待后续在 `automation_controller` 统一处理。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

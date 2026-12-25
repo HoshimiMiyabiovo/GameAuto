@@ -273,16 +273,6 @@ def _box_center_y(item: Dict) -> Optional[int]:
     return None
 
 
-def _box_height(item: Dict) -> int:
-    box = item.get("box")
-    if isinstance(box, (list, tuple)) and len(box) == 4:
-        try:
-            return max(1, int(box[3]) - int(box[1]))
-        except (TypeError, ValueError):
-            return 0
-    return 0
-
-
 def frame_height_of(results: Sequence[Dict]) -> int:
     """从 OCR 结果反推帧高（取所有框的最大 y）。只用于算行带容差。"""
     bottom = 0

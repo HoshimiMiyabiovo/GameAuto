@@ -56,9 +56,9 @@ def _sleep(seconds: float, stop_check=None) -> bool:
     唯一实现在 `foreground_flow_runner._sleep_interruptible`（每 0.25s 查停止 +
     续任务心跳）。保留模块级别名是为了套件 `patch.object(模块, "_sleep", ...)` 生效。
     """
-    from .foreground_flow_runner import _sleep_interruptible
+    from .flow_primitives import sleep_interruptible
 
-    return _sleep_interruptible(seconds, stop_check)
+    return sleep_interruptible(seconds, stop_check)
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -589,3 +589,15 @@ def _row_prefix_index(text: str, row_prefix: str) -> int:
     index = value.find(prefix)
     # 复选框偶尔被 OCR 成 1~2 个前导符号；前缀埋在正文中则不认。
     return index if 0 <= index <= 2 else -1
+
+
+def act_sync_checklist(ctx):
+    """内建动作入口（context 形态）：脚本任务清单同步（XM/CJ）。"""
+    ok, msg = sync_checklist(
+        logger=ctx.logger,
+        flow_key=ctx.flow_key,
+        step=ctx.step,
+        hwnd=ctx.hwnd,
+        stop_check=ctx.stop_check,
+    )
+    return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid

@@ -329,6 +329,12 @@ def make_bridge(retry_file: Path):
     bridge_mod._BOOT_MONOTONIC = (
         time.monotonic() - bridge_mod.UPDATE_RETRY_STARTUP_GRACE_SEC - 1
     )
+    # 2026-12-17 起补跑有「会话围栏」：created_at 早于本次会话起点的一律丢弃。
+    # 本套件用「今天 12:00」这类固定时刻断言，若沿用 import 时刻当会话起点，
+    # 这些条目会被判成上次会话遗留。把会话起点钉到当天 0 点即可。
+    bridge_mod.RETRY_SESSION_STARTED_AT = datetime.now(cal.CN_TZ).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
     b._request_toast = lambda *a, **k: None
     b.loadPostRunPrefs = lambda: json.dumps({"email": False, "shutdown": False})
     b.calls = []

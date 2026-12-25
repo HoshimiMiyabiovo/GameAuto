@@ -14,7 +14,7 @@ PROFILE = GameProfile(
     monthly_flow="ZZZ_MONTHLY",
     monthly_label="绝区零每月商店",
     update_key="zzz",
-    progress_hint="game_auto.games.base:build_maintenance_hint",
+    progress_hint="game_auto.services.game_update_calendar:build_maintenance_hint",
     supports_stamina=True,
     script_tools=(
         # 2026-11-17：版本行改绑 OneDragonDirect——本机实际在用的是这个选项

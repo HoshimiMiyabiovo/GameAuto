@@ -130,6 +130,28 @@ def test_task_disabled_marker():
     check("带失败上下文", "挑战" in got, got)
     generic = "2026-11-28 21:00:00,001 INFO TaskExecutor:TaskDisabledException, continue <日常活跃>\n"
     check("无上下文也判失败", "TaskDisabledException" in mod._extract_task_disabled_error(generic))
+    evidence_masked = (
+        "2026-12-25 12:16:33,986 INFO TaskExecutor LauncherTask:"
+        "无法把游戏窗口切到前台（hwnd=396090；目标游戏 可见=False）\n"
+        "2026-12-25 12:16:34,080 INFO screenshot:screenshot saved: x.png\n"
+        "2026-12-25 12:16:34,153 INFO TaskExecutor LauncherTask:"
+        "失败取证全量 OCR（已脱敏）: 未识别到文字\n"
+        "2026-12-25 12:16:34,153 INFO TaskExecutor TaskExecutor:"
+        "TaskDisabledException, continue <LauncherTask>\n"
+    )
+    masked_got = mod._extract_task_disabled_error(evidence_masked)
+    check("跳过失败取证 OCR 行取真因", "无法把游戏窗口切到前台" in masked_got, masked_got)
+    check("不包含 OCR 旁路行", "失败取证全量 OCR" not in masked_got, masked_got)
+    evidence_with_recovery = (
+        "2026-12-25 12:01:10,489 INFO TaskExecutor OneDragonTask:"
+        "失败取证全量 OCR（已脱敏）: Alt | 去找厄什栗准备出发\n"
+        "2026-12-25 12:01:10,500 INFO TaskExecutor OneDragonTask:"
+        "[恢复] 历练会话 有意中止，不重试：TaskDisabledException: 原地转向 36 步未识别\n"
+        "2026-12-25 12:01:10,500 INFO TaskExecutor TaskExecutor:"
+        "TaskDisabledException, continue <OneDragonTask>\n"
+    )
+    recovery_got = mod._extract_task_disabled_error(evidence_with_recovery)
+    check("恢复行本身不被 OCR 覆盖", "原地转向 36 步未识别" in recovery_got and "失败取证全量 OCR" not in recovery_got, recovery_got)
 
 
 def test_module_prelaunch_guard():

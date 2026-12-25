@@ -1399,7 +1399,7 @@ def _play_sequence_with_verify_capture(
         stop_event = None
         if stop_check is not None:
             class _Adapter:
-                def is_set(self):  # noqa
+                def is_set(self):
                     try:
                         return bool(stop_check())
                     except Exception:

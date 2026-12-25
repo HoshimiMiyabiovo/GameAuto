@@ -49,6 +49,7 @@ def check(label, ok, detail=None):
 
 # 白名单：睡眠原语本身 / 已自带每轮停止检查的短轮询 helper（单次 ≤0.6s）
 _WHITELIST = {
+    ("flow_primitives", "sleep_interruptible"),
     ("foreground_flow_runner", "_sleep_interruptible"),
     ("foreground_flow_runner", "_wait_window_by_pid"),
     ("foreground_flow_runner", "_wait_window_for_flow"),

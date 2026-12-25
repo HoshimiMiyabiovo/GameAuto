@@ -146,8 +146,6 @@ def test_config_writes_use_update_config() -> None:
     targets.append(PROJECT_ROOT / "tools" / "migrate_data_layout_20261029.py")
     skip_suffixes = {
         "settings/manager.py",
-        "ui/flet_app.py",
-        "ui/automation.py",
     }
     for path in targets:
         rel = path.relative_to(PROJECT_ROOT).as_posix()

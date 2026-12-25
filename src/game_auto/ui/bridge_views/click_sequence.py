@@ -4,7 +4,7 @@ import json
 import os
 import threading
 import time
-from typing import Dict, List
+from typing import ClassVar, Dict, List
 
 from PySide6.QtCore import Slot
 
@@ -286,10 +286,6 @@ class ClickSequenceView:
             logger.exception("[Bridge] 恢复受保护序列失败")
             self.emit_event("toast", message=f"恢复失败: {exc}", color="#b04b44")
 
-    @Slot(str, result=bool)
-    def isProtectedSequence(self, name: str) -> bool:
-        return (name or "").strip() in PROTECTED_CLICK_SEQUENCES
-
     @Slot(str)
     def loadClickSequenceDetail(self, name: str):
         """加载单个序列的步骤明细，供 QML 画步骤时间轴。"""
@@ -379,7 +375,7 @@ class ClickSequenceView:
             return False
 
     # 录制窗口行为偏好（app_config.json 的 click_seq_record 段）
-    _RECORD_PREF_DEFAULTS: Dict[str, bool] = {
+    _RECORD_PREF_DEFAULTS: ClassVar[Dict[str, bool]] = {
         # 录制时把本程序窗口最小化，让目标窗口完全露出来，用户可自由切换
         "minimize_self": True,
         # 录制时把目标窗口置顶：默认关。置顶会挡住其他窗口（也会挡住切回本程序）

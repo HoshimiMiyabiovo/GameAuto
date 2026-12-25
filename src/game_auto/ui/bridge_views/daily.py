@@ -121,16 +121,6 @@ class DailyView:
             logger.error("[Bridge] 打开验证图失败: %s", exc, exc_info=True)
             self._request_toast(f"打开失败: {exc}", "#b04b44")
 
-    @Slot()
-    def openBaijingVerifyDir(self):
-        try:
-            from ...settings.paths import BAIJING_VERIFY_DIR
-            BAIJING_VERIFY_DIR.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(BAIJING_VERIFY_DIR))
-        except Exception as exc:
-            logger.error("[Bridge] 打开验证目录失败: %s", exc, exc_info=True)
-            self._request_toast(f"打开失败: {exc}", "#b04b44")
-
     # ── 失败诊断记录（flow_failures 表 + artifacts/flow_failures 截图） ──
 
     @Slot(int)

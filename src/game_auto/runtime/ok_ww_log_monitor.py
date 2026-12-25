@@ -18,7 +18,7 @@ from .foreground_flow_runner import (
     _window_rect,
 )
 from .process_supervisor import ProcessSupervisor
-from ..services.utils import read_file_with_timeout, safe_mtime_key
+from ..services.utils import read_file_with_timeout, safe_mtime_key, snapshot_file_sizes
 from ..settings.paths import TEMPLATES_DIR
 
 
@@ -436,13 +436,7 @@ class OkScriptErrorMonitor:
         return sorted(files, key=safe_mtime_key)
 
     def _snapshot_offsets(self) -> dict[str, int]:
-        offsets: dict[str, int] = {}
-        for path in self._matching_files():
-            try:
-                offsets[str(path)] = path.stat().st_size
-            except OSError:
-                continue
-        return offsets
+        return snapshot_file_sizes(self._matching_files())
 
     def _mark_error(self, path: Path, line: str):
         now = time.monotonic()

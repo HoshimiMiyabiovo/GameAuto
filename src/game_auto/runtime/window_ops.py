@@ -120,6 +120,26 @@ def to_local(rect, screen_xy) -> Tuple[int, int]:
     return int(screen_xy[0]) - left, int(screen_xy[1]) - top
 
 
+def item_in_region(
+    item: dict,
+    rect,
+    x_min: float,
+    x_max: float,
+    y_min: float,
+    y_max: float,
+) -> bool:
+    """OCR 项中心点是否落在窗口比例区域 [x_min, x_max] × [y_min, y_max] 内。"""
+    if not rect:
+        return False
+    left, top, width, height = rect
+    center = (item or {}).get("center")
+    if not center or len(center) < 2:
+        return False
+    fx = (center[0] - left) / max(1, int(width))
+    fy = (center[1] - top) / max(1, int(height))
+    return x_min <= fx <= x_max and y_min <= fy <= y_max
+
+
 def hwnd_pid(hwnd: int) -> int:
     """窗口所属进程 PID；句柄无效返回 0。"""
     import win32process

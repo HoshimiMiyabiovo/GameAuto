@@ -35,18 +35,6 @@ ENDFIELD_SKLAND_TTL = 300
 WUWA_DAILY_TTL = 300
 
 
-def _mask_address(addr: str) -> str:
-    """日志中脱敏邮箱地址：a*c@example.com。"""
-    if not addr or "@" not in addr:
-        return "***"
-    name, domain = addr.split("@", 1)
-    if len(name) <= 2:
-        masked = "*" * len(name)
-    else:
-        masked = name[0] + "*" * (len(name) - 2) + name[-1]
-    return f"{masked}@{domain}"
-
-
 def _load_gacha_accounts_backend(bridge, game_code: str):
     """从 SQLite 加载指定游戏的抽卡账号列表。"""
     try:

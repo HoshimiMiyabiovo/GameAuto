@@ -158,8 +158,12 @@ def test_no_bare_click_left():
         for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if "pyautogui.click(" in line:
                 hits.append((path.name, no, line.strip()[:80]))
+    # 2026-12-25：点击收口拆成两个模块——`flow_primitives.py`（通用收口：
+    # 按住式 down/up + 瞬时逃生口）与 `foreground_flow_runner.py`（流程侧收口）。
+    # 裸 pyautogui.click 只允许出现在这两处的「显式 hold=0 逃生口」里。
+    _HATCH_FILES = {"foreground_flow_runner.py", "flow_primitives.py"}
     check("只剩统一收口里的瞬时逃生口",
-          len(hits) == 1 and hits[0][0] == "foreground_flow_runner.py", hits)
+          len(hits) == 2 and {h[0] for h in hits} <= _HATCH_FILES, hits)
 
 
 def test_real_probe_evidence():

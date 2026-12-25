@@ -25,6 +25,7 @@ def flows():
         "DOUBAOWORK": "豆包工作 每日签到",
         "LINGXI": "灵犀AI助手 每日算力豆",
         "AUTOCLAW": "AutoClaw 每日打开",
+        "SCNET": "SCNet 计算服务 每日领取",
     }
     out=[]
     for key in WOOL_FLOW_KEYS:

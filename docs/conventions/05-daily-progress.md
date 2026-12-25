@@ -359,6 +359,17 @@
   （家园每日 / 委托每日 / 每日收菜），失败明细/错误文本里的任务名同步归一；别改
   ok-ap 安装目录（会被自动更新覆盖）。回归 `tests/suite_ok_ap_daily_20261126.py`、
   `tests/suite_ok_ap_report_dir_20261213.py`。
+- **蓝原活跃度只能靠旁路读屏（2026-12-24）**：ok-ap 的 `ClaimDailyTask` 从不输出活跃度
+  数值（12-18/19/22/23/24 五天日志只有 `active_daily_claim_task` /
+  `active_daily_exclamation_mark` 两条点击），因此「活跃度没满」在日报里本来不可见。
+  现由 `runtime/azur_promilia_activity_probe` 在 ok-ap 跑时旁路 OCR 窗口左下角
+  「X/100 日常活跃度」→ 落 `data/azur_activity/<date_key>.json`（当天最大值，4:00 分界）
+  → `ok_ap_daily_parser.attach_activity_task` 补一行「日常活跃」。
+  **口径**：未满记 `pending`（不是 failed：该领的都领了，只是没刷满，不触发重试、
+  不染红卡片），满 100 记 `success`；有读数时 `progress_percent` 用真实比例，
+  `progress_source` 标「日常活跃」。**刻意不登记** `KEY_PROGRESS_TASKS` /
+  `KEY_STATUS_TASKS`——那会连带改完成判定、历史完成率统计与「今日已完成跳过」。
+  回归 `tests/suite_azur_activity_probe_20261224.py`。
 
 ### 关键判定任务分两类口径 (重要)
 

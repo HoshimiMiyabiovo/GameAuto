@@ -56,6 +56,7 @@ from .controller.logging_queue import (  # noqa: F401 - 兼容重导出
 from .controller.module_mode import ModuleModeMixin
 from .controller.monitor import (  # noqa: F401 - 兼容重导出
     AP_POPUP_GUARD_ENABLED,
+    AZUR_ACTIVITY_PROBE_ENABLED,
     GAME_EXIT_REPORT_GRACE_SEC,
     MonitorMixin,
 )
@@ -86,7 +87,7 @@ from .task_run import (
     TaskRun,
 )
 from .window_detector import WindowDetector  # noqa: F401 - 供探测经门面读取
-from ..services.utils import clear_keyboard_buffer, get_saved_script_choice
+from ..services.utils import get_saved_script_choice
 from ..settings import (
     CHECK_INTERVAL,  # noqa: F401 - 供监控经门面读取
     DEBUG_MODE,
@@ -341,13 +342,6 @@ class AutomationController(
             _LOG_LISTENER_ATEXIT = True
 
         return logger
-
-    def _start_key_listener(self):
-        return
-
-    def _cleanup_key_listener(self):
-        clear_keyboard_buffer()
-
 
     def _watchdog_beat(self) -> None:
         """任务线程心跳统一出口（06-robustness：长等待循环每轮必须打心跳）。
@@ -610,7 +604,6 @@ class AutomationController(
             # 批次重试会在用户点停止后再次调用 execute_task，重置标志会让
             # 关闭窗口时又启动一次 BetterGI，表现为"关不掉、还在开脚本"。
             # 新批次由 run_task_batch 入口统一清除停止标志。
-            self._cleanup_key_listener()
             if run.abort_requested():
                 self.logger.info('[%s] 启动前收到停止请求，直接退出', game_display)
                 return _outcome(False, "用户终止", 0)
@@ -786,7 +779,6 @@ class AutomationController(
                 set_thread_heartbeat(None)
             except Exception as exc:  # noqa: BLE001 - 摘心跳失败不影响收尾
                 self.logger.debug("[%s] 清除线程心跳挂载失败: %s", game_display, exc)
-            self._cleanup_key_listener()
             # ExitStack 逆序拆掉全部任务级监控器/守卫与模块 runner 会话
             run.close()
             if self._current_run is run:

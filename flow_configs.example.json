@@ -414,14 +414,51 @@
     ],
     "overlay_guard": {
       "_comment": "2026-11-02/#513/#652 同一事故三次：公告弹窗在场时点「签到得」的点击被遮罩吞掉（api 日志只有 signin/status、零 claim），用户手动点同一按钮却成功。旧实现是私有函数、只认标题「更新已来」，公告换成「M4 首发上线」后整段跳过——现在改由通用 overlay_guard 驱动：命中任一特征（通栏 CTA「立即体验」最稳）就依次试 ESC → 按 CTA 偏移点右上角 X（偏移两版卡面实测一致）→ 按标题偏移再点一次 → 窗口比例兜底；每次动作后重扫，弹窗真的消失才算关掉。band 把页头「升级套餐×」横幅和角落里同名的签到卡排除在外。",
-      "texts": ["立即体验", "更新已来", "本次更新", "首发上线"],
+      "texts": [
+        "立即体验",
+        "更新已来",
+        "本次更新",
+        "首发上线"
+      ],
       "require": 1,
-      "band": [0.2, 0.15, 0.85, 0.92],
+      "band": [
+        0.2,
+        0.15,
+        0.85,
+        0.92
+      ],
       "actions": [
-        {"type": "key", "key": "escape"},
-        {"type": "anchor_click", "anchor_texts": ["立即体验"], "offset": [517, -388]},
-        {"type": "anchor_click", "anchor_texts": ["更新已来", "本次更新", "首发上线"], "offset": [634, -62]},
-        {"type": "click_frac", "x": 0.685, "y": 0.305}
+        {
+          "type": "key",
+          "key": "escape"
+        },
+        {
+          "type": "anchor_click",
+          "anchor_texts": [
+            "立即体验"
+          ],
+          "offset": [
+            517,
+            -388
+          ]
+        },
+        {
+          "type": "anchor_click",
+          "anchor_texts": [
+            "更新已来",
+            "本次更新",
+            "首发上线"
+          ],
+          "offset": [
+            634,
+            -62
+          ]
+        },
+        {
+          "type": "click_frac",
+          "x": 0.685,
+          "y": 0.305
+        }
       ],
       "settle_sec": 1,
       "max_dismiss": 2
@@ -3590,6 +3627,60 @@
         "max_process_age_sec": 600,
         "on_fail": "fail",
         "_comment": "内建动作 wool_open_close_app（runtime/wool_app_session.py）：停留 5s → WM_CLOSE 走正常退出 → 20s 内没退再按 pid 精确结束进程树。复用既有实例/目标 pid 是宿主祖先/pid 在本轮启动前就存在/存活超过 600s 时只记账不关闭——绝不对用户正在用的 AutoClaw 动手。"
+      }
+    ]
+  },
+  "SCNET": {
+    "_comment": "2026-12-25 用户需求：SCNet 计算服务（曙光智算 Electron 客户端，exe 见 flow_exe_paths）每日免费领 3000 万 Tokens 并入薅羊毛集合。接入当天客户端从 v4.2.2 自动更新至 v4.4.1：v4.4.1 改用左侧窄栏底部铃铛（通知与动态）与左侧事件卡片，兼容 v4.2.2 右上角「活动福利」下拉。防误判：双活动并存时「立即领取」优先于「已领取」判，裸「已领取」必须邻近每日免费领/3000万/Tokens 上下文且无「立即领取」才采信；v4.4.1 的「今日已领取」与「领取成功」toast 可直接判已领。客户端实测以管理员运行，本程序须同样提权（否则 UIPI 吞点击）。reuse_existing_window=true 且 close 固定 false，避免误杀用户会话。",
+    "enabled": true,
+    "window_title_keywords": [
+      "计算服务"
+    ],
+    "window_process_names": [
+      "计算服务.exe"
+    ],
+    "reuse_existing_window": true,
+    "startup_wait_sec": 10,
+    "window_wait_sec": 90,
+    "ocr_match_mode": "smart",
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8
+    ],
+    "match_confidences": [
+      0.85,
+      0.78
+    ],
+    "close_process_on_finish": false,
+    "close_process_on_fail": false,
+    "steps": [
+      {
+        "name": "等待 SCNet 主界面",
+        "action": "wait_template",
+        "template": "",
+        "target_text": [
+          "新建任务",
+          "SCNet",
+          "免费额度",
+          "通知与动态",
+          "活动福利"
+        ],
+        "enable_ocr_fallback": true,
+        "confirm_type": "none",
+        "timeout_sec": 60,
+        "post_delay_sec": 1.0,
+        "on_fail": "fail",
+        "search_interval_sec": 1.5,
+        "_comment": "Electron 冷启动容错；覆盖主界面（新建任务/SCNet）、账户页（免费额度）及已展开的活动/收件箱（活动福利/通知与动态）。"
+      },
+      {
+        "name": "领取每日免费 Tokens",
+        "action": "scnet_claim_daily",
+        "timeout_sec": 90,
+        "on_fail": "retry_step",
+        "max_attempts": 2,
+        "_comment": "内建动作全包：先查当前帧活动卡片/面板 → 无则展开入口（v4.2.2 右上角活动福利 / v4.4.1 左下铃铛通知与动态→动态→活动）→点击「立即领取」→ fail-closed 核验「领取成功 / 今日已领取」。"
       }
     ]
   }

@@ -14,6 +14,7 @@ from ..settings import get_app_display_name, get_app_order, resolve_app_key
 from ..services.dependency_manager import run_full_dependency_check
 from ..services.instance_lock import acquire_instance_lock
 from ..services.mem_reduct_detect import warn_once_at_startup
+from ..runtime import task_batch_runner as _task_batch_runner  # noqa: F401  注册默认批次执行器
 from ..runtime.automation_controller import AutomationController
 from ..services.automation_batch import BatchRunner
 from ..services.update_retry_queue import (

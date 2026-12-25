@@ -4,7 +4,7 @@ import json
 import threading
 import time
 import webbrowser
-from typing import Any, Dict, Optional
+from typing import Any, ClassVar, Dict, Optional
 
 from PySide6.QtCore import QTimer, Slot
 
@@ -24,31 +24,11 @@ class GachaView:
     """抽卡导入分析、终末地/鸣潮/暖暖专项页、凭据与 WebUI 账号。"""
     # ── Gacha slots ──
 
-    _GACHA_GAME_MAP = {
+    _GACHA_GAME_MAP: ClassVar[Dict[str, str]] = {
         "原神": "hk4e",
         "星穹铁道": "hkrpg",
         "绝区零": "nap",
     }
-
-    @Slot(str)
-    def loadGachaAccounts(self, game_label: str):
-        """加载指定游戏的已导入 UID 列表。"""
-        game_code = self._GACHA_GAME_MAP.get(game_label, "hk4e")
-        threading.Thread(
-            target=self._load_gacha_accounts_backend,
-            args=(game_code,),
-            daemon=True,
-        ).start()
-
-    @Slot(str, str)
-    def loadGachaAnalysis(self, game_label: str, uid: str):
-        """加载指定游戏 + UID 的抽卡分析数据。"""
-        game_code = self._GACHA_GAME_MAP.get(game_label, "hk4e")
-        threading.Thread(
-            target=self._load_gacha_analysis_backend,
-            args=(game_code, uid),
-            daemon=True,
-        ).start()
 
     @Slot(str)
     def importGachaFile(self, file_path: str):
@@ -217,12 +197,6 @@ class GachaView:
         ).start()
         self.emit_event("azur_gacha_ocr", payload={"running": True, "uid": uid})
         self._request_toast("OCR 采集中：正在识别抽卡记录页并翻页", "#295d86")
-
-    @Slot()
-    def cancelAzurGachaOcr(self):
-        """请求停止 OCR 采集（翻页循环的每个等待点都会检查）。"""
-        self._azur_ocr_cancel = True
-        self._request_toast("正在停止 OCR 采集…", "#295d86")
 
     def _run_azur_ocr_collect(self, uid: str):
         """后台跑 OCR 采集；结果用事件回主线程。"""
@@ -485,11 +459,6 @@ class GachaView:
             args=(file_path,),
             daemon=True,
         ).start()
-
-    @Slot()
-    def loadEndfieldDefault(self):
-        """从数据库加载终末地抽卡数据（无数据则提示用户导入文件）。"""
-        threading.Thread(target=self._load_endfield_db_backend, daemon=True).start()
 
     @Slot()
     def fetchEndfieldGachaByToken(self):

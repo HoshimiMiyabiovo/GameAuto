@@ -28,7 +28,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import pyautogui
 
-from ..settings.paths import BASE_DIR
+from ..settings.paths import resolve_template_path as _abs_template
 from .zzz_monthly_shop import _frac_point, _locate, _locate_ocr
 
 LOGGER = logging.getLogger("GameAutomation")
@@ -70,16 +70,6 @@ CRAFT_BUTTON_EXCLUDE = ("材料合成", "合成机", "万能合成")  # 「合�
 # 底部按钮区域（窗口相对比例），把「合成/已达上限」限定在按钮条上，
 # 避免把标题「材料合成」、顶部页签「合成」当成按钮。
 CRAFT_REGION_FRAC = (0.25, 0.70, 0.76, 0.90)
-
-
-def _abs_template(path: str) -> str:
-    """相对模板路径锚定到项目根目录；绝对路径原样返回。"""
-    if not path:
-        return ""
-    if os.path.isabs(path):
-        return path
-    cand = os.path.join(str(BASE_DIR), path)
-    return cand if os.path.exists(cand) else path
 
 
 def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:

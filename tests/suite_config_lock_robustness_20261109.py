@@ -336,8 +336,12 @@ def test_wool_owner_and_flow_lock():
     check("wool WebUI 释放改 release_running('gui')", "_ws_release_w4(\"gui\")" in auto_src)
     check("startAutomation 锁内同步置位 WebUI running", "_ws_set_running_early(True, source=\"gui\")" in auto_src)
 
-    paths_src = (PROJECT_ROOT / "src" / "game_auto" / "settings" / "paths.py").read_text(encoding="utf-8")
-    check("FLOW_CONFIG_LOCK 定义在 settings/paths", "FLOW_CONFIG_LOCK = _threading.Lock()" in paths_src)
+    # 2026-12-25 settings 拆成 `_layout.py`（实现）+ `paths.py`（门面重导出），
+    # 锁本体搬进 `_layout.py`；对外仍是 `settings.paths.FLOW_CONFIG_LOCK`。
+    # 按「从 paths 能不能拿到同一把锁对象」判定，不绑死定义位置。
+    from game_auto.settings import paths as _paths_mod
+    check("FLOW_CONFIG_LOCK 定义在 settings/paths",
+          isinstance(getattr(_paths_mod, "FLOW_CONFIG_LOCK", None), type(threading.Lock())))
     check("WebUI toggle 持 FLOW_CONFIG_LOCK", "with FLOW_CONFIG_LOCK:" in wool_src)
     check("GUI _save_wool_flow_field 持 FLOW_CONFIG_LOCK",
           "with FLOW_CONFIG_LOCK:" in auto_src)

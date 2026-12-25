@@ -10,12 +10,50 @@
 """
 
 import logging
+import os
 import time
 from typing import Optional, Tuple
 
 import numpy as np
 
 from ..settings.paths import BASE_DIR
+
+_LOGGER = logging.getLogger("GameAutomation")
+
+# CUDA EP 会把整套 cublas/cuDNN（约 2.2G DLL 映射）载入 GUI 进程，
+# 默认关闭，只在 GAMEAUTO_OCR_CUDA=1 时启用。
+_USE_CUDA_OCR = os.environ.get("GAMEAUTO_OCR_CUDA", "0") == "1"
+
+
+def _ensure_nvidia_cuda_dlls(force: bool = False) -> None:
+    """将 site-packages/nvidia/<pkg>/{bin,lib} 注册到 DLL 搜索目录与 PATH 前置位。"""
+    if not _USE_CUDA_OCR and not force:
+        return
+    try:
+        sp = os.path.dirname(os.path.dirname(np.__file__))  # .../site-packages
+        base = os.path.join(sp, "nvidia")
+    except Exception:
+        return
+    if not os.path.isdir(base):
+        return
+    extra = []
+    for root, _dirs, _files in os.walk(base):
+        for sub in ("bin", "lib"):
+            p = os.path.join(root, sub)
+            if os.path.isdir(p) and any(f.lower().endswith(".dll") for f in os.listdir(p)):
+                try:
+                    os.add_dll_directory(p)
+                except Exception as exc:
+                    _LOGGER.debug("[OCR] 注册 CUDA DLL 目录失败 %s: %s", p, exc)
+                extra.append(p)
+    if extra:
+        existing = os.environ.get("PATH", "")
+        seen, ordered = set(), []
+        for p in extra + existing.split(";"):
+            if p and p not in seen:
+                seen.add(p)
+                ordered.append(p)
+        os.environ["PATH"] = ";".join(ordered)
 
 ONNXOCR_MODELS_DIR = BASE_DIR / "data" / "models" / "onnx_ocr"
 _MODEL_SETS = ("v6",)
@@ -90,8 +128,6 @@ def build_onnxocr_engine(
     if missing:
         lg.info(f"[OCR] onnxocr {model_set} 不可用（{model_dir} 缺 {missing}）")
         return None
-
-    from .ocr_click_tester import _ensure_nvidia_cuda_dlls  # 延迟导入：避免工厂循环依赖
 
     # 2026-11-18 实锤：首次 OCR 冷加载曾卡 22 分钟（22:30:47 进步骤 → 22:52:53 才
     # 创建 ONNX session），历史同机只要 3-6s。当时没有阶段日志，无法区分是 DLL 搜索

@@ -40,7 +40,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import pyautogui
 
-from ..settings.paths import BASE_DIR
+from ..settings.paths import resolve_template_path as _abs_template
 from .monthly_shop_evidence import capture_shop_evidence
 from .zzz_monthly_shop import (
     ALREADY_BOUGHT_REASONS,
@@ -181,16 +181,6 @@ def _content_markers_present(
             if marker in text:
                 return marker
     return None
-
-
-def _abs_template(path: str) -> str:
-    """相对模板路径锚定到项目根目录；绝对路径原样返回。"""
-    if not path:
-        return ""
-    if os.path.isabs(path):
-        return path
-    cand = os.path.join(str(BASE_DIR), path)
-    return cand if os.path.exists(cand) else path
 
 
 def _sleep(seconds: float, stop_check: Optional[Callable[[], bool]] = None) -> bool:

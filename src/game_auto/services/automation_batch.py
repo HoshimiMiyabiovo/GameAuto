@@ -19,6 +19,30 @@ logger = logging.getLogger("GameAutomation.Services.AutomationBatch")
 
 Target = Tuple[str, Optional[str]]
 RetryScheduler = Callable[[str, Optional[str], Dict[str, Any]], None]
+BatchExecutor = Callable[..., Any]
+
+_default_batch_executor: Optional[BatchExecutor] = None
+
+
+def register_batch_executor(executor: BatchExecutor) -> None:
+    """由 runtime 层（task_batch_runner）在导入时注册实际批次执行器（依赖倒置）。"""
+    global _default_batch_executor
+    _default_batch_executor = executor
+
+
+@dataclass
+class TaskBatchHooks:
+    """批次执行进度回调契约（QML/WebUI/CLI 实时刷新用，全部可选）。
+
+    定义在服务层，供 BatchRunner 与 runtime.task_batch_runner 共同消费，
+    避免 services -> runtime 反向依赖。
+    """
+
+    on_startup_lines: Optional[Callable[[List[str]], None]] = None
+    on_before_app: Optional[Callable[[str, str, str], None]] = None
+    on_before_ok_retry: Optional[Callable[..., None]] = None
+    on_after_app: Optional[Callable[[Any], None]] = None
+    on_before_cj: Optional[Callable[[], None]] = None
 
 
 @dataclass
@@ -158,6 +182,7 @@ class BatchRunner:
         *,
         schedule_retry: Optional[RetryScheduler] = None,
         preflight: Optional[Callable[[List[Target]], tuple]] = None,
+        batch_executor: Optional[BatchExecutor] = None,
         log: Optional[logging.Logger] = None,
     ):
         self._controller = controller
@@ -165,6 +190,7 @@ class BatchRunner:
         self._schedule_retry = schedule_retry
         # 宿主可注入自己的预检钩子（GUI 需要保留可打桩的 _split_maintenance_targets）
         self._preflight_override = preflight
+        self._batch_executor = batch_executor
         self._log = log or logger
 
     def _emit(self, name: str, *args) -> None:
@@ -192,7 +218,9 @@ class BatchRunner:
         xm_enabled: bool = False,
         cj_enabled: bool = False,
     ) -> BatchOutcome:
-        from ..runtime import task_batch_runner
+        executor = self._batch_executor or _default_batch_executor
+        if executor is None:
+            raise RuntimeError("尚未注册批次执行器（请先由上层入口加载 runtime.task_batch_runner 或注入 batch_executor）")
 
         outcome = BatchOutcome(targets=list(targets))
         pre = self.preflight(targets)
@@ -212,7 +240,7 @@ class BatchRunner:
         def on_after_app(result):
             self._emit("on_app_finished", result)
 
-        hooks = task_batch_runner.TaskBatchHooks(
+        hooks = TaskBatchHooks(
             on_startup_lines=lambda lines: self._emit("on_startup_lines", lines),
             on_before_app=on_before_app,
             on_after_app=on_after_app,
@@ -225,7 +253,7 @@ class BatchRunner:
         if cj_enabled:
             kwargs["cj_enabled"] = True
         try:
-            batch = task_batch_runner.run_task_batch(
+            batch = executor(
                 self._controller, pre.runnable, **kwargs
             )
         except Exception as exc:

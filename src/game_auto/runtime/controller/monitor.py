@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Dict, Optional, Tuple
 
 from ..process_supervisor import ProcessSnapshot
-from ..task_run import ApPopupGuardMonitor
+from ..task_run import ApPopupGuardMonitor, AzurActivityProbeMonitor
 from ._deps import ac
 
 # 蓝色星原（ok-ap）「上限已满」弹窗守卫总开关（2026-12-21，见 runtime/ap_popup_guard）。
@@ -14,6 +14,13 @@ from ._deps import ac
 # 整轮一键日常中止（12-20/12-21 四轮实测）。上游 #41/#359 未修，只能这边点掉。
 # 关掉只需把它置 False（守卫完全不挂载，行为回到 12-21 之前）。
 AP_POPUP_GUARD_ENABLED = True
+
+
+# 蓝色星原（ok-ap）日常活跃度旁路读屏探针总开关（2026-12-24，见
+# runtime/azur_promilia_activity_probe）。ok-ap 的「每日收菜」日志里没有任何
+# 活跃度数值，日报因此看不见「活跃度没满」，这里在监控阶段只读地 OCR 窗口左下角
+# 的「X/100 日常活跃度」并落盘（不点任何按钮）。置 False 即完全不挂载。
+AZUR_ACTIVITY_PROBE_ENABLED = True
 
 
 # 游戏进程消失后等脚本把当日报告写完的宽限（秒）。脚本常见收尾顺序是「先关
@@ -126,6 +133,30 @@ class MonitorMixin:
         except Exception:  # noqa: BLE001 - 卸载异常不影响收尾
             self.logger.warning("[AP守卫] 卸载异常（已忽略）", exc_info=True)
 
+    def _start_azur_activity_probe(self, app_name: str, game_snapshot) -> None:
+        """蓝色星原一键日常期间旁路读「日常活跃度」（只读，不点不管游戏）。
+
+        ok-ap 的 ClaimDailyTask 从不输出活跃度数值（2026-12-18~24 五天日志同形态：
+        只点一次「领取」+ 一次宝箱感叹号），日报因此只能看到"成功"，看不出活跃度
+        有没有满。探针在监控阶段轮询游戏窗口左下角那块「X/100 日常活跃度」，
+        读到就落盘给 `ok_ap_daily_parser` 补一行「日常活跃」。
+
+        失败只记日志——旁路读数不能把任务搞挂；游戏进程消失线程自己退出。
+        """
+        if not ac().AZUR_ACTIVITY_PROBE_ENABLED or app_name != "AzurPromilia":
+            return
+        run = self._run()
+        if run.get_monitor("azur_activity_probe") is not None:
+            return
+        try:
+            from ..azur_promilia_activity_probe import AzurActivityProbe
+
+            probe = AzurActivityProbe(self.logger)
+            game_pid = int(getattr(game_snapshot, "pid", 0) or 0)
+            run.attach(AzurActivityProbeMonitor(probe, game_pid=game_pid), name="azur_activity_probe")
+        except Exception:  # noqa: BLE001 - 探针挂载失败不影响任务本身
+            self.logger.warning("[AP活跃度] 挂载失败（任务继续，日报不加活跃度行）", exc_info=True)
+
     def _monitor_game(
         self,
         app_name: str,
@@ -220,6 +251,8 @@ class MonitorMixin:
         # 蓝色星原：收菜「上限已满」确认弹窗由守卫点掉（ok-ap 自己不认这个框，
         # 空等 20s 就会整轮中止）。其它游戏 no-op。
         self._start_ap_popup_guard(app_name, game_snapshot)
+        # 蓝色星原：同一时段旁路读「日常活跃度」（只读，供日报补一行）。其它游戏 no-op。
+        self._start_azur_activity_probe(app_name, game_snapshot)
 
         while ac().time.time() - start_time < monitor_timeout:
             if self._task_abort_requested():

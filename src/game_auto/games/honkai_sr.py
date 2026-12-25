@@ -19,7 +19,7 @@ PROFILE = GameProfile(
     monthly_flow="HSR_MONTHLY",
     monthly_label="崩铁每月商店",
     update_key="hsr",
-    progress_hint="game_auto.games.base:build_maintenance_hint",
+    progress_hint="game_auto.services.game_update_calendar:build_maintenance_hint",
     supports_stamina=True,
     script_tools=(
         ScriptToolSpec(

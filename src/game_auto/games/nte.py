@@ -36,7 +36,7 @@ PROFILE = GameProfile(
     monthly_label="异环每月商店",
     update_window=("06:00", "11:00"),
     update_key="nte",
-    progress_hint="game_auto.games.nte:build_progress_hint",
+    progress_hint="game_auto.services.game_update_calendar:build_nte_progress_hint",
     view_key="tajiduo",
     supports_stamina=True,
     script_tools=(ScriptToolSpec(
@@ -155,19 +155,11 @@ def augment_verify(data, load_api_tasks, logger):
 
 
 def build_progress_hint(app_key, logger):
-    """更新日快速跳过：ok-nte 日志出现更新行，或官方公告处于维护窗口。"""
-    try:
-        from game_auto.services.ok_nte_daily_parser import is_update_in_progress
-        from game_auto.services.game_update_calendar import get_maintenance_state
-    except Exception:
-        return None
+    """兼容转发：真实实现已迁至 ``services.game_update_calendar``，保持 games 层零服务依赖。"""
+    from .base import load_ref
 
-    def _hint():
-        if is_update_in_progress():
-            return True
-        return bool(get_maintenance_state(app_key))
-
-    return _hint
+    builder = load_ref("game_auto.services.game_update_calendar:build_nte_progress_hint")
+    return builder(app_key, logger) if builder is not None else None
 
 
 register(PROFILE)

@@ -526,24 +526,6 @@ def _random_device_id() -> str:
     return str(uuid.uuid4()).upper()
 
 
-def _build_cn_login_headers() -> Dict[str, str]:
-    return {
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "DS": _generate_cn_login_ds(),
-        "x-rpc-app_id": MIYOUSHE_RECORD_APP_ID,
-        "x-rpc-client_type": "4",
-        "x-rpc-source": "v2.webLogin",
-        "x-rpc-device_fp": "38d7fff8fd68c",
-        "x-rpc-device_id": "469af8a4-0754-4a3c-a999-dec592f00894",
-        "x-rpc-device_model": "Firefox%20131.0",
-        "x-rpc-device_name": "Firefox",
-        "x-rpc-game_biz": "bbs_cn",
-        "x-rpc-sdk_version": "2.31.0",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Gecko/20100101 Firefox/131.0",
-    }
-
-
 def _extract_set_cookies(response) -> Dict[str, str]:
     cookies: Dict[str, str] = {}
     for header in response.headers.get_all("Set-Cookie") or []:
@@ -1267,25 +1249,6 @@ def _hk4_sdk_ds(body: str = "", query: str = "") -> str:
     raw = f"salt={salt}&t={t}&r={r}&b={body}&q={query}"
     digest = _md5(raw.encode()).hexdigest()
     return f"{t},{r},{digest}"
-
-
-def _hk4_sdk_headers(body: str = "") -> Dict[str, str]:
-    """HK4 SDK 扫码登录请求头。"""
-    return {
-        "x-rpc-app_version": "2.71.1",
-        "DS": _hk4_sdk_ds(body=body),
-        "x-rpc-aigis": "",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "x-rpc-game_biz": "bbs_cn",
-        "x-rpc-sys_version": "12",
-        "x-rpc-device_id": str(uuid.uuid4().hex),
-        "x-rpc-device_name": "Xiaomi MI 6",
-        "x-rpc-device_model": "MI 6",
-        "x-rpc-app_id": "bll8iq97cem8",
-        "x-rpc-client_type": "4",
-        "User-Agent": "okhttp/4.9.3",
-    }
 
 
 def _http_post_json(url: str, body: Dict[str, Any], headers: Dict[str, str]) -> Dict[str, Any]:

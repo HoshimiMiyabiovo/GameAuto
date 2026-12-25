@@ -185,10 +185,13 @@ def test_dispatch_optional():
 def test_source_wiring():
     print("[6] runner 源码接线")
     src = Path(ffr.__file__).read_text(encoding="utf-8")
+    wcl_src = Path(wcl.__file__).read_text(encoding="utf-8")
+    # 2026-12-25：wait_for_log 的实现（含 optional 跳过语义）搬进 wool_claim_logs，
+    # runner 只剩「解析步骤配置 + 注册表登记」。两处都要在，别绑死单一文件。
     check("wait_for_log 分支处理 optional_if_missing",
           'bool(step.get("optional_if_missing", False))' in src
-          and "日志等待未命中，按 optional 跳过" in src)
-    wcl_src = Path(wcl.__file__).read_text(encoding="utf-8")
+          and 'bool(step.get("optional_if_missing", False))' in wcl_src
+          and "日志等待未命中，按 optional 跳过" in wcl_src)
     check("verify() 先看 pattern", 'pattern = str(step.get("pattern") or "").strip()' in wcl_src)
     check("wait_log_pattern 用 since 过滤旧行", "ts < since" in wcl_src)
 

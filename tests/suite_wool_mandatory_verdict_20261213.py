@@ -110,15 +110,17 @@ def _make_valid_wool_cfg(key: str) -> dict:
             {"name": "等待 AutoClaw 主界面", "action": "wait_template", "target_text": ["新建任务"]},
             {"name": "打开即关闭", "action": "wool_open_close_app"},
         ]
+    elif key == "SCNET":
+        steps = [{"name": "领取每日免费 Tokens", "action": "scnet_claim_daily"}]
     else:
         raise ValueError(f"unknown wool key: {key}")
     return {"enabled": True, "window_title_keywords": [key], "steps": steps}
 
 
 def test_schema_mandatory_verdict():
-    print("[1] schema 强制结束成败判定：覆盖全部 12 个羊毛流程")
+    print("[1] schema 强制结束成败判定：覆盖全部 13 个羊毛流程")
     check("WOOL_FLOW_KEYS 与 schema 同源一致", list(schema.WOOL_FLOW_KEYS) == list(btr.WOOL_FLOW_KEYS))
-    check("共 12 个羊毛流程", len(schema.WOOL_FLOW_KEYS) == 12, schema.WOOL_FLOW_KEYS)
+    check("共 13 个羊毛流程", len(schema.WOOL_FLOW_KEYS) == 13, schema.WOOL_FLOW_KEYS)
 
     for key in schema.WOOL_FLOW_KEYS:
         cfg = _make_valid_wool_cfg(key)
