@@ -134,27 +134,28 @@ def _front_window_info() -> Tuple[Optional[int], str, str]:
     """前台窗口句柄 / 标题 / 进程名。任何一步失败都退回全屏，不让截图挂掉。"""
     try:
         hwnd = win32gui.GetForegroundWindow()
-        if not hwnd:
-            return None, "", ""
-        title = ""
-        try:
-            title = win32gui.GetWindowText(hwnd) or ""
-        except Exception as exc:  # noqa: BLE001 - 标题只用于诊断标签
-            # 前台窗口可能刚被销毁（GetWindowText 抛 pywintypes.error）；标题丢失
-            # 只影响截图文件名里的标签，退回空串继续。
-            LOGGER.debug("[自动截图] 前台窗口标题读取失败 (hwnd=%s): %s", hwnd, exc)
-        proc = ""
-        try:
-            _, pid = win32process.GetWindowThreadProcessId(hwnd)
-            if pid and psutil is not None:
-                proc = psutil.Process(pid).name()
-        except Exception as exc:  # noqa: BLE001 - 进程名同样只是标签
-            # psutil 可能没装（顶部 ImportError 兜底成 None），进程也可能已退出
-            # （psutil.NoSuchProcess）/被权限拒绝（AccessDenied）。
-            LOGGER.debug("[自动截图] 前台窗口进程名读取失败 (hwnd=%s): %s", hwnd, exc)
-        return hwnd, title, proc
-    except Exception:
+    except Exception as exc:
+        LOGGER.debug("[自动截图] 获取前台窗口句柄失败: %s", exc)
         return None, "", ""
+    if not hwnd:
+        return None, "", ""
+    title = ""
+    try:
+        title = win32gui.GetWindowText(hwnd) or ""
+    except Exception as exc:  # noqa: BLE001 - 标题只用于诊断标签
+        # 前台窗口可能刚被销毁（GetWindowText 抛 pywintypes.error）；标题丢失
+        # 只影响截图文件名里的标签，退回空串继续。
+        LOGGER.debug("[自动截图] 前台窗口标题读取失败 (hwnd=%s): %s", hwnd, exc)
+    proc = ""
+    try:
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        if pid and psutil is not None:
+            proc = psutil.Process(pid).name()
+    except Exception as exc:  # noqa: BLE001 - 进程名同样只是标签
+        # psutil 可能没装（顶部 ImportError 兜底成 None），进程也可能已退出
+        # （psutil.NoSuchProcess）/被权限拒绝（AccessDenied）。
+        LOGGER.debug("[自动截图] 前台窗口进程名读取失败 (hwnd=%s): %s", hwnd, exc)
+    return hwnd, title, proc
 
 
 def _library_game_identity() -> Tuple[Set[str], Set[str]]:
@@ -314,9 +315,9 @@ class GameShotService:
                 )
                 return
             self.capture()
-        except Exception as exc:
+        except Exception:
             # 回调在 pynput 线程，未捕获异常会静默杀死监听，必须留痕
-            LOGGER.exception("[游戏截图] 截图回调异常: %s", exc)
+            LOGGER.exception("[游戏截图] 截图回调异常")
             self._notify("截图失败，详见日志", "#b04b44")
 
     def capture(self):
@@ -382,8 +383,8 @@ class GameShotService:
                 "窗口" if region else "全屏",
             )
             return path
-        except Exception as exc:
-            LOGGER.exception("[游戏截图] 截图失败: %s", exc)
+        except Exception:
+            LOGGER.exception("[游戏截图] 截图失败")
             self._notify("截图失败，详见日志", "#b04b44")
             return None
 

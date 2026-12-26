@@ -485,7 +485,7 @@ def ensure_owner_full_control(path: Any, user: Optional[str] = None, *, recursiv
                     ok = False
         return ok
     except Exception as exc:  # 保存链路兜底：权限修复失败绝不能把文件保存带崩
-        LOGGER.debug("[文件所有者] 修正 %s 异常: %s", path, exc)
+        LOGGER.warning("[文件所有者] 修正 %s 异常: %s", path, exc, exc_info=True)
         return False
 
 
@@ -580,7 +580,7 @@ def repair_existing_ownership(
                     for name in filenames:
                         _visit_repair_entry(sid, os.path.join(dirpath, name), False, stats)
     except Exception as exc:  # 启动后台任务：任何失败只记日志
-        LOGGER.debug("[文件所有者] 存量修复异常: %s", exc)
+        LOGGER.warning("[文件所有者] 存量修复异常: %s", exc, exc_info=True)
         return stats
     if stats["fixed"] or stats["failed"]:
         LOGGER.info(

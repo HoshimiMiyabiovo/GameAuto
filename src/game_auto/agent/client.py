@@ -19,6 +19,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional
 
 from .runtime_info import default_runtime_file, pid_alive, read_runtime_info, remove_runtime_info
+import contextlib
 
 
 class AgentClientError(RuntimeError):
@@ -198,10 +199,8 @@ class AgentClient:
         old_pid = self.pid
         current = read_runtime_info(self.runtime_file)
         if current and str(current.get("token") or "") == old_token:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 old_pid = int(current.get("pid"))
-            except (TypeError, ValueError):
-                pass
         accepted = self._request("POST", "/v1/reload", body={"force": bool(force)})
         if not wait or not accepted.get("reloading"):
             return accepted

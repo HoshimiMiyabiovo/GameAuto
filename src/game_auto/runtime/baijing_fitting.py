@@ -275,8 +275,8 @@ def _wait_page(
 
 
 def _click(logger: logging.Logger, hwnd, point: Tuple[float, float], label: str) -> bool:
-    """统一走 baijing_daily._click_ratio（窗口比例 → 屏幕坐标，含 fail-safe）。"""
-    from .baijing_daily import _click_ratio
+    """统一走 baijing_common._click_ratio（窗口比例 → 屏幕坐标，含 fail-safe）。"""
+    from .baijing_common import _click_ratio
 
     return bool(_click_ratio(logger, hwnd, point, label))
 

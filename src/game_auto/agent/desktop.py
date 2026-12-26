@@ -70,7 +70,7 @@ def _resolve_window_impl(hwnd: Optional[int]) -> int:
         try:
             h = int(hwnd)
         except (TypeError, ValueError):
-            raise AgentError("bad_request", f"无效的窗口句柄: {hwnd}")
+            raise AgentError("bad_request", f"无效的窗口句柄: {hwnd}") from None
         if h <= 0 or not win32gui.IsWindow(h):
             raise AgentError("bad_request", f"无效的窗口句柄: {hwnd}")
         if not win32gui.IsWindowVisible(h):
@@ -238,7 +238,7 @@ def ocr_window(hwnd: Optional[int] = None, min_confidence: Optional[float] = Non
         try:
             threshold = float(min_confidence)
         except (TypeError, ValueError):
-            raise AgentError("bad_request", f"min_confidence 不是数字: {min_confidence!r}")
+            raise AgentError("bad_request", f"min_confidence 不是数字: {min_confidence!r}") from None
     for item in raw_items:
         try:
             conf = float(item.get("confidence") or 0.0)
@@ -273,7 +273,7 @@ def click_screen_point(x: float, y: float, hwnd: Optional[int] = None, clicks: i
     try:
         xi, yi = int(round(float(x))), int(round(float(y)))
     except (TypeError, ValueError):
-        raise AgentError("bad_request", f"点击坐标不是数字: ({x!r}, {y!r})")
+        raise AgentError("bad_request", f"点击坐标不是数字: ({x!r}, {y!r})") from None
     if not (left <= xi < left + width and top <= yi < top + height):
         raise AgentError(
             "bad_request",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import glob
 import logging
 import os
@@ -65,10 +66,9 @@ class UILogHandler(logging.Handler):
             message = record.getMessage()
         # PyHuskarUI mode → use bridge signal (thread-safe)
         if self._bridge is not None:
-            try:
+            # avoid recursive log errors
+            with contextlib.suppress(Exception):
                 self._bridge.emit_event("log", message=message)
-            except Exception:
-                pass  # avoid recursive log errors
             return
         # Flet mode → use queue
         if self.ui_queue is not None:

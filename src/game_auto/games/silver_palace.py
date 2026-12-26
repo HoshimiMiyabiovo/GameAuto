@@ -175,6 +175,14 @@ ok-sp docs/validation.md。
 未配置 bootstrap 的其它 module 游戏行为不变。离线回归
 `tests/suite_silver_palace_one_dragon_20261221.py`。
 
+2026-12-26 **提权实机一条龙（管理员 ok-sp `.venv` `python -m ok run_task OneDragonTask -c config:config`，冷启动）**：
+启动器（1.2.8.2416）→ 小月卡领取 27 天 → 主世界 → 商城月度已购跳过 → 待办 1 项 → 邮箱领取全部 → 城市地产
+108358→121115/112000（+12757=预览，冷却 299s）→ 增强历练（场景精力 240/240，清空体力规划 8 场）第 1 轮
+自动战斗/回主世界/新横向转镜头 `turn_camera_horizontal` 实机找到沙漏（转向 31 步、行走 17 步、39.7s）/
+「领取奖励」x1 消耗 30 核验/「再来一次」续战第 2 场均通过；第 2 轮通关回主世界后转镜头卡在屏幕左缘徽记
+（(272,442)/(268,452)），2 次恢复额度耗尽于 `training_claim_prompt_not_found` 如实失败（无 pending 残留，侦探行令/
+收尾未执行）。待查第二轮同向 `mouse_event` 停住原因；细节见 docs/conventions/04-game-flows/silver-palace.md。
+
 """
 
 from .base import GameProfile, ModuleScriptSpec

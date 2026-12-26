@@ -218,7 +218,7 @@ def _claim_welkin(logger, hwnd: int, scales, confidences) -> None:
         logger.info("[原神] 空月祝福弹窗已按比例点击")
 
 
-def enter_main_interface(
+def enter_main_interface(  # noqa: C901
     logger,
     hwnd: int,
     step: dict,
@@ -258,11 +258,10 @@ def enter_main_interface(
 
         # 0) 用户协议弹窗优先级最高：更新日会堵在登录页，正文里的「进入游戏」
         #    和「同意」都不是按钮，必须先按弹窗处理，否则后面全被误点带偏。
-        if _agreement_visible(ocr_items):
-            if _handle_agreement(logger, hwnd, scales, confidences, ocr_items, stop_check):
-                main_hits = 0
-                last_ocr = 0.0  # 弹窗关掉后立刻重扫，别拿旧帧再点一次
-                continue
+        if _agreement_visible(ocr_items) and _handle_agreement(logger, hwnd, scales, confidences, ocr_items, stop_check):
+            main_hits = 0
+            last_ocr = 0.0  # 弹窗关掉后立刻重扫，别拿旧帧再点一次
+            continue
 
         # 1) 主界面特征连续 2 次命中（派蒙图标只在主界面左上角显示）
         if _match_center(hwnd, MAIN_TEMPLATE, scales, confidences, region=MAIN_REGION):

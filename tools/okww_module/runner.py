@@ -30,9 +30,9 @@ import socket
 import sys
 import threading
 import time
-import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import contextlib
 
 logger = logging.getLogger("game_auto.okww.runner")
 
@@ -234,7 +234,7 @@ class ModuleRunner:
     # ------------------------------------------------------------------ setup
     def _setup_logging(self) -> None:
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
-        self._log_handle = open(self.log_file, "a", encoding="utf-8", buffering=1)
+        self._log_handle = open(self.log_file, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 - 进程级日志句柄，生命周期同进程
         sys.stdout = self._log_handle
         sys.stderr = self._log_handle
         # ok-script configures the root logger itself; basicConfig() would be a
@@ -317,9 +317,8 @@ class ModuleRunner:
             self.persona_settings = persona.install(
                 self.persona_config, logger_override=logger
             )
-        except Exception as exc:  # noqa: BLE001 - never block the runtime
-            logger.error("persona install failed: %s", exc)
-            logger.error(traceback.format_exc())
+        except Exception:  # noqa: BLE001 - never block the runtime
+            logger.exception("persona install failed")
 
     # ----------------------------------------------------------------- ready
     def _write_ready(self, *, ok: bool, error: str = "", state: str = "ready") -> None:
@@ -348,8 +347,8 @@ class ModuleRunner:
             tmp = self.ready_file.with_suffix(self.ready_file.suffix + ".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, self.ready_file)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("write ready file failed: %s", exc)
+        except Exception:  # noqa: BLE001
+            logger.exception("write ready file failed")
 
     # ---------------------------------------------------------------- server
     def _bind_server(self) -> None:
@@ -386,7 +385,7 @@ class ModuleRunner:
                 break
             with self._client_lock:
                 if self._active_client is not None:
-                    try:
+                    with contextlib.suppress(OSError):
                         conn.sendall(
                             (
                                 json.dumps(
@@ -395,8 +394,6 @@ class ModuleRunner:
                                 + "\n"
                             ).encode("utf-8")
                         )
-                    except OSError:
-                        pass
                     conn.close()
                     continue
                 client = ClientConnection(self, conn, addr)
@@ -635,7 +632,7 @@ class ModuleRunner:
         except Exception as exc:  # noqa: BLE001
             logger.warning("close game failed: %s", exc)
 
-    def run_task(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    def run_task(self, request: Dict[str, Any]) -> Dict[str, Any]:  # noqa: C901
         if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("another ok-ww task is already running")
         task = None
@@ -854,8 +851,7 @@ class ModuleRunner:
             self._serve()
             return 0
         except Exception as exc:  # noqa: BLE001
-            logger.error("runner fatal error: %s", exc)
-            logger.error(traceback.format_exc())
+            logger.exception("runner fatal error")
             self._write_ready(ok=False, error=f"{type(exc).__name__}: {exc}", state="error")
             return 1
         finally:
@@ -866,10 +862,8 @@ class ModuleRunner:
             if client is not None:
                 client.close()
             if self.server is not None:
-                try:
+                with contextlib.suppress(OSError):
                     self.server.close()
-                except OSError:
-                    pass
             if self.ok is not None:
                 try:
                     logger.info("runner shutting down ok-ww")
@@ -884,11 +878,9 @@ class ModuleRunner:
                     logger.warning("task_executor thread join failed: %s", exc)
             self._write_ready(ok=ok, state="stopped" if ok else "error")
             if self._log_handle is not None:
-                try:
+                # 句柄可能已关闭/损坏；此时日志设施本身不可用，静默退出
+                with contextlib.suppress(Exception):
                     self._log_handle.flush()
-                except Exception:  # noqa: BLE001 - 日志句柄自身失败，不能再写日志
-                    # 句柄可能已关闭/损坏；此时日志设施本身不可用，静默退出
-                    pass
 
 
 class ClientConnection:
@@ -906,14 +898,10 @@ class ClientConnection:
 
     def close(self) -> None:
         self._closed = True
-        try:
+        with contextlib.suppress(OSError):
             self.conn.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        try:
+        with contextlib.suppress(OSError):
             self.conn.close()
-        except OSError:
-            pass
 
     def send(self, payload: Dict[str, Any]) -> None:
         data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
@@ -977,8 +965,7 @@ class ClientConnection:
             else:
                 self.send({"id": request_id, "ok": False, "error": f"unknown command: {command}"})
         except Exception as exc:  # noqa: BLE001
-            logger.error("control command failed: %s", exc)
-            logger.error(traceback.format_exc())
+            logger.exception("control command failed")
             self.send({"id": request_id, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
     def _run_task_worker(self, request_id: Any, request: Dict[str, Any]) -> None:
@@ -986,8 +973,7 @@ class ClientConnection:
             result = self.runner.run_task(request)
             self.send({"id": request_id, "ok": True, "result": result})
         except Exception as exc:  # noqa: BLE001
-            logger.error("run_task failed: %s", exc)
-            logger.error(traceback.format_exc())
+            logger.exception("run_task failed")
             self.send({"id": request_id, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
 

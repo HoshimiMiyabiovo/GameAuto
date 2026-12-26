@@ -48,7 +48,7 @@ def load_baseline() -> dict[str, Any]:
     try:
         return json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise SystemExit(f"[typecheck] 基线文件读不出来：{BASELINE_PATH}（{exc}）")
+        raise SystemExit(f"[typecheck] 基线文件读不出来：{BASELINE_PATH}（{exc}）") from exc
 
 
 def run_mypy() -> tuple[int, dict[str, int], str]:
@@ -67,7 +67,7 @@ def run_mypy() -> tuple[int, dict[str, int], str]:
             errors="replace",
         )
     except FileNotFoundError:
-        raise SystemExit("[typecheck] 找不到 Python 解释器，无法运行 mypy")
+        raise SystemExit("[typecheck] 找不到 Python 解释器，无法运行 mypy") from None
 
     output = (proc.stdout or "") + (proc.stderr or "")
     if "No module named mypy" in output or "No module named 'mypy'" in output:

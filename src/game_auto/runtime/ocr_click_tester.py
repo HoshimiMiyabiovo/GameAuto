@@ -1,3 +1,4 @@
+import contextlib
 import os
 import re
 import time
@@ -223,20 +224,20 @@ def _grab_window_wgc(logger: logging.Logger, hwnd: int):
             rgb = cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
         else:
             rgb = arr
-        if rgb.size == 0 or int(rgb.max()) < 20:
-            logger.debug("[OCR防护] 窗口 WGC 帧为空/全黑，放弃")
-            return None
-        h, w = rgb.shape[:2]
-        region = _window_capture_region(hwnd, w, h)
-        if region is None:
-            logger.warning(
-                "[OCR防护] 窗口 WGC 帧尺寸 %sx%s 无法映射到窗口矩形，放弃", w, h
-            )
-            return None
-        return Image.fromarray(np.ascontiguousarray(rgb)), region
     except Exception as exc:
         logger.debug("[OCR防护] 窗口 WGC 帧转换失败: %s", exc)
         return None
+    if rgb.size == 0 or int(rgb.max()) < 20:
+        logger.debug("[OCR防护] 窗口 WGC 帧为空/全黑，放弃")
+        return None
+    h, w = rgb.shape[:2]
+    region = _window_capture_region(hwnd, w, h)
+    if region is None:
+        logger.warning(
+            "[OCR防护] 窗口 WGC 帧尺寸 %sx%s 无法映射到窗口矩形，放弃", w, h
+        )
+        return None
+    return Image.fromarray(np.ascontiguousarray(rgb)), region
 
 
 try:
@@ -544,7 +545,7 @@ def _near_violation(result: Dict, anchor_result: Dict, near: Dict[str, Any], dis
     return ""
 
 
-def _rank_ocr_candidates(
+def _rank_ocr_candidates(  # noqa: C901
     results: List[Dict],
     candidates: List[str],
     mode: str,
@@ -647,10 +648,7 @@ def _rank_ocr_candidates(
         if item["status"] != "matched":
             continue
         center = _result_center(item["result"])
-        if center is None:
-            key = (item["text_norm"], 0, 0)
-        else:
-            key = (item["text_norm"], int(center[0] // 8), int(center[1] // 8))
+        key = (item["text_norm"], 0, 0) if center is None else (item["text_norm"], int(center[0] // 8), int(center[1] // 8))
         previous = best_by_key.get(key)
         if previous is None or item["score"] > previous["score"]:
             if previous is not None:
@@ -1099,7 +1097,9 @@ def is_owned_overlay_pid(target_pid: int, other_pid: int, *, max_hops: int = 6) 
         return True
     try:
         import psutil
-
+    except ImportError:
+        return False
+    try:
         other = psutil.Process(o_pid)
         if (other.name() or "").strip().lower() not in OWNED_OVERLAY_PROCESS_NAMES:
             return False
@@ -1118,80 +1118,80 @@ def is_owned_overlay_pid(target_pid: int, other_pid: int, *, max_hops: int = 6) 
                 return abs(parent_ctime - target.create_time()) <= 2.0
             cur = parent
             cur_ctime = parent_ctime
-    except Exception:
-        # psutil 缺失 / 进程已退出 / 测试桩假 PID 一律 fail-closed，维持原防护口径
+    except (psutil.Error, OSError, ValueError):
+        # 进程已退出 / 无权限 / 测试桩假 PID 一律 fail-closed，维持原防护口径
         return False
     return False
 
 
 def _window_obscured_ratio(hwnd: int, samples: int = 5) -> Optional[float]:
     """返回窗口被遮挡的采样点比例（0.0~1.0）；无法判定返回 None。"""
+    if not hwnd:
+        return None
     try:
-        if not hwnd or not win32gui.IsWindow(hwnd):
+        if not win32gui.IsWindow(hwnd):
             return None
         if win32gui.IsIconic(hwnd):
             return 1.0
         left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-        width, height = right - left, bottom - top
-        if width <= 0 or height <= 0:
-            return None
-        try:
-            root_owner = ctypes.windll.user32.GetAncestor(hwnd, 2)  # GA_ROOTOWNER
-        except Exception:
-            root_owner = hwnd
-        try:
-            _, target_pid = win32process.GetWindowThreadProcessId(hwnd)
-        except Exception:
-            target_pid = 0
-        try:
-            # Win8+ 需进程声明 DPI 感知，否则 WindowFromPoint 返回的是缩放后坐标
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except Exception:
-            # 旧系统没有 shcore 或已设置过 DPI 感知，忽略
-            pass
-
-        covered = 0
-        total = 0
-        for ix in range(1, samples + 1):
-            for iy in range(1, samples + 1):
-                x = left + int(width * ix / (samples + 1))
-                y = top + int(height * iy / (samples + 1))
-                try:
-                    pt = ctypes.wintypes.POINT(int(x), int(y))
-                    hit = ctypes.windll.user32.WindowFromPoint(pt)
-                except Exception:
-                    continue
-                if not hit:
-                    continue
-                total += 1
-                if hit == hwnd or hit == root_owner:
-                    continue
-                # 目标进程自己的顶层弹窗（模态更新提醒等，独立 HWND 但同 PID）
-                # 不算遮挡：2026-11-18 鸣潮启动器 krupdatereminderdlg 盖住主窗口，
-                # 采样比例恒为 100% → OCR 拒绝识别 → 「等待进入游戏」空转 40 分钟。
-                # 点击防护（_foreground_click_block_reason）早已同口径放行同 PID
-                # 窗口，OCR 侧补齐，否则自己的弹窗永远无法被 OCR 点掉。
-                try:
-                    _, hit_pid = win32process.GetWindowThreadProcessId(hit)
-                except Exception:
-                    hit_pid = 0
-                if target_pid and (
-                    hit_pid == target_pid or is_owned_overlay_pid(target_pid, hit_pid)
-                ):
-                    continue
-                # 子窗口（控件）不算遮挡
-                try:
-                    if ctypes.windll.user32.GetAncestor(hit, 2) == root_owner:
-                        continue
-                except Exception:
-                    # 单点查询失败按遮挡处理，继续采样
-                    pass
-                covered += 1
-        if total == 0:
-            return None
-        return covered / float(total)
     except Exception:
         return None
+    width, height = right - left, bottom - top
+    if width <= 0 or height <= 0:
+        return None
+    try:
+        root_owner = ctypes.windll.user32.GetAncestor(hwnd, 2)  # GA_ROOTOWNER
+    except Exception:
+        root_owner = hwnd
+    try:
+        _, target_pid = win32process.GetWindowThreadProcessId(hwnd)
+    except Exception:
+        target_pid = 0
+    # Win8+ 需进程声明 DPI 感知，否则 WindowFromPoint 返回的是缩放后坐标；
+    # 旧系统没有 shcore 或已设置过 DPI 感知，忽略
+    with contextlib.suppress(Exception):
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+
+    covered = 0
+    total = 0
+    for ix in range(1, samples + 1):
+        for iy in range(1, samples + 1):
+            x = left + int(width * ix / (samples + 1))
+            y = top + int(height * iy / (samples + 1))
+            try:
+                pt = ctypes.wintypes.POINT(int(x), int(y))
+                hit = ctypes.windll.user32.WindowFromPoint(pt)
+            except Exception:
+                continue
+            if not hit:
+                continue
+            total += 1
+            if hit in (hwnd, root_owner):
+                continue
+            # 目标进程自己的顶层弹窗（模态更新提醒等，独立 HWND 但同 PID）
+            # 不算遮挡：2026-11-18 鸣潮启动器 krupdatereminderdlg 盖住主窗口，
+            # 采样比例恒为 100% → OCR 拒绝识别 → 「等待进入游戏」空转 40 分钟。
+            # 点击防护（_foreground_click_block_reason）早已同口径放行同 PID
+            # 窗口，OCR 侧补齐，否则自己的弹窗永远无法被 OCR 点掉。
+            try:
+                _, hit_pid = win32process.GetWindowThreadProcessId(hit)
+            except Exception:
+                hit_pid = 0
+            if target_pid and (
+                hit_pid == target_pid or is_owned_overlay_pid(target_pid, hit_pid)
+            ):
+                continue
+            # 子窗口（控件）不算遮挡
+            try:
+                if ctypes.windll.user32.GetAncestor(hit, 2) == root_owner:
+                    continue
+            except Exception:
+                # 单点查询失败按遮挡处理，继续采样
+                pass
+            covered += 1
+    if total == 0:
+        return None
+    return covered / float(total)
 
 
 def _alert_window_obscured(logger: logging.Logger, hwnd: int, ratio: float) -> None:
@@ -1313,7 +1313,7 @@ def _get_template_path_from_db(template_key: str) -> Optional[str]:
         return None
 
 
-def _find_text_center(target_text: str, region: Optional[Tuple[int, int, int, int]] = None) -> Optional[Tuple[int, int]]:
+def _find_text_center(target_text: str, region: Optional[Tuple[int, int, int, int]] = None) -> Optional[Tuple[int, int]]:  # noqa: C901
     screenshot = grab_screen(region=region) if region else grab_screen()
     target = _normalize_text(target_text)
 
@@ -1495,39 +1495,46 @@ def _click_text_with_retry(
         shot.save(debug_file)
         ensure_owner_full_control(debug_file)
         logger.warning('已保存失败截图: %s', debug_file)
-        # 额外输出 OCR 框选叠加图，便于定位识别偏差
-        try:
-            # 优先输出 onnxocr v6 的调试信息
-            if _get_onnxocr_engine:
-                ocr_engine = _get_onnxocr_engine()
-                if ocr_engine:
-                    ocr_result, _ = ocr_engine(np.asarray(shot))
-                    if ocr_result:
-                        overlay = shot.copy()
-                        draw = ImageDraw.Draw(overlay)
-                        for box, text, confidence in ocr_result:
-                            x1 = min(p[0] for p in box)
-                            y1 = min(p[1] for p in box)
-                            x2 = max(p[0] for p in box)
-                            y2 = max(p[1] for p in box)
-                            draw.rectangle((x1, y1, x2, y2), outline="blue", width=2)
-                            draw.text((x1, max(0, y1 - 12)), f"{text}({confidence:.2f})", fill="cyan")
-                        overlay_path = os.path.join(debug_dir, f"ocr_overlay_{_normalize_text(text)}_{int(time.time())}.png")
-                        overlay.save(overlay_path)
-                        ensure_owner_full_control(overlay_path)
-
-            # 同时输出 Tesseract 的调试信息作为对比
-            data = pytesseract.image_to_data(
-                shot,
-                lang="chi_sim+eng",
-                config="--oem 3 --psm 6",
-                output_type=pytesseract.Output.DICT,
-            )
-            _save_ocr_overlay(shot, data, debug_dir, _normalize_text(text))
-        except Exception as exc:
-            logger.debug("[OCR] 保存点击调试图失败: %s", exc)
+        # 额外输出 OCR 框选叠加图，便于定位识别偏差（纯调试图旁路）
+        _save_click_debug_overlays(logger, shot, debug_dir, text)
     logger.error('超时未识别到文本: %s', text)
     return False
+
+
+def _save_click_debug_overlays(logger, shot, debug_dir: str, target_text: str) -> None:
+    """纯调试图旁路：保存 onnxocr v6 与 Tesseract 的框选叠加图，永不向外抛异常。"""
+    try:
+        # 优先输出 onnxocr v6 的调试信息
+        if _get_onnxocr_engine:
+            ocr_engine = _get_onnxocr_engine()
+            if ocr_engine:
+                ocr_result, _ = ocr_engine(np.asarray(shot))
+                if ocr_result:
+                    overlay = shot.copy()
+                    draw = ImageDraw.Draw(overlay)
+                    for box, box_text, confidence in ocr_result:
+                        x1 = min(p[0] for p in box)
+                        y1 = min(p[1] for p in box)
+                        x2 = max(p[0] for p in box)
+                        y2 = max(p[1] for p in box)
+                        draw.rectangle((x1, y1, x2, y2), outline="blue", width=2)
+                        draw.text((x1, max(0, y1 - 12)), f"{box_text}({confidence:.2f})", fill="cyan")
+                    overlay_path = os.path.join(
+                        debug_dir, f"ocr_overlay_{_normalize_text(target_text)}_{int(time.time())}.png"
+                    )
+                    overlay.save(overlay_path)
+                    ensure_owner_full_control(overlay_path)
+
+        # 同时输出 Tesseract 的调试信息作为对比
+        data = pytesseract.image_to_data(
+            shot,
+            lang="chi_sim+eng",
+            config="--oem 3 --psm 6",
+            output_type=pytesseract.Output.DICT,
+        )
+        _save_ocr_overlay(shot, data, debug_dir, _normalize_text(target_text))
+    except Exception as exc:
+        logger.debug("[OCR] 保存点击调试图失败: %s", exc)
 
 
 def _wait_running_with_retry_start(
@@ -1573,13 +1580,12 @@ def _wait_running_with_retry_start(
             stable_running_hits = 0
 
         # 未运行中则定时重试点击“开始”
-        if start_tpl and (time.time() - last_retry_click >= retry_click_interval):
-            if start_center:
-                sx, sy = int(start_center[0]), int(start_center[1])
-                logger.info('未检测到稳定运行中，重试点击[开始]: (%s, %s)', sx, sy)
-                _guarded_click(sx, sy, button="left")
-                last_retry_click = time.time()
-                time.sleep(1.0)
+        if start_tpl and (time.time() - last_retry_click >= retry_click_interval) and start_center:
+            sx, sy = int(start_center[0]), int(start_center[1])
+            logger.info('未检测到稳定运行中，重试点击[开始]: (%s, %s)', sx, sy)
+            _guarded_click(sx, sy, button="left")
+            last_retry_click = time.time()
+            time.sleep(1.0)
 
         time.sleep(confirm_interval_sec)
 
@@ -1633,7 +1639,7 @@ def run_xm_seer_test(logger: logging.Logger, exe_path: str) -> bool:
     return True
 
 
-def _ocr_scan(
+def _ocr_scan(  # noqa: C901
     logger: logging.Logger,
     hwnd: Optional[int] = None,
     region: Optional[Tuple[int, int, int, int]] = None,
@@ -1689,7 +1695,7 @@ def _ocr_scan(
         ratio = _window_obscured_ratio(hwnd)
         if ratio is not None and ratio >= 0.3:
             _alert_window_obscured(logger, hwnd, ratio)
-            if ratio >= _OCCLUSION_REFUSE_RATIO:
+            if ratio >= _OCCLUSION_REFUSE_RATIO:  # noqa: SIM102 - 外层先告警、内层才拒识别，条件不能合并
                 # 几乎完全被挡住：截图内容基本是遮挡窗口的，识别结果必假。
                 # _window_obscured_ratio 已放行同 PID 弹窗/子窗，这里的高比例
                 # 说明遮挡来自其他进程。先置顶，仍不可见就切窗口 WGC
@@ -1739,45 +1745,45 @@ def _ocr_scan(
 
     # 使用 onnxocr v6（唯一引擎；老 RapidOCR v3/v4/v5 已删）
     if _get_onnxocr_engine:
+        ocr_out = None
         try:
             ocr_engine = engine if engine is not None else _get_onnxocr_engine()
             if ocr_engine:
-                result, elapse = ocr_engine(np.asarray(screenshot))
-                if result:
-                    for box, text, confidence in result:
-                        # onnxocr 返回的 score 是 float；防御性转 float 保持兼容
-                        try:
-                            confidence = float(confidence)
-                        except (TypeError, ValueError):
-                            confidence = 0.0
-                        x1 = min(p[0] for p in box)
-                        y1 = min(p[1] for p in box)
-                        x2 = max(p[0] for p in box)
-                        y2 = max(p[1] for p in box)
-                        center_x = (x1 + x2) // 2
-                        center_y = (y1 + y2) // 2
-                        if current_region:
-                            center_x += current_region[0]
-                            center_y += current_region[1]
-                        results.append({
-                            "text": text,
-                            "confidence": confidence,
-                            "box": (x1, y1, x2, y2),
-                            "center": (center_x, center_y),
-                            "source": "onnxocr_v6",
-                        })
-                    # onnxocr elapse 是单值 float；列表形式（老 rapidocr）也兼容
-                    if isinstance(elapse, (list, tuple)):
-                        elapse_ms = sum(float(e) for e in elapse) * 1000
-                    else:
-                        elapse_ms = float(elapse or 0) * 1000
-                    logger.debug('[onnxocr v6] 识别到 %s 个文本区域，耗时 %.1fms', len(results), elapse_ms)
-                    if len(results) <= 5:  # 只在数量少时输出详细信息
-                        for i, r in enumerate(results):
-                            logger.debug('  [%s] "%s" (%.2f) @ %s', i+1, r['text'], r['confidence'], r['center'])
-                    return _check_log_contamination(logger, results), screenshot, current_region
+                ocr_out = ocr_engine(np.asarray(screenshot))
         except Exception as e:
-            logger.debug('onnxocr v6 识别失败: %s', str(e))
+            logger.warning('onnxocr v6 识别失败: %s', e)
+        if ocr_out is not None:
+            result, elapse = ocr_out
+            if result:
+                for box, text, confidence in result:
+                    # onnxocr 返回的 score 是 float；防御性转 float 保持兼容
+                    try:
+                        confidence = float(confidence)
+                    except (TypeError, ValueError):
+                        confidence = 0.0
+                    x1 = min(p[0] for p in box)
+                    y1 = min(p[1] for p in box)
+                    x2 = max(p[0] for p in box)
+                    y2 = max(p[1] for p in box)
+                    center_x = (x1 + x2) // 2
+                    center_y = (y1 + y2) // 2
+                    if current_region:
+                        center_x += current_region[0]
+                        center_y += current_region[1]
+                    results.append({
+                        "text": text,
+                        "confidence": confidence,
+                        "box": (x1, y1, x2, y2),
+                        "center": (center_x, center_y),
+                        "source": "onnxocr_v6",
+                    })
+                # onnxocr elapse 是单值 float；列表形式（老 rapidocr）也兼容
+                elapse_ms = sum(float(e) for e in elapse) * 1000 if isinstance(elapse, (list, tuple)) else float(elapse or 0) * 1000
+                logger.debug('[onnxocr v6] 识别到 %s 个文本区域，耗时 %.1fms', len(results), elapse_ms)
+                if len(results) <= 5:  # 只在数量少时输出详细信息
+                    for i, r in enumerate(results):
+                        logger.debug('  [%s] "%s" (%.2f) @ %s', i+1, r['text'], r['confidence'], r['center'])
+                return _check_log_contamination(logger, results), screenshot, current_region
 
     # 备选：使用 Tesseract
     if pytesseract and _ensure_tesseract_cmd(logger):
@@ -1868,7 +1874,7 @@ def ocr_recognize_region(
         return None
 
 
-def ocr_find_any_text(
+def ocr_find_any_text(  # noqa: C901
     target_texts: List[str],
     logger: logging.Logger,
     hwnd: Optional[int] = None,

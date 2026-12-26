@@ -284,7 +284,8 @@ def test_script_engine_missing_fails_fast_instead_of_waiting_full_budget():
         name = "AzurPromilia.exe"
         exe_path = str(PROJECT_ROOT / "fake" / "AzurPromilia" / "AzurPromilia.exe")
 
-    with patch("game_auto.runtime.automation_controller.ProcessSupervisor") as supervisor:
+    with patch("game_auto.runtime.automation_controller.ProcessSupervisor") as supervisor, \
+            patch.object(ac_module, "remember_process_snapshot", return_value=False):
         supervisor.find_process_snapshot.return_value = FakeSnapshot()
         with patch.object(ac_module, "SCRIPT_ENGINE_MISSING_GRACE_SEC", 1):
             snapshot, reason = controller._wait_for_game_process_snapshot(

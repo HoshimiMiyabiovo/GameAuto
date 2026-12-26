@@ -64,7 +64,7 @@ def _require_aes():
         from Crypto.Cipher import AES  # type: ignore
         return AES
     except ImportError:
-        raise TajiduoLoginError("需要 pycryptodome 才能加密手机号/密码/验证码: pip install pycryptodome")
+        raise TajiduoLoginError("需要 pycryptodome 才能加密手机号/密码/验证码: pip install pycryptodome") from None
 
 
 def _aes_encrypt(plaintext: str) -> str:

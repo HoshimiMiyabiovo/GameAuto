@@ -109,9 +109,7 @@ class DailyView:
             if p is None or not p.exists():
                 # 回退：打开目录
                 p = BAIJING_VERIFY_DIR
-            if p.is_file():
-                os.startfile(str(p))
-            elif p.is_dir():
+            if p.is_file() or p.is_dir():
                 os.startfile(str(p))
             else:
                 # 目录不存在时创建并打开
@@ -193,10 +191,7 @@ class DailyView:
                 candidate = base / _P(raw).name
             try:
                 resolved = candidate.resolve()
-                if resolved.is_file() and resolved.is_relative_to(base):
-                    candidate = resolved
-                else:
-                    candidate = base
+                candidate = resolved if resolved.is_file() and resolved.is_relative_to(base) else base
             except Exception:
                 candidate = base
             candidate.parent.mkdir(parents=True, exist_ok=True)

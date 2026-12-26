@@ -763,10 +763,7 @@ def parse_like_records(
         if not key or key in seen_keys:
             continue
         seen_keys.add(key)
-        if width:
-            fx = (cx - left) / float(width)
-        else:
-            fx = 0.0 if cx < 960 else 1.0
+        fx = (cx - left) / float(width) if width else 0.0 if cx < 960 else 1.0
         entries.append({
             "key": key,
             "date_text": date_text,
@@ -1032,7 +1029,7 @@ def _reenter_like_records(logger, hwnd, stop_check, deadline,
     return True, "已重进点赞记录", results
 
 
-def _like_back_one(logger, hwnd, entry: Dict, stop_check, deadline,
+def _like_back_one(logger, hwnd, entry: Dict, stop_check, deadline,  # noqa: C901
                    *, _allow_reenter: bool = True):
     """处理一条当天点赞记录：头像 → 弹窗 → 进入个人主页 → 点赞 → ESC 一次回记录。
 
@@ -1222,7 +1219,7 @@ def _close_records_to_main(logger, hwnd, stop_check, deadline,
     return _back_to_main_world(logger, hwnd, stop_check, deadline, results)
 
 
-def run_like_back(
+def run_like_back(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     step: Optional[dict] = None,

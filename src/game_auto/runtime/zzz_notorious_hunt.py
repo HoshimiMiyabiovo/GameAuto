@@ -457,11 +457,12 @@ def run_notorious_hunt(
         _wait_result(logger, hwnd, stop_check)
         done += 1
 
-        if round_no < done_target:
-            # 结算后回到 boss 列表，重新点「前往」
-            if not _wait_text(logger, hwnd, ("库萨里库", "核心材料", "恶名狩猎"), PAGE_WAIT_SEC, stop_check):
-                fail_reason = f"第 {round_no} 次战斗后没有回到恶名狩猎列表"
-                break
+        # 结算后回到 boss 列表，重新点「前往」
+        if round_no < done_target and not _wait_text(
+            logger, hwnd, ("库萨里库", "核心材料", "恶名狩猎"), PAGE_WAIT_SEC, stop_check
+        ):
+            fail_reason = f"第 {round_no} 次战斗后没有回到恶名狩猎列表"
+            break
 
     claim_ok, claim_msg = _claim_cycle_rewards(logger, hwnd, step, stop_check)
     _leave_to_world(logger, hwnd)

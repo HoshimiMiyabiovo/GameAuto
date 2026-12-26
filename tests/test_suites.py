@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 
 import pytest
+import contextlib
 
 SUITE_DIR = Path(__file__).resolve().parent
 MANIFEST_PATH = SUITE_DIR / "ci_suites.txt"
@@ -204,9 +205,7 @@ def test_legacy_suite(suite: str) -> None:
         env=env,
     )
     SUITE_DURATIONS[suite] = time.perf_counter() - started
-    try:
+    with contextlib.suppress(OSError):
         wool_state.unlink()
-    except OSError:
-        pass
     output = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
     assert proc.returncode == 0, f"{suite} 退出码 {proc.returncode}\n{output[-4000:]}"

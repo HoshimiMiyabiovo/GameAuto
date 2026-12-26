@@ -91,7 +91,7 @@ class AuditWriter:
                 LOGGER.warning("[Agent] 审计日志写入失败（后续同类失败不再刷屏）: %s", exc)
 
 
-def create_app(
+def create_app(  # noqa: C901
     host,
     *,
     token: str,
@@ -123,10 +123,7 @@ def create_app(
             if request.headers.get("origin"):
                 raise AgentError("forbidden", "不接受浏览器跨源请求（禁止带 Origin 头）", 403)
         auth = str(request.headers.get("authorization") or "").strip()
-        if auth.lower().startswith("bearer "):
-            presented = auth[7:].strip()
-        else:
-            presented = str(request.headers.get("x-agent-token") or "").strip()
+        presented = auth[7:].strip() if auth.lower().startswith("bearer ") else str(request.headers.get("x-agent-token") or "").strip()
         if not presented or not hmac.compare_digest(presented, auth_token):
             raise AgentError("unauthorized", "缺少或无效的 Agent token", 401)
 

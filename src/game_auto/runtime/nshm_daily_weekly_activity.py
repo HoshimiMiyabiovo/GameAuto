@@ -123,7 +123,7 @@ def _do_weekly_activity(
         return False, detail, False
 
 
-def _run_weekly_activity_flow(logger, hwnd, step, rect, stop_check, deadline=None):
+def _run_weekly_activity_flow(logger, hwnd, step, rect, stop_check, deadline=None):  # noqa: C901
     y = common._youli()
     cfg = step.get("weekly_activity")
     cfg = dict(cfg) if isinstance(cfg, dict) else {}
@@ -206,9 +206,8 @@ def _run_weekly_activity_flow(logger, hwnd, step, rect, stop_check, deadline=Non
             if not any(abs(p[0] - pt[0]) <= WEEKLY_ACTIVITY_NODE_MATCH_DX for p in remain):
                 settled = True
                 break
-            if attempt + 1 < WEEKLY_ACTIVITY_POLL_TRIES:
-                if not common._sleep(WEEKLY_ACTIVITY_POLL_INTERVAL_SEC, stop_check):
-                    return False, "用户停止", False
+            if attempt + 1 < WEEKLY_ACTIVITY_POLL_TRIES and not common._sleep(WEEKLY_ACTIVITY_POLL_INTERVAL_SEC, stop_check):
+                return False, "用户停止", False
         if popped:
             y._dismiss_popups(logger, hwnd, stop_check)
             verified += 1

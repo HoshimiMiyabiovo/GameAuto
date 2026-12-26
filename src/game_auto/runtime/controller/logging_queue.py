@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import queue
@@ -53,11 +54,11 @@ def _rebuild_log_queue(logger: logging.Logger) -> None:
     global _LOG_LISTENER
     # 同步门面模块符号，兼容直接读取 ac._LOG_LISTENER 的测试
     with _LOG_QUEUE_LOCK:
-        preserved = [
-            h for h in logger.handlers[:]
-            if h.__class__.__name__ in ("WebLogHandler", "UILogHandler")
-        ]
         # 1) 先构造新组件——此时旧 listener 仍在服务，构造失败即抛、不断流
+        # WebLogHandler / UILogHandler 是纯内存转发 handler，保留在 logger.handlers
+        # 原位即可（下方的清理循环跳过它们），绝不能再塞进 QueueListener——否则
+        # 每次日志都会同时经 logger.handlers 与 QueueListener 触发两次，且替换
+        # old_listener 时还会误关它们。
         new_file: Optional[TimedRotatingFileHandler] = None
         if not _file_log_disabled():
             os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
@@ -73,7 +74,7 @@ def _rebuild_log_queue(logger: logging.Logger) -> None:
         console.setFormatter(_LOG_FORMATTER)
         new_queue: "queue.Queue" = queue.Queue(-1)
         new_qh = QueueHandler(new_queue)
-        listener_handlers = [h for h in (new_file, console, *preserved) if h is not None]
+        listener_handlers = [h for h in (new_file, console) if h is not None]
         new_listener = QueueListener(
             new_queue, *listener_handlers, respect_handler_level=True,
         )
@@ -82,26 +83,22 @@ def _rebuild_log_queue(logger: logging.Logger) -> None:
         old_listener = _LOG_LISTENER
         _LOG_LISTENER = None
         if old_listener is not None:
-            try:
+            # 旧 listener 线程可能已自行结束/队列已关；失败不影响下面重挂
+            # （移除 handler + close 旧流 + 起新 listener）。这里不写日志：
+            # 拆件期间 logger 状态未就绪，写入可能丢失或再次抛错。
+            with contextlib.suppress(Exception):
                 old_listener.stop()
-            except Exception:  # noqa: BLE001 - 日志设施自身失败
-                # 旧 listener 线程可能已自行结束/队列已关；失败不影响下面重挂
-                # （移除 handler + close 旧流 + 起新 listener）。这里不写日志：
-                # 拆件期间 logger 状态未就绪，写入可能丢失或再次抛错。
-                pass
         for h in logger.handlers[:]:
             if h.__class__.__name__ in ("WebLogHandler", "UILogHandler"):
                 continue
             logger.removeHandler(h)
         if old_listener is not None:
             for h in getattr(old_listener, "handlers", []) or []:
-                try:
+                # 流可能已被 listener 线程关过或已断开，close 抛错无影响：
+                # 旧句柄不再被引用，会随 GC 释放。这里同样不写日志：旧件已拆、
+                # 新 logger 还没挂上，写了也可能丢或再抛。
+                with contextlib.suppress(Exception):
                     h.close()
-                except Exception:  # noqa: BLE001 - 日志设施自身失败
-                    # 流可能已被 listener 线程关过或已断开，close 抛错无影响：
-                    # 旧句柄不再被引用，会随 GC 释放。这里同样不写日志：旧件已拆、
-                    # 新 logger 还没挂上，写了也可能丢或再抛。
-                    pass
         logger.addHandler(new_qh)
         new_listener.start()
         _LOG_LISTENER = new_listener
@@ -153,12 +150,10 @@ def _log_guard_loop(logger: logging.Logger) -> None:
             _rebuild_log_queue(logger)
             print("[日志哨兵] 文件日志已重挂", file=sys.stderr, flush=True)
         except Exception as exc:  # noqa: BLE001 - 哨兵绝不能死
-            try:
+            # pythonw 下 sys.stderr 可能是 None、或控制台句柄已关闭；此时既没有
+            # logger（正在修的就是它）也没有 stderr，唯一正确动作是什么都不做。
+            with contextlib.suppress(Exception):
                 print(f"[日志哨兵] 重挂失败: {exc}", file=sys.stderr, flush=True)
-            except Exception:  # noqa: BLE001 - 最后一层输出通道也失败
-                # pythonw 下 sys.stderr 可能是 None、或控制台句柄已关闭；此时既没有
-                # logger（正在修的就是它）也没有 stderr，唯一正确动作是什么都不做。
-                pass
 
 
 def _stop_log_listener():
@@ -171,11 +166,9 @@ def _stop_log_listener():
     listener = _LOG_LISTENER
     _LOG_LISTENER = None
     if listener is not None:
-        try:
+        # 日志监听器正在退出，不能再写日志：此时写入可能丢失或再抛
+        with contextlib.suppress(Exception):
             listener.stop()
-        except Exception:
-            # 日志监听器正在退出，不能再写日志：此时写入可能丢失或再抛
-            pass
 
 
 

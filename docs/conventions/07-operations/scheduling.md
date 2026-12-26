@@ -245,9 +245,27 @@
     「本周暂无记录」。
   - 三者沿用外部状态码：done ✅ / partial ⚠️ / waiting ⏳ / disabled ⏭ /
     unknown ❓；读不到一律 unknown，不写成已完成。
+- **白银之城每月商店（`sp_oksp_monthly`，2026-12-26 补）**：ok-sp 在一条龙启动检测里
+  实现「商城月度采购」（每月 1 号刷新，买满思维砂砾的审视弹 / 解谜弹），统一纳入
+  `external_handoff.collect()`（5→6 项）每天报账：
+  - 读 `<ok-sp>/configs/OneDragonTask.json` 开关（优先中文键「商城月度采购」，兼容
+    旧英文键 `Run Mall Monthly`，缺键按代码默认开；显式关闭报 `⏭ disabled`、不告警）；
+  - 读 `<ok-sp>/configs/mall-monthly-state.json` 的 `purchased_month`（严格匹配
+    `YYYY-MM`）与 `updated_at`：当月报 `✅ done`，往月或「有 `OneDragonTask.json`
+    但无状态文件（首次使用/人工删文件重跑）」报 `⏳ waiting`（月初 1-4 号不告警，
+    5 号起告警）；未来月份、格式非法、JSON 损坏、空 `configs/` 一律 `❓ unknown`；
+  - 同步检查 `<ok-sp>/configs/daily-pending.json`（`ActionJournal`）：存在且
+    `module_id == "mall_monthly"`（或文件损坏无法排除商城模块）时报 `⚠️ partial` 并
+    告警，点名商品与原因提醒人工核对后清理；其它模块的 pending 不干扰本月已完成状态。
+- **GUI 同步展示（2026-12-26 补）**：`AutomationView.getExternalPeriodicStatus()` 返回
+  未被上方开关表（`flow_key_map()`）吸收的纯外部监控项（白银之城每月商店 + 崩铁货币战争 /
+  历战余响 + 绝区零丽都周纪），在「一条龙配置 → 随日常自动执行（月商店 / 周常）」的
+  `PeriodicFlowSwitchesCard` 底部「外部脚本周期监控（只读）」分区统一展示，与批次巡检 /
+  日报完全同源。
 - **路径解析**：从 `app_config.json` 的 `HonkaiStarRail` → `March7th`、
-  `ZenlessZoneZero` → `OneDragonDirect` launcher 推安装根目录；也支持
-  `GAMEAUTO_MARCH7TH_ROOT` / `GAMEAUTO_ONEDRAGON_ROOT` 环境变量覆盖。
+  `ZenlessZoneZero` → `OneDragonDirect` launcher 与 `SilverPalace.module_mode.runtime_root`
+  推外部工具根目录；也支持 `GAMEAUTO_MARCH7TH_ROOT` / `GAMEAUTO_ONEDRAGON_ROOT` /
+  `GAMEAUTO_OKSP_ROOT` 环境变量覆盖。
   文件缺失、字段缺失、日期解析失败一律 `❓ unknown`，**绝不把「读不到」写成
   「已完成」**。
 - 回归 `tests/suite_external_handoff_20261220.py`（三月七四态/开关关闭/旧配置/
@@ -255,6 +273,9 @@
   周一 04:00 边界、坏字段；接线端到端：done 也进报告、unknown 进 warnings）；
   `tests/suite_external_handoff_weekly_20261221.py`（货币战争/历战余响本周完成、
   上周 waiting、开关关闭、无记录、字段缺失；丽都周纪本周领奖/失败/运行中/上周
-  记录/坏字段/未来日期、周一 03:59 与 04:00 边界；collect 覆盖三项）。
+  记录/坏字段/未来日期、周一 03:59 与 04:00 边界；collect 覆盖三项）；
+  `tests/suite_external_handoff_oksp_20261226.py`（白银之城 ok-sp 路径解析、月度
+  状态全分支、中英文开关与优先级、`daily-pending.json` 待核验、bridge 过滤与配色、
+  `PeriodicFlowSwitchesCard` 外部只读分区离屏渲染）。
 
 > AI生成

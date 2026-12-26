@@ -24,6 +24,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .record_order import sort_records
+import contextlib
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -253,10 +254,8 @@ def _cache_files(install_root: Path, game_code: str) -> List[Path]:
             for data_file in cache_data.glob("data_*"):
                 if not data_file.is_file():
                     continue
-                try:
+                with contextlib.suppress(OSError):
                     files.append((data_file.stat().st_mtime, data_file))
-                except OSError:
-                    pass
     files.sort(key=lambda item: item[0], reverse=True)
     return [path for _, path in files]
 
@@ -438,7 +437,7 @@ def _hoyo_fetch_page_retrying(
     return []
 
 
-def sync_hoyo_gacha(
+def sync_hoyo_gacha(  # noqa: C901
     game_code: str,
     install_root: Optional[Path] = None,
     known_latest_by_type: Optional[Dict[str, str]] = None,

@@ -147,11 +147,7 @@ def augment_verify(data, load_api_tasks, logger):
     证据：日常领取 success = 当日日常（含活跃度奖励领取）已做。
     """
     data.setdefault("tasks", []).extend(load_api_tasks("nte", logger))
-    for t in data["tasks"]:
-        if (str(t.get("task_name") or "") == "日常领取"
-                and str(t.get("status") or "") in ("success", "already")):
-            return True
-    return False
+    return any(str(t.get("task_name") or "") == "日常领取" and str(t.get("status") or "") in ("success", "already") for t in data["tasks"])
 
 
 def build_progress_hint(app_key, logger):

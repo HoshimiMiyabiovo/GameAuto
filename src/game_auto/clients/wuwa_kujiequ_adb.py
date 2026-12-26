@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import logging
@@ -745,10 +746,9 @@ def capture_kujiequ_token(
     _notify(f"使用设备: {serial}")
 
     # 启动 adb server（如果未启动）
-    try:
+    # server 已运行时会快速返回
+    with contextlib.suppress(KujiequAdbError):
         _run_adb(adb_path, ["start-server"])
-    except KujiequAdbError:
-        pass  # server 已运行时会快速返回
 
     pid, socket_name = find_webview_socket(adb_path, serial)
     _notify(f"WebView socket: {socket_name} (PID={pid})")

@@ -107,42 +107,41 @@ class PostRunCoordinator:
 
         pending_total = self._pending_provider()
         plan.pending_total = pending_total
-        if pending_total:
-            if self.s._email_pending or self.s._shutdown_pending:
-                plan.deferred = True
-                self.s._shutdown_deferred = self.s._shutdown_pending
-                # 2026-12-02：推迟满上限就先发掉已累积的日报，不再无限等。
-                now_ts = time.time()
-                if self.s._email_pending and self.s._email_deferred_since is None:
-                    self.s._email_deferred_since = now_ts
-                deferred_age = (
-                    now_ts - self.s._email_deferred_since
-                    if self.s._email_deferred_since is not None
-                    else 0.0
+        if pending_total and (self.s._email_pending or self.s._shutdown_pending):
+            plan.deferred = True
+            self.s._shutdown_deferred = self.s._shutdown_pending
+            # 2026-12-02：推迟满上限就先发掉已累积的日报，不再无限等。
+            now_ts = time.time()
+            if self.s._email_pending and self.s._email_deferred_since is None:
+                self.s._email_deferred_since = now_ts
+            deferred_age = (
+                now_ts - self.s._email_deferred_since
+                if self.s._email_deferred_since is not None
+                else 0.0
+            )
+            if self.s._email_pending and deferred_age >= EMAIL_FORCE_AFTER_SEC:
+                self.log.info(
+                    "[收尾] 日报已推迟 %.0f 分钟（超过 %d 分钟上限），先发送已累积的报告，不再等待剩余 %d 个任务",
+                    deferred_age / 60.0,
+                    EMAIL_FORCE_AFTER_SEC // 60,
+                    pending_total,
                 )
-                if self.s._email_pending and deferred_age >= EMAIL_FORCE_AFTER_SEC:
-                    self.log.info(
-                        "[收尾] 日报已推迟 %.0f 分钟（超过 %d 分钟上限），先发送已累积的报告，不再等待剩余 %d 个任务",
-                        deferred_age / 60.0,
-                        EMAIL_FORCE_AFTER_SEC // 60,
-                        pending_total,
-                    )
-                    self._toast(
-                        f"日报推迟已超 {EMAIL_FORCE_AFTER_SEC // 60} 分钟，先发送已累积的日报",
-                        "#b66f1f",
-                    )
-                    self.send_pending()
-                    plan.forced_sent = True
-                else:
-                    self.log.info(
-                        "[收尾] 还有 %d 个定时任务/更新补跑未执行，邮件/关机推迟到全部结束",
-                        pending_total,
-                    )
-                    self._toast(
-                        f"还有{pending_total}个定时任务/更新补跑未执行，邮件/关机将等全部结束后统一处理",
-                        "#b66f1f",
-                    )
-                return plan
+                self._toast(
+                    f"日报推迟已超 {EMAIL_FORCE_AFTER_SEC // 60} 分钟，先发送已累积的日报",
+                    "#b66f1f",
+                )
+                self.send_pending()
+                plan.forced_sent = True
+            else:
+                self.log.info(
+                    "[收尾] 还有 %d 个定时任务/更新补跑未执行，邮件/关机推迟到全部结束",
+                    pending_total,
+                )
+                self._toast(
+                    f"还有{pending_total}个定时任务/更新补跑未执行，邮件/关机将等全部结束后统一处理",
+                    "#b66f1f",
+                )
+            return plan
 
         plan.shutdown_scheduled = self.finalize()
         return plan

@@ -139,7 +139,7 @@ def load_nte_export(file_path: str) -> List[Dict[str, Any]]:
 
     records: List[Dict[str, Any]] = []
     seq_by_key: Dict[tuple, int] = {}
-    for index, item in enumerate(items):
+    for _index, item in enumerate(items):
         time_text = _normalize_time(_first(
             item.get("time"),
             item.get("gacha_ts"),

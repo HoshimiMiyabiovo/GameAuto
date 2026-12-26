@@ -1,27 +1,35 @@
-"""活动提醒视图的后台逻辑：抓取/缓存/提醒。
+"""活动提醒视图的后台逻辑：抓取/缓存/强提醒。
 
 数据来源与限速约定见 services/game_activities.py 模块头注释。
-本 mixin 只做三件事：
-1. loadGameActivities：切到活动页时先把缓存灌给 QML（无缓存则触发刷新）；
+本 mixin 负责：
+1. loadGameActivities：切到活动页时先把缓存（含 key/过滤/忽略标记）灌给 QML；
 2. refreshGameActivities：用户点刷新 / 启动自动刷新入口，后台线程抓全量；
-3. 启动后 20s 的静默自动刷新 + 「24 小时内截止」toast 提醒（每天至多一次，
-   去重记录在缓存文档的 last_reminder_date）。
+3. 启动 1s 缓存预热 + 20s 静默补抓 + 强提醒弹窗/侧栏角标/首页横幅状态同步
+   （支持单条忽略、今日已阅、天数阈值与社区征集帖过滤）。
 """
 
 import json
 import threading
 from datetime import datetime
+from typing import Optional
 
 from PySide6.QtCore import Slot
 
 from ...services.game_activities import (
+    CACHE_FRESH_HOURS,
     COOLDOWN_UNTIL_KEY,
-    filter_ending_soon,
+    MIYOUSHO_GAME_FRESH_HOURS,
+    build_activity_reminder_payload,
+    clear_ignored_activities,
+    enrich_activities_doc,
     fetch_all,
+    ignore_activity,
     load_cache,
     miyousho_in_cooldown,
+    set_reminder_preferences,
+    snooze_reminder_today,
+    unignore_activity,
 )
-from ...services.file_ownership import ensure_owner_full_control
 from .common import logger
 
 # 自动刷新延迟：启动 20s 后跑（错开首屏渲染与网络预检）
@@ -38,18 +46,78 @@ def _source_needs_retry(value) -> bool:
     text = str(value or "")
     if text.startswith("ok"):
         return False
-    if text.startswith("risk-controlled") or "风控熔断" in text:
-        return False
-    return True
+    return not (text.startswith("risk-controlled") or "风控熔断" in text)
 
 
 class ActivitiesViewMixin:
-    """活动提醒页（ActivitiesView.qml）的 bridge 实现。"""
+    """活动提醒页（ActivitiesView.qml）与全局强提醒的 bridge 实现。"""
 
     def _set_game_activities(self, doc: dict):
-        """把缓存文档序列化后推给 QML（线程内调用，Qt 信号跨线程自动排队）。"""
-        self._game_activities_json = json.dumps(doc or {}, ensure_ascii=False)
-        self.gameActivitiesChanged.emit(self._game_activities_json)
+        """把缓存文档补全 key/过滤/忽略元数据后推给 QML（Qt 信号跨线程自动排队）。"""
+        enriched = enrich_activities_doc(doc or {})
+        self._game_activities_json = json.dumps(enriched, ensure_ascii=False)
+        sig = getattr(self, "gameActivitiesChanged", None)
+        if sig is not None:
+            sig.emit(self._game_activities_json)
+
+    def _apply_activity_reminder_payload(
+        self,
+        doc: Optional[dict] = None,
+        allow_popup: bool = False,
+        force_popup: bool = False,
+        sync_prompted: bool = False,
+        now: Optional[datetime] = None,
+    ) -> dict:
+        """计算临期活动提醒载荷，刷新角标/横幅属性，并在满足条件时弹出强提醒。"""
+        src_doc = doc if doc is not None else load_cache()
+        payload = build_activity_reminder_payload(src_doc, now=now)
+        payload_json = json.dumps(payload, ensure_ascii=False)
+        self._activity_reminder_json = payload_json
+        self._activity_alert_count = int(payload.get("total_alert_count") or 0)
+        self._activity_urgent_count = int(payload.get("urgent_count") or 0)
+        self._activity_soon_count = int(payload.get("soon_count") or 0)
+        sig_changed = getattr(self, "activityReminderChanged", None)
+        if sig_changed is not None:
+            sig_changed.emit(payload_json)
+
+        sig = str(payload.get("popup_sig") or "")
+        prev_sig = getattr(self, "_activity_prompted_sig", None)
+        if sync_prompted and prev_sig is not None:
+            # 用户主动处理条目或调整条件后同步当前会话基线，避免下轮静默刷新重复弹窗
+            self._activity_prompted_sig = sig
+
+        modal_sig = getattr(self, "activityReminderModalRequested", None)
+        if force_popup:
+            if payload.get("total_alert_count", 0) > 0:
+                self._activity_prompted_sig = sig
+                if modal_sig is not None:
+                    modal_sig.emit(payload_json)
+            elif hasattr(self, "_request_toast"):
+                self._request_toast("当前提醒窗口内没有待处理活动", "#2563eb")
+        elif allow_popup and payload.get("should_popup"):
+            cur_view = str(getattr(self, "_current_view", "") or "")
+            if cur_view not in ("activities", "setup_wizard") and sig and sig != prev_sig:
+                self._activity_prompted_sig = sig
+                logger.info(
+                    "[Bridge] 触发活动强提醒弹窗：%d 项临期（24h内 %d 项，%d天内 %d 项）",
+                    payload["total_alert_count"],
+                    payload["urgent_count"],
+                    payload["remind_days"],
+                    payload["soon_count"],
+                )
+                if modal_sig is not None:
+                    modal_sig.emit(payload_json)
+        return payload
+
+    def _sync_activity_views(self, doc: Optional[dict] = None, sync_prompted: bool = True):
+        """活动忽略/配置变更后同步刷新活动页与全局提醒摘要。"""
+        cur_doc = doc if doc is not None else (load_cache() or {})
+        self._set_game_activities(cur_doc)
+        self._apply_activity_reminder_payload(
+            doc=cur_doc,
+            allow_popup=False,
+            sync_prompted=sync_prompted,
+        )
 
     # ── QML 入口 ─────────────────────────────────────────────────
 
@@ -59,30 +127,111 @@ class ActivitiesViewMixin:
         doc = load_cache()
         if doc:
             self._set_game_activities(doc)
+            self._apply_activity_reminder_payload(doc=doc, allow_popup=False)
         else:
             self.refreshGameActivities()
 
     @Slot()
     def refreshGameActivities(self):
-        """强制抓取（完整跑一轮约 2~4 分钟，放后台线程；重入直接忽略）。"""
+        """智能补抓（跳过近期已成功源，优先补抓失败/最久源；重入直接忽略）。"""
+        self._start_activities_refresh(manual=True)
+
+    @Slot()
+    def loadActivityReminder(self):
+        """刷新临期活动角标与首页提醒条（不强制弹窗）。"""
+        self._apply_activity_reminder_payload(allow_popup=False)
+
+    @Slot()
+    def openActivityReminderModal(self):
+        """由用户主动打开活动强提醒弹窗（如点首页提醒条的「弹窗查看」）。"""
+        self._apply_activity_reminder_payload(force_popup=True)
+
+    @Slot()
+    def snoozeActivityReminderToday(self):
+        """弹窗点「今日已阅」：当天不再自动弹当前这批（次日或进 24h 紧急期再弹）。"""
+        doc = load_cache() or {}
+        snooze_reminder_today(doc=doc)
+        self._apply_activity_reminder_payload(
+            doc=doc, allow_popup=False, sync_prompted=True
+        )
+        logger.info("[Bridge] 活动强提醒已标记「今日已阅」")
+
+    @Slot(str)
+    def ignoreActivity(self, key: str):
+        """单条活动标为「已处理/忽略」，不再出现在提醒与角标中。"""
+        doc = load_cache() or {}
+        ignore_activity(key, doc=doc)
+        self._sync_activity_views(doc=doc, sync_prompted=True)
+        logger.info("[Bridge] 已忽略活动提醒 key=%s", key)
+
+    @Slot(str)
+    def unignoreActivity(self, key: str):
+        """恢复单条被忽略的活动提醒。"""
+        unignore_activity(key)
+        self._sync_activity_views(sync_prompted=True)
+        logger.info("[Bridge] 已恢复活动提醒 key=%s", key)
+
+    @Slot()
+    def clearIgnoredActivities(self):
+        """恢复全部被忽略的活动。"""
+        clear_ignored_activities()
+        self._sync_activity_views(sync_prompted=True)
+        logger.info("[Bridge] 已清空忽略的活动提醒")
+
+    @Slot(int)
+    def setActivityRemindDays(self, days: int):
+        """设置活动提醒窗口天数（1~30 天，默认 3 天）。"""
+        set_reminder_preferences(remind_days=days)
+        self._sync_activity_views(sync_prompted=True)
+        logger.info("[Bridge] 活动提醒窗口调整为 %s 天", days)
+
+    @Slot(bool)
+    def setActivityExcludeCommunity(self, exclude: bool):
+        """设置是否过滤「【有奖活动】/征集/话题」类社区帖。"""
+        set_reminder_preferences(exclude_community=bool(exclude))
+        self._sync_activity_views(sync_prompted=True)
+        logger.info("[Bridge] 社区征集帖过滤开关=%s", bool(exclude))
+
+    @Slot(str)
+    def openActivityUrl(self, url: str):
+        """用系统默认浏览器安全打开活动公告链接（只放行 http/https）。"""
+        clean = str(url or "").strip()
+        if not clean.startswith(("http://", "https://")):
+            return
+        try:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(QUrl(clean))
+        except Exception as exc:
+            logger.warning("[Bridge] 打开活动链接失败: %s", exc)
+
+    def _start_activities_refresh(self, manual: bool = False):
+        """在后台线程触发智能补抓（重入直接忽略）。"""
         if getattr(self, "_activities_refreshing", False):
             logger.debug("[Bridge] 活动抓取已在进行，忽略本次请求")
             return
         self._activities_refreshing = True
         self._activities_last_request_ts = datetime.now().strftime("%H:%M:%S")
-        threading.Thread(target=self._refresh_activities_backend, daemon=True).start()
+        threading.Thread(
+            target=self._refresh_activities_backend,
+            kwargs={"manual": manual},
+            daemon=True,
+        ).start()
 
     # ── 后台实现 ─────────────────────────────────────────────────
 
-    def _refresh_activities_backend(self):
-        """后台抓取全量活动，完成后视情况发「即将截止」toast。
+    def _refresh_activities_backend(self, manual: bool = False):
+        """后台智能补抓活动，完成后视情况推送强提醒或状态 toast。
 
         每游戏抓取失败已在 fetch_all 内部隔离（sources 标记），这里只兜
-        整体异常；toast 每天至多一次（last_reminder_date 去重），避免每次
-        进页面都弹。
+        整体异常。
         """
+        before = load_cache() or {}
+        prev_fetched_at = before.get("fetched_at")
+        prev_cooldown = before.get(COOLDOWN_UNTIL_KEY)
         try:
-            doc = fetch_all(force=True)
+            doc = fetch_all(force=True, skip_fresh_games=True)
         except Exception as exc:
             logger.exception("[Bridge] 活动抓取整体失败")
             self.emit_event(
@@ -94,58 +243,80 @@ class ActivitiesViewMixin:
             self._activities_last_request_ts = ""
             return
 
-        # 冷却期回退时 fetch_all 只回缓存（一个请求都没发），日志必须说实话，
-        # 否则复盘时会把"沿用缓存"读成"又抓了一轮"
+        # 区分四类结果：冷却拦截 / 全部新鲜跳过 / 本轮刚撞风控 / 正常或部分完成，
+        # 避免把"本轮刚撞 1034"误报成"本轮不发请求"（2026-12-26 日志复盘）。
         doc = doc or {}
         self._set_game_activities(doc)
-        if miyousho_in_cooldown(doc, datetime.now()):
+        now = datetime.now()
+        in_cooldown = miyousho_in_cooldown(doc, now)
+        unchanged = bool(prev_fetched_at) and doc.get("fetched_at") == prev_fetched_at
+        just_risk_controlled = in_cooldown and doc.get(COOLDOWN_UNTIL_KEY) != prev_cooldown
+        act_count = len(doc.get("activities") or [])
+        if unchanged and in_cooldown:
+            until_str = str(doc.get(COOLDOWN_UNTIL_KEY) or "")
             logger.info(
                 "[Bridge] 米游社风控冷却中（至 %s），本轮沿用缓存 %d 条、不发请求",
-                doc.get(COOLDOWN_UNTIL_KEY), len(doc.get("activities") or []),
+                until_str, act_count,
+            )
+            if manual:
+                hhmm = until_str[11:16] if len(until_str) >= 16 else until_str
+                self.emit_event(
+                    "toast",
+                    message=f"米游社风控冷却中（至 {hhmm}），本轮暂不发请求",
+                    color="#d97706",
+                )
+        elif unchanged:
+            logger.info(
+                "[Bridge] 各数据源均在新鲜期内（米游社 %.0fh / 其他 %dh），本轮沿用缓存 %d 条、不发请求",
+                MIYOUSHO_GAME_FRESH_HOURS, CACHE_FRESH_HOURS, act_count,
+            )
+            if manual:
+                self.emit_event(
+                    "toast",
+                    message=f"各数据源近期均已抓过（米游社 {int(MIYOUSHO_GAME_FRESH_HOURS)}h / 其他 {CACHE_FRESH_HOURS}h），无需重复抓取",
+                    color="#2563eb",
+                )
+        elif just_risk_controlled:
+            logger.warning(
+                "[Bridge] 活动抓取部分完成（本轮触发米游社风控，冷却至 %s）：%d 条（来源 %s）",
+                doc.get(COOLDOWN_UNTIL_KEY), act_count, doc.get("sources"),
             )
         else:
             logger.info(
                 "[Bridge] 活动抓取完成：%d 条（来源 %s）",
-                len(doc.get("activities") or []), doc.get("sources"),
+                act_count, doc.get("sources"),
             )
         self._activities_refreshing = False
+        self._activities_last_manual = bool(manual)
         self._maybe_remind_ending_soon(doc)
 
     def _maybe_remind_ending_soon(self, doc: dict):
-        """24 小时内截止的活动 toast 提醒，每天只提醒一次。"""
-        today_key = datetime.now().strftime("%Y-%m-%d")
-        if str(doc.get("last_reminder_date") or "") == today_key:
+        """在主线程刷新临期活动提醒与按需弹出强提醒窗口。"""
+        allow_popup = not bool(getattr(self, "_activities_last_manual", False))
+        self._activities_last_manual = False
+        if threading.current_thread() is not threading.main_thread() and hasattr(self, "emit_event"):
+            self.emit_event("activity_reminder_sync", doc=doc, allow_popup=allow_popup)
             return
-        ending = filter_ending_soon(doc, hours=24.0)
-        if not ending:
-            return
-        doc["last_reminder_date"] = today_key
-        # 把去重标记写回缓存（失败不影响提醒，下次多弹一次可接受）
-        try:
-            from ...settings.paths import GAME_ACTIVITIES_CACHE
+        self._apply_activity_reminder_payload(doc=doc, allow_popup=allow_popup)
 
-            GAME_ACTIVITIES_CACHE.write_text(
-                json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-            ensure_owner_full_control(GAME_ACTIVITIES_CACHE)
-        except OSError:
-            logger.debug("[Bridge] 活动提醒去重标记写入失败", exc_info=True)
-
-        names = "、".join(f"{a['game']}「{a['title'][:14]}」" for a in ending[:3])
-        more = f" 等 {len(ending)} 个" if len(ending) > 3 else ""
-        self.emit_event(
-            "toast",
-            message=f"⚠ {len(ending)} 个活动 24 小时内截止：{names}{more}",
-            color="#b04b44",
-        )
+    def _bootstrap_activity_reminder(self):
+        """启动 1s 入口：先按本地缓存点亮角标/横幅，满足条件立即强提醒。"""
+        doc = load_cache()
+        if doc:
+            self._set_game_activities(doc)
+            self._apply_activity_reminder_payload(doc=doc, allow_popup=True)
+        else:
+            self._apply_activity_reminder_payload(doc={}, allow_popup=False)
 
     def _auto_refresh_activities(self):
-        """启动延迟入口：缓存不新鲜（跨天/超窗）才后台抓，避免每次启动都打接口。"""
+        """启动延迟入口：缓存不新鲜（跨天/超窗）才后台智能补抓，避免每次启动都打接口。"""
         doc = load_cache()
         if doc and not self._cache_stale_for_auto(doc):
             self._set_game_activities(doc)
+            self._activities_last_manual = False
             self._maybe_remind_ending_soon(doc)
             return
-        self.refreshGameActivities()
+        self._start_activities_refresh(manual=False)
 
     @staticmethod
     def _cache_stale_for_auto(doc: dict) -> bool:

@@ -425,7 +425,7 @@ def _do_carnival_gift(
         return False, detail, False
 
 
-def _run_carnival_flow(logger, hwnd, step, rect, stop_check, deadline=None):
+def _run_carnival_flow(logger, hwnd, step, rect, stop_check, deadline=None):  # noqa: C901
     y = common._youli()
     cfg = step.get("carnival")
     cfg = dict(cfg) if isinstance(cfg, dict) else {}

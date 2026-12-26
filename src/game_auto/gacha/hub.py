@@ -1381,9 +1381,7 @@ def _records_nikki(db, uid: str):
             pp_total = max((int(item.get("pool_cnt", 0)) + 1 for item in pp_rows), default=0)
             if pool_rows and len(pool_rows) >= pp_total:
                 pity = 0
-                ordinal = 0
-                for row in pool_rows:
-                    ordinal += 1
+                for ordinal, row in enumerate(pool_rows, start=1):
                     pity += 1
                     rank = str(row.get("rank_type") or "")
                     rows.append(_draw_row(

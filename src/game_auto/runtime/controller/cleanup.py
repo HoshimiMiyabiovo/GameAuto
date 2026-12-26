@@ -504,7 +504,7 @@ class CleanupMixin:
                 ac().time.sleep(1)
         return total
 
-    def _sweep_post_close_launcher_once(
+    def _sweep_post_close_launcher_once(  # noqa: C901
         self,
         config: dict,
         runtime_processes: Optional[Dict[str, ProcessSnapshot]] = None,
@@ -603,7 +603,7 @@ class CleanupMixin:
 
         # 2) 枚举游戏目录下的可见窗口（兜底：任意启动器/更新窗）
         if game_dir:
-            for _, hwnd, pid in self._visible_window_candidates():
+            for _, _hwnd, pid in self._visible_window_candidates():
                 if pid in killed or pid == myself:
                     continue
                 try:

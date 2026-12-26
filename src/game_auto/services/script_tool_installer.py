@@ -39,6 +39,7 @@ from typing import Any, Callable, Dict, List, Optional
 from ..settings.paths import SCRIPT_TOOLS_DEFAULT_DIR
 from .file_ownership import ensure_owner_full_control
 from .script_version_check import GITHUB_HEADERS, fetch_release_with_assets
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -174,10 +175,8 @@ def download_file(url: str, dest: Path, expected_size: int = 0,
         ensure_owner_full_control(dest)
     finally:
         if part.exists():
-            try:
+            with contextlib.suppress(OSError):
                 part.unlink()
-            except OSError:
-                pass
 
 
 # ── 解压 ─────────────────────────────────────────────────────────────
@@ -324,7 +323,7 @@ def register_launcher_path(app_key: str, option_name: str, launcher: str) -> Non
 # ── 编排 ─────────────────────────────────────────────────────────────
 
 
-def install_tool(tool_key: str,
+def install_tool(tool_key: str,  # noqa: C901
                  progress: Optional[Callable[[str, int, int], None]] = None,
                  phase: Optional[Callable[[str], None]] = None,
                  stop_check: Optional[Callable[[], bool]] = None) -> Dict[str, Any]:

@@ -24,10 +24,7 @@ def _mask_address(addr: str) -> str:
     if not addr or "@" not in addr:
         return "***"
     name, domain = addr.split("@", 1)
-    if len(name) <= 2:
-        masked = "*" * len(name)
-    else:
-        masked = name[0] + "*" * (len(name) - 2) + name[-1]
+    masked = "*" * len(name) if len(name) <= 2 else name[0] + "*" * (len(name) - 2) + name[-1]
     return f"{masked}@{domain}"
 
 

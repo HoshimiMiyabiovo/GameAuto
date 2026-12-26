@@ -268,6 +268,237 @@ def main():
         ga.fetch_all(force=True, today=today)
     check("5 参数打桩仍可用", m_sig.call_count == 3, f"got {m_sig.call_count}")
 
+    # ── 10) 智能补抓：兼容无 game_fetched_at 老缓存，跳过原神/崩铁直抓绝区零 ──
+    print("[10] 智能补抓与老缓存兼容")
+    three_h_ago = ga._iso(today - timedelta(hours=3))
+    future_end = (datetime.now() + timedelta(days=20)).strftime("%Y-%m-%d %H:%M")
+    legacy_doc = {
+        "fetched_at": three_h_ago,
+        "sources": {
+            "原神": "ok",
+            "崩坏：星穹铁道": "ok",
+            "绝区零": "risk-controlled: 米游社风控(1034)（桩）",
+            "无限暖暖": "ok",
+            "终末地": "ok",
+            "异环": "ok",
+            "鸣潮": "ok",
+        },
+        "activities": [{
+            "game": "原神", "title": "原神既有活动", "source": "miyoushe",
+            "url": "", "start": "", "end": future_end, "context": "桩",
+        }],
+    }
+    write_doc(legacy_doc)
+    called_games = []
+
+    def _fake_miy(client, name, gid, fid, t):
+        called_games.append(name)
+        return [{
+            "game": name, "title": f"{name}新活动", "source": "miyoushe",
+            "url": "", "start": "", "end": future_end, "context": "桩",
+        }]
+
+    with mock.patch.object(ga, "GAME_ACTIVITIES_CACHE", cache_path), \
+         mock.patch.object(ga, "fetch_miyousho_game", side_effect=_fake_miy), \
+         mock.patch.object(ga, "fetch_nikki", return_value=[]) as m_n10, \
+         mock.patch.object(ga, "fetch_endfield", return_value=[]) as m_e10, \
+         mock.patch.object(ga, "fetch_nte", return_value=[]) as m_t10, \
+         mock.patch.object(ga, "fetch_wuwa", return_value=[]) as m_w10, \
+         mock.patch.object(ga.time, "sleep"):
+        doc10 = ga.fetch_all(force=True, today=today, skip_fresh_games=True)
+    check("仅抓取绝区零", called_games == ["绝区零"], f"got {called_games}")
+    check("其余新鲜源均跳过",
+          m_n10.call_count == 0 and m_e10.call_count == 0
+          and m_t10.call_count == 0 and m_w10.call_count == 0)
+    check("跳过源保持 ok 不误标红",
+          doc10["sources"].get("原神") == "ok" and doc10["sources"].get("崩坏：星穹铁道") == "ok")
+    check("绝区零更新为 ok 且写入成功时间",
+          doc10["sources"].get("绝区零") == "ok"
+          and (doc10.get(ga.GAME_FETCHED_AT_KEY) or {}).get("绝区零") == ga._iso(today))
+    check("原神保留旧成功时间",
+          (doc10.get(ga.GAME_FETCHED_AT_KEY) or {}).get("原神") == three_h_ago)
+    titles10 = {a["title"] for a in doc10["activities"]}
+    check("智能补抓保留既有条目并合入新条目",
+          {"原神既有活动", "绝区零新活动"}.issubset(titles10), f"got {titles10}")
+
+    # ── 11) 全部新鲜跳过：零请求且不改写 fetched_at ──
+    print("[11] 全部新鲜跳过")
+    with mock.patch.object(ga, "GAME_ACTIVITIES_CACHE", cache_path), \
+         mock.patch.object(ga, "fetch_miyousho_game") as m_m11, \
+         mock.patch.object(ga, "fetch_nikki") as m_n11, \
+         mock.patch.object(ga.time, "sleep"):
+        doc11 = ga.fetch_all(force=True, today=today + timedelta(hours=1), skip_fresh_games=True)
+    check("全部新鲜时零请求", m_m11.call_count == 0 and m_n11.call_count == 0)
+    check("全部新鲜时不改写 fetched_at", doc11.get("fetched_at") == ga._iso(today))
+
+    # ── 12) 米游社动态优先级排序：最久未成功/从未成功排最前 ──
+    print("[12] 动态优先级排序")
+    stale_doc = {
+        "fetched_at": ga._iso(today - timedelta(hours=25)),
+        "sources": {"原神": "ok", "崩坏：星穹铁道": "ok", "绝区零": "ok"},
+        ga.GAME_FETCHED_AT_KEY: {
+            "原神": ga._iso(today - timedelta(hours=26)),
+            "崩坏：星穹铁道": ga._iso(today - timedelta(hours=25)),
+            "绝区零": ga._iso(today - timedelta(hours=30)),
+        },
+        "activities": [],
+    }
+    write_doc(stale_doc)
+    order12 = []
+    with mock.patch.object(ga, "GAME_ACTIVITIES_CACHE", cache_path), \
+         mock.patch.object(ga, "fetch_miyousho_game",
+                           side_effect=lambda c, n, g, f, t: order12.append(n) or []), \
+         mock.patch.object(ga, "fetch_nikki", return_value=[]), \
+         mock.patch.object(ga, "fetch_endfield", return_value=[]), \
+         mock.patch.object(ga, "fetch_nte", return_value=[]), \
+         mock.patch.object(ga, "fetch_wuwa", return_value=[]), \
+         mock.patch.object(ga.time, "sleep"):
+        ga.fetch_all(force=True, today=today, skip_fresh_games=True)
+    check("最久未成功者排最前",
+          order12 == ["绝区零", "原神", "崩坏：星穹铁道"], f"got {order12}")
+
+    # ── 13) sort_type=2 + 45 天发布时间过滤 ──
+    print("[13] 最新发帖排序与 45 天过滤")
+    captured_params = {}
+
+    def _fake_list_get(client, url, params=None, **kwargs):
+        captured_params.update(params or {})
+        resp = mock.MagicMock()
+        resp.json.return_value = {"data": {"list": [], "last_id": None}}
+        return resp
+
+    with mock.patch.object(ga, "_http_get_retry", side_effect=_fake_list_get):
+        ga._miyoushe_list_page(None, 2, 28, None)
+    check("列表请求使用 sort_type=2（最新发帖）",
+          captured_params.get("sort_type") == 2, f"got {captured_params}")
+
+    old_ts = int((today - timedelta(days=60)).timestamp())
+    fresh_ts = int((today - timedelta(days=3)).timestamp())
+    mixed_page = ([
+        {"post": {"post_id": "2001", "subject": "陈年老帖", "content": "x", "created_at": old_ts}},
+        {"post": {"post_id": "2002", "subject": "近期新帖", "content": "y", "created_at": fresh_ts}},
+        {"post": {"post_id": "2003", "subject": "无时间戳桩帖", "content": "z"}},
+    ], None)
+    ga._ROUND_POST_INDEX = {}
+    with mock.patch.object(ga, "_miyoushe_list_page", return_value=mixed_page), \
+         mock.patch.object(ga, "_http_get_retry", side_effect=fake_full) as m_age, \
+         mock.patch.object(ga.time, "sleep"):
+        ga.fetch_miyousho_game(None, "原神", 2, 28, today)
+    check("跳过 45 天前老帖仅拉新帖与无时间戳帖", m_age.call_count == 2, f"calls={m_age.call_count}")
+
+    # ── 14) 中途风控保留指纹 + 历史指纹不截断 + 跨游戏连发暂停 ──
+    print("[14] 指纹持久化与跨游戏连发节流")
+    keep_recent = ga._iso(today - timedelta(days=1))
+    drop_expired = ga._iso(today - timedelta(days=ga.MIYOUSHO_POST_REVISIT_DAYS + 1))
+    ga._ROUND_POST_INDEX = {"原神": {
+        "9001": {"digest": "d1", "title": "仍新鲜的离页帖", "checked": keep_recent},
+        "9002": {"digest": "d2", "title": "已过期的旧帖", "checked": drop_expired},
+    }}
+    risk_page = ([
+        {"post": {"post_id": "9101", "subject": "先成功", "content": "a"}},
+        {"post": {"post_id": "9102", "subject": "触发风控", "content": "b"}},
+    ], None)
+    call_seq = {"n": 0}
+
+    def _risk_on_second(url, *args, **kwargs):
+        call_seq["n"] += 1
+        resp = mock.MagicMock()
+        if call_seq["n"] == 2:
+            resp.json.return_value = {"retcode": ga.MIYOUSHO_RISK_RETCODE}
+        else:
+            resp.json.return_value = {"retcode": 0, "data": {"post": {"post": {"content": body}}}}
+        return resp
+
+    risk_raised = False
+    with mock.patch.object(ga, "_miyoushe_list_page", return_value=risk_page), \
+         mock.patch.object(ga, "_http_get_retry", side_effect=_risk_on_second), \
+         mock.patch.object(ga.time, "sleep"):
+        try:
+            ga.fetch_miyousho_game(None, "原神", 2, 28, today)
+        except ga.MiyoushoRiskControl:
+            risk_raised = True
+    idx14 = ga._ROUND_POST_INDEX.get("原神") or {}
+    check("触发 1034 仍抛风控异常", risk_raised)
+    check("熔断前已抓新帖指纹已保留", "9101" in idx14, f"got {list(idx14)}")
+    check("仍在复用期的离页指纹已保留", "9001" in idx14, f"got {list(idx14)}")
+    check("过期指纹已自动淘汰", "9002" not in idx14, f"got {list(idx14)}")
+
+    # 跨游戏连发：原神 12 条 + 崩铁 10 条（共 22 条，MIYOUSHO_BURST_SIZE=20）→ 恰好暂停 1 次
+    cache_path.unlink(missing_ok=True)
+    sleeps14 = []
+
+    def _fake_list_by_gid(client, gid, fid, last_id):
+        if gid == 2:
+            return ([{"post": {"post_id": f"1{i:02d}", "subject": f"g{i}", "content": "a"}}
+                     for i in range(12)], None)
+        if gid == 6:
+            return ([{"post": {"post_id": f"2{i:02d}", "subject": f"h{i}", "content": "b"}}
+                     for i in range(10)], None)
+        return ([], None)
+
+    with mock.patch.object(ga, "GAME_ACTIVITIES_CACHE", cache_path), \
+         mock.patch.object(ga, "_miyoushe_list_page", side_effect=_fake_list_by_gid), \
+         mock.patch.object(ga, "_http_get_retry", side_effect=fake_full), \
+         mock.patch.object(ga, "fetch_nikki", return_value=[]), \
+         mock.patch.object(ga, "fetch_endfield", return_value=[]), \
+         mock.patch.object(ga, "fetch_nte", return_value=[]), \
+         mock.patch.object(ga, "fetch_wuwa", return_value=[]), \
+         mock.patch.object(ga.time, "sleep", side_effect=lambda s: sleeps14.append(s)):
+        ga.fetch_all(force=True, today=today)
+    check("跨游戏累计满 20 条插入 1 次长暂停",
+          sleeps14.count(ga.MIYOUSHO_BURST_PAUSE) == 1, f"count={sleeps14.count(ga.MIYOUSHO_BURST_PAUSE)}")
+    check("fetch_all 收尾复位跨游戏计数", ga._ROUND_MIYOUSHO_FETCHED is None)
+
+    # ── 15) bridge 日志与 toast 分流（不再把刚撞风控误报为未发请求）──
+    print("[15] Bridge 四类结果日志/toast")
+    from game_auto.ui.bridge_views import activities as bridge_act
+
+    class _DummyBridge(ActivitiesViewMixin):
+        def __init__(self):
+            self.toasts = []
+            self._activities_refreshing = True
+            self._activities_last_request_ts = "00:00:00"
+
+        def _set_game_activities(self, doc):
+            pass
+
+        def _maybe_remind_ending_soon(self, doc):
+            pass
+
+        def emit_event(self, kind, **kwargs):
+            if kind == "toast":
+                self.toasts.append(kwargs.get("message", ""))
+
+    # (a) 全部新鲜跳过（manual=True 发 toast，manual=False 不发）
+    fresh_doc = {"fetched_at": "2026-12-26T00:28:52", "sources": {"原神": "ok"}, "activities": []}
+    b_man = _DummyBridge()
+    with mock.patch.object(bridge_act, "load_cache", return_value=fresh_doc), \
+         mock.patch.object(bridge_act, "fetch_all", return_value=fresh_doc):
+        b_man._refresh_activities_backend(manual=True)
+    check("全部新鲜手动刷新弹提示 toast", any("无需重复抓取" in m for m in b_man.toasts), f"got {b_man.toasts}")
+    b_auto = _DummyBridge()
+    with mock.patch.object(bridge_act, "load_cache", return_value=fresh_doc), \
+         mock.patch.object(bridge_act, "fetch_all", return_value=fresh_doc):
+        b_auto._refresh_activities_backend(manual=False)
+    check("全部新鲜自动刷新不弹打扰 toast", b_auto.toasts == [], f"got {b_auto.toasts}")
+
+    # (b) 本轮刚触发 1034：warning 日志明确说「本轮触发米游社风控」
+    now_dt = datetime.now()
+    after_risk = {
+        "fetched_at": ga._iso(now_dt),
+        ga.COOLDOWN_UNTIL_KEY: ga._iso(now_dt + timedelta(hours=2)),
+        "sources": {"绝区零": "risk-controlled: 1034"},
+        "activities": [],
+    }
+    b_risk = _DummyBridge()
+    with mock.patch.object(bridge_act, "load_cache", return_value=fresh_doc), \
+         mock.patch.object(bridge_act, "fetch_all", return_value=after_risk), \
+         mock.patch.object(bridge_act.logger, "warning") as m_warn:
+        b_risk._refresh_activities_backend(manual=True)
+    check("刚触发风控时日志如实记为 warning",
+          m_warn.call_count == 1 and "本轮触发米游社风控" in m_warn.call_args[0][0],
+          f"calls={m_warn.call_args_list}")
+
     print()
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

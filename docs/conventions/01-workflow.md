@@ -148,12 +148,34 @@
   pip install（`run_full_dependency_check` 已无 auto_install 参数）。
 - **静态检查**：`pyproject.toml` 配 ruff 规则（E9/F401/F821/F822/F823/F841/E722/E731/E741/E501/
   W292/W293/F541；2026-12-12 在零噪音类基础上扩入未用导入、未用变量、歧义变量名、lambda 赋值、
-  超长行，全量清零后常开），前端 CI 门禁是 `regression.yml` 里不参与分片的 `lint` job；
-  开发工具在 `requirements-dev.txt`；`pyproject.toml` 不放运行时依赖，避免第三份清单。
+  超长行，全量清零后常开；2026-12-26 再扩入 bugbear `B`、圈复杂度 `C901`（阈值 20）、
+  写法简化 `SIM`、异常处理 `TRY`，存量全量清零后常开），前端 CI 门禁是
+  `regression.yml` 里不参与分片的 `lint` job；开发工具在 `requirements-dev.txt`；
+  `pyproject.toml` 不放运行时依赖，避免第三份清单。
+  - C901 存量豁免：超过阈值 20 的既有函数在定义行挂 `# noqa: C901` 逐个锁定，新代码不得再超标；
+    拆分/重构后顺手删掉标记，别把 noqa 当永久护身符。
+  - TRY 的 `TRY003`（异常消息内联）、`TRY300`（try/else）、`TRY301`（try 内 raise）、`TRY004`
+    （类型错误抛 ValueError）存量豁免，原因写在 `pyproject.toml` 的 `ignore` 注释里；
+    `TRY400`（except 里别用 logger.error 丢堆栈）、`TRY401`（logger.exception 别重复打异常对象）常开。
   - E402（模块导入不在文件顶部）**刻意不开**：`settings/manager.py`、`ui/webui/app.py` 等
     是 `sys.path`/环境变量引导后的有意导入，开规则等于逼着逐处加 noqa。
   - 新代码必须 `ruff check .` 零违规；确实需要的副作用导入（如 `pyhuskarui.*_rc` 资源注册）
     写 `import x  # noqa: F401  原因`，不要改成"删掉再报错"。
+- **打包元数据（2026-12-26 起）**：`pyproject.toml` 补了 `[build-system]` + `[project]`
+  （name=`game-auto`、CalVer 版本号、两个 console script），只为让开发机拿得到
+  `pip install -e .`、可查的版本号与 `game-auto` 命令，**部署方式不变**（仍走
+  `setup_deps.bat` + `requirements.lock`）。
+  - 版本号唯一真相在 `src/game_auto/__init__.py` 的 `__version__`，由
+    `[tool.setuptools.dynamic]` 静态读取（不 import 包，包里有重依赖）。发版只改那一行，
+    别另建 `version.py`。口径是 CalVer，跟 `docs/changelog/` 的日期标题对齐——
+    用户报 bug 时报版本号就能落到哪批改动，不当兼容性契约用。
+  - 依赖仍不写进 `[project].dependencies`（留空），`requirements.txt` / `requirements.lock`
+    是唯一来源；加依赖只改 requirements.txt，不往 TOML 抄包清单。
+  - **只支持 `-e`，且必须 `--no-deps`**：`assets/`、`data/`、`src/onnxocr`（vendored
+    OneDragon OCR）都在包目录之外，`settings/_layout.py` 的 `BASE_DIR` 又靠
+    `Path(__file__).parents[3]` 反推仓库根——非 -e 安装会把它们全算成 site-packages，
+    装完必然起不来。所以**不发布 wheel、文档里不写 `pip install .`**。
+  - `[tool.setuptools.packages.find]` 的 `include = ["game_auto*"]` 是有意的：排除 vendored `src/onnxocr`。
 - **类型检查（2026-11-30 起，只走云端）**：mypy 配置在 `pyproject.toml` 的 `[tool.mypy]`，
   CI 是 `.github/workflows/typecheck.yml`，门禁脚本 `tools/typecheck_gate.py`。
   口径是**增量**不是全库清零——注解率约 75%，直接开必红一片，所以把当前水位钉在

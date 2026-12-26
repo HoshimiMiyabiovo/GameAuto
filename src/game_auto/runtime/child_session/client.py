@@ -11,6 +11,7 @@ import time
 
 from game_auto.runtime.child_session import protocol
 from game_auto.runtime.child_session.protocol import AgentError
+import contextlib
 
 CONNECT_TIMEOUT = 3
 CALL_TIMEOUT = 15
@@ -34,10 +35,8 @@ class AgentClient:
     def close(self):
         with self._lock:
             if self._sock is not None:
-                try:
+                with contextlib.suppress(OSError):
                     self._sock.close()
-                except OSError:
-                    pass
             self._sock = None
             self._reader = None
             self._agent = None

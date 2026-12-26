@@ -445,4 +445,6 @@ def capture_once(
                 break
             time.sleep(0.2)
     finally:
-        return session.stop()
+        # 不能在 finally 里 return：会吞掉循环里抛出的异常；先停采集再把结果返回
+        result = session.stop()
+    return result

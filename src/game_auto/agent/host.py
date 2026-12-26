@@ -429,7 +429,7 @@ class GuiAgentHost:
             self._lease = None
             generation = getattr(bridge, "_run_generation", None)
             try:
-                setattr(bridge, "_post_run_suppressed_generation", generation)
+                bridge._post_run_suppressed_generation = generation
             except Exception as exc:
                 self._log.debug("[Agent] 标记暂停收尾抑制失败: %s", exc)
         bridge.emit_event("agent_stop_requested")
@@ -570,7 +570,7 @@ class GuiAgentHost:
         try:
             return int(value)
         except (TypeError, ValueError):
-            raise AgentError("bad_request", f"{name} 必须是整数: {value!r}")
+            raise AgentError("bad_request", f"{name} 必须是整数: {value!r}") from None
 
     def _require_allow_input(self) -> Dict[str, Any]:
         cfg = self._config()
@@ -631,7 +631,7 @@ class GuiAgentHost:
         try:
             fx, fy = float(x), float(y)
         except (TypeError, ValueError):
-            raise AgentError("bad_request", f"点击坐标不是数字: ({x!r}, {y!r})")
+            raise AgentError("bad_request", f"点击坐标不是数字: ({x!r}, {y!r})") from None
         result = desktop.click_screen_point(fx, fy, hwnd=hwnd, clicks=count)
         self._events.publish("input_click", {"hwnd": result["hwnd"], "x": result["x"], "y": result["y"]})
         return result
@@ -644,7 +644,7 @@ class GuiAgentHost:
         try:
             threshold = float(min_confidence if min_confidence is not None else 0.6)
         except (TypeError, ValueError):
-            raise AgentError("bad_request", f"min_confidence 不是数字: {min_confidence!r}")
+            raise AgentError("bad_request", f"min_confidence 不是数字: {min_confidence!r}") from None
         result = desktop.click_text(str(text or ""), hwnd=hwnd, min_confidence=threshold, clicks=count)
         self._events.publish("input_click", {
             "hwnd": result["hwnd"],

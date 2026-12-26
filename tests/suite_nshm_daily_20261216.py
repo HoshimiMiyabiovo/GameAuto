@@ -59,6 +59,7 @@ from game_auto.runtime import (  # noqa: E402
     nshm_daily_board as nd_board,
     nshm_daily_carnival as nd_carnival,
     nshm_daily_common as nd_common,
+    nshm_daily_explore as nd_explore,
     nshm_daily_favor as nd_favor,
     nshm_daily_moments as nd_moments,
     nshm_daily_photo as nd_photo,
@@ -78,6 +79,7 @@ _PATCH_OWNERS = {
     "_claim_progress_100": nd_progress,
     "_do_weekly_box": nd_weekly_box, "_do_carnival_gift": nd_carnival,
     "_do_weekly_activity": nd_weekly_activity,
+    "_do_explore": nd_explore,
     "_do_youli": nd_youli, "_do_town": nd_town, "_do_moments": nd_moments,
     "_do_favor": nd_favor, "_pick_gift": nd_favor,
     "_do_photo": nd_photo, "_close_photo_result": nd_photo,
@@ -190,7 +192,8 @@ def _install_harness(boards, *, youli=None, claim_ok=True, youli_ok=True,
                      refresh_title="好感度", progress_ok=True,
                      carnival_ok=True, carnival_gained=False,
                      weekly_box_ok=True, weekly_box_gained=False,
-                     weekly_activity_ok=True, weekly_activity_gained=False):
+                     weekly_activity_ok=True, weekly_activity_gained=False,
+                     explore_ok=True, explore_gained=False):
     """把 run_daily_board 依赖的入口全换成记录桩，返回 (调用顺序, 还原函数)。"""
     fake_youli, youli_calls = youli if youli else _fake_youli()
     order = []
@@ -265,6 +268,15 @@ def _install_harness(boards, *, youli=None, claim_ok=True, youli_ok=True,
              "已领取周活跃奖励 1 个节点（点击 1 次）" if weekly_activity_gained
              else "周活跃奖励未见可领取节点（今日未到 100 或已领）",
              weekly_activity_gained))[1])
+    # 探域寻珍（2026-12-26）：默认桩成「未满 8/8 跳过、没有收益」；自己的判据与
+    # 编排在 tests/suite_nshm_explore_20261226.py 里单独覆盖。
+    put("_do_explore",
+        lambda logger, hwnd, step, rect, stop_check, deadline=None: (
+            order.append("explore"),
+            (explore_ok,
+             "已领取探域寻珍 8/8 奖励（到账 1 个，点击 1 次）" if explore_gained
+             else "探域寻珍进度 4/8，未达 8/8，跳过",
+             explore_gained))[1])
 
     def restore():
         for name, (mod, fn) in saved.items():

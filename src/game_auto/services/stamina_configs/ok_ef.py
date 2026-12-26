@@ -69,9 +69,7 @@ class OkEfConfigAdapter(JsonConfigAdapter):
             stages = data.get("stages_dict") or {}
             names: List[str] = []
             for value in stages.values():
-                if isinstance(value, list):
-                    names.extend(str(x) for x in value)
-                elif isinstance(value, dict):
+                if isinstance(value, (list, dict)):
                     names.extend(str(x) for x in value)
             if names:
                 return tuple(dict.fromkeys(names))

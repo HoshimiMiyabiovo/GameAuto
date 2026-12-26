@@ -116,9 +116,8 @@ def _first_hit(results: Sequence[Dict], words: Sequence[str]) -> Optional[Dict]:
         t = _normalize_text(str(r.get("text") or ""))
         if conf < 0.5 or not t:
             continue
-        if any(w in t for w in words):
-            if conf > best_conf:
-                best, best_conf = r, conf
+        if any(w in t for w in words) and conf > best_conf:
+            best, best_conf = r, conf
     return best
 
 
@@ -289,7 +288,7 @@ def _wait_loading_scene(logger: logging.Logger, hwnd, stop_check) -> str:
     return "cap"
 
 
-def ensure_main_world(
+def ensure_main_world(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     stop_check: Optional[Callable[[], bool]] = None,

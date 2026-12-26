@@ -519,7 +519,7 @@ class AutomationController(
         """旧三元组接口，保留兼容；新调用方请走 execute_task_outcome。"""
         return self.execute_task_outcome(app_name, script_choice, monitors=monitors).as_tuple()
 
-    def execute_task_outcome(
+    def execute_task_outcome(  # noqa: C901
         self,
         app_name: str,
         script_choice: str = None,
@@ -767,7 +767,7 @@ class AutomationController(
             return _outcome(ok, status, duration)
 
         except Exception as e:
-            self.logger.error('任务执行异常: %s', str(e), exc_info=DEBUG_MODE)
+            self.logger.error('任务执行异常: %s', str(e), exc_info=DEBUG_MODE)  # noqa: TRY400 - 仅调试模式才带堆栈，保持原口径
             return _outcome(False, f"执行异常: {str(e)}", 0)
 
         finally:

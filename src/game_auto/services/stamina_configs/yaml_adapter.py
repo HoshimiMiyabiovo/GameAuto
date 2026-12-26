@@ -21,6 +21,7 @@ from ruamel.yaml import YAML
 
 from .base import ConfigError, JsonConfigAdapter
 from ..file_ownership import ensure_owner_full_control
+import contextlib
 
 
 class YamlConfigAdapter(JsonConfigAdapter):
@@ -41,7 +42,7 @@ class YamlConfigAdapter(JsonConfigAdapter):
             try:
                 data = self._yaml().load(path.read_text(encoding="utf-8"))
             except Exception as exc:
-                raise ConfigError(f"读取 {path.name} 失败: {exc}")
+                raise ConfigError(f"读取 {path.name} 失败: {exc}") from exc
             if data is None:
                 raise ConfigError(f"{path.name} 是空文件")
             out[key] = data
@@ -55,8 +56,6 @@ class YamlConfigAdapter(JsonConfigAdapter):
             os.replace(tmp, path)
             ensure_owner_full_control(path)
         except Exception as exc:
-            try:
+            with contextlib.suppress(OSError):
                 tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise ConfigError(f"写入 {path.name} 失败: {exc}")
+            raise ConfigError(f"写入 {path.name} 失败: {exc}") from exc

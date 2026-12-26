@@ -38,7 +38,7 @@ from .defaults import (
     get_default_apps,
     prune_retired_launcher_options,
 )
-from .paths import APP_CONFIG_PATH
+from .paths import APP_CONFIG_PATH, is_production_config_path, is_test_process
 from ..services.file_ownership import ensure_owner_full_control
 
 try:
@@ -378,6 +378,9 @@ def atomic_write_json(path: Path, data: Dict) -> None:
     （内存中的传入 dict 不会被修改）。
     """
     path = Path(path)
+    if is_test_process() and is_production_config_path(path):
+        LOGGER.warning("[Config] 测试进程拒写生产配置: %s", path)
+        return
     # 落盘前自动加密 app_config.json 的敏感字段
     write_data = data
     try:
@@ -423,6 +426,11 @@ def atomic_write_json(path: Path, data: Dict) -> None:
 def save(config: Dict) -> None:
     global _cache
     with _CONFIG_LOCK:
+        # 测试进程不得覆写生产 app_config.json / .bak（临时 _CONFIG_FILE 放行）；
+        # 与 workflow_db / daily_progress_tracker / flow_diagnostics 的生产守卫同口径。
+        if is_test_process() and is_production_config_path(_CONFIG_FILE):
+            LOGGER.warning("[Config] 测试进程跳过保存生产配置: %s", _CONFIG_FILE)
+            return
         persisted = _normalize_for_save(config)
         # 退役方案不允许再写回盘：load() 已剔除空路径项，这里兜住「直接构造
         # config 调 save()」的旁路，保证旧 app_config 在下一次保存时自然收敛。

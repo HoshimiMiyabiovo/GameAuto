@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Tuple
 
 from . import manager as cm
-from .paths import BASE_DIR
+from .paths import BASE_DIR, is_production_config_path, is_test_process
 
 if TYPE_CHECKING:
     from ..services.process_supervisor import ProcessSnapshot
@@ -461,15 +461,14 @@ def _discover_launcher_path(app_key: str, app_cfg: Dict, target_cfg: Dict, optio
         # 游戏维护更新会换目录名（1.1.1.7 → 1.1.1.8），旧目录里的启动器
         # 要么已被清掉、要么拉起的是过期客户端（2026-12-03 白荆维护日）。
         moved_launcher = _resolve_version_dir_launcher(current_launcher)
-        if moved_launcher and moved_launcher != current_launcher:
-            if _existing_file(moved_launcher):
-                _log(
-                    logger,
-                    "info",
-                    f"[路径发现] {app_key} 启动器已随版本目录迁移: {current_launcher} -> {moved_launcher}",
-                )
-                current_launcher = moved_launcher
-                changed |= _remember_launcher(target_cfg, target_cache, current_launcher)
+        if moved_launcher and moved_launcher != current_launcher and _existing_file(moved_launcher):
+            _log(
+                logger,
+                "info",
+                f"[路径发现] {app_key} 启动器已随版本目录迁移: {current_launcher} -> {moved_launcher}",
+            )
+            current_launcher = moved_launcher
+            changed |= _remember_launcher(target_cfg, target_cache, current_launcher)
         changed |= _remember_launcher(target_cfg, target_cache, current_launcher)
         script_process_name = _as_str(target_cfg.get("script_process_name"))
         if script_process_name:
@@ -1034,6 +1033,14 @@ def remember_process_snapshot(
 
     # 先在探测快照上判断是否有缓存变化：没有就不写盘（与旧口径一致）
     if not _apply_process_snapshot(app_cfg, role, snapshot, option_name):
+        return False
+
+    if is_test_process() and is_production_config_path(cm._CONFIG_FILE):
+        _log(
+            logger,
+            "warning",
+            f"[路径发现] 测试进程跳过回写生产配置 {app_key} 的{role}进程缓存",
+        )
         return False
 
     def _mutate(cfg: Dict) -> None:

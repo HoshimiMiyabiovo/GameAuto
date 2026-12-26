@@ -381,7 +381,7 @@ def _tab_brightness(logger: logging.Logger, hwnd: int, center: Tuple[int, int]) 
         return None
 
 
-def _select_tab(
+def _select_tab(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     step: Dict,
@@ -1019,7 +1019,7 @@ def _thumb_diff(before, after) -> float:
     """两张缩略图的平均像素差（0~255）；任一为空返回一个大值。"""
     if not before or not after or len(before) != len(after):
         return 999.0
-    return sum(abs(int(a) - int(b)) for a, b in zip(before, after)) / len(before)
+    return sum(abs(int(a) - int(b)) for a, b in zip(before, after, strict=False)) / len(before)
 
 
 def _scroll_find_item(
@@ -1235,7 +1235,7 @@ def _close_item_panel(
     )
 
 
-def _buy_items(
+def _buy_items(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     items: List[Dict],

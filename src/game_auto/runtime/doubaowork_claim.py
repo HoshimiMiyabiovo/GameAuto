@@ -355,7 +355,7 @@ def _wait_for(
     return wait_for_ocr(logger, hwnd, judge, timeout_sec, interval, stop_check, ocr=_ocr)
 
 
-def claim_daily(
+def claim_daily(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     scales=None,
@@ -502,8 +502,5 @@ def claim_daily(
         return True, msg
 
     last = _refresh()
-    if card_anchor_present(last):
-        detail = "签到卡片仍在（点击可能未命中或服务端未受理）"
-    else:
-        detail = "未见签到成功证据"
+    detail = "签到卡片仍在（点击可能未命中或服务端未受理）" if card_anchor_present(last) else "未见签到成功证据"
     return False, f"点击「立即签到」后未成功：{detail}；当帧 OCR: {_snapshot_texts(last)}"

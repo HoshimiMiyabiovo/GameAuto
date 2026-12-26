@@ -383,7 +383,8 @@
     `nshm_daily_town.py` / `nshm_daily_youli.py` / `nshm_daily_moments.py` /
     `nshm_daily_favor.py` / `nshm_daily_photo.py`，每周三项在
     `nshm_daily_weekly_box.py` / `nshm_daily_carnival.py` /
-    `nshm_daily_weekly_activity.py`。mock 测试需 patch 符号归属模块（用 `nshm_daily`
+    `nshm_daily_weekly_activity.py`，「探域寻珍」在 `nshm_daily_explore.py`。
+    mock 测试需 patch 符号归属模块（用 `nshm_daily`
     的 re-export 读常量/纯函数仍兼容）。
   - 几何（1919×1079 手采两帧逐列/逐行扫描一致）：五卡等分
     `CARD_X_RANGE=(0.3135,0.9300)`、`CARD_Y_RANGE=(0.4920,0.7520)`。
@@ -451,8 +452,9 @@
     空跑」，不再当「日课做完」。12-15 11:31 实跑：可领卡 1→0 + 小镇收菜（did_anything
     为真），同时游历失败、朋友圈失败、风云狂欢礼失败、周活跃奖励失败、100 进度没浮层、
     看板还亮着游历/朋友圈/拍摄/副本、日课点 40/100，却写成「日课完成」→ 任务级记
+    「日课完成」→ 任务级记
     「成功」。现在必须同时满足：无未到账领取、无失败子任务（小镇/游历/朋友圈/好感度/
-    拍照）、风云宝箱/风云狂欢礼/周活跃奖励没有真失败、100 进度真的出现领奖浮层
+    拍照）、风云宝箱/风云狂欢礼/周活跃奖励/探域寻珍没有真失败、100 进度真的出现领奖浮层
     （`_claim_progress_100` 未见浮层改判 False）、收尾看板无残留未领卡
     （`unclaimed_card_labels`：可领水印还在 / 亮卡亮度 ≥`CLAIMED_BRIGHT_MAX=140` /
     亮度读不到都算未领；已领灰卡 120~129 不算；亮度仍不参与可领判定）、且至少有一份
@@ -760,6 +762,48 @@
      `tests/suite_nshm_claim_verification_20261214.py` 桩同步补该动作。
      **未实机验证**：按两张手采帧定标（真实 OCR 回放通过），首次实跑请确认点图标
      能触发领取、浮层/气泡消失时序与「已领」显示。
+
+- **每周「探域寻珍」（2026-12-26 接入：`runtime/nshm_daily_explore.py` 的
+  `_do_explore`，内建动作仍是 `nshm_daily`，无新增流程键/步骤）**：
+  用户口径——「逆水寒日课页面，探域寻珍达到了8/8的节点，点一下，再点击领取即可。」
+  它长在**青崖书看板右下角**「周活跃奖励」与「风云狂欢礼」之间，不在五张推荐卡里，
+  所以同样是看板层独立动作，不参与 `plan_next_action` 的卡轮转。两张 1919×1079
+  手采帧已存档：`data/artifacts/ref_nshm_explore_board_20261226.png`（看板 `8/8`）
+  与 `data/artifacts/ref_nshm_explore_page_20261226.png`（探域寻珍页面，4/8 已领、
+  8/8 节点挂「可领取」气泡），真实 onnxocr v6 过两帧定标：
+  1. **门控（达到 8/8 才点入）**：`explore_badge` 解析 `EXPLORE_BADGE_REGION_FRAC`
+     (0.68,0.88,0.84,1.0) 内的 `N/M`（实帧 `8/8` conf 0.998、`4/8` conf 0.992；
+     挡开左侧 `600/500` 与右侧 `5/1`）。读不到进度或 `cur < total` 时直接跳过，
+     不算失败也不算收益；达到 `cur >= total`（`8/8`）才点入。
+  2. **入口**：`explore_entry_point` 定位「探域寻珍」标签（中心 (0.7384,0.8309)，
+     含 `>`/`≥` 后缀）再下移 `EXPLORE_ENTRY_LABEL_DY` (0.065×窗高) 落到箱子上；
+     漏读标签退回实测 `EXPLORE_ENTRY_POINT_FRAC=(0.742,0.895)`。
+  3. **判页 `_is_explore_page`**：专属标记 ≥2（`起点 / 每达7000 / 每达500 / 自动解锁 /
+     关隘 / 武蕴提升 / 内功提升 / 罗彩加速`，各标记居独立行不重算）。**刻意不认
+     「探域寻珍」「风云宝箱」**——青崖书看板同屏出现，单词裸判必串页。
+  4. **领取与到账核验**：`explore_claim_points` 限定在右侧关隘区
+     `EXPLORE_CLAIM_REGION_FRAC=(0.45,0.10,0.98,0.85)` 找长度 ≤6 的「可领取 / 可领」
+     短气泡（排除「不可/已领」；实帧 8/8 气泡中心 (0.6991,0.2034) conf 1.000）。
+     先点「可领取」气泡本体（避开箱体上的道具说明图标）；若轮询后无浮层且气泡未消失，
+     再补点一次下方节点宝箱底座 `explore_chest_point`（偏移 `(-0.013,0.147)`，
+     实帧约 (0.686,0.350)）。到账只认「领奖浮层出现（恭喜获得 / 点击空白*）」或
+     「仍在本页且气泡消失」，两处都未响应则取证失败、不无限连点；页面上已全「已领」
+     （无「可领取」）按空态跳过，不算收益。
+  5. **排队位置与退回看板**：`run_daily_board` 排在 `_do_weekly_activity` **之后**、
+     收尾 `after_board` **之前**——当天跑完风云宝箱与周活跃奖励刚攒满 8/8 时也能
+     当场领掉；领取或失败取证后通过 `_return_to_board`（ESC 优先，必要时点右上角
+     菱形 X `(0.953,0.107)` 或 `_ensure_board`）回到青崖书看板，确保收尾指纹与取证
+     仍在看板帧上。`explore_gained` 参与 `did_anything`，`not explore_ok` 记入
+     `incomplete_reasons`。参数：`explore` 子字典（`enabled` / `timeout_sec`），
+     不配走模块默认（90s 预算）。
+     回归：`tests/suite_nshm_explore_20261226.py`（11 组：判页互斥 / 角标 / 入口 /
+     可领取气泡与宝箱底座 / 主路（弹窗与气泡消失两态）/ 气泡无响应宝箱兜底 / 跳过场景 /
+     诚实失败与退回看板 / 开关与异常兜底 / 看板编排接线与策略登记 /
+     `GAMEAUTO_NSHM_REAL_FRAMES=1` 真机帧回放），已登记 `tests/ci_suites.txt`；判据
+     登记 `tests/suite_page_judgement_policy.py`；`suite_nshm_daily_20261216` /
+     `suite_nshm_weekly_activity_20261215` / `suite_nshm_claim_verification_20261214`
+     桩同步补 `_do_explore`。
+     **未实机验证**：点击「可领取」气泡本体 vs 下方宝箱底座的真实触发手感待实机首跑确认。
 
 - **每周「风云宝箱」（2026-12-13 接入：`runtime/nshm_daily_weekly_box.py` 的
   `_do_weekly_box`，内建动作仍是 `nshm_daily`，无新增流程键/步骤）**：

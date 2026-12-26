@@ -104,6 +104,7 @@ import time
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from ..settings.paths import TEMPLATES_DIR
+import contextlib
 
 LOG_TAG = "[逆水寒游历]"
 # flow_configs.json 里的流程键与内建动作名：手动跑（流程运行器 / CLI）与
@@ -828,7 +829,7 @@ def _wait_page(
     return False, last
 
 
-def _recover_to_main_world(
+def _recover_to_main_world(  # noqa: C901
     logger, hwnd, stop_check,
     *,
     accept_subpages: bool,
@@ -1480,10 +1481,8 @@ def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[b
     blank_frac = DEFAULT_BLANK_POINT_FRAC
     raw_blank = step.get("blank_point_frac")
     if isinstance(raw_blank, (list, tuple)) and len(raw_blank) == 2:
-        try:
+        with contextlib.suppress(TypeError, ValueError):
             blank_frac = (float(raw_blank[0]), float(raw_blank[1]))
-        except (TypeError, ValueError):
-            pass
     option_words = tuple(step.get("option_texts") or ())
 
     stall = 0

@@ -127,7 +127,7 @@ def _process_age_sec(pid: int) -> Optional[float]:
 
 def _process_alive(pid: int) -> bool:
     try:
-        return psutil.pid_exists(int(pid)) and not psutil.Process(int(pid)).status() == psutil.STATUS_ZOMBIE
+        return psutil.pid_exists(int(pid)) and psutil.Process(int(pid)).status() != psutil.STATUS_ZOMBIE
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return False
     except Exception:  # noqa: BLE001

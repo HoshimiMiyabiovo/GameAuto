@@ -14,7 +14,6 @@ re-export 块是对外符号面的**过渡性 facade**（shop/cat_exchange 与�
 patch daily 已不生效）。
 """
 import logging
-import time
 from typing import Dict
 
 import pyautogui
@@ -33,7 +32,6 @@ def _sleep(seconds: float, stop_check=None) -> bool:
 
     return _sleep_interruptible(seconds, stop_check)
 from .baijing_common import (
-    MAX_CLOSE_ATTEMPTS,
     _click_ratio,
     _dismiss_overlay,
     _ensure_window,
@@ -66,40 +64,34 @@ from .baijing_task_handlers import (
 )
 from .baijing_echo import claim_club_daily_reward
 from .baijing_free_pull import run_baijing_free_pull
-from .baijing_flow import (
+from .baijing_core import (
     _baijing_today_key,
     _focus_game_window,
     _record_baijing_task,
     detect_baijing_main_ui,
 )
-
-# ── 有猫零售「每日外勤赠礼」免费礼包（2026-10-18 截图实测） ──
-# 流程：主界面底栏「有猫零售」→ 左侧「精选礼包」→ 顶部 tab「有猫精选」→
-#       首张卡「每日外勤赠礼」点底部「免费」→ 购买弹窗点「购买」→ 关奖励弹窗 → 返回主界面。
-# 下方比例/区域全部来自 1919x1079 实测截图 + RapidOCR 探针复核（字串与坐标都对得上）：
-#   主界面底栏 有猫零售 (0.712,0.935)｜零售页 返回 (0.102,0.049)｜左列 精选礼包 (0.105,0.217)
-#   顶部 tab 有猫精选 (0.670,0.203)（同排还有 活动限时 0.274 / 启航钜惠 0.406 / 里程碑 0.538）
-#   首张卡 每日外勤赠礼 (0.269,0.734) / 剩余1件 (0.268,0.769) / 免费 (0.267,0.833)
-#   购买弹窗 合计 (0.436,0.626) / 免费 (0.597,0.625) / 购买 (0.606,0.714)
-# 注意「免费」在同页有两个：卡片顶部角标 (0.267,0.287，conf 仅 0.54) 与卡底价格按钮
-# (0.267,0.833)。只认卡底那个 → 搜索区域限定 fy 0.70~0.90（角标与弹窗里的
-# 「免费」(0.597,0.625) 都被排除在外）。
-SHOP_ENTRY_TEXTS = ("有猫零售",)
-
-
-# 主界面底栏区域：夹在「精神深潜」(0.595) 与「活动中心」(0.828) 之间
-SHOP_ENTRY_REGION = (0.62, 0.88, 0.80, 1.00)
-
-
-SHOP_ENTRY_FALLBACK = (0.712, 0.935)
-
-
-# 零售页特征文字（不用「客服」：主界面左下角有「Q客服」，子串匹配会假命中）
-# 「X晶体充值」是左列条目的实测 OCR 文本（参考图 1.00），「X晶体验值」是早期误录，
-# 两个写法都留着当特征，别删——列首「有猫推荐」已在 2026-11-26 更新中下架。
-SHOP_PAGE_MARKERS = (
-    "有猫推荐", "精选礼包", "已购礼包自动收起", "X晶体充值", "X晶体验值",
+from .baijing_retail import (
+    SHOP_BACK_REGION as SHOP_BACK_REGION,
+    SHOP_BUY_FALLBACK as SHOP_BUY_FALLBACK,
+    SHOP_DIALOG_BUY_REGION as SHOP_DIALOG_BUY_REGION,
+    SHOP_DIALOG_BUY_TEXTS as SHOP_DIALOG_BUY_TEXTS,
+    SHOP_DIALOG_MARKERS as SHOP_DIALOG_MARKERS,
+    SHOP_DIALOG_REGION as SHOP_DIALOG_REGION,
+    SHOP_ENTRY_FALLBACK as SHOP_ENTRY_FALLBACK,
+    SHOP_ENTRY_REGION as SHOP_ENTRY_REGION,
+    SHOP_ENTRY_TEXTS as SHOP_ENTRY_TEXTS,
+    SHOP_MAX_ATTEMPTS as SHOP_MAX_ATTEMPTS,
+    SHOP_MAX_QTY_FALLBACK as SHOP_MAX_QTY_FALLBACK,
+    SHOP_PAGE_MARKERS as SHOP_PAGE_MARKERS,
+    SHOP_SOLD_OUT_TEXTS as SHOP_SOLD_OUT_TEXTS,
+    _buy_in_dialog as _buy_in_dialog,
+    _leave_retail_shop as _leave_retail_shop,
+    _open_retail_shop as _open_retail_shop,
+    _wait_purchase_settled as _wait_purchase_settled,
 )
+
+# 主界面底栏与零售页/购买弹窗常量与原语已在顶部自 baijing_retail 导入并重导出；
+# 下方仅保留每日免费礼包「每日外勤赠礼」专属配置与流程。
 
 
 SHOP_SIDE_TEXTS = ("精选礼包",)
@@ -124,43 +116,6 @@ SHOP_FREE_BTN_REGION = (0.18, 0.70, 1.00, 0.90)
 
 
 SHOP_FREE_BTN_TEXTS = ("免费",)
-
-
-# 已买完时的字样（找不到「免费」时用来区分"已领取"与"没找到"）
-SHOP_SOLD_OUT_TEXTS = ("剩余0件", "已售罄", "已购买", "已领完")
-
-
-# 购买确认弹窗特征（点卡底「免费」后出现）。
-# **不要把「购买」当弹窗特征**：买完后卡片按钮变「已购买」，子串匹配会永远命中，
-# 弹窗判定永远为"仍在"→ 每次都判失败重试。用弹窗独有的「内容:」「合计」。
-SHOP_DIALOG_MARKERS = ("内容", "合计")
-
-
-SHOP_DIALOG_REGION = (0.15, 0.20, 0.92, 0.80)   # 弹窗覆盖范围
-
-
-SHOP_DIALOG_BUY_TEXTS = ("购买",)
-
-
-SHOP_DIALOG_BUY_REGION = (0.35, 0.55, 0.95, 0.85)
-
-
-SHOP_BUY_FALLBACK = (0.606, 0.707)   # (1162,763)@1919x1079（弹窗截图底部少 11px，按窗口高折算）
-
-
-# 「最大」购买数量按钮：弹窗内 + 号右侧的蓝色双箭头图标（无文字可 OCR）。
-# 2026-10-20 实测——不点它每次都只买 1 件。实测中心 (1368,566)@1919x1079。
-# 仅俱乐部商店（baijing_shop）使用；每日免费礼包无数量选择，不要套用。
-SHOP_MAX_QTY_FALLBACK = (0.713, 0.524)
-
-
-# 零售页左上「返回」
-SHOP_BACK_REGION = (0.0, 0.0, 0.20, 0.10)
-
-
-# 打开零售页的最大尝试次数
-SHOP_MAX_ATTEMPTS = 2
-
 
 
 # 列表内操作最大轮数（每轮最多执行一个动作）
@@ -194,22 +149,6 @@ def _mark_daily_gift_done(logger: logging.Logger) -> None:
         WorkflowDB(str(WORKFLOW_DB_PATH)).set_task_meta(_daily_gift_meta_key(), "ok")
     except Exception as e:
         logger.debug('[白荆回廊·日常] 写入每日礼包 meta 失败（已忽略）: %s', e)
-
-
-
-
-def _open_retail_shop(logger: logging.Logger, hwnd, stop_check=None) -> bool:
-    """主界面底栏点「有猫零售」进入零售页（OCR 优先，比例兜底）。"""
-    _focus_game_window(logger, hwnd)
-    hit = _ocr_best_match(
-        logger, SHOP_ENTRY_TEXTS, hwnd, frac_region=SHOP_ENTRY_REGION, min_conf=0.55
-    )
-    if hit:
-        _pyautogui_click_guarded(*hit["center"])
-        logger.info('[白荆回廊·日常] 点击「有猫零售」@ %s', hit['center'])
-    else:
-        _click_ratio(logger, hwnd, SHOP_ENTRY_FALLBACK, "「有猫零售」（比例兜底）")
-    return _wait_page_markers(logger, hwnd, SHOP_PAGE_MARKERS, timeout=8.0, stop_check=stop_check)
 
 
 
@@ -250,89 +189,6 @@ def _select_featured_gift_tab(logger: logging.Logger, hwnd, stop_check=None) -> 
         logger.warning("[白荆回廊·日常] 有猫精选页未出现「每日外勤赠礼」")
         return False
     return True
-
-
-
-
-def _buy_in_dialog(logger: logging.Logger, hwnd, stop_check=None) -> bool:
-    """购买确认弹窗点「购买」（OCR 优先，比例兜底）。"""
-    hit = _ocr_best_match(
-        logger, SHOP_DIALOG_BUY_TEXTS, hwnd, frac_region=SHOP_DIALOG_BUY_REGION, min_conf=0.55
-    )
-    if hit:
-        _pyautogui_click_guarded(*hit["center"])
-        logger.info('[白荆回廊·日常] 点击「购买」@ %s', hit['center'])
-    else:
-        _click_ratio(logger, hwnd, SHOP_BUY_FALLBACK, "「购买」（比例兜底）")
-    return True
-
-
-
-
-def _wait_purchase_settled(logger: logging.Logger, hwnd, timeout: float = 12.0, stop_check=None) -> str:
-    """点完「购买」后确认到账。
-
-    先等购买弹窗消失（期间不做任何点击，避免误关弹窗把购买打断），
-    弹窗消失后再关奖励弹窗并查卡片是否显示已买完。
-    返回 "purchased" / "unknown"。
-    """
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if _stopped(stop_check):
-            return "unknown"
-        hwnd = _ensure_window(logger, hwnd)
-        if not hwnd:
-            return "unknown"
-        if _ocr_best_match(
-            logger, SHOP_DIALOG_MARKERS, hwnd, min_conf=0.55, frac_region=SHOP_DIALOG_REGION
-        ):
-            if not _sleep(1.0, stop_check):
-                return 'unknown'
-            continue
-        # 弹窗已消失 → 关掉可能弹出的奖励弹窗，再看卡片状态
-        _dismiss_overlay(logger, hwnd)
-        sold = _ocr_best_match(logger, SHOP_SOLD_OUT_TEXTS, hwnd, min_conf=0.5)
-        if sold:
-            logger.info('[白荆回廊·日常] 卡片显示 %r，确认购买成功', sold['text'])
-        else:
-            logger.info("[白荆回廊·日常] 购买弹窗已关闭，确认购买完成")
-        return "purchased"
-    logger.warning("[白荆回廊·日常] 点「购买」后弹窗仍在，未确认到账")
-    return "unknown"
-
-
-
-
-def _leave_retail_shop(logger: logging.Logger, hwnd, stop_check=None) -> bool:
-    """零售页返回主界面（左上「返回」→ ESC），返回是否已回主界面。"""
-    for attempt in range(1, MAX_CLOSE_ATTEMPTS + 1):
-        if _stopped(stop_check):
-            return False
-        hwnd = _ensure_window(logger, hwnd)
-        if not hwnd:
-            return False
-        # 购买成功可能弹出奖励弹窗，先清一次再判断是否已回主界面
-        _dismiss_overlay(logger, hwnd)
-        ok, _ = detect_baijing_main_ui(logger, hwnd, budget_sec=2.0)
-        if ok:
-            logger.info("[白荆回廊·日常] 已从零售页回到主界面")
-            return True
-        back = _ocr_best_match(logger, ("返回",), hwnd, frac_region=SHOP_BACK_REGION, min_conf=0.55)
-        if back:
-            _pyautogui_click_guarded(*back["center"])
-            logger.info('[白荆回廊·日常] 点击零售页「返回」@ %s', back['center'])
-        else:
-            _focus_game_window(logger, hwnd)
-            pyautogui.press("escape")
-            logger.info('[白荆回廊·日常] 按 ESC 退出零售页 (#%s/%s)', attempt, MAX_CLOSE_ATTEMPTS)
-        if not _sleep(1.5, stop_check):
-            return False
-    ok, _ = detect_baijing_main_ui(logger, hwnd, budget_sec=2.0)
-    if not ok:
-        logger.warning("[白荆回廊·日常] 多次尝试后仍未从零售页回到主界面")
-    return ok
-
-
 
 
 def buy_daily_free_gift_pack(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
@@ -453,7 +309,7 @@ def buy_daily_free_gift_pack(logger: logging.Logger, hwnd, stop_check=None) -> D
 
 
 
-def process_task_list(
+def process_task_list(  # noqa: C901
     logger: logging.Logger, hwnd, stop_check=None, max_rounds: int = MAX_LIST_ROUNDS
 ) -> Dict:
     """任务列表内操作：先滚动扫描全表拿任务状态，多个「前往」类任务自动执行，再一键/逐个领取。
@@ -692,7 +548,7 @@ def process_task_list(
 
 
 
-def run_baijing_daily_vision_flow(
+def run_baijing_daily_vision_flow(  # noqa: C901
     logger: logging.Logger, hwnd=None, stop_check=None
 ) -> bool:
     """白荆回廊视觉版日常流程入口（由 run_baijing_full_flow 调用）。

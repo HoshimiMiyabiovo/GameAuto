@@ -209,7 +209,7 @@ def _do_favor(logger, hwnd, step, rect, stop_check) -> Tuple[bool, str]:
         return False, detail
 
 
-def _run_favor_flow(logger, hwnd, step, rect, stop_check) -> Tuple[bool, str]:
+def _run_favor_flow(logger, hwnd, step, rect, stop_check) -> Tuple[bool, str]:  # noqa: C901
     y = common._youli()
     try:
         timeout = float(step.get("favor_timeout_sec") or DEFAULT_FAVOR_TIMEOUT_SEC)

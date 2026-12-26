@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from ..settings.paths import DATA_DIR, LOG_DIR, TOOLS_DIR
+import contextlib
 
 
 def _sleep(seconds: float, stop_check=None) -> bool:
@@ -229,10 +230,8 @@ class OkwwModuleSession:
         self._closed.clear()
         self.paths.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.paths.ready_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
+        with contextlib.suppress(FileNotFoundError):
             self.paths.ready_path.unlink()
-        except FileNotFoundError:
-            pass
 
         command = [
             str(self.paths.python_exe),
@@ -311,7 +310,7 @@ class OkwwModuleSession:
                     payload = json.loads(self.paths.ready_path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     if not _sleep(0.2, stop_check):
-                        raise OkwwModuleError("user stopped during ok-ww runner startup")
+                        raise OkwwModuleError("user stopped during ok-ww runner startup") from None
                     continue
                 if payload.get("ok"):
                     return payload
@@ -361,14 +360,10 @@ class OkwwModuleSession:
                 _LOGGER.debug("ok-ww runner shutdown 握手失败（继续本地收尾）: %s", exc)
         self._closed.set()
         if self._sock is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
+            with contextlib.suppress(OSError):
                 self._sock.close()
-            except OSError:
-                pass
             self._sock = None
         proc = self._proc
         if proc is not None:
@@ -386,19 +381,15 @@ class OkwwModuleSession:
             parent = psutil.Process(proc.pid)
             children = parent.children(recursive=True)
             for child in children:
-                try:
+                with contextlib.suppress(psutil.Error):
                     child.terminate()
-                except psutil.Error:
-                    pass
             parent.terminate()
             try:
                 parent.wait(timeout=5)
             except psutil.TimeoutExpired:
                 for child in children:
-                    try:
+                    with contextlib.suppress(psutil.Error):
                         child.kill()
-                    except psutil.Error:
-                        pass
                 parent.kill()
         except Exception as exc:  # noqa: BLE001 - 进程树收尾兜底，失败不能再抛
             _LOGGER.debug("ok-ww runner 进程树终止失败，退回 proc.kill(): %s", exc)

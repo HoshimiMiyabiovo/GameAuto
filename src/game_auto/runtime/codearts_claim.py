@@ -213,10 +213,7 @@ def find_claim_button(results: Sequence[dict]) -> Optional[dict]:
 
 def _claimed_text_present(results: Sequence[dict]) -> bool:
     """已领态文字只认独立短块（精确匹配），长句里的「今日已领」子串不算。"""
-    for item in results or []:
-        if _norm_text((item or {}).get("text")) in CLAIMED_TEXTS:
-            return True
-    return False
+    return any(_norm_text((item or {}).get("text")) in CLAIMED_TEXTS for item in results or [])
 
 
 def claim_click_point(block: dict) -> Optional[Tuple[int, int]]:
@@ -347,7 +344,7 @@ def _wait_for(
     return wait_for_ocr(logger, hwnd, judge, timeout_sec, interval, stop_check, ocr=_ocr)
 
 
-def claim_daily(
+def claim_daily(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     scales=None,

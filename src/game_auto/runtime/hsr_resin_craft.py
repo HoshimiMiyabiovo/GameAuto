@@ -275,9 +275,8 @@ def _bag_visible(logger: logging.Logger, hwnd: int, step: Dict, scales, confiden
     不限区域会把菜单误判成背包已打开（2026-11-04 页面判定排查）。
     """
     bag_template = _abs_template(str(step.get("bag_template") or ""))
-    if bag_template and os.path.isfile(bag_template):
-        if _locate(hwnd, bag_template, scales, confidences, 1, None):
-            return True
+    if bag_template and os.path.isfile(bag_template) and _locate(hwnd, bag_template, scales, confidences, 1, None):
+        return True
     try:
         items = _texts(logger, hwnd)
     except Exception as exc:  # noqa: BLE001 - OCR 失败按未见处理

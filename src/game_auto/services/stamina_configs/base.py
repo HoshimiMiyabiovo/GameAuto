@@ -153,7 +153,7 @@ def _coerce(spec: FieldSpec, raw: Any) -> Any:
         try:
             value = int(raw)
         except (TypeError, ValueError):
-            raise ConfigError(f"{spec.label} 需要整数")
+            raise ConfigError(f"{spec.label} 需要整数") from None
         if spec.min_value is not None and value < spec.min_value:
             raise ConfigError(f"{spec.label} 不能小于 {spec.min_value}")
         if spec.max_value is not None and value > spec.max_value:
@@ -256,7 +256,7 @@ class JsonConfigAdapter:
             try:
                 out[key] = json.loads(path.read_text(encoding="utf-8-sig"))
             except Exception as exc:
-                raise ConfigError(f"读取 {path.name} 失败: {exc}")
+                raise ConfigError(f"读取 {path.name} 失败: {exc}") from exc
         return out
 
     @staticmethod
@@ -281,7 +281,7 @@ class JsonConfigAdapter:
             LOGGER.info("[刷本配置] 已备份 %s → %s", path, dest)
             return str(dest)
         except Exception as exc:
-            raise ConfigError(f"备份 {path.name} 失败，已中止写入: {exc}")
+            raise ConfigError(f"备份 {path.name} 失败，已中止写入: {exc}") from exc
 
     def _write_json(self, path: Path, data: Any) -> None:
         try:
@@ -293,7 +293,7 @@ class JsonConfigAdapter:
             os.replace(tmp, path)
             ensure_owner_full_control(path)
         except Exception as exc:
-            raise ConfigError(f"写入 {path.name} 失败: {exc}")
+            raise ConfigError(f"写入 {path.name} 失败: {exc}") from exc
 
     def _write_file(self, path: Path, data: Any) -> None:
         """按文件格式落盘；YAML 适配器覆盖为保留注释的 ruamel 写回。"""
@@ -359,7 +359,7 @@ class JsonConfigAdapter:
             try:
                 self._apply(data, spec, value)
             except (KeyError, IndexError, TypeError, ValueError) as exc:
-                raise ConfigError(f"{spec.label} 写入失败: {exc}")
+                raise ConfigError(f"{spec.label} 写入失败: {exc}") from exc
             changed[spec.file] = changed.get(spec.file, 0) + 1
         backups = []
         for file_key in changed:

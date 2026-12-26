@@ -36,7 +36,7 @@ from PIL import Image
 
 from ..settings.paths import BAIJING_VERIFY_DIR, TEMPLATES_DIR, WORKFLOW_DB_PATH
 from ..services.file_ownership import ensure_owner_full_control
-from .baijing_flow import (
+from .baijing_core import (
     BAIJING_GAME_KEY,
     _baijing_today_key,
     _focus_game_window,
@@ -629,7 +629,7 @@ def _pick_result(
     return best_exact if best_exact is not None else best_sub
 
 
-def _resolve_column_entry(
+def _resolve_column_entry(  # noqa: C901
     logger: logging.Logger,
     hwnd,
     results: List[Dict],
@@ -694,9 +694,11 @@ def _resolve_column_entry(
                 if it["text"] == n:
                     if best_exact is None or it["conf"] > best_exact["conf"]:
                         best_exact = it
-                elif n in it["text"] or (it["text"] in n and len(it["text"]) >= 2):
-                    if best_sub is None or it["conf"] > best_sub["conf"]:
-                        best_sub = it
+                elif (
+                    (n in it["text"] or (it["text"] in n and len(it["text"]) >= 2))
+                    and (best_sub is None or it["conf"] > best_sub["conf"])
+                ):
+                    best_sub = it
         return best_exact or best_sub
 
     tgt = [t for t in targets if _normalize_text(str(t or ""))]
@@ -715,7 +717,7 @@ def _resolve_column_entry(
     default_pitch = max(1, int(round(pitch_frac * height)))
     ys = sorted(it["center"][1] for _, it in known)
     # 只采信「约等于一行」的相邻间距：跨行的差（中间那条没识别出来）会把行距撑大
-    gaps = [b - a for a, b in zip(ys, ys[1:]) if 0.5 * default_pitch <= b - a <= 1.6 * default_pitch]
+    gaps = [b - a for a, b in zip(ys, ys[1:], strict=False) if 0.5 * default_pitch <= b - a <= 1.6 * default_pitch]
     pitch = int(round(statistics.median(gaps))) if gaps else default_pitch
 
     target_idx: Optional[int] = None
@@ -800,9 +802,11 @@ def read_dialog_total(logger: logging.Logger, hwnd, results: Optional[List[Dict]
             continue
         dx = (x - bx) / float(width)
         dy = (y - by) / float(height)
-        if (0.0 <= dx <= 0.18 and -0.015 <= dy <= 0.02) or (-0.05 <= dx <= 0.05 and 0.02 <= dy <= 0.08):
-            if best is None or float(r.get("confidence") or 0.0) > float(best.get("confidence") or 0.0):
-                best = r
+        if (
+            ((0.0 <= dx <= 0.18 and -0.015 <= dy <= 0.02) or (-0.05 <= dx <= 0.05 and 0.02 <= dy <= 0.08))
+            and (best is None or float(r.get("confidence") or 0.0) > float(best.get("confidence") or 0.0))
+        ):
+            best = r
     if best is None:
         return None
     amount = _parse_dialog_total(str(best.get("text") or ""))

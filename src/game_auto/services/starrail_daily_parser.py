@@ -189,7 +189,7 @@ def find_today_starrail_log() -> Optional[Path]:
     return None
 
 
-def parse_starrail_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
+def parse_starrail_log(file_path: str | Path) -> Optional[Dict[str, Any]]:  # noqa: C901
     """解析单个星铁日志文件，返回每日进度数据结构。"""
     try:
         content = read_text_tail(file_path)  # 尾部限读（审计 P2-4）

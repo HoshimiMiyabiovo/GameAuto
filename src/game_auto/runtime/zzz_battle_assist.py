@@ -653,9 +653,8 @@ class ZzzBattleAssist:
                     return END_WIN, f"普攻按钮消失 {idle_frames} 帧，战斗画面结束（{self._summary()}）"
 
             elapsed = time.time() - frame_start
-            if elapsed < FRAME_MIN_INTERVAL:
-                if not _sleep(FRAME_MIN_INTERVAL - elapsed, stop_check):
-                    return (END_STOPPED, f'用户停止（{self._summary()}）')
+            if elapsed < FRAME_MIN_INTERVAL and not _sleep(FRAME_MIN_INTERVAL - elapsed, stop_check):
+                return (END_STOPPED, f'用户停止（{self._summary()}）')
 
     def _summary(self) -> str:
         s = self.stats

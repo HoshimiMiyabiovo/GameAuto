@@ -1,3 +1,5 @@
+import contextlib
+import contextlib
 import ctypes
 import glob
 import importlib
@@ -439,7 +441,7 @@ def _launch_maybe_elevated(logger: logging.Logger, exe_path: str) -> Optional[in
         logger.info("检测到需要管理员权限，尝试 runas 提权启动")
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe_path, None, os.path.dirname(exe_path), 1)
         if ret <= 32:
-            logger.error('提权启动失败，错误码: %s', ret)
+            logger.error('提权启动失败，错误码: %s', ret)  # noqa: TRY400 - 记录 ShellExecute 返回码，非异常堆栈
             return None
         target_name = os.path.basename(exe_path)
         end = time.time() + 25
@@ -490,9 +492,7 @@ def _process_matches_filters(
         proc = psutil.Process(pid)
         if names and (proc.name() or "").lower() not in names:
             return False
-        if launched_after and proc.create_time() < launched_after - 1:
-            return False
-        return True
+        return not (launched_after and proc.create_time() < launched_after - 1)
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return False
 
@@ -570,20 +570,19 @@ def _find_window_by_filters(
         # （标题 com.cmcc.lingxi-assistant-siw，主窗「灵犀AI助手」1650×919 已隐藏），
         # 而 _filter_flow_window_candidates 在"全是小窗"时会原样回退，壳窗就被
         # 当成主界面接管：OCR 按「被遮挡 100%」拒绝识别，失败取证只有 321 字节。
-        if process_names and title_keywords and not title_matched:
-            if not _is_window_owned(pid, title_matched, title_keywords) \
-                    or not _is_full_size_flow_window(hwnd):
-                if logger:
-                    logger.warning(
-                        '窗口归属不符已跳过: HWND=%s PID=%s 进程=%r 标题=%r 尺寸=%s （标题需命中 %s 且够主窗尺寸）',
-                        hwnd,
-                        pid,
-                        _process_name_of(pid),
-                        _window_title(hwnd),
-                        _window_rect(hwnd),
-                        list(title_keywords),
-                    )
-                return
+        if process_names and title_keywords and not title_matched and (not _is_window_owned(pid, title_matched, title_keywords) \
+                    or not _is_full_size_flow_window(hwnd)):
+            if logger:
+                logger.warning(
+                    '窗口归属不符已跳过: HWND=%s PID=%s 进程=%r 标题=%r 尺寸=%s （标题需命中 %s 且够主窗尺寸）',
+                    hwnd,
+                    pid,
+                    _process_name_of(pid),
+                    _window_title(hwnd),
+                    _window_rect(hwnd),
+                    list(title_keywords),
+                )
+            return
         candidates.append(hwnd)
 
     win32gui.EnumWindows(callback, None)
@@ -1131,6 +1130,15 @@ def _follow_process_window(
 _WUWA_LAUNCHER_MODAL_CLASS = "krupdatereminderdlg"
 _WUWA_LAUNCHER_MODAL_TITLE = "启动器版本更新"
 
+# 鸣潮游戏内热更补丁合成完成后的重启提示模态框（2026-12-26 #1051 实锤）：
+# 客户端从「正在下载」进入「补丁合成进度100%」后，在游戏主窗口内弹出模态框
+# 「提示 / 更新完成，游戏即将重启。 / 确认」（非独立顶层窗）。旧流程没有处理该
+# 弹窗，ESC×12 全被弹窗吞掉并判失败。命中后 exact 点「确认」，等旧窗口销毁或
+# 新进程窗口出现后按目标游戏进程名（避免误接管仍在后台的 launcher_main.exe）
+# 重新接管窗口，交回当前步骤继续执行。
+_WUWA_RESTART_MODAL_TEXTS = ("更新完成，游戏即将重启", "游戏即将重启")
+_WUWA_RESTART_MODAL_CONFIRM_TEXTS = ("确认",)
+
 
 def _window_class(hwnd: int) -> str:
     try:
@@ -1209,6 +1217,191 @@ def _handle_wuwa_launcher_update_modal(
         time.sleep(0.5)
     logger.warning("[%s] 启动器版本更新弹窗 %ss 后仍存在，继续下轮处理", flow_key, wait_sec)
     return True
+
+
+def _find_restarted_process_window(
+    target_name: str,
+    *,
+    old_hwnd: int,
+    old_pid: Optional[int],
+) -> Optional[Tuple[int, int]]:
+    """查找重启后的目标进程主窗口；绝不返回已失效或原 old_hwnd。"""
+    proc = _find_process_by_exact_name(target_name)
+    if not proc:
+        return None
+    cand_hwnd = _find_window_by_pid(proc.pid)
+    if not cand_hwnd or cand_hwnd == old_hwnd or _window_is_dead(cand_hwnd):
+        return None
+    if not _is_full_size_flow_window(cand_hwnd):
+        return None
+    if proc.pid == old_pid and not _window_is_dead(old_hwnd):
+        return None
+    return cand_hwnd, proc.pid
+
+
+def _wait_restarted_process_window(
+    logger: logging.Logger,
+    flow_key: str,
+    *,
+    old_hwnd: int,
+    old_pid: Optional[int],
+    process_name: str,
+    exit_wait_sec: float = 45.0,
+    restart_wait_sec: float = 180.0,
+    settle_sec: float = 2.0,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Optional[Tuple[int, int]]:
+    """等待游戏重启并按目标进程名重新接管主窗口，返回 (新 hwnd, 新 pid) 或 None。
+
+    为什么不直接调 _recover_flow_window：WUWA_VERSION_SHOP 的
+    window_process_names 不含 Client-Win64-Shipping.exe，却包含仍在后台存活的
+    launcher_main.exe，直接按流程级进程清单找会误接管启动器。
+    """
+    target_name = (process_name or "").strip() or _process_name_of(old_pid)
+    if not target_name:
+        logger.warning(
+            "[%s] 游戏重启后无法确定目标进程名（old_pid=%s），放弃自动接管",
+            flow_key, old_pid,
+        )
+        return None
+
+    started_ts = time.time()
+    overall_deadline = started_ts + max(0.0, float(restart_wait_sec))
+    exit_deadline = min(overall_deadline, started_ts + max(0.0, float(exit_wait_sec)))
+
+    old_closed = _window_is_dead(old_hwnd)
+    while not old_closed and time.time() < exit_deadline:
+        if _stop_requested(stop_check):
+            return None
+        _heartbeat_beat()
+        # 少数客户端会先拉起新 PID 主窗再关旧窗：优先接管新 PID 窗口。
+        restarted = _find_restarted_process_window(
+            target_name, old_hwnd=old_hwnd, old_pid=old_pid
+        )
+        if restarted and restarted[1] != old_pid:
+            new_hwnd, new_pid = restarted
+            if settle_sec > 0 and not _sleep_interruptible(settle_sec, stop_check):
+                return None
+            final_hwnd = _find_window_by_pid(new_pid) or new_hwnd
+            if not _window_is_dead(final_hwnd):
+                logger.info(
+                    "[%s] 游戏重启完成（新进程先起），已接管窗口: %s PID=%s -> %s HWND=%s -> %s",
+                    flow_key, target_name, old_pid, new_pid, old_hwnd, final_hwnd,
+                )
+                return final_hwnd, new_pid
+        if _window_is_dead(old_hwnd):
+            old_closed = True
+            logger.info(
+                "[%s] 游戏旧窗口已关闭 HWND=%s，等待 %s 重启",
+                flow_key, old_hwnd, target_name,
+            )
+            break
+        time.sleep(0.5)
+
+    if not old_closed:
+        logger.warning(
+            "[%s] 点击「确认」后 %.0fs 旧窗口 HWND=%s 仍未关闭，继续下轮处理",
+            flow_key, exit_wait_sec, old_hwnd,
+        )
+        return None
+
+    while time.time() < overall_deadline:
+        if _stop_requested(stop_check):
+            return None
+        _heartbeat_beat()
+        restarted = _find_restarted_process_window(
+            target_name, old_hwnd=old_hwnd, old_pid=old_pid
+        )
+        if restarted:
+            new_hwnd, new_pid = restarted
+            if settle_sec > 0 and not _sleep_interruptible(settle_sec, stop_check):
+                return None
+            # 避开 UE 启动瞬间的闪屏窗口：settle 后再按主窗策略取一次。
+            final_hwnd = _find_window_by_pid(new_pid) or new_hwnd
+            if final_hwnd and not _window_is_dead(final_hwnd):
+                logger.info(
+                    "[%s] 游戏重启完成，已重新接管窗口: %s PID=%s -> %s HWND=%s -> %s",
+                    flow_key, target_name, old_pid, new_pid, old_hwnd, final_hwnd,
+                )
+                return final_hwnd, new_pid
+        time.sleep(0.5)
+
+    logger.warning(
+        "[%s] 等待 %s 重启窗口超时（%.0fs，old_hwnd=%s old_pid=%s）",
+        flow_key, target_name, restart_wait_sec, old_hwnd, old_pid,
+    )
+    return None
+
+
+def _handle_wuwa_game_restart_modal(
+    logger: logging.Logger,
+    hwnd: int,
+    pid: Optional[int],
+    flow_key: str,
+    *,
+    restart_process_name: str = "",
+    stop_check: Optional[Callable[[], bool]] = None,
+    exit_wait_sec: float = 45.0,
+    restart_wait_sec: float = 180.0,
+    settle_sec: float = 2.0,
+) -> Tuple[bool, int, Optional[int], bool]:
+    """处理鸣潮游戏内「更新完成，游戏即将重启。」模态框。
+
+    返回 (是否检测到弹窗, 最新 hwnd, 最新 pid, 是否已完成重启接管)。
+    启动器窗口（GENERIC_LAUNCHER_PROCESS_NAMES）直接跳过，避免在登录前
+    误扫启动器新闻文案。
+    """
+    proc_name = _process_name_of(pid)
+    if proc_name and proc_name in GENERIC_LAUNCHER_PROCESS_NAMES:
+        return False, hwnd, pid, False
+    if not hwnd or _window_is_dead(hwnd):
+        return False, hwnd, pid, False
+    prompt_hit = _ocr_locate_in_window(
+        logger, hwnd, list(_WUWA_RESTART_MODAL_TEXTS), min_confidence=0.7
+    )
+    if not prompt_hit:
+        return False, hwnd, pid, False
+
+    confirm_hit = _ocr_locate_labeled_in_window(
+        logger,
+        hwnd,
+        list(_WUWA_RESTART_MODAL_CONFIRM_TEXTS),
+        min_confidence=0.7,
+        match_mode="exact",
+    )
+    if not confirm_hit:
+        logger.warning(
+            "[%s] 检测到游戏重启提示弹窗 HWND=%s，但 OCR 未找到「确认」按钮（exact），不盲点",
+            flow_key, hwnd,
+        )
+        return True, hwnd, pid, False
+
+    _matched, center = confirm_hit
+    if not _click_window_local(hwnd, center[0], center[1], clicks=1, background=False):
+        logger.warning(
+            "[%s] 游戏重启提示弹窗「确认」点击被防护闸拦下 HWND=%s，等待下轮重试",
+            flow_key, hwnd,
+        )
+        return True, hwnd, pid, False
+
+    logger.info(
+        "[%s] 检测到游戏重启提示弹窗，已点击「确认」@ %s，等待游戏重启并重新接管窗口",
+        flow_key, center,
+    )
+    restarted = _wait_restarted_process_window(
+        logger,
+        flow_key,
+        old_hwnd=hwnd,
+        old_pid=pid,
+        process_name=restart_process_name or proc_name,
+        exit_wait_sec=exit_wait_sec,
+        restart_wait_sec=restart_wait_sec,
+        settle_sec=settle_sec,
+        stop_check=stop_check,
+    )
+    if not restarted:
+        return True, hwnd, pid, False
+    return True, restarted[0], restarted[1], True
 
 
 # 置顶租约：SetWindowPos(TOPMOST) 后不立刻取消——OCR/点击发生在之后
@@ -1379,7 +1572,7 @@ def _locate_template_on_screen(
     return None
 
 
-def _locate_template_in_window(
+def _locate_template_in_window(  # noqa: C901
     hwnd: int,
     template_path: str,
     scales,
@@ -1758,22 +1951,27 @@ def _post_click_window(hwnd: int, x_local: int, y_local: int) -> bool:
     返回 True=已投递，False=回退前台点击。发送 WM_MOUSEMOVE/LBUTTONDOWN/UP，
     并把光标临时移到按钮上再恢复（部分游戏按当前光标位置判定点击）。
     """
+    if not hwnd:
+        return False
     try:
-        if not hwnd or not win32gui.IsWindow(hwnd):
+        if not win32gui.IsWindow(hwnd):
             return False
-        # 对齐 ok-script/OneDragon 的后台点击做法：先把光标放到按钮上再投递消息，
-        # 少数游戏（含 ZZZ 标题页）只在处理点击时读当前光标位置，纯 PostMessage
-        # 坐标会落空；点完恢复光标，避免影响后续动作。
-        old_pos = None
-        rect = _window_rect(hwnd)
-        if rect:
-            try:
-                old_pos = win32api.GetCursorPos()
-                win32api.SetCursorPos((rect[0] + int(x_local), rect[1] + int(y_local)))
-                time.sleep(0.03)
-            except Exception:
-                old_pos = None
-        lparam = (int(y_local) << 16) | (int(x_local) & 0xFFFF)
+    except Exception:
+        return False
+    # 对齐 ok-script/OneDragon 的后台点击做法：先把光标放到按钮上再投递消息，
+    # 少数游戏（含 ZZZ 标题页）只在处理点击时读当前光标位置，纯 PostMessage
+    # 坐标会落空；点完恢复光标，避免影响后续动作。
+    old_pos = None
+    rect = _window_rect(hwnd)
+    if rect:
+        try:
+            old_pos = win32api.GetCursorPos()
+            win32api.SetCursorPos((rect[0] + int(x_local), rect[1] + int(y_local)))
+            time.sleep(0.03)
+        except Exception:
+            old_pos = None
+    lparam = (int(y_local) << 16) | (int(x_local) & 0xFFFF)
+    try:
         win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
         time.sleep(0.02)
         win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
@@ -1783,7 +1981,8 @@ def _post_click_window(hwnd: int, x_local: int, y_local: int) -> bool:
             time.sleep(0.05)
             win32api.SetCursorPos(old_pos)
         return True
-    except Exception:
+    except Exception as exc:
+        _LOGGER.debug("[后台点击] PostMessage 投递失败 (hwnd=%s): %s", hwnd, exc)
         return False
 
 
@@ -2523,13 +2722,13 @@ def _process_is_elevated(pid: int) -> Optional[bool]:
     """读进程令牌 TokenElevation 判断是否管理员运行；读不到返回 None（不阻断）。"""
     if not pid or pid <= 0:
         return None
-    try:
-        import ctypes
-        from ctypes import wintypes
+    import ctypes
+    from ctypes import wintypes
 
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        TOKEN_QUERY = 0x0008
-        TokenElevation = 20
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    TOKEN_QUERY = 0x0008
+    TokenElevation = 20
+    try:
         h = ctypes.windll.kernel32.OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
         if not h:
@@ -2549,7 +2748,7 @@ def _process_is_elevated(pid: int) -> Optional[bool]:
                 ctypes.windll.kernel32.CloseHandle(tok)
         finally:
             ctypes.windll.kernel32.CloseHandle(h)
-    except Exception:
+    except (OSError, AttributeError):
         return None
 
 
@@ -2789,6 +2988,7 @@ class _StepActionContext:
     launched_after: float = 0.0
     steps_hit_ts: Optional[Dict[str, float]] = None
     flow_started_ts: float = 0.0
+    flow_cfg: Optional[Dict[str, Any]] = None
 
 
 # ── 四种通用调用形态 ──────────────────────────────────────────────────────
@@ -2868,8 +3068,51 @@ def _act_press_key(ctx: _StepActionContext) -> _StepActionResult:
     verify_texts = _normalize_target_text_candidates(step.get("verify_texts"))
     verify_timeout = float(step.get("verify_timeout_sec", 6))
     attempts = max(1, int(step.get("max_attempts", 3)))
-    _focus_window(ctx.hwnd)
-    for attempt in range(1, attempts + 1):
+    restart_enabled = bool(
+        (ctx.flow_cfg or {}).get("handle_game_restart_modal")
+        or step.get("handle_game_restart_modal")
+    )
+    restart_proc = str(
+        step.get("switch_window_to_process_on_appear")
+        or (ctx.flow_cfg or {}).get("switch_window_to_process_on_appear")
+        or ""
+    ).strip()
+    max_restarts = max(0, int(step.get("max_game_restarts", 2)))
+    hwnd, pid = ctx.hwnd, ctx.pid
+    restarts = 0
+    attempt = 0
+    _focus_window(hwnd)
+    while attempt < attempts:
+        if _stop_requested(ctx.stop_check):
+            return False, "用户已请求停止", hwnd, pid
+        if restart_enabled:
+            handled, new_hwnd, new_pid, restarted = _handle_wuwa_game_restart_modal(
+                ctx.logger,
+                hwnd,
+                pid,
+                ctx.flow_key,
+                restart_process_name=restart_proc,
+                stop_check=ctx.stop_check,
+            )
+            if handled:
+                if restarted:
+                    hwnd, pid = new_hwnd, new_pid
+                    restarts += 1
+                    _focus_window(hwnd)
+                    if restarts <= max_restarts:
+                        ctx.logger.info(
+                            "[%s] 步骤%s游戏已重启并接管新窗口 HWND=%s PID=%s，重置按键重试 (%d/%d)",
+                            ctx.flow_key, ctx.step_no, hwnd, pid, restarts, max_restarts,
+                        )
+                        attempt = 0
+                        continue
+                    return False, f"游戏重启次数超过上限（{max_restarts}）", hwnd, pid
+                # 弹窗仍在场但未完成点击/重启：不往弹窗里盲按按键
+                attempt += 1
+                if not _sleep_interruptible(max(1.0, verify_timeout / 2.0), ctx.stop_check):
+                    return False, "用户已请求停止", hwnd, pid
+                continue
+        attempt += 1
         for i in range(presses):
             press_key_scancode(key)
             if i < presses - 1:
@@ -2878,13 +3121,13 @@ def _act_press_key(ctx: _StepActionContext) -> _StepActionResult:
             '[%s] 步骤%s已按 %s ×%s（扫描码，第 %s 次）', ctx.flow_key, ctx.step_no, key, presses, attempt
         )
         if not verify_texts:
-            return True, f"已按 {key} ×{presses}", ctx.hwnd, ctx.pid
+            return True, f"已按 {key} ×{presses}", hwnd, pid
         deadline = time.time() + verify_timeout
         verified = False
         while time.time() < deadline:
             if _stop_requested(ctx.stop_check):
-                return False, "用户已请求停止", ctx.hwnd, ctx.pid
-            if _ocr_locate_in_window(ctx.logger, ctx.hwnd, verify_texts):
+                return False, "用户已请求停止", hwnd, pid
+            if _ocr_locate_in_window(ctx.logger, hwnd, verify_texts):
                 ctx.logger.info(
                     '[%s] 步骤%s按键生效（OCR 见 %s）', ctx.flow_key, ctx.step_no, verify_texts
                 )
@@ -2892,11 +3135,22 @@ def _act_press_key(ctx: _StepActionContext) -> _StepActionResult:
                 break
             time.sleep(1.0)
         if verified:
-            return True, f"已按 {key}，页面特征已出现", ctx.hwnd, ctx.pid
+            return True, f"已按 {key}，页面特征已出现", hwnd, pid
         ctx.logger.warning(
             '[%s] 步骤%s按 %s 后 %.0fs 未见 %s，重按', ctx.flow_key, ctx.step_no, key, verify_timeout, verify_texts
         )
-    return False, f"按 {key} ×{attempts} 轮后未见 {verify_texts}", ctx.hwnd, ctx.pid
+    if restart_enabled:
+        handled, new_hwnd, new_pid, restarted = _handle_wuwa_game_restart_modal(
+            ctx.logger,
+            hwnd,
+            pid,
+            ctx.flow_key,
+            restart_process_name=restart_proc,
+            stop_check=ctx.stop_check,
+        )
+        if handled and restarted:
+            hwnd, pid = new_hwnd, new_pid
+    return False, f"按 {key} ×{attempts} 轮后未见 {verify_texts}", hwnd, pid
 
 
 def _act_wait_text_absent(ctx: _StepActionContext) -> _StepActionResult:
@@ -2939,6 +3193,16 @@ def _act_wait_text_absent(ctx: _StepActionContext) -> _StepActionResult:
     started_ts = time.time()
     deadline = started_ts + timeout_sec
     next_progress_ts = started_ts + progress_log_sec
+    restart_enabled = bool(
+        (ctx.flow_cfg or {}).get("handle_game_restart_modal")
+        or step.get("handle_game_restart_modal")
+    )
+    restart_proc = str(
+        step.get("switch_window_to_process_on_appear")
+        or (ctx.flow_cfg or {}).get("switch_window_to_process_on_appear")
+        or ""
+    ).strip()
+    hwnd, pid = ctx.hwnd, ctx.pid
     absent_streak = 0
     polls = 0
     ctx.logger.info(
@@ -2949,18 +3213,39 @@ def _act_wait_text_absent(ctx: _StepActionContext) -> _StepActionResult:
     while True:
         beat_thread_heartbeat()
         if _stop_requested(ctx.stop_check):
-            return False, "用户已请求停止", ctx.hwnd, ctx.pid
-        rect = _window_rect(ctx.hwnd)
+            return False, "用户已请求停止", hwnd, pid
+        rect = _window_rect(hwnd)
         if not rect or rect[0] <= -30000:
             # 最小化（-32000 占位）/ 已关闭时 OCR 必然空手而归，那不是「下载完了」，
             # 不能当消失放行，直接如实失败（上层重跑时会重新 focus/还原窗口）。
-            return False, "游戏窗口不可用（已关闭或最小化），无法确认下载状态", ctx.hwnd, ctx.pid
+            return False, "游戏窗口不可用（已关闭或最小化），无法确认下载状态", hwnd, pid
         polls += 1
-        if done_texts and _ocr_locate_in_window(ctx.logger, ctx.hwnd, done_texts) is not None:
+        if restart_enabled:
+            handled, new_hwnd, new_pid, restarted = _handle_wuwa_game_restart_modal(
+                ctx.logger,
+                hwnd,
+                pid,
+                ctx.flow_key,
+                restart_process_name=restart_proc,
+                stop_check=ctx.stop_check,
+            )
+            if handled:
+                absent_streak = 0
+                if restarted:
+                    hwnd, pid = new_hwnd, new_pid
+                    _focus_window(hwnd)
+                if time.time() >= deadline:
+                    return False, (
+                        f"等待超时({int(time.time() - started_ts)}s)：{absent_texts or done_texts} "
+                        f"仍未达成（查 {polls} 轮）"
+                    ), hwnd, pid
+                time.sleep(poll_sec)
+                continue
+        if done_texts and _ocr_locate_in_window(ctx.logger, hwnd, done_texts) is not None:
             ctx.logger.info('[%s] 步骤%s完成标志出现: %s', ctx.flow_key, ctx.step_no, done_texts)
-            return True, f"界面就绪（完成标志 {done_texts}）", ctx.hwnd, ctx.pid
+            return True, f"界面就绪（完成标志 {done_texts}）", hwnd, pid
         if absent_texts:
-            absent_hit = _ocr_locate_in_window(ctx.logger, ctx.hwnd, absent_texts) is not None
+            absent_hit = _ocr_locate_in_window(ctx.logger, hwnd, absent_texts) is not None
             if absent_hit:
                 absent_streak = 0
             else:
@@ -2971,13 +3256,13 @@ def _act_wait_text_absent(ctx: _StepActionContext) -> _StepActionResult:
                         ctx.flow_key, ctx.step_no, ctx.name, absent_texts, absent_streak,
                         int(time.time() - started_ts), polls,
                     )
-                    return True, f"界面就绪（{absent_texts} 已消失）", ctx.hwnd, ctx.pid
+                    return True, f"界面就绪（{absent_texts} 已消失）", hwnd, pid
         # 只配 done_texts 时没有「消失」判据，等不到就一路轮询到超时，绝不提前放行。
         if time.time() >= deadline:
             return False, (
                 f"等待超时({int(time.time() - started_ts)}s)：{absent_texts or done_texts} "
                 f"仍未达成（查 {polls} 轮）"
-            ), ctx.hwnd, ctx.pid
+            ), hwnd, pid
         if time.time() >= next_progress_ts:
             ctx.logger.info(
                 '[%s] 步骤%s仍在等 %s 消失（已等 %ds）', ctx.flow_key, ctx.step_no,
@@ -3158,6 +3443,7 @@ def _dispatch_step_action(
     launched_after: float = 0.0,
     steps_hit_ts: Optional[Dict[str, float]] = None,
     flow_started_ts: float = 0.0,
+    flow_cfg: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str, int, Optional[int]]:
     """执行内建动作步骤（采购/兑换/进入主界面/羊毛领取/日志核验）。
 
@@ -3190,6 +3476,7 @@ def _dispatch_step_action(
         launched_after=launched_after,
         steps_hit_ts=steps_hit_ts,
         flow_started_ts=flow_started_ts,
+        flow_cfg=flow_cfg,
     )
     # 2026-12-13 #802/#804：内建动作抛异常时，模块自己的取证点多半在 return 路径上，
     # 异常会直接穿过去（日课看板就是二元解包当场炸，_record_failure 一行没跑）。这里是
@@ -3811,10 +4098,9 @@ def _run_uia_close(
     except ImportError as exc:
         logger.debug('[%s] 遮罩兜底：uia_close 缺 comtypes 依赖，跳过: %s', flow_key, exc)
         return False
-    try:
+    # 已初始化/初始化失败都让后续调用自己暴露
+    with contextlib.suppress(Exception):
         comtypes.CoInitialize()
-    except Exception:  # noqa: BLE001 - 已初始化/初始化失败都让后续调用自己暴露
-        pass
     try:
         comtypes.client.GetModule("UIAutomationCore.dll")
         import comtypes.gen.UIAutomationClient as UIAC
@@ -4058,10 +4344,7 @@ def _overlay_guard_detected(
     hits: List[str] = []
     if texts:
         try:
-            if band:
-                hits = _overlay_signature_hits(logger, hwnd, texts, band=band)
-            else:
-                hits = _overlay_signature_hits(logger, hwnd, texts)
+            hits = _overlay_signature_hits(logger, hwnd, texts, band=band) if band else _overlay_signature_hits(logger, hwnd, texts)
         except Exception as exc:  # noqa: BLE001 - OCR 探测失败按未命中继续看模板
             logger.debug('[%s] 遮罩特征扫描失败: %s', flow_key, exc)
             hits = []
@@ -4333,7 +4616,7 @@ class _StepLocateResult:
     stopped: bool = False
 
 
-def _locate_step_target(
+def _locate_step_target(  # noqa: C901
     logger: logging.Logger,
     flow_key: str,
     cfg: Dict[str, Any],
@@ -4412,6 +4695,27 @@ def _locate_step_target(
                 _handle_wuwa_launcher_update_modal(
                     logger, pid, flow_key, stop_check=stop_check
                 )
+            # 鸣潮游戏内热更重启提示模态框守卫（仅在非 _BUILTIN_ACTIONS 的定位轮询
+            # 里触发；press_key / wait_text_absent 在各自循环内调用，避免首轮双扫 OCR）。
+            if cfg.get("handle_game_restart_modal") and spec.action not in _BUILTIN_ACTIONS:
+                restart_proc = str(
+                    step.get("switch_window_to_process_on_appear")
+                    or cfg.get("switch_window_to_process_on_appear")
+                    or ""
+                ).strip()
+                handled, new_hwnd, new_pid, restarted = _handle_wuwa_game_restart_modal(
+                    logger,
+                    hwnd,
+                    pid,
+                    flow_key,
+                    restart_process_name=restart_proc,
+                    stop_check=stop_check,
+                )
+                if handled and restarted:
+                    hwnd, pid = new_hwnd, new_pid
+                    local_region = None
+                    step_local_region.pop(spec.index, None)
+                    window_dead_since = None
             # 等待期间目标进程自启（2026-12-03）：NTE_MONTHLY 点完
             # 「开始更新」后游戏本体自启并全屏盖住启动器，继续锚在被
             # 盖住的启动器上只会模板永不命中 + OCR 全盲拒绝识别，
@@ -4577,7 +4881,7 @@ def _locate_step_target(
                 # 等待途中出现弹窗（如绝区零月卡「今日到账」）：点掉后继续等
                 # 目标，不算步骤命中（center 复位，同一超时窗口内继续轮询）。
                 # 必须前台短按住点击：绝区零只吃前台真实点击（2026-11-04 实机）。
-                raw_dismiss_hold = step.get("click_hold_sec", cfg.get("click_hold_sec", None))
+                raw_dismiss_hold = step.get("click_hold_sec", cfg.get("click_hold_sec"))
                 try:
                     dismiss_hold = (
                         None if raw_dismiss_hold is None else max(0.0, float(raw_dismiss_hold))
@@ -4686,7 +4990,7 @@ def _click_step_target(
         center = settled_center
     # 2026-11-04：所有前台点击默认极短按住（见 DEFAULT_CLICK_HOLD_SEC）。
     # 未配置 → None 用全局默认；显式 0 → 瞬时；>0 → 指定时长（绝区零 0.08）。
-    raw_hold = step.get("click_hold_sec", cfg.get("click_hold_sec", None))
+    raw_hold = step.get("click_hold_sec", cfg.get("click_hold_sec"))
     try:
         hold_sec = None if raw_hold is None else max(0.0, float(raw_hold))
     except (TypeError, ValueError):
@@ -4853,7 +5157,7 @@ def _capture_log_panel_progress(
         safe_debug(logger, "[%s] 日志面板取证异常（忽略）: %s", flow_key, exc)
 
 
-def run_flow(
+def run_flow(  # noqa: C901
     logger: logging.Logger,
     flow_key: str,
     stop_after_step: Optional[str] = None,
@@ -5409,6 +5713,7 @@ def run_flow(
             elif spec.action == "wait_process":
                 logger.info('[%s] 目标进程已出现: %s', flow_key, spec.process_name)
             elif spec.action in _BUILTIN_ACTIONS:
+                prev_hwnd = hwnd
                 dispatch_ok, dispatch_msg, hwnd, pid = _dispatch_step_action(
                     logger=logger,
                     flow_key=flow_key,
@@ -5425,7 +5730,10 @@ def run_flow(
                     launched_after=launch_ts,
                     steps_hit_ts=steps_hit_ts,
                     flow_started_ts=flow_started_ts,
+                    flow_cfg=cfg,
                 )
+                if hwnd != prev_hwnd:
+                    step_local_region.pop(i, None)
                 if not dispatch_ok:
                     if "用户停止" in str(dispatch_msg):
                         # 用户主动停止不是故障：只留一行日志，不写 flow_failures

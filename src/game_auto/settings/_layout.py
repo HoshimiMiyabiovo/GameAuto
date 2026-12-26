@@ -70,9 +70,20 @@ def is_production_data_path(path) -> bool:
         return False
 
 
+def is_production_config_path(path) -> bool:
+    """path 是否指向生产配置文件（app_config.json 或其 .bak 自动备份）。"""
+    try:
+        resolved = Path(str(path)).resolve()
+        prod = APP_CONFIG_PATH.resolve()
+        bak = Path(f"{APP_CONFIG_PATH}.bak").resolve()
+        return resolved in (prod, bak)
+    except Exception:
+        return False
+
+
 def windows_fonts_dir() -> str:
     """Windows 字体目录（<SystemRoot>\\Fonts；SystemRoot 缺失/为空回退 C:\\Windows）。"""
-    return os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "Fonts")
+    return os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "Fonts")  # noqa: SIM112 - 测试按 SystemRoot 打桩
 
 
 LOG_DIR = DATA_DIR / "logs"
@@ -108,6 +119,7 @@ ENDFIELD_SKLAND_CACHE = CACHE_DIR / "endfield_skland.json"
 NTE_PROFILE_CACHE = CACHE_DIR / "nte_profile.json"
 WUWA_DAILY_CACHE = CACHE_DIR / "wuwa_daily.json"
 GAME_ACTIVITIES_CACHE = CACHE_DIR / "game_activities.json"
+GAME_ACTIVITIES_STATE_FILE = CACHE_DIR / "game_activities_state.json"
 NTE_TAJIDUO_GACHA_DIR = CACHE_DIR / "nte_tajiduo_gacha"
 AZUR_GACHA_CAPTURE_DIR = CACHE_DIR / "azur_gacha_capture"
 BAIJING_VERIFY_DIR = ARTIFACTS_DIR / "baijing_verify"

@@ -33,25 +33,29 @@ from typing import Dict, List, Optional, Tuple
 
 import pyautogui
 
-from .baijing_daily import (
+from .baijing_common import (
+    _abs_region,
+    _capture_daily_list_snapshot,
+    _click_ratio,
+    _dismiss_overlay,
+    _ensure_window,
+    _ocr_best_match,
+    _stopped,
+    _wait_page_markers,
+    read_dialog_total,
+)
+from .baijing_core import _focus_game_window, _window_region, detect_baijing_main_ui
+from .baijing_retail import (
     SHOP_BUY_FALLBACK,
     SHOP_DIALOG_BUY_REGION,
     SHOP_DIALOG_BUY_TEXTS,
     SHOP_DIALOG_MARKERS,
     SHOP_DIALOG_REGION,
     SHOP_MAX_QTY_FALLBACK,
-    _click_ratio,
-    _dismiss_overlay,
-    _ensure_window,
     _leave_retail_shop,
-    _ocr_best_match,
     _open_retail_shop,
-    _stopped,
-    _wait_page_markers,
     _wait_purchase_settled,
 )
-from .baijing_common import _abs_region, _capture_daily_list_snapshot, read_dialog_total
-from .baijing_flow import _focus_game_window, _window_region, detect_baijing_main_ui
 from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text, ocr_window_content
 
@@ -116,7 +120,7 @@ def _target_price(target: Dict) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
-def _read_shop_state(
+def _read_shop_state(  # noqa: C901
     logger: logging.Logger, hwnd, target: Optional[Dict] = None
 ) -> Dict:
     """OCR 一帧，取顶栏货币数值与目标卡「剩余N件」/已购标记，供成交前后比对。"""
@@ -203,7 +207,7 @@ def _verify_purchase(
     bc = before.get("currency") or []
     ac = after.get("currency") or []
     if len(bc) == len(ac) and bc:
-        for b, a in zip(bc, ac):
+        for b, a in zip(bc, ac, strict=False):
             if b - a >= need:
                 logger.info(
                     '[白荆回廊·俱乐部商店] 成交校验通过（货币 %s → %s，单价 %s）', b, a, price
@@ -375,14 +379,12 @@ def _open_club_store(logger: logging.Logger, hwnd, stop_check=None) -> bool:
     else:
         logger.warning("[白荆回廊·俱乐部商店] 左列未找到「俱乐部商店」")
         return False
-    if not _sleep(2.0, stop_check):
-        return False
     # 「俱乐部商店」这四个字在整个商店页都在（左侧功能列），只能当「已进商店页」的
     # 弱标志；真正确认靠后面能否扫到商品卡片。
-    return True
+    return _sleep(2.0, stop_check)
 
 
-def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
+def buy_club_store_all(logger: logging.Logger, hwnd, stop_check=None) -> Dict:  # noqa: C901
     """俱乐部商店全量购买（每周刷新）。返回结果字典。
 
     {"status": success|already|failed|skipped, "purchased": n,

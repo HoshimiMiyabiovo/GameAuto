@@ -16,6 +16,7 @@ import winreg
 
 from game_auto.runtime.child_session import protocol
 from game_auto.services.file_ownership import ensure_owner_full_control
+import contextlib
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 DEFAULT_RESOLUTION = (1920, 1080)
@@ -243,10 +244,8 @@ class StartupAppsLogonGuard:
             try:
                 with winreg.OpenKey(root, _EXPLORER_POLICIES_KEY, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
                     if previous is None:
-                        try:
+                        with contextlib.suppress(FileNotFoundError):
                             winreg.DeleteValue(key, value_name)
-                        except FileNotFoundError:
-                            pass
                     else:
                         winreg.SetValueEx(key, value_name, 0, winreg.REG_DWORD, int(previous))
             except OSError:

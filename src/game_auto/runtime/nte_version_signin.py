@@ -371,7 +371,7 @@ def _open_event_page(
     return False, f"尝试 {OPEN_ATTEMPTS} 次仍未能打开 F4「活动」页面", None, None, None
 
 
-def _select_signin_tab(
+def _select_signin_tab(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     label: str,

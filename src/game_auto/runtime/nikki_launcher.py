@@ -682,7 +682,7 @@ def _exit_instance_dialog(logger, hwnd: int, stop_check=None) -> bool:
     return False
 
 
-def _wait_main(logger, hwnd: int, scales, confidences, step, stop_check):
+def _wait_main(logger, hwnd: int, scales, confidences, step, stop_check):  # noqa: C901
     """返回 (phase, message)，phase: ok/closed/stopped/timeout。"""
     timeout = int(step.get("loading_timeout_sec", 240))
     end = time.time() + max(1, timeout)

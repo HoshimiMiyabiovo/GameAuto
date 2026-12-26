@@ -78,10 +78,13 @@ def _builtin_okww_candidates(app_cfg: Dict, data_dir: Path) -> List[Path]:
     module_cfg = app_cfg.get("module_mode") if isinstance(app_cfg, dict) else {}
     module_cfg = module_cfg if isinstance(module_cfg, dict) else {}
     runtime_root = Path(str(module_cfg.get("runtime_root") or "").strip() or ".")
-    if runtime_root.name.lower() == "working" and runtime_root.parent.name.lower() == "ok-ww":
-        # <安装根>/data/apps/ok-ww/working → parents[3] 是安装根
-        if len(runtime_root.parents) >= 4:
-            add(runtime_root.parents[3])
+    # <安装根>/data/apps/ok-ww/working → parents[3] 是安装根
+    if (
+        runtime_root.name.lower() == "working"
+        and runtime_root.parent.name.lower() == "ok-ww"
+        and len(runtime_root.parents) >= 4
+    ):
+        add(runtime_root.parents[3])
 
     okww_dir = data_root / "okww"
     if okww_dir.is_dir():
@@ -330,9 +333,8 @@ def _find_module_script_gui_pids(
             if str(name or "").strip().lower() not in ("python.exe", "pythonw.exe"):
                 continue
             cmdline = " ".join(proc.cmdline() or [])
-            if _is_module_script_gui_process(name, cmdline, paths):
-                if proc.pid not in pids:
-                    pids.append(proc.pid)
+            if _is_module_script_gui_process(name, cmdline, paths) and proc.pid not in pids:
+                pids.append(proc.pid)
         except Exception:
             continue
     return pids

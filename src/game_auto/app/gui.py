@@ -1,3 +1,4 @@
+import contextlib
 import ctypes
 import logging
 import os
@@ -90,7 +91,7 @@ def main():
         raise
 
 
-def _launch_qml_ui(dep_report=None) -> None:
+def _launch_qml_ui(dep_report=None) -> None:  # noqa: C901
     """内联 QML 初始化，避免 python -m 跨模块导入链导致资源加载异常。"""
     ui_logger = logging.getLogger("GameAutomation.UI")
 
@@ -257,7 +258,7 @@ def _launch_qml_ui(dep_report=None) -> None:
     QTimer.singleShot(3000, _report_dep_result)
 
     # ── 退出清理：停止后台自动化任务，防止子进程残留导致终端不释放 ──
-    def _cleanup_on_quit():
+    def _cleanup_on_quit():  # noqa: C901
         ui_logger.info("[退出] 开始清理资源...")
         # os._exit 跳过 atexit，热键钩子必须在这里显式注销，否则残留低级键盘钩子
         try:
@@ -341,12 +342,10 @@ def _launch_qml_ui(dep_report=None) -> None:
                 ui_logger.info("[退出] 已回收 WebUI 控制器常驻 runner")
         except Exception as exc:
             ui_logger.warning("[退出] 回收 WebUI 控制器常驻 runner 异常: %s", exc)
-        try:
+        # 日志基础设施清理阶段，记录会递归
+        with contextlib.suppress(Exception):
             # 移除日志 handler 防止 Qt 对象被回收后回调崩溃
             game_logger.removeHandler(ui_log_handler)
-        except Exception:
-            # 日志基础设施清理阶段，记录会递归
-            pass
         # os._exit 同样会跳过下面这两个 atexit 钩子（审计 P2/P3）：不 unpin 的
         # 话录制中退出会让目标窗口永久 topmost（历史事故形态）；不停
         # QueueListener 的话队列里最后几行日志（含"[退出]"）会丢
@@ -364,11 +363,9 @@ def _launch_qml_ui(dep_report=None) -> None:
         # 强制刷新所有日志 handler，确保退出前日志落盘
         for _logger in (logging.getLogger(), logging.getLogger("GameAutomation")):
             for h in _logger.handlers:
-                try:
+                # 正在刷新日志 handler，不能记录，否则递归
+                with contextlib.suppress(Exception):
                     h.flush()
-                except Exception:
-                    # 正在刷新日志 handler，不能记录，否则递归
-                    pass
         # 实例锁必须最后释放：受控重启拉起的新进程正轮询等待这把锁，等热键/置顶/
         # 日志/QueueListener 全部收尾后才允许它启动。os._exit 会跳过 atexit，
         # 所以这里必须显式解锁，否则下次启动会误判为"已有实例在运行"。

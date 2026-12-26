@@ -382,7 +382,7 @@ def _match_extra_keyword(block: list[str], keywords: list[str]) -> str | None:
     return None
 
 
-def part_a(root: Path, apply: bool) -> bool:
+def part_a(root: Path, apply: bool) -> bool:  # noqa: C901
     src = root / "docs/conventions/04-game-flows.md"
     outdir = root / "docs/conventions/04-game-flows"
     rewrites: dict[str, str] = {}

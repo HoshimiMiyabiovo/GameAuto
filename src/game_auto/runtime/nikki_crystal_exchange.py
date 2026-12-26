@@ -123,9 +123,8 @@ def _exchange_crystals(logger: logging.Logger, hwnd: int, stop_check=None) -> st
         entry = _pick(items, (EXCHANGE_TITLE,), min_conf=0.5, region=_abs_region(rect, STAGE_MENU_REGION))
         if entry:
             break
-        if attempt < 3:
-            if not _sleep(1.2, stop_check):
-                return '用户停止'
+        if attempt < 3 and not _sleep(1.2, stop_check):
+            return '用户停止'
     if not entry:
         _record_failure(logger, "晶石兑换-入口", "搭配赛页未找到左侧「晶石兑换」", hwnd, items)
         return "未找到「晶石兑换」入口"

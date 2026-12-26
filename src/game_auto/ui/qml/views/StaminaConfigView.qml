@@ -25,6 +25,8 @@ Item {
     // 周期门控流程（月商店/周常/版本）开关：2026-12-21 从自动化主页迁来，
     // 统一在「一条龙配置」页改；主页只留开启/顺序/启动方式/运行选项。
     property var periodicFlows: []
+    // 纯外部脚本负责的只读周期监控（ok-sp 白银之城每月商店、三月七/OneDragon 周常等）
+    property var externalPeriodicItems: []
     // 页签：0 = 游戏一条龙配置；1 = 随日常自动执行（月商店/周常）
     property int pageTab: 0
     property bool showTips: false
@@ -33,6 +35,63 @@ Item {
     property string statusText: ""
     property bool statusError: false
     property int selectedIndex: 0
+    property string gameSearchQuery: ""
+
+    readonly property var filteredConfigs: {
+        var list = configs || []
+        var q = String(gameSearchQuery || "").trim().toLowerCase()
+        var out = []
+        for (var i = 0; i < list.length; i++) {
+            var item = list[i]
+            if (!item) continue
+            var hay = (String(item.display_name || "") + " " + String(item.game_key || "") + " " + String(item.app_key || "")).toLowerCase()
+            if (!q || hay.indexOf(q) >= 0) {
+                out.push({ cfg: item, origIndex: i })
+            }
+        }
+        return out
+    }
+
+    function applyPendingTarget(optAppKey, optTabIdx) {
+        var win = Application.window
+        var hasExplicit = (optAppKey !== undefined || optTabIdx !== undefined)
+        var wantApp = hasExplicit ? String(optAppKey || "") : ((win && win.pendingStaminaAppKey !== undefined) ? String(win.pendingStaminaAppKey || "") : "")
+        var wantTab = hasExplicit ? Number(optTabIdx) : ((win && win.pendingStaminaTab !== undefined) ? Number(win.pendingStaminaTab) : -1)
+        if (!wantApp && wantTab !== 0 && wantTab !== 1) return
+
+        if (wantTab === 0 || wantTab === 1) {
+            root.pageTab = wantTab
+        }
+        if (wantApp && configs && configs.length > 0) {
+            for (var i = 0; i < configs.length; i++) {
+                var c = configs[i]
+                if (!c) continue
+                if (String(c.app_key || "") === wantApp || String(c.game_key || "") === wantApp) {
+                    root.selectedIndex = i
+                    root.pageTab = (wantTab === 1) ? 1 : 0
+                    break
+                }
+            }
+        }
+        if (win && win.pendingStaminaAppKey !== undefined) {
+            win.pendingStaminaAppKey = ""
+            win.pendingStaminaTab = -1
+        }
+    }
+
+    function revertActiveGameDrafts() {
+        if (!activeGameKey) return
+        clearGameDrafts(activeGameKey)
+        if (activeFieldModel) {
+            var list = Array.isArray(activeFieldModel) ? activeFieldModel : [activeFieldModel]
+            for (var mi = 0; mi < list.length; mi++) {
+                var fm = list[mi]
+                if (!fm) continue
+                for (var j = 0; j < fm.count; j++) fm.setProperty(j, "dirty", false)
+            }
+        }
+        loadConfigs()
+    }
 
     // 底部固定栏绑定的当前活动卡片引用（由 visibleConfigs 的单卡片 delegate 注册）
     property var activeCard: null
@@ -154,6 +213,7 @@ Item {
         }
         loadPeriodicFlows()
         loading = false
+        applyPendingTarget()
     }
 
     function loadPeriodicFlows() {
@@ -164,6 +224,15 @@ Item {
             rows = []
         }
         periodicFlows = Array.isArray(rows) ? rows : []
+        var ext = []
+        if (typeof bridge.getExternalPeriodicStatus === "function") {
+            try {
+                ext = JSON.parse(bridge.getExternalPeriodicStatus() || "[]")
+            } catch (e) {
+                ext = []
+            }
+        }
+        externalPeriodicItems = Array.isArray(ext) ? ext : []
     }
 
     // 周期流程开关切换后同步本地 flows（QVariantList 值语义：整体重建再赋回），
@@ -254,6 +323,9 @@ Item {
     }
 
     Component.onCompleted: loadConfigs()
+    onVisibleChanged: {
+        if (visible) applyPendingTarget()
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -442,129 +514,212 @@ Item {
             Item { Layout.fillWidth: true }
         }
 
-        // ── 页签 0：游戏一条龙配置 ──
-        ColumnLayout {
+        // ── 页签 0：Master-Detail 左右分栏（借鉴图 2：左侧筛选游戏列表 + 右侧配置卡片）──
+        GridLayout {
             visible: root.pageTab === 0
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 12
+            columns: root.width >= 820 ? 2 : 1
+            columnSpacing: 12
+            rowSpacing: 12
 
-            // 二级游戏选择器：中性浅灰胶囊 + 游戏图标（不再满屏绿框）
-            Flow {
-                Layout.fillWidth: true
-                spacing: 8
+            // 左栏：搜索筛选 + 游戏分组列表
+            Rectangle {
+                Layout.preferredWidth: root.width >= 820 ? 264 : -1
+                Layout.fillWidth: root.width < 820
+                Layout.fillHeight: root.width >= 820
+                Layout.preferredHeight: root.width < 820 ? 210 : -1
+                radius: 12
+                color: Theme.bgSurface
+                border.color: Theme.border
+                border.width: 1
 
-                Repeater {
-                    objectName: "staminaGameSelector"
-                    model: root.configs
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
 
-                    Rectangle {
-                        id: gamePill
-                        readonly property bool selected: index === root.selectedIndex
-                        readonly property var parts: root.splitDisplayName(modelData ? modelData.display_name : "")
-                        readonly property string iconUri: (modelData && modelData.icon_path) ? String(modelData.icon_path) : ""
-                        readonly property bool isRunning: !!(modelData && modelData.running)
-                        readonly property bool isDirty: root.fieldDrafts !== null && root.hasGameDraft(modelData ? modelData.game_key : "")
+                    HusInput {
+                        id: staminaSearchInput
+                        objectName: "staminaSearchInput"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        iconSource: HusIcon.SearchOutlined
+                        clearEnabled: true
+                        placeholderText: "筛选游戏或脚本"
+                        font.pixelSize: root.fsPx(12)
+                        onTextChanged: root.gameSearchQuery = text
+                    }
 
-                        implicitWidth: pillRow.implicitWidth + 18
-                        implicitHeight: 34
-                        radius: 9
-                        color: selected
-                               ? Theme.bgSelected
-                               : (pillArea.containsMouse ? Theme.bgHover : Theme.bgSurface)
-                        border.color: selected
-                                      ? Theme.accent
-                                      : (pillArea.containsMouse ? Theme.borderStrong : Theme.border)
-                        border.width: 1
-
-                        Row {
-                            id: pillRow
-                            anchors.centerIn: parent
-                            spacing: 6
-
-                            Rectangle {
-                                width: 20
-                                height: 20
-                                radius: 5
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: gamePill.iconUri !== ""
-                                       ? "transparent"
-                                       : (gamePill.selected ? "#d1fae5" : Theme.bgSubtle)
-
-                                HusText {
-                                    anchors.centerIn: parent
-                                    visible: gamePill.iconUri === ""
-                                    text: gamePill.parts.main.charAt(0)
-                                    font.pixelSize: 11
-                                    font.bold: true
-                                    color: gamePill.selected ? Theme.accentStrong : Theme.textSecondary
-                                }
-                                Image {
-                                    anchors.fill: parent
-                                    visible: gamePill.iconUri !== ""
-                                    source: gamePill.iconUri
-                                    fillMode: Image.PreserveAspectCrop
-                                    sourceSize: Qt.size(
-                                        Math.round(20 * Math.max(1, Screen.devicePixelRatio)),
-                                        Math.round(20 * Math.max(1, Screen.devicePixelRatio))
-                                    )
-                                    asynchronous: true
-                                    cache: true
-                                    smooth: true
-                                    mipmap: true
-                                }
-                            }
-
-                            HusText {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: gamePill.parts.main
-                                font.pixelSize: root.fsPx(13)
-                                font.bold: gamePill.selected
-                                color: gamePill.selected ? Theme.accentStrong : Theme.text
-                            }
-
-                            HusText {
-                                anchors.verticalCenter: parent.verticalCenter
-                                visible: gamePill.parts.sub !== ""
-                                text: gamePill.parts.sub
-                                font.pixelSize: Math.max(11, root.fsPx(11))
-                                color: gamePill.selected ? Theme.accent : Theme.textTertiary
-                            }
-
-                            Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                visible: gamePill.isRunning || gamePill.isDirty
-                                width: 6
-                                height: 6
-                                radius: 3
-                                color: Theme.warning
-                            }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 4
+                        Layout.rightMargin: 4
+                        HusText {
+                            Layout.fillWidth: true
+                            text: "脚本配置"
+                            font.pixelSize: 11
+                            font.bold: true
+                            color: Theme.textTertiary
                         }
+                        HusText {
+                            text: root.filteredConfigs.length + " / " + root.configs.length + " 项"
+                            font.pixelSize: 11
+                            color: Theme.textTertiary
+                        }
+                    }
 
-                        MouseArea {
-                            id: pillArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            enabled: !root.saving
-                            onClicked: root.selectedIndex = index
+                    ScrollView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        contentWidth: availableWidth
+
+                        ColumnLayout {
+                            width: parent.width
+                            spacing: 4
+
+                            Repeater {
+                                objectName: "staminaGameSelector"
+                                model: root.filteredConfigs
+
+                                delegate: Rectangle {
+                                    id: gamePill
+                                    required property var modelData
+                                    readonly property var cfg: modelData.cfg || ({})
+                                    readonly property int origIndex: modelData.origIndex
+                                    readonly property bool selected: origIndex === root.selectedIndex
+                                    readonly property var parts: root.splitDisplayName(cfg.display_name || "")
+                                    readonly property string iconUri: cfg.icon_path ? String(cfg.icon_path) : ""
+                                    readonly property bool isRunning: !!cfg.running
+                                    readonly property bool isDirty: root.fieldDrafts !== null && root.hasGameDraft(cfg.game_key || "")
+
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 50
+                                    radius: 9
+                                    color: selected
+                                           ? Theme.bgSelected
+                                           : (pillArea.containsMouse ? Theme.bgHover : "transparent")
+                                    border.color: selected
+                                                  ? Theme.accentSoftBorder
+                                                  : "transparent"
+                                    border.width: 1
+
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.leftMargin: 3
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 3
+                                        height: 22
+                                        radius: 2
+                                        color: Theme.accent
+                                        visible: gamePill.selected
+                                    }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 11
+                                        anchors.rightMargin: 10
+                                        spacing: 9
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 28
+                                            Layout.preferredHeight: 28
+                                            radius: 7
+                                            color: gamePill.iconUri !== ""
+                                                   ? "transparent"
+                                                   : (gamePill.selected ? "#d1fae5" : Theme.bgSubtle)
+
+                                            HusText {
+                                                anchors.centerIn: parent
+                                                visible: gamePill.iconUri === ""
+                                                text: gamePill.parts.main.charAt(0)
+                                                font.pixelSize: 12
+                                                font.bold: true
+                                                color: gamePill.selected ? Theme.accentStrong : Theme.textSecondary
+                                            }
+                                            Image {
+                                                anchors.fill: parent
+                                                visible: gamePill.iconUri !== ""
+                                                source: gamePill.iconUri
+                                                fillMode: Image.PreserveAspectCrop
+                                                sourceSize: Qt.size(
+                                                    Math.round(28 * Math.max(1, Screen.devicePixelRatio)),
+                                                    Math.round(28 * Math.max(1, Screen.devicePixelRatio))
+                                                )
+                                                asynchronous: true
+                                                cache: true
+                                                smooth: true
+                                                mipmap: true
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            HusText {
+                                                Layout.fillWidth: true
+                                                text: gamePill.parts.main
+                                                font.pixelSize: root.fsPx(13)
+                                                font.bold: gamePill.selected
+                                                color: gamePill.selected ? Theme.accentStrong : Theme.text
+                                                elide: Text.ElideRight
+                                            }
+                                            HusText {
+                                                Layout.fillWidth: true
+                                                text: gamePill.isRunning
+                                                      ? "运行中（已锁定）"
+                                                      : (gamePill.isDirty ? "有未保存修改" : (gamePill.parts.sub || "脚本配置"))
+                                                font.pixelSize: 11
+                                                color: (gamePill.isRunning || gamePill.isDirty)
+                                                       ? Theme.warning
+                                                       : Theme.textTertiary
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            visible: gamePill.isRunning || gamePill.isDirty
+                                            implicitWidth: 7
+                                            implicitHeight: 7
+                                            radius: 4
+                                            color: Theme.warning
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: pillArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        enabled: !root.saving
+                                        onClicked: root.selectedIndex = gamePill.origIndex
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            ListView {
-                id: cardList
-                objectName: "staminaCardList"
+            // 右栏：当前游戏配置卡片 + 底部操作栏
+            ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                clip: true
-                spacing: 14
-                cacheBuffer: 100
-                // 只渲染当前游戏的一张卡；不复用 delegate，草稿已存到页面级。
-                reuseItems: false
-                model: root.visibleConfigs
-                ScrollBar.vertical: ScrollBar {}
+                spacing: 10
+
+                ListView {
+                    id: cardList
+                    objectName: "staminaCardList"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 14
+                    cacheBuffer: 100
+                    // 只渲染当前游戏的一张卡；不复用 delegate，草稿已存到页面级。
+                    reuseItems: false
+                    model: root.visibleConfigs
+                    ScrollBar.vertical: ScrollBar {}
 
                 delegate: HusCard {
                     id: gameCard
@@ -884,6 +1039,100 @@ Item {
                                           ? HusTag.State_Error
                                           : (gameCard.locked ? HusTag.State_Warning : HusTag.State_Processing)
                             }
+
+                            HusButton {
+                                objectName: "staminaRunSingleBtn"
+                                text: "立即运行"
+                                type: HusButton.Type_Primary
+                                enabled: !gameCard.locked && !bridge.isRunning
+                                         && typeof bridge.runSingleApp === "function"
+                                         && !!(gameCard.gameData && gameCard.gameData.app_key)
+                                onClicked: {
+                                    bridge.runSingleApp(String(gameCard.gameData.app_key || ""), "", false)
+                                }
+                            }
+                        }
+
+                        // ── 1 → 2 → 3 执行阶段指引条（借鉴图 2）──
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: stageRow.implicitHeight + 14
+                            radius: 9
+                            color: Theme.bgSurface
+                            border.color: Theme.hairline
+                            border.width: 1
+
+                            Flow {
+                                id: stageRow
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                spacing: 12
+
+                                Row {
+                                    spacing: 6
+                                    Rectangle {
+                                        width: 18; height: 18; radius: 9
+                                        color: Theme.accent
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        HusText { anchors.centerIn: parent; text: "1"; font.pixelSize: 10; font.bold: true; color: "#ffffff" }
+                                    }
+                                    HusText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "一条龙任务" + (gameCard.boolCount > 0 ? "（" + gameCard.enabledCount + "/" + gameCard.boolCount + " 已开）" : "")
+                                        font.pixelSize: root.fsPx(12)
+                                        color: Theme.text
+                                    }
+                                }
+                                HusText { text: "→"; color: Theme.textTertiary; font.pixelSize: 12 }
+                                Row {
+                                    spacing: 6
+                                    Rectangle {
+                                        width: 18; height: 18; radius: 9
+                                        color: Theme.accent
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        HusText { anchors.centerIn: parent; text: "2"; font.pixelSize: 10; font.bold: true; color: "#ffffff" }
+                                    }
+                                    HusText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "刷本与体力参数"
+                                        font.pixelSize: root.fsPx(12)
+                                        color: Theme.text
+                                    }
+                                }
+                                HusText { text: "→"; color: Theme.textTertiary; font.pixelSize: 12 }
+                                Row {
+                                    spacing: 6
+                                    Rectangle {
+                                        width: 18; height: 18; radius: 9
+                                        color: Theme.bgSubtle
+                                        border.color: Theme.border
+                                        border.width: 1
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        HusText { anchors.centerIn: parent; text: "3"; font.pixelSize: 10; font.bold: true; color: Theme.textSecondary }
+                                    }
+                                    HusText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "随日常周期流程（月商店 / 周常）"
+                                        font.pixelSize: root.fsPx(12)
+                                        color: Theme.textSecondary
+                                    }
+                                    HusText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "去配置 >"
+                                        font.pixelSize: root.fsPx(11)
+                                        font.bold: true
+                                        color: Theme.accent
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.pageTab = 1
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // ── 一条龙任务分组：开关严格 3 等宽列，非布尔项通栏横向 ──
@@ -1054,6 +1303,14 @@ Item {
                     }
 
                     HusButton {
+                        visible: root.activeDirtyCount > 0
+                        text: "还原修改"
+                        type: HusButton.Type_Text
+                        enabled: !root.activeLocked && !root.saving
+                        onClicked: root.revertActiveGameDrafts()
+                    }
+
+                    HusButton {
                         text: "打开配置文件"
                         type: HusButton.Type_Outlined
                         enabled: !!(root.activePrimaryFile || (root.currentConfig && root.currentConfig.primary_file))
@@ -1076,6 +1333,7 @@ Item {
                     }
                 }
             }
+            }
         }
 
         // ── 随日常自动执行（周期门控流程开关；2026-12-21 从自动化主页迁来）──
@@ -1091,6 +1349,7 @@ Item {
                 uiScale: root.fs
                 running: bridge.isRunning
                 flows: root.periodicFlows
+                externalItems: root.externalPeriodicItems
                 onSwitchesChanged: function(payload) {
                     root.applyPeriodicPayload(payload)
                     bridge.savePeriodicSwitches(payload)
@@ -1228,13 +1487,25 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    HusText {
-                        text: tile.labelText
-                        font.pixelSize: root.fsPx(13)
-                        font.bold: tile.boolValue
-                        color: tile.boolValue ? Theme.accentStrong : root.cLabel
-                        wrapMode: Text.Wrap
+                    RowLayout {
                         Layout.fillWidth: true
+                        spacing: 6
+                        HusText {
+                            text: tile.labelText
+                            font.pixelSize: root.fsPx(13)
+                            font.bold: tile.boolValue
+                            color: tile.boolValue ? Theme.accentStrong : root.cLabel
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                        StatusPill {
+                            visible: tile.dirtyFlag
+                            text: "已修改"
+                            tone: "warning"
+                            showDot: true
+                            compact: true
+                            fontSize: 10
+                        }
                     }
                     HusText {
                         visible: !!tile.helpText
@@ -1264,13 +1535,25 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    HusText {
-                        text: tile.labelText
-                        font.pixelSize: root.fsPx(13)
-                        font.bold: tile.fullWidthFlag
-                        color: root.cLabel
-                        wrapMode: Text.Wrap
+                    RowLayout {
                         Layout.fillWidth: true
+                        spacing: 6
+                        HusText {
+                            text: tile.labelText
+                            font.pixelSize: root.fsPx(13)
+                            font.bold: tile.fullWidthFlag
+                            color: root.cLabel
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                        StatusPill {
+                            visible: tile.dirtyFlag
+                            text: "已修改"
+                            tone: "warning"
+                            showDot: true
+                            compact: true
+                            fontSize: 10
+                        }
                     }
                     HusText {
                         visible: !!tile.helpText

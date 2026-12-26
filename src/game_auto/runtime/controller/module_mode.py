@@ -206,7 +206,7 @@ class ModuleModeMixin:
             )
             if session is not None:
                 try:
-                    self.logger.error("[%s] runner 日志尾部:\n%s", self._module_display, session.log_tail(30))
+                    self.logger.error("[%s] runner 日志尾部:\n%s", self._module_display, session.log_tail(30))  # noqa: TRY400 - 记录 runner 日志尾部，不是异常堆栈
                 except Exception as exc:  # noqa: BLE001 - 取证失败不能覆盖真正的启动错误
                     # 读日志尾部只是附加证据，失败（文件被删/编码坏）不该让上面那条
                     # "启动失败" 变成另一条无关异常。

@@ -43,7 +43,7 @@ from .baijing_common import (
     _wheel_real,
 )
 from .baijing_scene import _ensure_main_ui, recover_scene
-from .baijing_flow import _focus_game_window, _window_region, detect_baijing_main_ui
+from .baijing_core import _focus_game_window, _window_region, detect_baijing_main_ui
 from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text, ocr_window_content
 
@@ -348,12 +348,10 @@ def _ensure_task_list_open(
     # 茶憩残留的休息室/关注特写里根本没有「任务」按钮，先按场景登记表离开再重开
     # （2026-10-26 12:51 实锤：不处理则每个任务都"重开失败→跳过"，整轮只剩 2/16）
     state, acted = recover_scene(logger, hwnd, stop_check=stop_check, context="重开任务列表")
-    if acted or state in ("main", "panel"):
-        if open_daily_task_list(logger, hwnd, stop_check=stop_check):
-            return _wait_task_list(logger, hwnd, timeout=timeout, stop_check=stop_check, snapshot=False)
-    if _ensure_main_ui(logger, hwnd, stop_check=stop_check):
-        if open_daily_task_list(logger, hwnd, stop_check=stop_check):
-            return _wait_task_list(logger, hwnd, timeout=timeout, stop_check=stop_check, snapshot=False)
+    if (acted or state in ("main", "panel")) and open_daily_task_list(logger, hwnd, stop_check=stop_check):
+        return _wait_task_list(logger, hwnd, timeout=timeout, stop_check=stop_check, snapshot=False)
+    if _ensure_main_ui(logger, hwnd, stop_check=stop_check) and open_daily_task_list(logger, hwnd, stop_check=stop_check):
+        return _wait_task_list(logger, hwnd, timeout=timeout, stop_check=stop_check, snapshot=False)
     return False
 
 
@@ -500,10 +498,7 @@ def scan_daily_task_states(
         # 滚动无效时不再烧后续屏——2026-10-18/19 的教训：pyautogui.scroll(-3)
         # 的 dwData 不足一格滚轮，6 屏 OCR 完全相同纯属浪费。
         region = _abs_region(hwnd, TASK_ROW_REGION)
-        if region:
-            scroll_pos = (region[0] + region[2] // 2, region[1] + region[3] // 2)
-        else:
-            scroll_pos = (960, 540)
+        scroll_pos = (region[0] + region[2] // 2, region[1] + region[3] // 2) if region else (960, 540)
         logger.info(
             '[白荆回廊·日常] 列表下滚 %s 格 @ %s', abs(TASK_SCROLL_STEPS), scroll_pos
         )
@@ -672,7 +667,7 @@ def _find_row_button(
 
 
 
-def _return_to_task_panel(logger: logging.Logger, hwnd, stop_check=None, max_attempts: int = 5) -> bool:
+def _return_to_task_panel(logger: logging.Logger, hwnd, stop_check=None, max_attempts: int = 5) -> bool:  # noqa: C901
     """从子页面逐层返回日常任务面板：已在面板 → 主界面则重开「任务」→ 否则 ESC 退一层。
 
     「确认」必须防原地死循环：2026-10-24 记忆烙痕强化后返回时，页面上有个不生效的

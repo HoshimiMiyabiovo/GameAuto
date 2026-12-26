@@ -40,7 +40,7 @@ from .baijing_common import (
     _wheel_post,
     _wheel_real,
 )
-from .baijing_flow import (
+from .baijing_core import (
     _baijing_today_key,
     _focus_game_window,
     detect_baijing_main_ui,

@@ -553,9 +553,7 @@ def _close_captcha_popup(
         if not captcha_present(_ocr(logger, hwnd)):
             logger.info("[小浣熊] 安全验证弹窗已关闭")
             # 弹窗关闭动画/遮罩淡出收尾，避免紧接着的重领点击被残留遮罩吞掉。
-            if not _sleep(CAPTCHA_CLOSE_SETTLE_SEC, stop_check):
-                return False
-            return True
+            return _sleep(CAPTCHA_CLOSE_SETTLE_SEC, stop_check)
     logger.warning(
         "[小浣熊] 点击 × 后安全验证弹窗仍在，放弃自动关闭（当帧 OCR: %s）",
         _snapshot_texts(_ocr(logger, hwnd)),
@@ -575,7 +573,7 @@ def _click_ack(logger: logging.Logger, hwnd: int, rect, block: Optional[dict]) -
     logger.info("[小浣熊] 已点击「我知道了」 @ (%d, %d)", int(point[0]), int(point[1]))
 
 
-def claim_daily(
+def claim_daily(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     scales=None,

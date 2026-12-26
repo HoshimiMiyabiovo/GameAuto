@@ -36,7 +36,7 @@ from ..settings.paths import WORKFLOW_DB_PATH
 LOGGER = logging.getLogger("GameAutomation")
 
 
-def run_startup_sign_tasks(target_app_keys: Iterable[str]) -> List[str]:
+def run_startup_sign_tasks(target_app_keys: Iterable[str]) -> List[str]:  # noqa: C901
     app_keys = {str(item) for item in target_app_keys}
     config = cm.load()
     lines: List[str] = []
@@ -307,9 +307,8 @@ def _resolve_mihoyo_enabled_games(mihoyo_cfg: dict, app_keys: set[str]) -> List[
     for app_key, game_key in app_mapping.items():
         if app_key not in app_keys:
             continue
-        if isinstance(enabled, dict):
-            if bool(enabled.get(game_key, False)):
-                selected.append(game_key)
+        if isinstance(enabled, dict) and bool(enabled.get(game_key, False)):
+            selected.append(game_key)
     return selected
 
 

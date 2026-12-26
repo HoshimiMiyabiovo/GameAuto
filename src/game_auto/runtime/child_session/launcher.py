@@ -28,6 +28,7 @@ from ctypes import wintypes
 from xml.sax.saxutils import escape as xml_escape
 
 from game_auto.runtime.child_session import host, win_api
+import contextlib
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _TOKEN_DUPLICATE = 0x0002
@@ -431,10 +432,8 @@ def launch_via_system_task(session_id: int, project_dir: str, elevate: bool = Tr
     except Exception as e:
         return False, f'one-shot SYSTEM task failed: {e}'
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(xml_path)
-        except OSError:
-            pass
         if created:
             time.sleep(1.5)  # 给 Run 留出触发窗口再删任务；任务本身 1 分钟硬超时
             try:

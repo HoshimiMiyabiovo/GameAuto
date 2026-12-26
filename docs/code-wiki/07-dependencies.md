@@ -20,76 +20,77 @@ settings/  storage/            （配置/路径/数据库）
 
 规则：
 
-- `runtime` 可以依赖 `services/games/clients/settings/storage`；
-- `services` 可以依赖 `settings/storage/clients`，**不应依赖 `runtime/ui`**；
-- `games` 只描述元数据，**禁止依赖 `settings`**（初始化顺序）；
-- `settings` 是配置与路径底座，**不应依赖 `runtime/services`**；
-- `ui` 可以依赖一切，但业务逻辑放 `runtime/services`，不反向被依赖。
+- `runtime` 可以依赖 `services/games/clients/gacha/settings/storage`；
+- `services` 可以依赖 `settings/storage/clients/games`（仅函数内读注册表），**禁止依赖 `runtime/ui`**；
+- `games` 只描述元数据，**禁止依赖 `settings/services/runtime/ui`**（防初始化顺序与环路）；
+- `settings` 是配置与路径底座，**禁止依赖 `runtime/ui`**（`settings/_layout` 零内部依赖，`defaults` 对 `games` 惰性读取）；
+- `ui` 可以依赖一切，但业务逻辑放 `runtime/services`，且 `ui.webui` **禁止依赖 `ui.bridge`/`ui.bridge_views`**（经 `ui.bridge_registry` 桥接）。
 
 ### 1.2 实际顶层 import 矩阵（`from ..X` 位于模块顶层）
 
 | 来源 \ 依赖 | app | ui | runtime | services | games | clients | gacha | settings | storage |
 |---|---|---|---|---|---|---|---|---|---|
-| `app` | — | ✓ | ✓ | ✓ | — | — | — | ✓ | — |
-| `ui` | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `runtime` | — | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `services` | — | — | — | — | ✓ | ✓ | — | ✓ | ✓ |
+| `app` | — | — | ✓ | ✓ | — | — | — | ✓ | — |
+| `ui` | — | — | ✓ | ✓ | — | — | — | ✓ | — |
+| `runtime` | — | — | — | ✓ | ✓ | — | ✓ | ✓ | — |
+| `services` | — | — | — | — | — | ✓ | — | ✓ | ✓ |
 | `games` | — | — | — | — | — | — | — | — | — |
-| `clients` | — | — | — | ✓ | — | — | — | ✓ | — |
-| `gacha` | — | — | — | — | — | — | — | ✓ | ✓ |
-| `settings` | — | — | ✓ | ✓ | ✓ | — | — | — | — |
-| `storage` | — | — | — | — | — | — | — | ✓ | — |
+| `clients` | — | — | — | ✓ | — | — | — | — | — |
+| `gacha` | — | — | — | ✓ | — | — | — | ✓ | ✓ |
+| `settings` | — | — | — | ✓ | — | — | — | — | — |
+| `storage` | — | — | — | ✓ | — | — | — | ✓ | — |
 
-实测证据（顶层 import）：
+实测证据（顶层 import 与惰性跨层说明）：
 
 | 边 | 位置 | 说明 |
 |---|---|---|
-| `settings → runtime` | `settings/discovery.py:38` | `from ..runtime.process_supervisor import ProcessSnapshot, ProcessSupervisor` |
-| `settings → services` | `settings/manager.py:42`、`settings/__init__.py:18` | `secure_store`（DPAPI）、`launch_task_catalog.merge_launch_apps` |
-| `settings → games` | `settings/defaults.py:11` | 由注册表生成默认配置 |
-| `storage → settings` | `storage/workflow_db.py:9` | `is_test_process / is_production_data_path` 写入守卫 |
-| `services → clients` | `services/startup_sign_runner.py` | 签到编排 |
-| `services → games` | `services/script_version_check.py`（延迟引用）等 | 读 `ScriptToolSpec` |
-| `clients → services` | `clients/daily_checker.py:36` | `credential_store.load_wuwa_kujiequ_profile` |
-| `runtime → gacha` | 抽卡同步/导入入口 | 抽卡任务由 runtime 触发 |
-| `gacha → storage` | 各导入器 | `WorkflowDB` 落库 |
+| `settings → services` | `settings/manager.py:42` | `services.file_ownership`；`launch_task_catalog` 改在 `settings/__init__.py` 惰性读取 |
+| `settings → games`（惰性） | `settings/defaults.py:41,153` | `_ensure_game_defaults()` 与 `prune_retired_launcher_options()` 函数内读取 `games` 注册表 |
+| `storage → settings / services` | `storage/workflow_db.py:10-11` | `settings.paths` 写入守卫、`services.file_ownership` 属主辅助 |
+| `services → clients` | `services/startup_sign_runner.py` 等 | 签到与状态编排 |
+| `services → games`（惰性） | `script_version_check.py:226`、`disk_usage.py:87`、`game_shot_service.py:178`、`game_update_calendar.py:126` | 函数内延迟读取注册表档案 / 标识 / 更新日历映射 |
+| `clients → services` | `clients/daily_checker.py:33` | `credential_store.load_wuwa_kujiequ_profile` |
+| `runtime → gacha / games` | 抽卡同步与流程执行入口 | `clients`/`storage` 仅在函数内按需导入 |
+| `gacha → storage / services` | 各导入器 | `WorkflowDB` 落库与凭据/路径辅助 |
 
-### 1.3 已知反向依赖与处理方式
+### 1.3 架构解耦与依赖守卫（2026-12-25 清环与消逆向）
 
-| 反向依赖 | 为什么存在 | 处理 |
-|---|---|---|
-| `settings.discovery → runtime.process_supervisor` | 路径发现需要进程快照 | 顶层 import；因此 `dependency_manager` **禁止顶层 import settings**，否则 psutil 缺失时会在依赖检查前先炸 |
-| `settings.manager → services.secure_store` | 配置加解密 | `secure_store` 是纯 DPAPI 封装，无重依赖，可接受 |
-| `settings → services.launch_task_catalog` | 合并独立虚拟任务 | 该模块只依赖标准库，安全 |
-| `clients → services` | 每日检查需要读库街区凭据 | 函数级/顶层混合；`credential_store` 只依赖 storage，安全 |
-| `services → runtime`（函数内） | `game_shot_service` 需要 `grab_screen`；`script_tool_installer` 需要进程查杀 | **惰性导入**，避免启动即拉起 OCR/psutil 重依赖 |
-| `games → services`（函数内） | `build_maintenance_hint` / `nte.build_progress_hint` 需要更新日历 | **惰性导入**；档案模块顶层只 import `base` |
-| `storage → services`（函数内） | `workflow_db` 的凭据加密 | 函数内 `from ..services import secure_store` |
+全库已消除所有显式模块导入环（AST 有向图含函数内导入 **0 个强连通分量**）以及全部 `settings/services/games/storage → runtime/ui` 逆向依赖：
+
+| 原问题 | 解耦落地 |
+|---|---|
+| `settings.discovery` / `services.script_tool_installer` → `runtime.process_supervisor` | `ProcessSnapshot`/`ProcessSupervisor` 下沉至 `services/process_supervisor.py`（`discovery` 类型走 `TYPE_CHECKING`，执行期函数内导入），`runtime/process_supervisor.py` 保留兼容重导出 |
+| `services.game_shot_service` → `runtime.ocr_click_tester.grab_screen` | 截屏实现下沉至 `services/screen_capture.py`，`runtime/ocr_click_tester.py` 直接复用 |
+| `services.automation_batch` → `runtime.task_batch_runner` | 抽出 `TaskBatchHooks` 与 `register_batch_executor()` 依赖倒置接口，由 `runtime/task_batch_runner.py` 注册默认执行器 |
+| 执行器内核 + OCR + 薅羊毛 17 模块环 | 抽出零 `runtime` 内部依赖叶子模块 `runtime/flow_primitives.py`，CUDA 精度/DLL 初始化迁入 `onnxocr_precision.py`，薅羊毛动作收敛为 `act_*` 上下文入口 |
+| 白荆回廊 13 模块环 | 抽出共享基础 `runtime/baijing_core.py` 与零售店共享 `runtime/baijing_retail.py`，收敛为单向 DAG（`baijing_flow`/`baijing_daily` 保留兼容导出） |
+| `settings` ↔ `games` 注册表 / `game_update_calendar` / `paths ↔ file_ownership` 环 | 抽出纯标准库底座 `settings/_layout.py`；提醒构建函数下沉至 `services/game_update_calendar.py`；`games` 零外部导入；`settings` 与 `defaults` 通过 `__getattr__` 惰性读取注册表 |
+| `ui.bridge` ↔ `ui.bridge_views.gacha` ↔ `ui.webui.app` ↔ `ui.webui.api.automation` 环 | 抽出 `ui/bridge_registry.py`（`set_active_bridge` / `get_active_bridge`），`webui/api/automation.py` 只依赖注册中心 |
+
+由 `tests/suite_module_dependency_guard_20261225.py` 在 CI 持续校验：零强连通分量、单向分层约束、导入顺序无关性与重入守卫。
 
 **新增跨层依赖的原则**：
 
-1. 优先把共用逻辑下沉到 `settings`/`storage`/`services`；
-2. 必须反向依赖时用**函数内惰性导入**，并写注释说明原因；
-3. 禁止 `services` 顶层 import `runtime`/`ui`，禁止 `games` 顶层 import `settings`。
+1. 优先把共用逻辑下沉到 `settings/_layout`、`services/` 或独立 registry 模块；
+2. 必须跨层调用上层能力时，用**回调/注册表依赖倒置**，禁止底层直接 `import runtime` 或 `ui`；
+3. 禁止 `services`/`settings`/`storage` 导入 `runtime`/`ui`，禁止 `games` 导入 `settings`/`services`/`runtime`/`ui`。
 
 ### 1.4 关键模块级初始化顺序
 
 ```
 import settings
-  → settings.defaults
-      → games.registry._discover()
-          → 逐个 import games/<game>.py
-              → games/base（只 import 标准库）
-  → settings.discovery（import runtime.process_supervisor → psutil）
-  → services.launch_task_catalog
-  → apply_runtime_config()  # 首次合并配置
+  → 只在顶层加载 settings._layout（零内部依赖）
+  → 读取 APPS / APP_ORDER / QBITTORRENT / SCRIPT_TOOLS 时经 __getattr__ 惰性执行 _ensure_runtime_loaded()
+  → 首次读取 settings.defaults.DEFAULT_APPS 等时触发 games.registry._discover()（带 _DISCOVERING 重入保护）
+  → 逐个 import games/<game>.py（只读 games/base，零外部包依赖）
+  → 即使先单独 import games.<game> 再 import settings，注册表与 DEFAULT_APPS 仍保持全量一致
 ```
 
 因此：
 
-- `games/*.py` 顶层不能 import `settings`，否则 `DEFAULT_APPS` 只拿到部分档案；
-- `services/dependency_manager.py` 顶层不能 import `settings`，否则依赖检查自身先失败；
-- `app/gui.py` 把 `dependency_manager` 的 import 放在最前，Qt 相关 import 延后到 `_launch_qml_ui` 内部。
+- `games/*.py` 禁止依赖 `settings`/`services`/`runtime`/`ui`，且 `games.registry._discover()` 重入时会显式抛出 `RuntimeError`；
+- `services/dependency_manager.py` 顶层仍避免过早拉起重依赖；
+- `app/gui.py` 把 `dependency_manager` 放在最前，Qt 相关 import 延后到 `_launch_qml_ui` 内部。
 
 ---
 
@@ -97,6 +98,11 @@ import settings
 
 唯一人工清单：`requirements.txt`（**不要**在 `pyproject.toml` 再声明依赖）。
 `requirements.lock` 是已验证环境（Python 3.13）的精确快照，安装用 `--no-deps` 回放。
+
+`pyproject.toml` 自 2026-12-26 起另有 `[project]` 打包元数据：只用于 `pip install -e . --no-deps`
+（可编辑安装）、可查版本号与 `game-auto` / `game-auto-cli` 入口点。`dependencies` 恒为空串清单，
+版本号唯一真相是 `src/game_auto/__init__.py::__version__`（CalVer）。**非 `-e` 安装不可用**：
+`assets/`、`data/`、`src/onnxocr` 都在包目录外，`BASE_DIR` 靠 `Path(__file__).parents[3]` 反推仓库根。
 
 ### 2.1 分组
 

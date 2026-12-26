@@ -54,12 +54,11 @@ def _save_section(sec: dict):
 def _encrypted(sec: dict) -> dict:
     """password_hash 未加密则 DPAPI 加密后返回副本。"""
     to_save = dict(sec)
-    if to_save.get("password_hash") and not str(to_save["password_hash"]).startswith("dpapi:"):
-        if sec_available():
-            try:
-                to_save["password_hash"] = protect(str(to_save["password_hash"]))
-            except Exception as exc:
-                LOGGER.warning("[WebUI][Auth] password_hash 加密失败，将按明文 hash 落盘: %s", exc)
+    if to_save.get("password_hash") and not str(to_save["password_hash"]).startswith("dpapi:") and sec_available():
+        try:
+            to_save["password_hash"] = protect(str(to_save["password_hash"]))
+        except Exception as exc:
+            LOGGER.warning("[WebUI][Auth] password_hash 加密失败，将按明文 hash 落盘: %s", exc)
     return to_save
 
 def has_account() -> bool:

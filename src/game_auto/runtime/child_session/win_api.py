@@ -37,7 +37,7 @@ def mstscax_dll_path() -> str:
     重定向到 SysWOW64，拿不到 64 位系统自带的 mstscax.dll——改走同样只对
     32 位进程可见的 Sysnative 别名；32 位 Windows 没有这个别名，仍落回 System32。
     """
-    system_root = os.environ.get('SystemRoot') or r'C:\Windows'
+    system_root = os.environ.get('SystemRoot') or r'C:\Windows'  # noqa: SIM112 - 测试按 SystemRoot 打桩，Windows 环境变量不区分大小写
     if sys.maxsize < 2**32:  # 32 位解释器
         native = os.path.join(system_root, 'Sysnative')
         if os.path.isdir(native):

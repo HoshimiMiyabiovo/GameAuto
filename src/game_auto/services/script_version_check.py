@@ -44,6 +44,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..settings.paths import CACHE_DIR
 from .file_ownership import ensure_owner_full_control
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -330,10 +331,8 @@ def _save_cache(cache: Dict[str, Any]) -> None:
         ensure_owner_full_control(CACHE_FILE)
     except Exception as exc:
         logger.debug("[脚本版本] 缓存写入失败: %s", exc)
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
 
 
 def _cache_fresh(entry: Dict[str, Any]) -> bool:
@@ -417,11 +416,10 @@ def check_all(force: bool = False,
         remote_date = _published_date(entry) if git_snapshot else ""
         update = False
         if latest and local:
-            if git_snapshot:
-                # 快照口径：本地 HEAD 比最新 release 发布日旧才算落后（版本号无真值）
-                update = bool(remote_date) and is_newer(remote_date, local)
-            else:
-                update = is_newer(latest, local)
+            # 快照口径：本地 HEAD 比最新 release 发布日旧才算落后（版本号无真值）
+            update = (
+                (bool(remote_date) and is_newer(remote_date, local)) if git_snapshot else is_newer(latest, local)
+            )
         if not s["path"]:
             status = "no_path"
         elif not repo:

@@ -115,29 +115,30 @@ def _match_template_cv2_once(
     代价是单次匹配慢 2~3 倍，而且对渲染色差更敏感；**默认关闭**，
     只有 step/item 显式配 color_match 才开。
     """
+    confidences = _normalize_match_confidences(confidences)
     try:
         import cv2
         import numpy as np
-        confidences = _normalize_match_confidences(confidences)
+    except ImportError as exc:
+        _LOGGER.debug("[模板] 缺少匹配依赖: %s", exc)
+        return None
 
-        def _to_array(src):
-            if hasattr(src, "convert"):
-                return np.asarray(src.convert("RGB"))
-            arr = np.asarray(src)
-            # 非 PIL 输入按 OpenCV 约定当 BGR，转成 RGB 与 PIL 分支统一
-            if arr.ndim == 3 and arr.shape[2] >= 3:
-                return arr[:, :, 2::-1] if arr.shape[2] == 3 else cv2.cvtColor(arr, cv2.COLOR_BGRA2RGB)
-            return arr
+    def _to_array(src):
+        if hasattr(src, "convert"):
+            return np.asarray(src.convert("RGB"))
+        arr = np.asarray(src)
+        # 非 PIL 输入按 OpenCV 约定当 BGR，转成 RGB 与 PIL 分支统一
+        if arr.ndim == 3 and arr.shape[2] >= 3:
+            return arr[:, :, 2::-1] if arr.shape[2] == 3 else cv2.cvtColor(arr, cv2.COLOR_BGRA2RGB)
+        return arr
 
+    try:
         scr_arr = _to_array(screenshot)
         tpl_arr = _to_array(tpl)
         if use_color:
-            scr_img = scr_arr
-            tpl_img = tpl_arr
-            if scr_img.ndim != 3 or tpl_img.ndim != 3:
+            scr_img, tpl_img = scr_arr, tpl_arr
+            if scr_img.ndim != 3 or tpl_img.ndim != 3 or scr_img.shape[2] != tpl_img.shape[2]:
                 return None   # 彩色匹配遇到灰度图直接放弃，不瞎猜
-            if scr_img.shape[2] != tpl_img.shape[2]:
-                return None
         else:
             scr_img = cv2.cvtColor(scr_arr, cv2.COLOR_RGB2GRAY) if scr_arr.ndim == 3 else scr_arr
             tpl_img = cv2.cvtColor(tpl_arr, cv2.COLOR_RGB2GRAY) if tpl_arr.ndim == 3 else tpl_arr
@@ -145,12 +146,13 @@ def _match_template_cv2_once(
             return None
         res = cv2.matchTemplate(scr_img, tpl_img, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        min_conf = float(min(confidences))
-        if max_val >= min_conf:
-            h, w = tpl_img.shape[:2]
-            return int(max_loc[0] + w // 2), int(max_loc[1] + h // 2)
     except Exception as exc:
-        _LOGGER.debug("[模板] 匹配异常: %s", exc)
+        _LOGGER.warning("[模板] 匹配异常: %s", exc)
+        return None
+    min_conf = float(min(confidences))
+    if max_val >= min_conf:
+        h, w = tpl_img.shape[:2]
+        return int(max_loc[0] + w // 2), int(max_loc[1] + h // 2)
     return None
 
 
@@ -210,58 +212,43 @@ def _ocr_locate_labeled_in_window(
     if not target_candidates:
         return None
 
+    # 单次截图+单次 OCR 匹配全部候选（抄 ok-script match=[...] 一次过滤）
+    ocr_kwargs = {
+        "target_texts": target_candidates,
+        "logger": logger,
+        "hwnd": None if search_region else hwnd,
+        "region": search_region if search_region else None,
+        "min_confidence": min_confidence,
+        "exclude_texts": exclude_texts,
+        "match_mode": match_mode or "legacy",
+        "anchor": anchor,
+        "near": near,
+        "ambiguous_action": ambiguous_action,
+        "debug_tag": debug_tag,
+        "save_debug": save_debug,
+        "engine": engine,
+    }
     try:
         from .ocr_click_tester import ocr_find_any_text
 
-        # 单次截图+单次 OCR 匹配全部候选（抄 ok-script match=[...] 一次过滤）
-        if search_region:
-            result = ocr_find_any_text(
-                target_texts=target_candidates,
-                logger=logger,
-                hwnd=None,
-                region=search_region,
-                min_confidence=min_confidence,
-                exclude_texts=exclude_texts,
-                match_mode=match_mode or "legacy",
-                anchor=anchor,
-                near=near,
-                ambiguous_action=ambiguous_action,
-                debug_tag=debug_tag,
-                save_debug=save_debug,
-                engine=engine,
-            )
-        else:
-            result = ocr_find_any_text(
-                target_texts=target_candidates,
-                logger=logger,
-                hwnd=hwnd,
-                min_confidence=min_confidence,
-                exclude_texts=exclude_texts,
-                match_mode=match_mode or "legacy",
-                anchor=anchor,
-                near=near,
-                ambiguous_action=ambiguous_action,
-                debug_tag=debug_tag,
-                save_debug=save_debug,
-                engine=engine,
-            )
-        if not result:
-            return None
-        center = result["center"]
-        matched = str(result.get("matched_target") or target_candidates[0])
-        if not hwnd:
-            return (matched, center)
-        rect = window_rect_fn(hwnd)
-        if not rect:
-            # 目标窗口当前不可用（最小化/已关闭，rect 是 -32000 占位值或空）：
-            # 无法把屏幕坐标换算成窗口局部坐标，此时给坐标必然错位。
-            # 返回 None 让上层按"未匹配"重试（步骤会重新 focus/还原窗口）。
-            return None
-        left, top, _, _ = rect
-        return (matched, (center[0] - left, center[1] - top))
+        result = ocr_find_any_text(**ocr_kwargs)
     except Exception as e:
-        logger.debug('OCR定位失败: %s', str(e))
-    return None
+        logger.warning('OCR定位失败: %s', e)
+        return None
+    if not result:
+        return None
+    center = result["center"]
+    matched = str(result.get("matched_target") or target_candidates[0])
+    if not hwnd:
+        return (matched, center)
+    rect = window_rect_fn(hwnd)
+    if not rect:
+        # 目标窗口当前不可用（最小化/已关闭，rect 是 -32000 占位值或空）：
+        # 无法把屏幕坐标换算成窗口局部坐标，此时给坐标必然错位。
+        # 返回 None 让上层按"未匹配"重试（步骤会重新 focus/还原窗口）。
+        return None
+    left, top, _, _ = rect
+    return (matched, (center[0] - left, center[1] - top))
 
 
 def _ocr_locate_in_window(

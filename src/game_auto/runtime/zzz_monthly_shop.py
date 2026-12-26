@@ -581,29 +581,31 @@ def _read_item_remaining(
     best_val: Optional[int] = None
     best_dist: Optional[int] = None
     for r in results:
+        if not isinstance(r, dict):
+            continue
         try:
             c = r.get("center") or (0, 0)
             x, y = int(c[0]), int(c[1])
-            if abs(x - cx) > radius or abs(y - cy) > radius:
-                continue
-            text = str(r.get("text") or "")
-            compact = text.replace(" ", "")
-            # 商品名只用来判定"这张卡还是不是目标卡"；「可兑换: N/M」徽标行
-            # 本来就不含商品名，两件事不能混在同一个 continue 里（否则徽标
-            # 永远读不到，剩余数量恒为 None，2026-11-04 首版踩坑）。
-            if own and (own in compact or compact in own):
-                own_found = True
-            for pat in _REMAIN_PATTERNS:
-                m = pat.search(text)
-                if not m:
-                    continue
-                val = int(m.group(1))
-                dist = abs(x - cx) + abs(y - cy)
-                if best_dist is None or dist < best_dist:
-                    best_val, best_dist = val, dist
-                break
-        except Exception:
+        except (TypeError, ValueError, IndexError):
             continue
+        if abs(x - cx) > radius or abs(y - cy) > radius:
+            continue
+        text = str(r.get("text") or "")
+        compact = text.replace(" ", "")
+        # 商品名只用来判定"这张卡还是不是目标卡"；「可兑换: N/M」徽标行
+        # 本来就不含商品名，两件事不能混在同一个 continue 里（否则徽标
+        # 永远读不到，剩余数量恒为 None，2026-11-04 首版踩坑）。
+        if own and (own in compact or compact in own):
+            own_found = True
+        for pat in _REMAIN_PATTERNS:
+            m = pat.search(text)
+            if not m:
+                continue
+            val = int(m.group(1))
+            dist = abs(x - cx) + abs(y - cy)
+            if best_dist is None or dist < best_dist:
+                best_val, best_dist = val, dist
+            break
     if own and not own_found:
         # 坐标附近没有商品自己的名字：点中的多半是别的东西（卡片已消失），
         # 邻卡的剩余数量不可信，按"读不到"处理。
@@ -1049,7 +1051,7 @@ def _wait_purchase_numbers(
     return False, ""
 
 
-def _buy_once(
+def _buy_once(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     item: Dict,
@@ -1316,7 +1318,7 @@ def _leave_shop_to_main(
     return False
 
 
-def buy_shop_groups(
+def buy_shop_groups(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     step: Dict,

@@ -243,10 +243,7 @@ def _hook_baijing_ingame(ctx: PostLaunchHookContext) -> HookResult:
             '='*40,
         )
         return False, status, duration
-    if duration < ac().MIN_RUN_TIME:
-        status = f"运行时间过短(小于{ac().MIN_RUN_TIME//60}分钟)"
-    else:
-        status = "成功"
+    status = f"运行时间过短(小于{ac().MIN_RUN_TIME // 60}分钟)" if duration < ac().MIN_RUN_TIME else "成功"
     ctx.controller.logger.info(
         '\n%s\n[%s] 任务结束: %s (脚本: %s, 运行时间: %s分%s秒)\n%s',
         '='*40,
@@ -261,7 +258,7 @@ def _hook_baijing_ingame(ctx: PostLaunchHookContext) -> HookResult:
     return success, status, duration
 
 
-def _hook_nshm_ingame(ctx: PostLaunchHookContext) -> HookResult:
+def _hook_nshm_ingame(ctx: PostLaunchHookContext) -> HookResult:  # noqa: C901
     config = ctx.config
     launch_config = ctx.launch_config
     game_display = ctx.game_display

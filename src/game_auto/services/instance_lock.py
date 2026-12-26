@@ -15,6 +15,7 @@ import os
 import time
 from pathlib import Path
 from typing import Optional
+import contextlib
 
 LOCK_FILENAME = "game_auto.instance.lock"
 _logger = logging.getLogger("GameAutoInstanceLock")
@@ -95,7 +96,7 @@ def acquire_instance_lock(
         handle = None
         # 尝试打开文件并获取独占锁
         try:
-            handle = open(lock_path, "r+")
+            handle = open(lock_path, "r+")  # noqa: SIM115 - 句柄需跨函数保留持有独占文件锁
             handle.seek(0)
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
@@ -182,7 +183,7 @@ def acquire_aux_lock(name: str) -> bool:
     lock_path = get_lock_path().parent / f"game_auto_aux_{key}.lock"
     try:
         lock_path.touch(exist_ok=True)
-        handle = open(lock_path, "r+")
+        handle = open(lock_path, "r+")  # noqa: SIM115 - 句柄需存入 _AUX_HANDLES 跨调用持锁
         handle.seek(0)
         msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError:
@@ -206,7 +207,5 @@ def release_aux_lock(name: str) -> None:
     except OSError:
         pass
     finally:
-        try:
+        with contextlib.suppress(OSError):
             handle.close()
-        except OSError:
-            pass

@@ -26,7 +26,7 @@
 
 ## 功能特性
 
-- **GUI & CLI 双入口**：默认 GUI 基于 PySide6 + QML + HuskarUI（`app/gui.py`），首次启动有配置向导（`SetupWizardView`）；旧 Flet 版（`ui/flet_app.py`）已停维护，仅保留源码，启动批处理不再调用它
+- **GUI & CLI 双入口**：默认 GUI 基于 PySide6 + QML + HuskarUI（`app/gui.py`），首次启动有配置向导（`SetupWizardView`）；旧 Flet 界面已在 12-25 死代码清理中整体删除（`ui/flet_app.py` 不再存在，`flet` 也不再是依赖），只留下两个 Flet 命名的启动批处理做兼容转发
 - **Agent 本地控制面**：MCP / CLI / 回环 HTTP 网关（默认关闭，一次性 Bearer token、权限分档、审计 JSONL），可查状态/日志/失败记录、启停批次、暂停恢复、截图/OCR、租约下点击按键；`POST /v1/reload` 提供受控重启，配置在读取边界重读、代码/QML 通过换进程生效，详见 [docs/agent/README.md](docs/agent/README.md)
 - **每日签到**：启动前自动跑米游社（原神/星铁/绝区零）、库街区（鸣潮）、塔吉多（异环 BBS+游戏）、森空岛（终末地）。米游社 cookie_token 过期会用 stoken 自动刷新；塔吉多 token 失效可用配置的手机号+密码自动重登
 - **脚本管理**：侧边栏「脚本管理」页集中展示各第三方脚本的本地/最新版本，ok-ww / ok-ef / ok-nte / March7th / BetterGI 支持一键下载安装与换血式更新（进度可取消、sha256 校验、运行中拒绝），安装根目录默认 `data/script_tools/` 且全局/每工具可自定义；档案里共登记 **10 个工具**，另有 ok-ap / 星铁一条龙 / whimbox / ZZZ OneDragon 提供发布页直达，ScriptChainer 上游仓库不明、只查本地版本
@@ -54,7 +54,7 @@
 | 路径 | 体积 | 影响 | 怎么补 |
 | --- | --- | --- | --- |
 | `tools/tesseract/` | ~251 MB | 仅 OCR 兜底；主 OCR onnxocr v6 不装也能跑，Python 包 `pytesseract` 已由 `setup_deps.bat` 装好 | 安装 Tesseract 5.x 并加入 `PATH`，或把官方安装目录拷到 `tools/tesseract/` |
-| `tools/flet/` | ~216 MB | 旧版 Flet 回退界面 | 不用旧界面可忽略 |
+| `tools/flet/` | ~216 MB | Flet SDK 本地留存；Flet 界面源码与依赖均已删除，代码不再引用它 | 纯历史遗留，可整目录删除 |
 | `data/artifacts/ref_*.png` | 若干 | 文档里「见 `ref_xxx.png`」都是本机截图，仓库未收录 | 看代码里的窗口比例常量与注释即可，点击坐标不依赖这些图 |
 | `app_config.json`、`flow_configs.json` | — | 每台机器的本地配置 | **首次运行自动从 `.example.json` 复制**，无需手动创建 |
 
@@ -85,7 +85,7 @@ setup_deps.bat
 | `00_START_HERE_GUI_ADMIN.bat` | 根目录推荐入口 → 直接转调 GUI launcher → QML 图形界面 |
 | `scripts\start\00_START_GUI_ADMIN.bat` | GUI 备用入口 → 直接转调 GUI launcher → QML 图形界面 |
 | `scripts\start\00_START_CLI_ADMIN.bat` | 命令行模式 → 直接转调 CLI launcher |
-| `00_START_HERE_FLET_ADMIN.bat` / `scripts\start\00_START_FLET_ADMIN.bat` | Flet 命名兼容入口：提示已停维护后启动当前 QML GUI |
+| `00_START_HERE_FLET_ADMIN.bat` / `scripts\start\00_START_FLET_ADMIN.bat` | Flet 命名的兼容入口：打印一行「Flet UI is unmaintained」后转调同一套 GUI launcher，不加载任何 Flet 代码 |
 | `scripts\start\10_OPEN_PROJECT_HOME.bat` | 直接转调 launcher 打开项目目录 |
 
 根目录与 `scripts\start\` 的用户入口各自直接转调 `scripts\launchers\`（最多两层），实际启动逻辑（工作目录锚定仓库根 + 自动提权 + `python -m game_auto...` 包模式启动）集中在 `scripts\launchers\`。
@@ -93,6 +93,25 @@ setup_deps.bat
 > 所有 GUI / CLI 入口都是 `*_ADMIN.bat`：**需要管理员权限**（Win32 点击与按键要过 UIPI），
 > 第一次双击会弹 UAC。第 3 步的自检不需要提权，也不需要任何游戏或账号配置；
 > 想先确认「依赖装好没有」，跑它就够了。
+
+### 开发者：可编辑安装（可选）
+
+仓库自带 `[project]` 打包元数据，装成可编辑包后可以用 `game-auto` 命令启动，也能直接查版本号：
+
+```bash
+# 依赖仍由 setup_deps.bat 按 requirements.lock 装，--no-deps 是强制的
+uv pip install --python .venv\Scripts\python.exe -e . --no-deps
+
+.venv\Scripts\game-auto.exe          # 等同 00_START_HERE_GUI_ADMIN.bat（仍需管理员，UAC 照弹）
+.venv\Scripts\game-auto-cli.exe      # 等同 CLI launcher
+.venv\Scripts\python.exe -c "import game_auto; print(game_auto.__version__)"
+```
+
+- 版本号唯一真相是 `src/game_auto/__init__.py` 的 `__version__`（CalVer，与 `docs/changelog/` 的日期标题对齐）；
+  装了可编辑包之后 `importlib.metadata.version("game-auto")` 也是同一个值。
+- **只支持 `-e`**：`assets/`、`data/`、`src/onnxocr`（vendored OCR）都在包目录之外，`BASE_DIR` 靠
+  `Path(__file__).parents[3]` 反推仓库根，普通安装（`pip install .`）落到 site-packages 后必然起不来，
+  所以本仓库不发布 wheel，正式安装仍然是 `setup_deps.bat`。
 
 ## 项目结构
 
@@ -102,8 +121,7 @@ game_auto/
 │   ├── app/            # CLI / GUI 包入口（app/cli.py、app/gui.py）
 │   ├── games/          # 游戏档案（插件式）：身份/默认配置/日常日志/月流程/更新窗口/视图 key
 │   ├── ui/             # QML 视图（ui/qml/）、PySide6↔QML 桥接（ui/bridge.py + ui/bridge_views/）、
-│   │                   #   主题（ui/theme.py）、FastAPI 远程面板（ui/webui/）及保留的 Flet 界面
-│   │                   #   （ui/flet_app.py，暂停维护）
+│   │                   #   主题（ui/theme.py）、FastAPI 远程面板（ui/webui/）
 │   ├── runtime/        # 运行执行链：编排器、流程执行器、日志监控、OCR 工具
 │   ├── services/       # 依赖检查、启动前签到调度、每日进度、邮件报告、各游戏日志解析器
 │   ├── clients/        # 米游社 / 库街区 / 塔吉多 / 森空岛等外部接口客户端
@@ -119,7 +137,7 @@ game_auto/
 ├── scripts/        # 启动脚本
 │   ├── start/            # 用户双击入口（.bat）
 │   └── launchers/        # 内部提权与包模式启动脚本（自动把 src/ 加进 PYTHONPATH）
-├── tools/          # 工具脚本（入库）；Tesseract / Flet 等大二进制本机另放，不入库
+├── tools/          # 工具脚本（入库）；Tesseract 等大二进制本机另放，不入库
 ├── app_config.json      # 用户覆盖配置与执行顺序（不入库）
 └── flow_configs.json    # 图像模板流程定义（XM / CJ / NTE；本地文件，不入库）
 ```
@@ -133,11 +151,11 @@ set PYTHONPATH=%CD%\src
 
 ### runtime/ 主要模块
 
-- `automation_controller.py`：核心编排器
+- `automation_controller.py`：核心编排门面（2026-12-24 瘦身后职责拆到 `controller/` 子包：日志队列、进程探测、清理、启动、模块模式、监控、取证、接管钩子）
 - `task_batch_runner.py`：CLI / GUI 共用任务批处理层
 - `foreground_flow_runner.py`：图像模板 / OCR 流程执行器
 - `baijing_flow.py`：白荆回廊游戏内流程（四件套：进游戏/日常/验证/周常）
-- `process_supervisor.py`、`window_detector.py`：进程与窗口检测
+- `window_detector.py`：窗口检测；`process_supervisor.py` 只是转发到 `services/process_supervisor.py` 的兼容层（真实实现与 `ProcessSnapshot` 都在 services/）
 - `bettergi_log_monitor.py`、`ok_ww_log_monitor.py`、`whimbox_log_monitor.py`：运行期日志监控
 - `ocr_click_tester.py`：OCR / 点击辅助工具
 
@@ -183,7 +201,6 @@ set PYTHONPATH=%CD%\src
 主要 Python 包（完整列表见 `requirements.txt`；`requirements.lock` 是已验证环境的精确快照，安装统一走 `setup_deps.bat`。启动时 `services/dependency_manager.py` 只检查、不安装）：
 
 - `PySide6`（锁定 `>=6.8,<6.9`，兼容 PyHuskarUI）+ `pyhuskarui` — 默认 GUI 框架与 QML 控件库
-- `flet` — 旧 GUI 框架，保留作回退
 - `psutil` — 进程管理；`pywin32` — Windows API 与 DPAPI 密码加密
 - `pyautogui` / `opencv-python` / `Pillow` — 屏幕自动化与图像模板匹配
 - `pytesseract` — 可选 OCR 兜底的 Python 绑定（必装，但不需要对应的 exe）；`onnxruntime-gpu` — **主 OCR 引擎 onnxocr PP-OCRv6**（vendored 于 `src/onnxocr`，必须 GPU 版，CPU 版会静默降级）

@@ -40,6 +40,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+import contextlib
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -78,14 +79,10 @@ def _probe_writable(directory: str) -> bool:
         return False
     finally:
         if fd is not None:
-            try:
+            with contextlib.suppress(OSError):
                 os.close(fd)
-            except OSError:
-                pass
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(probe)
-            except OSError:
-                pass
 
 
 def _pin_away_from_cwd(gettempdir=None, cwd=None):

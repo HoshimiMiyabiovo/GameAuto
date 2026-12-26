@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 try:
     import win32crypt  # type: ignore
@@ -287,6 +287,8 @@ def build_daily_report(
     automation_failed: int,
     daily_snapshot,  # DailyProgressSnapshot | None
     snapshot_fresh: bool = False,  # True=发信前刚实时查过；False=用的是数据库缓存
+    upcoming_activities: Optional[Iterable[Dict[str, Any]]] = None,
+    remind_days: int = 3,
 ) -> tuple[str, str]:
     """构造 (subject, body_text)。body_text 是纯文本，兼容所有邮件客户端。"""
     date_key = time.strftime("%Y-%m-%d")
@@ -351,6 +353,22 @@ def build_daily_report(
             f"今日进度汇总: 共 {len(daily_snapshot.games)} 款，完成 {completed}，失败 {failed}"
         )
 
+    upcoming_list = [a for a in (upcoming_activities or []) if isinstance(a, dict)]
+    if upcoming_list:
+        lines.append("")
+        lines.append("-" * 60)
+        lines.append("")
+        lines.append(f"[即将截止的活动]（{int(remind_days)} 天内，共 {len(upcoming_list)} 项）")
+        for act in upcoming_list:
+            tier_tag = "❗ [24h内]" if act.get("tier") == "urgent" else "⏰ [临近]"
+            game = str(act.get("game") or "")
+            title = str(act.get("title") or "")
+            rem = str(act.get("remaining_text") or "")
+            end_str = str(act.get("end") or "")
+            detail = f"{rem}，截止 {end_str}" if rem and end_str else (rem or end_str)
+            suffix = f"  ({detail})" if detail else ""
+            lines.append(f"  - {tier_tag} {game}「{title}」{suffix}")
+
     lines.append("")
     lines.append("=" * 60)
     lines.append("本邮件由 GameAuto 自动发送")
@@ -404,8 +422,5 @@ def _mask_email(addr: str) -> str:
     if "@" not in addr:
         return "***"
     name, domain = addr.split("@", 1)
-    if len(name) <= 2:
-        masked_name = "*" * len(name)
-    else:
-        masked_name = name[0] + "*" * (len(name) - 2) + name[-1]
+    masked_name = "*" * len(name) if len(name) <= 2 else name[0] + "*" * (len(name) - 2) + name[-1]
     return f"{masked_name}@{domain}"

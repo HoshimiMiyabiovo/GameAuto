@@ -52,6 +52,7 @@
 | `nshm_daily_carnival.py` | 每周「风云狂欢礼」 |
 | `nshm_daily_weekly_box.py` | 每周「风云宝箱」 |
 | `nshm_daily_weekly_activity.py` | 每周「周活跃奖励」 |
+| `nshm_daily_explore.py` | 每周「探域寻珍」（达 8/8 进入领取） |
 
 文件尾部的 re-export 块是对外符号面的**过渡性 facade**（`automation_controller` /
 测试套件仍从 `nshm_daily` 读常量与纯函数）；**mock 类测试必须 patch 符号的归属
@@ -89,6 +90,7 @@
 - 风云宝箱点了开箱按钮但「本周开宝次数」不涨、也没读到剩余 0 箱 → 如实失败；
   点「再开 X 箱」后落到不认识的界面、ESC 兜底仍认不出 → 失败并取证；
 - 周活跃奖励点了「可领取」节点既没浮层、气泡也没消失 → 如实失败（同一节点不连点）；
+- 探域寻珍达到 8/8 进入后点了「可领取」与宝箱底座既没浮层、气泡也没消失 → 如实失败（不连点）；
 - 页面被点走（不再像青崖书）→ ESC 回看板重试一次，仍回不来才失败。
 
 ## 接线
@@ -103,6 +105,8 @@
   模块默认（20 轮开箱熔断、240s 预算）。它排在风云狂欢礼**之前**，两者失败都只记摘要。
 - 周活跃奖励参数写在同一层的 `weekly_activity` 字典里（`enabled` / `timeout_sec`）；
   不配就走模块默认（90s 预算、最多 5 个节点），老配置不加这项也照样跑。
+- 探域寻珍参数写在同一层的 `explore` 字典里（`enabled` / `timeout_sec`）；
+  不配就走模块默认（90s 预算），看板达到 8/8 才点击进入领取，未满 8/8 直接跳过。
 - `apps.Nshm.post_launch_ingame_flow="nshm"` 的钩子在登录接管进主世界后**先**叫本模块：
   看板已经包含游历，所以钩子里不再单独调 `run_youli_daily`；看板步骤没配时才退回
   旧行为（直接跑游历），老配置不塌。
@@ -118,6 +122,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import nshm_daily_board as board_mod
 from . import nshm_daily_carnival as carnival
 from . import nshm_daily_common as common
+from . import nshm_daily_explore as explore
 from . import nshm_daily_favor as favor
 from . import nshm_daily_moments as moments
 from . import nshm_daily_photo as photo
@@ -170,7 +175,7 @@ def load_daily_step(logger: Optional[logging.Logger] = None) -> Optional[dict]:
     return None
 
 
-def run_daily_board(
+def run_daily_board(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     step: Optional[dict] = None,
@@ -474,6 +479,14 @@ def run_daily_board(
         return False, "用户停止"
     if not weekly_ok:
         logger.warning("%s 周活跃奖励失败：%s", LOG_TAG, weekly_detail)
+    # 「探域寻珍」（看板右下角周活跃奖励与风云狂欢礼之间）：达到 8/8 时进入领奖，
+    # 排在风云宝箱和周活跃奖励之后以便当天刚攒满 8/8 也能顺手领掉；未满 8/8 直接跳过。
+    explore_ok, explore_detail, explore_gained = explore._do_explore(
+        logger, hwnd, step, rect, stop_check, deadline)
+    if common._stopped(stop_check):
+        return False, "用户停止"
+    if not explore_ok:
+        logger.warning("%s 探域寻珍失败：%s", LOG_TAG, explore_detail)
     # 收尾指纹取此刻的看板：100 节点与周活跃奖励那一排都与卡槽不重叠，不改变卡片状态
     after_board = board_mod.read_board(logger, hwnd)
     snap_after = board_mod._board_snapshot(after_board)
@@ -502,6 +515,7 @@ def run_daily_board(
     else:
         parts.append(f"100 进度未确认领到（{progress_detail}）")
     parts.append(f"周活跃奖励{'完成' if weekly_ok else '失败'}（{weekly_detail}）")
+    parts.append(f"探域寻珍{'完成' if explore_ok else '失败'}（{explore_detail}）")
 
     # 第二道闸（2026-12-14）：看板指纹前后一样 = 这一轮没在游戏里推动任何东西。
     # 此时**无视 claims**——「点了 N 次」不是收益，只有到账（浮层/卡变灰）才算；
@@ -519,7 +533,7 @@ def run_daily_board(
         claim_evidence = False
         parts.append("看板状态无变化")
     did_anything = (claim_evidence or subtasks_ok > 0 or carnival_gained or box_gained
-                    or weekly_gained)
+                    or weekly_gained or explore_gained)
 
     # 第三道闸（2026-12-15）：did_anything 只防「零收益空跑」，不能当「日课做完」。
     # 12-15 11:31 实跑：可领卡 1→0 + 小镇收菜（did_anything=True），同时游历失败、
@@ -553,6 +567,8 @@ def run_daily_board(
         incomplete_reasons.append("风云狂欢礼失败")
     if not weekly_ok:
         incomplete_reasons.append("周活跃奖励失败")
+    if not explore_ok:
+        incomplete_reasons.append("探域寻珍失败")
     if not progress_ok:
         incomplete_reasons.append("100 进度未领到")
     if not final_board_ok:
@@ -882,4 +898,36 @@ from .nshm_daily_weekly_activity import (  # noqa: F401
     weekly_activity_claim_points,
     _do_weekly_activity,
     _run_weekly_activity_flow,
+)
+
+from .nshm_daily_explore import (  # noqa: F401
+    EXPLORE_ENTRY_TEXTS,
+    EXPLORE_ENTRY_REGION_FRAC,
+    EXPLORE_ENTRY_LABEL_DY,
+    EXPLORE_ENTRY_POINT_FRAC,
+    EXPLORE_BADGE_REGION_FRAC,
+    EXPLORE_BADGE_RE,
+    EXPLORE_PAGE_MARKERS,
+    EXPLORE_PAGE_MIN_MARKERS,
+    EXPLORE_CLAIM_REGION_FRAC,
+    EXPLORE_CLAIMABLE_TEXTS,
+    EXPLORE_CLAIM_EXCLUDE_TEXTS,
+    EXPLORE_CLAIM_MAX_LEN,
+    EXPLORE_CHEST_OFFSET_FRAC,
+    EXPLORE_NODE_MATCH_DX,
+    EXPLORE_NODE_MATCH_DY,
+    EXPLORE_CLOSE_BTN_FRAC,
+    EXPLORE_MAX_CLAIMS,
+    EXPLORE_POLL_TRIES,
+    EXPLORE_POLL_INTERVAL_SEC,
+    EXPLORE_EXIT_ESC_PRESSES,
+    EXPLORE_ESC_RECOVER_TRIES,
+    DEFAULT_EXPLORE_TIMEOUT_SEC,
+    _is_explore_page,
+    explore_badge,
+    explore_entry_point,
+    explore_claim_points,
+    explore_chest_point,
+    _do_explore,
+    _run_explore_flow,
 )

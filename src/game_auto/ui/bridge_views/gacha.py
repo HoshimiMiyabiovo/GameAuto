@@ -1300,10 +1300,7 @@ class GachaView:
 
             enabled = section.get("enabled_games")
             all_games = ("genshin", "honkai_sr", "zzz")
-            if isinstance(enabled, dict):
-                games = [key for key in all_games if bool(enabled.get(key))]
-            else:
-                games = list(all_games)
+            games = [key for key in all_games if bool(enabled.get(key))] if isinstance(enabled, dict) else list(all_games)
             if not games:
                 self.emit_event(
                     "toast",

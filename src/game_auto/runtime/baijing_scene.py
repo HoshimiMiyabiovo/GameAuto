@@ -41,7 +41,7 @@ from .baijing_common import (
     _template_center,
 )
 from .foreground_flow_runner import _pyautogui_click_guarded
-from .baijing_flow import _focus_game_window, detect_baijing_main_ui
+from .baijing_core import _focus_game_window, detect_baijing_main_ui
 
 
 def _sleep(seconds: float, stop_check=None) -> bool:
@@ -287,9 +287,7 @@ def _scene_exit_overlay(logger: logging.Logger, hwnd, results, stop_check=None) 
         return False
     _pyautogui_click_guarded(*hit["center"])
     logger.info('[白荆回廊·日常] 场景退出·过场遮罩：点「点击屏幕继续」@ %s', hit['center'])
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 
@@ -301,9 +299,7 @@ def _scene_exit_level_up(logger: logging.Logger, hwnd, results, stop_check=None)
         return False
     _click_ratio(logger, hwnd, (0.5, 0.5), "计划等级提升（点击继续）")
     logger.info('[白荆回廊·日常] 场景退出·计划等级提升：点击继续（命中 %r）', hit['text'])
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 
@@ -315,9 +311,7 @@ def _scene_exit_tea_summary(logger: logging.Logger, hwnd, results, stop_check=No
         return False
     _click_ratio(logger, hwnd, TEA_SUMMARY_CLICK, "茶憩摘要（点击退出）")
     logger.info('[白荆回廊·日常] 场景退出·茶憩摘要：关闭（命中 %r @ %s）', hit['text'], hit['center'])
-    if not _sleep(1.5, stop_check):
-        return False
-    return True
+    return _sleep(1.5, stop_check)
 
 
 
@@ -332,9 +326,7 @@ def _scene_exit_focus(logger: logging.Logger, hwnd, results, stop_check=None) ->
         return False
     _pyautogui_click_guarded(*hit["center"])
     logger.info('[白荆回廊·日常] 场景退出·关注特写：点「退出关注」@ %s', hit['center'])
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 
@@ -361,9 +353,7 @@ def _scene_exit_rest_room(logger: logging.Logger, hwnd, results, stop_check=None
         )
     else:
         _click_ratio(logger, hwnd, REST_ROOM_LEAVE_CONFIRM, "休息室退出确认（比例兜底）")
-    if not _sleep(1.5, stop_check):
-        return False
-    return True
+    return _sleep(1.5, stop_check)
 
 
 
@@ -458,9 +448,7 @@ def _scene_exit_event_dialog(logger: logging.Logger, hwnd, results, stop_check=N
         logger.info(
             '[白荆回廊·日常] 场景退出·定巡之礼：领取 %s 项后弹窗已不在，交回下一轮识别', claimed
         )
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 
@@ -478,9 +466,7 @@ def _scene_exit_event_announce(logger: logging.Logger, hwnd, results, stop_check
         return False
     _click_ratio(logger, hwnd, EVENT_ANNOUNCE_BLANK, "活动公告点空白关闭")
     logger.info('[白荆回廊·日常] 场景退出·活动公告：点空白关闭（命中 %r）', hit['text'])
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 
@@ -510,9 +496,7 @@ def _scene_exit_tea_room(logger: logging.Logger, hwnd, results, stop_check=None)
         )
     else:
         _click_ratio(logger, hwnd, REST_ROOM_LEAVE_CONFIRM, "茶憩房间退出确认（比例兜底）")
-    if not _sleep(1.5, stop_check):
-        return False
-    return True
+    return _sleep(1.5, stop_check)
 
 
 
@@ -756,9 +740,7 @@ def _scene_exit_mail_panel(logger: logging.Logger, hwnd, results, stop_check=Non
         return False
     _click_ratio(logger, hwnd, MAIL_PANEL_CLOSE, "邮件面板右上关闭")
     logger.info('[白荆回廊·日常] 场景退出·邮件面板：点右上 X（命中 %s）', hit['text'])
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 
@@ -780,9 +762,7 @@ def _scene_exit_battle_result(logger: logging.Logger, hwnd, results, stop_check=
     _focus_game_window(logger, hwnd)
     pyautogui.press("escape")
     logger.info('[白荆回廊·日常] 场景退出·战斗结算：按 ESC 退关（命中 %s）', hit['text'])
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 def _outer_combat_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
@@ -802,9 +782,7 @@ def _scene_exit_outer_combat(logger: logging.Logger, hwnd, results, stop_check=N
     _focus_game_window(logger, hwnd)
     pyautogui.press("escape")
     logger.info('[白荆回廊·日常] 场景退出·外勤作战中心：按 ESC 回主界面（命中 %s）', hit['text'])
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 # ── 拟合回归活动主页（2026-12-14 #810 补登记）──────────────────────────
@@ -861,9 +839,7 @@ def _scene_exit_fitting_home(logger: logging.Logger, hwnd, results, stop_check=N
         logger.info("[白荆回廊·日常] 场景退出·拟合回归主页：未认出左上「返回」，按 ESC 兜底")
     _focus_game_window(logger, hwnd)
     pyautogui.press("escape")
-    if not _sleep(1.5, stop_check):
-        return False
-    return True
+    return _sleep(1.5, stop_check)
 
 
 # ── 关卡页 / 快速战斗设置弹窗（2026-11-28 #535 补登记）──────────────
@@ -907,9 +883,7 @@ def _scene_exit_quick_battle_dialog(logger: logging.Logger, hwnd, results, stop_
         logger.info('[白荆回廊·日常] 场景退出·快速战斗设置：点「取消」@ %s', cancel['center'])
     else:
         _click_ratio(logger, hwnd, QUICK_BATTLE_DIALOG_CANCEL, "快速战斗设置「取消」（比例兜底）")
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 def _stage_page_hit(logger, hwnd, results: List[Dict]) -> Optional[Dict]:
@@ -985,9 +959,7 @@ def _scene_exit_battle_settings(logger: logging.Logger, hwnd, results, stop_chec
         logger.info(
             '[白荆回廊·日常] 场景退出·战斗内设置面板：确认框「%s」@ %s', confirm['text'], confirm['center']
         )
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 
@@ -1029,15 +1001,11 @@ def _scene_exit_echo_deploy(logger: logging.Logger, hwnd, results, stop_check=No
         logger.info(
             '[白荆回廊·日常] 场景退出·战斗布阵页：点屏显「Esc」@ %s', esc_hit['center']
         )
-        if not _sleep(1.2, stop_check):
-            return False
-        return True
+        return _sleep(1.2, stop_check)
     _focus_game_window(logger, hwnd)
     pyautogui.press("escape")
     logger.info("[白荆回廊·日常] 场景退出·战斗布阵页：未见屏显 Esc，按键盘 ESC")
-    if not _sleep(1.2, stop_check):
-        return False
-    return True
+    return _sleep(1.2, stop_check)
 
 
 

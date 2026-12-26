@@ -21,6 +21,10 @@ HusCard {
     //   status_icon, status_text, status_kind}]
     // 来自 bridge.getPeriodicFlows()
     property var flows: []
+    // 纯外部脚本负责的只读周期监控（如 ok-sp 白银之城每月商店、三月七/OneDragon 周常）
+    // [{key, label, cycle, status, status_icon, status_text, status_kind, attention}]
+    // 来自 bridge.getExternalPeriodicStatus()
+    property var externalItems: []
     property bool running: false      // 一条龙运行中禁止改动
     property real uiScale: 1.0        // 窗口字号缩放（AutomationView root.fs）
 
@@ -31,6 +35,8 @@ HusCard {
 
     // 已渲染的开关行数（测试锚定：离屏实例化后断言 == flows.length）
     readonly property int renderedCount: rep.count
+    // 已渲染的只读外部周期监控行数
+    readonly property int renderedExternalCount: extRep.count
 
     function fsPx(base) {
         return Math.max(12, Math.round(base * root.uiScale))
@@ -205,6 +211,65 @@ HusCard {
                     visible: root.statusTextFor(rowBox.modelData) !== ""
                     text: root.statusTextFor(rowBox.modelData)
                     color: root.statusColor(rowBox.modelData.status_kind)
+                    font.pixelSize: root.fsPx(11)
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        // ── 外部脚本周期监控（只读，2026-12-26）──
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            Layout.topMargin: 6
+            Layout.bottomMargin: 2
+            color: Theme.hairline
+            visible: root.flows.length > 0 && root.externalItems.length > 0
+        }
+
+        HusText {
+            objectName: "externalPeriodicHeader"
+            text: "外部脚本周期监控（只读）"
+            font.pixelSize: root.fsPx(13)
+            font.bold: true
+            visible: root.externalItems.length > 0
+        }
+
+        HusText {
+            text: "由外部脚本（三月七 / OneDragon / ok-sp）在各自一条龙中执行，此处只读状态并与批次巡检/日报同源；开关请在「游戏一条龙配置」页调整。"
+            font.pixelSize: root.fsPx(12)
+            color: Theme.textSecondary
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
+            visible: root.externalItems.length > 0
+        }
+
+        Repeater {
+            id: extRep
+            model: root.externalItems
+
+            ColumnLayout {
+                id: extBox
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: 2
+
+                HusText {
+                    objectName: "externalPeriodic_" + extBox.modelData.key
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: "[" + (extBox.modelData.cycle || "外部") + "] " + (extBox.modelData.label || "")
+                    font.pixelSize: root.fsPx(13)
+                    color: Theme.text
+                }
+
+                HusText {
+                    objectName: "externalPeriodicStatus_" + extBox.modelData.key
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 14
+                    visible: root.statusTextFor(extBox.modelData) !== ""
+                    text: root.statusTextFor(extBox.modelData)
+                    color: root.statusColor(extBox.modelData.status_kind)
                     font.pixelSize: root.fsPx(11)
                     wrapMode: Text.Wrap
                 }

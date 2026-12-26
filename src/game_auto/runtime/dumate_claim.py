@@ -474,7 +474,7 @@ def _click_claim_and_verify(logger, hwnd, rect, deadline, stop_check=None) -> Tu
     return False, "点击「立即签到」后未出现已签到/签到成功文案"
 
 
-def claim_daily(
+def claim_daily(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     scales=None,
@@ -504,12 +504,11 @@ def claim_daily(
         if not _sleep(0.8, stop_check):
             return (False, '用户请求停止')
         results = _ocr(logger, hwnd)
-    if announce_title_block(results):
-        # 公告弹窗带全屏遮罩，不先关掉，后面礼盒/按钮的点击全会落在遮罩上
-        if _dismiss_announce_popup(logger, hwnd, rect, results):
-            if not _sleep(0.8, stop_check):
-                return (False, '用户请求停止')
-            results = _ocr(logger, hwnd)
+    # 公告弹窗带全屏遮罩，不先关掉，后面礼盒/按钮的点击全会落在遮罩上
+    if announce_title_block(results) and _dismiss_announce_popup(logger, hwnd, rect, results):
+        if not _sleep(0.8, stop_check):
+            return (False, '用户请求停止')
+        results = _ocr(logger, hwnd)
     # 收起浮层/关掉弹窗后可能已是已签到态（点了被吞但服务端其实入账），先认一次
     if update_overlay_present(results):
         return False, CLIENT_UPDATING_SKIP

@@ -9,6 +9,7 @@ settings_gui.py - 配置管理界面
   - 所有修改实时保存到 app_config.json
 """
 import copy
+import logging
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Optional
@@ -431,6 +432,7 @@ class _GlobalSettingsPanel(ttk.Frame):
         except ValueError:
             messagebox.showerror("输入错误", "数字字段请填入整数", parent=self)
         except Exception as e:
+            logging.getLogger("GameAutomation").exception("[SettingsGUI] 保存全局设置失败")
             messagebox.showerror("保存失败", str(e), parent=self)
 
 
@@ -554,10 +556,7 @@ class _AppsListPanel(ttk.Frame):
         if data is None:
             return
 
-        if "launcher_options" in data:
-            w = _MultiLauncherEditor(self, key, data)
-        else:
-            w = _SimpleLauncherEditor(self, key, data)
+        w = _MultiLauncherEditor(self, key, data) if "launcher_options" in data else _SimpleLauncherEditor(self, key, data)
 
         self.wait_window(w)
         if w.result:

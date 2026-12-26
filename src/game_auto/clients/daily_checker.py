@@ -796,10 +796,7 @@ WUWA_STALE_RETRY_DELAYS: Tuple[float, ...] = (8.0, 20.0)
 
 def _wuwa_liveness_is_stale(status: GameDailyStatus) -> bool:
     """今日活跃为 0（且 total>0）时视为还没结算，需要重查。"""
-    for task in status.tasks:
-        if task.name == "今日活跃" and task.total > 0 and task.current <= 0:
-            return True
-    return False
+    return any(task.name == "今日活跃" and task.total > 0 and task.current <= 0 for task in status.tasks)
 
 
 def check_wuwa_daily_with_retry(profile: WuwaKujiequProfile) -> GameDailyStatus:
@@ -881,9 +878,12 @@ def check_tajiduo_daily(
         except Exception as exc:  # noqa: BLE001
             LOGGER.debug("[塔吉多] 游戏名片获取失败: %s", exc)
         if role_id:
+            home = None
             try:
                 home = client.fetch_role_home(role_id) or {}
-
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.warning("[塔吉多] roleHome 查询失败: %s", exc)
+            if home is not None:
                 def _num(key: str) -> int:
                     try:
                         return int(home.get(key) or 0)
@@ -915,8 +915,6 @@ def check_tajiduo_daily(
                     name="都市活力", current=city_cur, total=city_max,
                     is_completed=city_max > 0 and city_cur >= city_max,
                 ))
-            except Exception as exc:  # noqa: BLE001
-                LOGGER.debug("[塔吉多] roleHome 查询失败: %s", exc)
 
         # 游戏签到状态：纳入每日完成判定
         game_states: List[Dict[str, Any]] = []
@@ -1240,7 +1238,7 @@ def _check_endfield_via_skland(
     return True
 
 
-def check_games_progress(
+def check_games_progress(  # noqa: C901
     config: Optional[Dict[str, Any]] = None,
     game_keys: Optional[List[str]] = None,
     tracker=None,

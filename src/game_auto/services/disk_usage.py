@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from ..settings.paths import CACHE_DIR, DATA_DIR
+import contextlib
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -188,10 +189,8 @@ def _data_targets() -> List[Dict[str, Any]]:
                 "exists": True,
             })
         else:
-            try:
+            with contextlib.suppress(OSError):
                 loose_files += child.stat().st_size
-            except OSError:
-                pass
     if loose_files:
         out.append({
             "key": "data:<root>",

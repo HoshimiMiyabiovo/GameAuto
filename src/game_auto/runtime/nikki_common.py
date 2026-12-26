@@ -371,9 +371,8 @@ def _pick(
                 if exact is None or conf > exact[0]:
                     exact = (conf, item)
                 break
-            if cnorm in text:
-                if partial is None or conf > partial[0]:
-                    partial = (conf, item)
+            if cnorm in text and (partial is None or conf > partial[0]):
+                partial = (conf, item)
     best = exact or partial
     return best[1] if best else None
 

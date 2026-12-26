@@ -64,7 +64,7 @@ _SLEEP_MODULES = [
     "baijing_task_handlers", "baijing_echo", "baijing_scene", "baijing_flow",
     "baijing_daily", "baijing_tasklist", "baijing_free_pull", "baijing_trial",
     "baijing_shop", "baijing_fitting", "baijing_cat_exchange",
-    "baijing_joint_training", "baijing_common",
+    "baijing_joint_training", "baijing_common", "baijing_core", "baijing_retail",
     "genshin_launcher", "genshin_unlocker", "starrail_launcher", "zzz_scene", "nikki_launcher",
     "zzz_monthly_shop", "nikki_common", "nikki_calendar",
     "nikki_crystal_exchange", "nikki_resonance_shop",

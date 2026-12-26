@@ -67,7 +67,7 @@ class WhimboxConfigAdapter(JsonConfigAdapter):
             return FieldSpec(
                 key, label, kind, "config", base + (key, "value"),
                 help=help_text,
-                allow_empty=False if kind == "str" else True,
+                allow_empty=kind != "str",
                 options=options,
             )
 

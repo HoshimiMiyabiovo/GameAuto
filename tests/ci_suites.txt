@@ -136,6 +136,7 @@ suite_step_ocr_region_20261107.py
 suite_teleagent_sign_20261114.py
 suite_tool_manager_20261103.py
 suite_ui_coords_scaling_20261106.py
+suite_ui_redesign_20261226.py
 suite_uipi_guard_20261020.py
 suite_update_calendar_20261021.py
 suite_update_preflight_20261021.py
@@ -296,6 +297,7 @@ suite_nshm_module_tabs_20261222.py
 suite_ap_popup_guard_20261221.py
 suite_wuwa_ingame_download_gate_20261222.py
 suite_wuwa_notice_overlay_20261222.py
+suite_wuwa_game_restart_modal_20261226.py
 suite_hsr_stale_logdir_20261222.py
 suite_launcher_scripts_20261222.py
 suite_sleep_stop_contract_20261223.py
@@ -308,5 +310,11 @@ suite_task_run_20261224.py
 suite_activities_risk_cooldown_20261224.py
 suite_nte_version_signin_20261224.py
 suite_hsr_version_signin_20261224.py
+suite_module_dependency_guard_20261225.py
 suite_azur_activity_probe_20261224.py
 suite_scnet_wool_20261225.py
+suite_broad_except_guard_20261225.py
+suite_nshm_explore_20261226.py
+suite_external_handoff_oksp_20261226.py
+suite_activity_reminder_force_20261226.py
+suite_single_run_20261226.py

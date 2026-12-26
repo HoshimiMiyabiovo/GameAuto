@@ -165,7 +165,7 @@ def _today_window_start(lines: List[str]) -> Optional[int]:
     return None
 
 
-def parse_ok_ww_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
+def parse_ok_ww_log(file_path: str | Path) -> Optional[Dict[str, Any]]:  # noqa: C901
     """解析单个 ok-ww 日志文件，返回每日进度数据结构。
 
     返回 None 表示「今天没跑日常」（不是失败）：窗口内没有任何 `DailyTask:` 行，
@@ -272,9 +272,8 @@ def parse_ok_ww_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
             _mark_subtask_done_if_pending(subtasks, current_task)
 
         # 检测 ERROR 行 → 标记当前子任务为 failed
-        if " ERROR " in line and "DailyTask:" in body:
-            if current_task:
-                _mark_subtask(subtasks, current_task, "failed", body.split("DailyTask:")[-1].strip())
+        if " ERROR " in line and "DailyTask:" in body and current_task:
+            _mark_subtask(subtasks, current_task, "failed", body.split("DailyTask:")[-1].strip())
 
     # 整体成功标志是最终裁决：内置 runner 的日志可能没有逐子任务完成行，
     # 只要末尾 Successfully Executed Task，本轮已开始的子任务都算完成。

@@ -94,7 +94,7 @@ def _restore_topmost_impl(hwnd: int, gui=None) -> None:
 def expire_topmost_impl(hwnd: int, *, gui=None) -> None:
     global _TOPMOST_TIMER, _TOPMOST_HWND
     with _TOPMOST_LOCK:
-        if _TOPMOST_HWND != hwnd:
+        if hwnd != _TOPMOST_HWND:
             return
         _TOPMOST_HWND = None
         timer, _TOPMOST_TIMER = _TOPMOST_TIMER, None
@@ -109,7 +109,7 @@ def _hold_topmost_impl(hwnd: int, *, gui=None) -> None:
     with _TOPMOST_LOCK:
         if _TOPMOST_TIMER is not None:
             _TOPMOST_TIMER.cancel()
-        if _TOPMOST_HWND is not None and _TOPMOST_HWND != hwnd:
+        if _TOPMOST_HWND is not None and hwnd != _TOPMOST_HWND:
             old = _TOPMOST_HWND
         _TOPMOST_HWND = hwnd
         timer = threading.Timer(

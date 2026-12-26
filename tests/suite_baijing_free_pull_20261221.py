@@ -317,7 +317,7 @@ def test_daily_flow_wiring():
     pull_res = {"status": "success", "pulled": True, "detail": "ok"}
 
     with (
-        mock.patch.object(bdaily, "time", _FakeClock()),
+        mock.patch.object(bdaily, "_sleep", return_value=True),
         mock.patch.object(bdaily, "_ensure_window", return_value=123),
         mock.patch.object(bdaily, "_focus_game_window"),
         mock.patch.object(bdaily, "detect_baijing_main_ui", return_value=(True, "ok")),

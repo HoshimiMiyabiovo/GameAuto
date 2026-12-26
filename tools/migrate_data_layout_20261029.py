@@ -22,6 +22,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
+import contextlib
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -44,10 +45,8 @@ def running_app_pids() -> list[int]:
 
     me = os.getpid()
     excluded = {me}
-    try:
+    with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
         excluded.update(parent.pid for parent in psutil.Process(me).parents())
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        pass
     found: list[int] = []
     for proc in psutil.process_iter(["pid", "name", "cmdline"]):
         if proc.pid in excluded:

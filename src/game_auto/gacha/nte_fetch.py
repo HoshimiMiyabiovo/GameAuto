@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..settings.paths import NTE_TAJIDUO_GACHA_DIR
 from ..services.file_ownership import ensure_owner_full_control
 from .nte_analysis import NTE_POOL_NAMES
+import contextlib
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -235,10 +236,8 @@ def load_snapshot(uid: str) -> Dict[str, Any]:
         return payload if isinstance(payload, dict) else {}
     except (OSError, ValueError) as exc:
         LOGGER.warning("[异环抽卡] 快照读取失败，删除重建: %s", exc)
-        try:
+        with contextlib.suppress(OSError):
             path.unlink()
-        except OSError:
-            pass
         return {}
 
 

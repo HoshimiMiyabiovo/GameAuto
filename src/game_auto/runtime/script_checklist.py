@@ -34,6 +34,7 @@
   向下滚动扫描，滚动中发现任务行才算切换成功；整份清单滚到底仍无任务行才
   重试点击，重试耗尽判失败。
 """
+import contextlib
 import json
 import logging
 import time
@@ -125,7 +126,7 @@ def _contiguous_groups(indices, gap: int = 2) -> List[Tuple[int, int]]:
     return groups
 
 
-def _locate_checkbox(
+def _locate_checkbox(  # noqa: C901
     screenshot, box
 ) -> Optional[Tuple[int, int, bool]]:
     """在行文本附近像素级定位复选框，返回截图局部坐标 (x, y, checked)。
@@ -337,9 +338,7 @@ def _scroll_list_to_top(logger: logging.Logger, hwnd: int,
         pyautogui.scroll(_TOP_RESET_DELTA)
         if not _sleep(0.05, stop_check):
             return False
-    if not _sleep(_LIST_SCROLL_SETTLE_SEC, stop_check):
-        return False
-    return True
+    return _sleep(_LIST_SCROLL_SETTLE_SEC, stop_check)
 
 
 def _click_tab(
@@ -375,7 +374,7 @@ def _click_tab(
     return True, f"已点击标签 {tab_name}"
 
 
-def sync_checklist(
+def sync_checklist(  # noqa: C901
     *,
     logger: logging.Logger,
     flow_key: str,
@@ -533,10 +532,9 @@ def sync_checklist(
                 )
                 break
             # 滚动：鼠标移到列表中部再滚（滚轮在当前鼠标位置生效）
-            try:
+            # 光标落位失败仍尝试滚动
+            with contextlib.suppress(Exception):
                 win32api.SetCursorPos(_list_cursor_point(region))
-            except Exception:  # noqa: BLE001 - 光标落位失败仍尝试滚动
-                pass
             pyautogui.scroll(scroll_delta)
             if not _sleep(_LIST_SCROLL_SETTLE_SEC, stop_check):
                 return (False, '用户停止')

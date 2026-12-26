@@ -400,7 +400,7 @@ class ClickRecorder:
                 self._last_ts = now
                 self.logger.info('[录制] 第%s次: ⌨ 按键 %s', len(self.events), name)
         except Exception as exc:
-            self.logger.debug("[录制] 键盘回调处理失败: %s", exc)
+            self.logger.warning("[录制] 键盘回调处理失败: %s", exc, exc_info=True)
 
     def _on_click(self, x, y, button, pressed):
         if not pressed or not self._recording:
@@ -409,10 +409,9 @@ class ClickRecorder:
         hwnd, title, rect = (None, "", None)
         if self.window_title_keyword or self.window_hwnd:
             hwnd, title, rect = _resolve_window(self.window_title_keyword, self.window_hwnd)
-            if self.only_in_target_window:
-                if rect is None or not (rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]):
-                    self.logger.debug('[录制] 跳过窗口外点击 (%s,%s)', int(x), int(y))
-                    return
+            if self.only_in_target_window and (rect is None or not (rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3])):
+                self.logger.debug('[录制] 跳过窗口外点击 (%s,%s)', int(x), int(y))
+                return
         btn = "right" if button == _pynput_mouse.Button.right else "left"
         rel_x = rel_y = None
         if rect is not None:

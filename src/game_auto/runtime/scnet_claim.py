@@ -208,10 +208,13 @@ def find_claim_button(results: Sequence[dict], rect) -> Optional[dict]:
             continue
         if text == CLAIM_BUTTON_TEXT:
             exact.append(item)
-        elif CLAIM_BUTTON_TEXT in text and len(text) <= 24:
-            # 并块只接受短句（避免聊天正文引用「立即领取」误命中）
-            if any(_norm_text(kw) in text for kw in DAILY_CONTEXT_TEXTS):
-                merged.append(item)
+        # 并块只接受短句（避免聊天正文引用「立即领取」误命中）
+        elif (
+            CLAIM_BUTTON_TEXT in text
+            and len(text) <= 24
+            and any(_norm_text(kw) in text for kw in DAILY_CONTEXT_TEXTS)
+        ):
+            merged.append(item)
 
     candidates = exact or merged
     if not candidates:
@@ -376,7 +379,7 @@ def _open_activity_surface(
     return True
 
 
-def claim_daily(
+def claim_daily(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     scales=None,

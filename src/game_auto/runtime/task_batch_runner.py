@@ -40,6 +40,7 @@ TaskBatchHooks（bridge 注入的进度回调）、TaskBatchResult（report 行 
 
 from __future__ import annotations
 
+import contextlib
 import re
 import subprocess
 import time
@@ -575,6 +576,7 @@ def _run_extra_version_cycle_flows(
 
     `_VERSION_CYCLE_CHECKED` 仍按 app 记，收尾补漏不会重复触发。
     """
+    _VERSION_CYCLE_CHECKED.add(app_key)
     for flow_key, label in _EXTRA_VERSION_CYCLE_FLOWS.get(app_key, ()):
         if controller.stop_current_task:
             return
@@ -887,9 +889,8 @@ def _run_pending_interval_flow(
     controller.logger.info(
         "[%s] 周期已到，随日常自动补跑一次（启动方案 %s）", label, script_choice
     )
-    if flow_key == "EF_WAR_ECHO":
-        if _ensure_ok_ef_war_echo_task(app_key, controller.logger) is None:
-            controller.logger.warning("[%s] 未能同步 ok-ef 自定义任务，按 ok-ef 目录现有任务文件执行", label)
+    if flow_key == "EF_WAR_ECHO" and _ensure_ok_ef_war_echo_task(app_key, controller.logger) is None:
+        controller.logger.warning("[%s] 未能同步 ok-ef 自定义任务，按 ok-ef 目录现有任务文件执行", label)
     started_at = time.time()
     try:
         ok, msg, _duration = controller.execute_task(app_key, script_choice)
@@ -1042,11 +1043,11 @@ def _report_periodic_status(
                 else:
                     controller.logger.info("[周期巡检] %s", line)
         except Exception as exc:  # noqa: BLE001 - 外部监控坏了也不能丢通用巡检行
-            controller.logger.debug("[周期巡检] 外部交接监控跳过: %s", exc)
+            controller.logger.warning("[周期巡检] 外部交接监控异常跳过: %s", exc, exc_info=True)
         if lines:
             controller.logger.info("[周期巡检] 共 %d 项周期流程/外部交接，状态如下：", len(lines))
     except Exception as exc:  # noqa: BLE001 - 巡检失败绝不影响批次结果
-        controller.logger.debug("[周期巡检] 整体跳过（不影响批次结果）: %s", exc)
+        controller.logger.warning("[周期巡检] 整体异常跳过（不影响批次结果）: %s", exc, exc_info=True)
 
 
 @dataclass
@@ -1197,32 +1198,32 @@ def _load_api_key_progress_tasks(game_key: str, logger) -> List[Dict[str, Any]]:
     （定案口径），⭐送礼 等边角脚本任务失败不应改判整轮失败。
     读不到（无记录/查询异常）时返回空表，复核退回纯脚本口径，保留兜底改判能力。
     """
-    try:
-        from ..services.daily_progress_tracker import KEY_PROGRESS_TASKS
+    from ..services.daily_progress_tracker import KEY_PROGRESS_TASKS
 
-        names = KEY_PROGRESS_TASKS.get(game_key) or ()
-        if not names:
-            return []
+    names = KEY_PROGRESS_TASKS.get(game_key) or ()
+    if not names:
+        return []
+    try:
         snapshot = get_tracker(WORKFLOW_DB_PATH).load_today()
-        for game in snapshot.games:
-            if game.game_key != game_key:
-                continue
-            merged: List[Dict[str, Any]] = []
-            for t in game.tasks:
-                if (t.task_name or t.task_key) not in names or t.source == "script":
-                    continue
-                merged.append({
-                    "task_key": t.task_key,
-                    "task_name": t.task_name,
-                    "status": t.status,
-                    "message": t.message,
-                    "extra": dict(t.extra or {}),
-                })
-            return merged
-        return []
     except Exception as exc:
-        logger.debug("[日志复核] 合并 %s API 关键进度任务失败: %s", game_key, exc)
+        logger.warning("[日志复核] 读取 %s API 关键进度任务失败: %s", game_key, exc)
         return []
+    for game in snapshot.games:
+        if game.game_key != game_key:
+            continue
+        merged: List[Dict[str, Any]] = []
+        for t in game.tasks:
+            if (t.task_name or t.task_key) not in names or t.source == "script":
+                continue
+            merged.append({
+                "task_key": t.task_key,
+                "task_name": t.task_name,
+                "status": t.status,
+                "message": t.message,
+                "extra": dict(t.extra or {}),
+            })
+        return merged
+    return []
 
 
 def _verify_script_log_result(app_key: str, effective_script_choice: Optional[str],
@@ -1306,7 +1307,7 @@ def _verify_script_log_result(app_key: str, effective_script_choice: Optional[st
         errs = [str(e) for e in (data.get("errors") or []) if str(e).strip()]
         return "；".join(errs) if errs else f"{tag} 未正常结束"
     except Exception as exc:
-        logger.debug("[%s] 日志复核跳过: %s", display_name, exc)
+        logger.warning("[%s] 日志复核异常跳过: %s", display_name, exc, exc_info=True)
         return None
 
 
@@ -1788,6 +1789,51 @@ def _classify_task_state(
     return state, report_lines
 
 
+def _record_script_failure_evidence(
+    controller,
+    *,
+    app_key: str,
+    script_name: str,
+    message: str,
+    duration: int,
+    started_at: float,
+    ok_script_attempt: Optional[OkScriptAttemptResult],
+) -> None:
+    """纯取证旁路：复用同轮带图取证并落一条 flow_failures 记录，永不向外抛异常。"""
+    try:
+        from .flow_diagnostics import latest_failure_evidence, record_failure
+
+        game_key = resolve_game_key(app_key)
+        evidence = None
+        if started_at and float(started_at) > 0:
+            evidence = latest_failure_evidence(
+                controller.logger,
+                game_key=game_key,
+                flow_key=app_key,
+                since_ts=max(0.0, float(started_at) - 1.0),
+            )
+        _fail_reason = str(ok_script_attempt.failure_reason) if ok_script_attempt else ""
+        _extra = {
+            "duration_sec": int(duration or 0),
+            "ok_script_failure_reason": _fail_reason,
+            "kind": "script_task",
+        }
+        if evidence:
+            _extra["reused_evidence_id"] = evidence.get("id")
+        record_failure(
+            controller.logger,
+            flow_key=app_key,
+            step=script_name,
+            error=f"{message}" + (f"｜{_fail_reason}" if _fail_reason else ""),
+            game_key=game_key,
+            save_image=False,
+            reuse_evidence=evidence,
+            extra=_extra,
+        )
+    except Exception as exc:
+        controller.logger.debug("[%s] 记录脚本失败诊断异常: %s", script_name, exc)
+
+
 def _persist_task_outcome(
     controller,
     *,
@@ -1812,38 +1858,15 @@ def _persist_task_outcome(
     # NSHM_BATTLE_PASS / 登录接管），否则汇总行永远「无截图」，顶端聚合把已经
     # 有图的失败也显示成「无截图」（2026-12-14 用户质询：逆水寒失败一张图没有）。
     if state == "failed":
-        try:
-            from .flow_diagnostics import latest_failure_evidence, record_failure
-
-            game_key = resolve_game_key(app_key)
-            evidence = None
-            if started_at and float(started_at) > 0:
-                evidence = latest_failure_evidence(
-                    controller.logger,
-                    game_key=game_key,
-                    flow_key=app_key,
-                    since_ts=max(0.0, float(started_at) - 1.0),
-                )
-            _fail_reason = str(ok_script_attempt.failure_reason) if ok_script_attempt else ""
-            _extra = {
-                "duration_sec": int(duration or 0),
-                "ok_script_failure_reason": _fail_reason,
-                "kind": "script_task",
-            }
-            if evidence:
-                _extra["reused_evidence_id"] = evidence.get("id")
-            record_failure(
-                controller.logger,
-                flow_key=app_key,
-                step=script_name,
-                error=f"{message}" + (f"｜{_fail_reason}" if _fail_reason else ""),
-                game_key=game_key,
-                save_image=False,
-                reuse_evidence=evidence,
-                extra=_extra,
-            )
-        except Exception as exc:
-            controller.logger.debug("[%s] 记录脚本失败诊断异常: %s", script_name, exc)
+        _record_script_failure_evidence(
+            controller,
+            app_key=app_key,
+            script_name=script_name,
+            message=message,
+            duration=duration,
+            started_at=started_at,
+            ok_script_attempt=ok_script_attempt,
+        )
 
     # 记录脚本执行结果到每日进度表
     try:
@@ -2102,7 +2125,7 @@ def _run_single_task(
     )
 
 
-def run_task_batch(
+def run_task_batch(  # noqa: C901
     controller,
     target_apps: List[Tuple[str, Optional[str]]],
     *,
@@ -2111,6 +2134,7 @@ def run_task_batch(
     hooks: Optional[TaskBatchHooks] = None,
     inter_task_delay_sec: float = 20.0,
     force_rerun: bool = False,
+    single_run: bool = False,
 ) -> TaskBatchResult:
     """串行执行一批应用的每日任务（一条龙主入口）。
 
@@ -2119,6 +2143,8 @@ def run_task_batch(
     target_apps: (app_key, script_choice) 列表，script_choice=None 时用上次保存的选择。
     force_rerun: True 时无视"今日已完成"跳过（手动勾选强制重跑）；
                  False 时按 _is_game_script_done_today 跳过已完成游戏（定时补跑模式）。
+    single_run: True 时为「运行单项」模式，只跑 target_apps 本身，不附带触发
+                目标游戏或其它游戏的月/周/版本/周期补跑流程。
     返回 TaskBatchResult.report 为按行格式化的执行报告（邮件/UI 共用此文本）。
     失败项统一重试一次（force 停止/FailSafeAborted 除外）——重试前冷却 20 秒并
     清理残留启动器窗口。
@@ -2139,9 +2165,10 @@ def run_task_batch(
         controller.watchdog_aborted_task = False
         controller.skip_current_task = False
 
-    # 新批次开始：本批次已检查过月商店的游戏清空（收尾补漏要用）。
+    # 新批次开始：本批次已检查过周期流程的游戏清空（收尾补漏要用）。
     _MONTHLY_CHECKED.clear()
     _VERSION_CYCLE_CHECKED.clear()
+    _INTERVAL_CHECKED.clear()
 
     has_regular_tasks = any(not is_standalone_task(app_key) for app_key, _ in target_apps)
     if has_regular_tasks:
@@ -2196,15 +2223,16 @@ def run_task_batch(
             app_results.append(skip_result)
             if hooks.on_after_app is not None:
                 hooks.on_after_app(skip_result)
-            # 日常已完成也要检查月商店：月初前几天补跑时，日常早就跑过了，
-            # 不能因为"今日已完成"把当月采购一起跳过。
-            _append_monthly_report(controller, app_key, report, warnings)
-            # 每周流程（恶名狩猎）同理：今日已完成也可能本周还没打。
-            _append_weekly_report(controller, app_key, report, warnings)
-            # 版本周期流程（崩铁戏言成真）同理：版本刚更新时日常往往已完成。
-            _run_extra_version_cycle_flows(controller, app_key, report, warnings)
-            # N 天周期流程（终末地战争回响三档）同理：日常已跳过也可能周期已到。
-            _append_interval_report(controller, app_key, report, warnings)
+            if not single_run:
+                # 日常已完成也要检查月商店：月初前几天补跑时，日常早就跑过了，
+                # 不能因为"今日已完成"把当月采购一起跳过。
+                _append_monthly_report(controller, app_key, report, warnings)
+                # 每周流程（恶名狩猎）同理：今日已完成也可能本周还没打。
+                _append_weekly_report(controller, app_key, report, warnings)
+                # 版本周期流程（崩铁戏言成真）同理：版本刚更新时日常往往已完成。
+                _run_extra_version_cycle_flows(controller, app_key, report, warnings)
+                # N 天周期流程（终末地战争回响三档）同理：日常已跳过也可能周期已到。
+                _append_interval_report(controller, app_key, report, warnings)
             if index < len(target_apps) - 1:
                 _interruptible_sleep(controller, inter_task_delay_sec)
             continue
@@ -2233,15 +2261,16 @@ def run_task_batch(
         if result.should_stop_batch:
             break
 
-        # 日常跑完再补月商店：此时游戏已被脚本关闭，月度流程自己启动客户端；
-        # 本月已买过则只读一次标记直接返回，不产生任何窗口操作。
-        _append_monthly_report(controller, app_key, report, warnings)
-        # 每周三次的恶名狩猎（每周只跑一次，内部打满当周次数）
-        _append_weekly_report(controller, app_key, report, warnings)
-        # 版本周期流程（崩铁戏言成真）：版本刚更新、日常照常跑完之后顺手买。
-        _run_extra_version_cycle_flows(controller, app_key, report, warnings)
-        # N 天周期流程（终末地战争回响三档）：14 天轮换，到期随日常补跑。
-        _append_interval_report(controller, app_key, report, warnings)
+        if not single_run:
+            # 日常跑完再补月商店：此时游戏已被脚本关闭，月度流程自己启动客户端；
+            # 本月已买过则只读一次标记直接返回，不产生任何窗口操作。
+            _append_monthly_report(controller, app_key, report, warnings)
+            # 每周三次的恶名狩猎（每周只跑一次，内部打满当周次数）
+            _append_weekly_report(controller, app_key, report, warnings)
+            # 版本周期流程（崩铁戏言成真）：版本刚更新、日常照常跑完之后顺手买。
+            _run_extra_version_cycle_flows(controller, app_key, report, warnings)
+            # N 天周期流程（终末地战争回响三档）：14 天轮换，到期随日常补跑。
+            _append_interval_report(controller, app_key, report, warnings)
 
         if index < len(target_apps) - 1:
             # 任务间隔冷却：期间持续清理刚结束任务弹出的残留启动器，避免干扰下一个脚本
@@ -2312,22 +2341,21 @@ def run_task_batch(
             if hooks.on_after_app is not None:
                 hooks.on_after_app(new_result)
             # 用重试结果替换首轮结果，供调用方做最终统计
-            try:
+            # 结果对象可能已被并发清理，找不到就保留原批次结果
+            with contextlib.suppress(ValueError):
                 app_results[app_results.index(r)] = new_result
-            except ValueError:
-                # 结果对象可能已被并发清理，找不到就保留原批次结果
-                pass
 
-    # 收尾补跑月商店：当天没进批次的游戏（用户没勾/批次被打断）也要在本月内买过。
-    # 放在统一重试之后，避免和重试里的日常抢窗口。
-    _sweep_pending_monthly_flows(controller, report, warnings)
-    # 收尾补跑版本周期流程（崩铁戏言成真）：同口径，当天没进批次也要补。
-    _sweep_pending_version_cycle_flows(controller, report, warnings)
-    # 收尾补跑 N 天周期流程（终末地战争回响三档）：同口径，当天没进批次也要补。
-    _sweep_pending_interval_flows(controller, report, warnings)
-    # 周期项状态巡检：交出去的活（崩铁余烬→三月七、恶名狩猎→一条龙）也要报账，
-    # 否则停用之后标记永远不动，问「做没做」谁都答不出（2026-12-20 用户定案）。
-    _report_periodic_status(controller, report, warnings)
+    if not single_run:
+        # 收尾补跑月商店：当天没进批次的游戏（用户没勾/批次被打断）也要在本月内买过。
+        # 放在统一重试之后，避免和重试里的日常抢窗口。
+        _sweep_pending_monthly_flows(controller, report, warnings)
+        # 收尾补跑版本周期流程（崩铁戏言成真）：同口径，当天没进批次也要补。
+        _sweep_pending_version_cycle_flows(controller, report, warnings)
+        # 收尾补跑 N 天周期流程（终末地战争回响三档）：同口径，当天没进批次也要补。
+        _sweep_pending_interval_flows(controller, report, warnings)
+        # 周期项状态巡检：交出去的活（崩铁余烬→三月七、恶名狩猎→一条龙）也要报账，
+        # 否则停用之后标记永远不动，问「做没做」谁都答不出（2026-12-20 用户定案）。
+        _report_periodic_status(controller, report, warnings)
 
     # 批次结束卸载 OCR 引擎归还显存：与 ok-ww（鸣潮）/ok-ef 等独立 GPU 进程
     # 错峰，避免两个 CUDA 进程叠加撞显存墙。下次批次首次 OCR 自动重建。

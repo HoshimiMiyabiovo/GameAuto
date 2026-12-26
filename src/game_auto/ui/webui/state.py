@@ -156,30 +156,33 @@ def _tail_log_file(limit: int) -> List[str]:
         if not p.exists():
             return []
         stat = p.stat()
-        mtime = stat.st_mtime
-        size = stat.st_size
-        with _log_file_cache_lock:
-            cache = _log_file_cache
-            # 命中缓存：文件未变更则直接切片
-            if cache.get("path") == str(p) and cache.get("mtime") == mtime and cache.get("size") == size and cache.get("lines"):
-                lines = cache["lines"]
-                return lines[-limit:] if len(lines) > limit else list(lines)
-        # 未命中：流式读取尾部
-        from collections import deque as _dq
-        q: Deque[str] = _dq(maxlen=limit)
+    except OSError:
+        return []
+    mtime = stat.st_mtime
+    size = stat.st_size
+    with _log_file_cache_lock:
+        cache = _log_file_cache
+        # 命中缓存：文件未变更则直接切片
+        if cache.get("path") == str(p) and cache.get("mtime") == mtime and cache.get("size") == size and cache.get("lines"):
+            lines = cache["lines"]
+            return lines[-limit:] if len(lines) > limit else list(lines)
+    # 未命中：流式读取尾部
+    from collections import deque as _dq
+    q: Deque[str] = _dq(maxlen=limit)
+    try:
         with open(p, encoding="utf-8", errors="ignore") as fh:
             for line in fh:
                 q.append(line.rstrip("\r\n"))
-        lines = list(q)
-        with _log_file_cache_lock:
-            cache = _log_file_cache
-            cache["path"] = str(p)
-            cache["mtime"] = mtime
-            cache["size"] = size
-            cache["lines"] = lines
-        return list(lines)
-    except Exception:
+    except OSError:
         return []
+    lines = list(q)
+    with _log_file_cache_lock:
+        cache = _log_file_cache
+        cache["path"] = str(p)
+        cache["mtime"] = mtime
+        cache["size"] = size
+        cache["lines"] = lines
+    return list(lines)
 
 def get_recent_logs(limit: int = 200) -> List[str]:
     if limit <= 0:

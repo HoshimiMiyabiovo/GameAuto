@@ -303,12 +303,10 @@ def _back_to_main_for_shop(logger, hwnd, scales, confidences, stop_check=None) -
     2026-11-02 就是卡在 hub 上 → 回不去主界面 → 共鸣商店整段被跳过，
     晶石兑换和共鸣商店两个每月清单一件都没买。
     """
-    if _return_to_main(logger, hwnd, scales, confidences, stop_check=stop_check):
-        return True
-    if _leave_crown_hub(logger, hwnd, stop_check=stop_check):
-        if _return_to_main(logger, hwnd, scales, confidences, stop_check=stop_check):
-            return True
-    return False
+    return _return_to_main(logger, hwnd, scales, confidences, stop_check=stop_check) or (
+        _leave_crown_hub(logger, hwnd, stop_check=stop_check)
+        and _return_to_main(logger, hwnd, scales, confidences, stop_check=stop_check)
+    )
 
 
 def _run_flow_inner(
@@ -329,9 +327,8 @@ def _run_flow_inner(
 
     _focus(hwnd)
     _dismiss_continue_screens(logger, hwnd, stop_check, max_rounds=2)
-    if not _has_main(hwnd, scales, confidences):
-        if not _sleep(1.5, stop_check):
-            return (False, '用户请求停止')
+    if not _has_main(hwnd, scales, confidences) and not _sleep(1.5, stop_check):
+        return (False, '用户请求停止')
     if not _has_main(hwnd, scales, confidences):
         message = "未识别到暖暖主界面，跳过奇想日历"
         _record_failure(logger, "奇想日历-入口", message, hwnd)

@@ -492,7 +492,7 @@ def _click_and_close_popup(
     return True, results, popped
 
 
-def _run_weekly_box_flow(logger, hwnd, step, rect, stop_check, deadline=None):
+def _run_weekly_box_flow(logger, hwnd, step, rect, stop_check, deadline=None):  # noqa: C901
     y = common._youli()
     cfg = step.get("weekly_box")
     cfg = dict(cfg) if isinstance(cfg, dict) else {}
@@ -584,19 +584,18 @@ def _run_weekly_box_flow(logger, hwnd, step, rect, stop_check, deadline=None):
         return common._click_frac(logger, rect, pt)
 
     # 2) 面板 → 先手开一次（用户口径「开启五次」）。箱子不足五个时用「开启一次」。
-    if _is_box_page(results):
-        if open_panel_box(results, region):
-            opens += 1
-            if not common._sleep(ACTION_COOLDOWN_SEC, stop_check):
-                return False, "用户停止", False
-            ok, results = y._wait_page(
-                logger, hwnd, _is_box_result_page, stop_check, BOX_OPEN_WAIT_SEC)
-            if not ok:
-                results = _escape_recover(logger, hwnd, stop_check)
-                if not _is_box_result_page(results):
-                    return fail("开启风云宝箱",
-                                "点了「开启五次/一次」后没出开箱结果浮层", results)
-            results, _image, region = common._scan(logger, hwnd)
+    if _is_box_page(results) and open_panel_box(results, region):
+        opens += 1
+        if not common._sleep(ACTION_COOLDOWN_SEC, stop_check):
+            return False, "用户停止", False
+        ok, results = y._wait_page(
+            logger, hwnd, _is_box_result_page, stop_check, BOX_OPEN_WAIT_SEC)
+        if not ok:
+            results = _escape_recover(logger, hwnd, stop_check)
+            if not _is_box_result_page(results):
+                return fail("开启风云宝箱",
+                            "点了「开启五次/一次」后没出开箱结果浮层", results)
+        results, _image, region = common._scan(logger, hwnd)
 
     # 3) 结果浮层：按右上角剩余箱数决定点哪颗按钮（「再开五箱」灰了文字还在，
     #    不能看按钮状态，只能看箱数）。不足五箱 → 再开一箱；没有箱子 → 退出。
@@ -608,14 +607,13 @@ def _run_weekly_box_flow(logger, hwnd, step, rect, stop_check, deadline=None):
         if time.time() > deadline:
             return fail("风云宝箱开箱", f"开箱阶段超过预算（已点 {opens} 次）", results)
         if not _is_box_result_page(results):
-            if _is_box_page(results):
-                # 浮层自己收起了：还没箱就继续开，没箱就交给下面收口
-                if open_panel_box(results, region):
-                    opens += 1
-                    if not common._sleep(ACTION_COOLDOWN_SEC, stop_check):
-                        return False, "用户停止", False
-                    results, _image, region = common._scan(logger, hwnd)
-                    continue
+            # 浮层自己收起了：还没箱就继续开，没箱就交给下面收口
+            if _is_box_page(results) and open_panel_box(results, region):
+                opens += 1
+                if not common._sleep(ACTION_COOLDOWN_SEC, stop_check):
+                    return False, "用户停止", False
+                results, _image, region = common._scan(logger, hwnd)
+                continue
             break
         remaining = box_remaining_count(results, region)
         if remaining is not None and remaining <= 0:

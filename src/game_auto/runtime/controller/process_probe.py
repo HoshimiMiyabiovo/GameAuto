@@ -223,7 +223,7 @@ class ProcessProbeMixin:
                 patterns.append((name, cmd))
         return patterns
 
-    def _wait_for_game_process_snapshot(
+    def _wait_for_game_process_snapshot(  # noqa: C901
         self,
         app_name: str,
         config: dict,

@@ -89,7 +89,7 @@ def _parse_task_list(text: str) -> List[str]:
     return [t.strip() for t in text.split(",") if t.strip() and t.strip() != "无"]
 
 
-def parse_ok_ef_report(file_path: str | Path) -> Optional[Dict[str, Any]]:
+def parse_ok_ef_report(file_path: str | Path) -> Optional[Dict[str, Any]]:  # noqa: C901
     """解析单个 ok-ef 日志文件，返回符合每日进度数据结构的 game 项。"""
     try:
         content = Path(file_path).read_text(encoding="utf-8")

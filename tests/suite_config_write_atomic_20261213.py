@@ -220,11 +220,54 @@ def test_save_setup_paths():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_prod_config_write_blocked_in_test_process():
+    print("[5] 测试进程拒写生产 app_config.json / .bak")
+    from game_auto.runtime.process_supervisor import ProcessSnapshot
+    from game_auto.settings import discovery as disc
+    from game_auto.settings import manager as m
+    from game_auto.settings.paths import APP_CONFIG_PATH, is_production_config_path
+
+    bak_path = Path(f"{APP_CONFIG_PATH}.bak")
+    if not APP_CONFIG_PATH.exists():
+        print("  SKIP 未找到生产 app_config.json")
+        return
+
+    old_file, old_cache = m._CONFIG_FILE, m._cache
+    orig_bytes = APP_CONFIG_PATH.read_bytes()
+    orig_mtime = APP_CONFIG_PATH.stat().st_mtime_ns
+    orig_bak_bytes = bak_path.read_bytes() if bak_path.exists() else None
+    orig_bak_mtime = bak_path.stat().st_mtime_ns if bak_path.exists() else None
+    try:
+        m._CONFIG_FILE = APP_CONFIG_PATH
+        m._cache = None
+        check("识别生产配置与 .bak",
+              is_production_config_path(APP_CONFIG_PATH)
+              and is_production_config_path(bak_path))
+        m.update_config(lambda cfg: cfg.__setitem__("__test_probe__", "bad"))
+        m.save(m.load())
+        m.atomic_write_json(APP_CONFIG_PATH, {"__test_probe__": "bad"})
+        m.atomic_write_json(bak_path, {"__test_probe__": "bad"})
+        snap = ProcessSnapshot(pid=9, name="AzurPromilia.exe", exe_path="C:/fake/AzurPromilia.exe")
+        changed = disc.remember_process_snapshot("AzurPromilia", "game", snap)
+        check("remember_process_snapshot 拒写并返回 False", changed is False, changed)
+        check("生产 app_config.json 未被改动",
+              APP_CONFIG_PATH.read_bytes() == orig_bytes
+              and APP_CONFIG_PATH.stat().st_mtime_ns == orig_mtime)
+        if orig_bak_bytes is not None:
+            check("生产 app_config.json.bak 未被改动",
+                  bak_path.read_bytes() == orig_bak_bytes
+                  and bak_path.stat().st_mtime_ns == orig_bak_mtime)
+    finally:
+        m._CONFIG_FILE = old_file
+        m._cache = old_cache
+
+
 def main():
     test_register_launcher_path()
     test_remember_process_snapshot()
     test_prepare_app_for_runtime_preserves_concurrent_write()
     test_save_setup_paths()
+    test_prod_config_write_blocked_in_test_process()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

@@ -347,7 +347,7 @@ class LaunchMixin:
             self._interruptible_initial_wait(float(initial_wait))
             return True, script_pid
         except Exception as e:
-            self.logger.error('启动失败: %s', str(e), exc_info=ac().DEBUG_MODE)
+            self.logger.error('启动失败: %s', str(e), exc_info=ac().DEBUG_MODE)  # noqa: TRY400 - 仅调试模式才带堆栈，保持原口径
             return False, None
 
 
@@ -377,7 +377,7 @@ class LaunchMixin:
             ):
                 return False, None
         except Exception as e:
-            self.logger.error('特殊程序启动失败: %s', str(e), exc_info=ac().DEBUG_MODE)
+            self.logger.error('特殊程序启动失败: %s', str(e), exc_info=ac().DEBUG_MODE)  # noqa: TRY400 - 仅调试模式才带堆栈，保持原口径
             return False, None
         start_time = ac().time.time()
         timeout = config['timeouts']['launch']

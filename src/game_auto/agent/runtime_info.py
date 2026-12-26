@@ -16,6 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
+import contextlib
 
 LOGGER = logging.getLogger("GameAutomation.Agent")
 RUNTIME_FILE_ENV = "GAMEAUTO_AGENT_RUNTIME_FILE"
@@ -55,10 +56,8 @@ def write_runtime_info(info: Dict[str, Any], path: Optional[Path] = None) -> Pat
             LOGGER.debug("[Agent] 归还发现文件属主失败（不阻断写入）: %s", exc)
         os.replace(tmp, target)
     except Exception:
-        try:
+        with contextlib.suppress(OSError):
             tmp.unlink()
-        except OSError:
-            pass
         raise
     return target
 

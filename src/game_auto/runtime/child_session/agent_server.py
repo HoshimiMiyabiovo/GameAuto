@@ -250,10 +250,10 @@ class Agent:
         while not self.exit_event.is_set():
             found = []
 
-            def collect(h, _):
+            def collect(h, _, _found=found):
                 if (win32gui.IsWindowVisible(h) and win32gui.GetClassName(h) == '#32770'
                         and marker in win32gui.GetWindowText(h).lower()):
-                    found.append(h)
+                    _found.append(h)
             try:
                 win32gui.EnumWindows(collect, None)
                 for h in found:
@@ -431,9 +431,8 @@ def run(project_dir, elevated_relaunch=False, any_session=False):
         log('not in a child session, exiting')
         return 0
     config = protocol.read_json(protocol.config_file(project_dir)) or {}
-    if config.get('elevate', True) and not win_api.is_elevated() and not elevated_relaunch:
-        if _relaunch_elevated(project_dir, log):
-            return 0
+    if config.get('elevate', True) and not win_api.is_elevated() and not elevated_relaunch and _relaunch_elevated(project_dir, log):
+        return 0
     mutex = _single_instance(project_dir)
     if mutex is None:
         # restart 可能还在等旧 agent 退出，稍等重试一次

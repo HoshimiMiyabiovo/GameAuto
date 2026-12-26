@@ -1072,13 +1072,14 @@
         "action": "click_template",
         "template": "",
         "target_text": [
-          "忽略"
+          "忽略",
+          "稍后"
         ],
         "ocr_region_frac": [
           0.0,
           0.55,
           0.35,
-          0.9
+          1.0
         ],
         "enable_ocr_fallback": true,
         "confirm_type": "none",
@@ -1087,7 +1088,7 @@
         "optional_if_missing": true,
         "on_fail": "fail",
         "search_interval_sec": 1.0,
-        "_comment": "2026-11-17 20:08 实拍：TeleAgent 冷启动弹「检测到当前有可更新版本，是否更新？」盖住左下角用户名，后面点头像那步三轮都找不到 user_。这里只点「忽略」，绝不自动更新；没有弹窗时 optional 3s 后跳过。"
+        "_comment": "2026-11-17 20:08 实拍：TeleAgent 冷启动弹「检测到当前有可更新版本，是否更新？」盖住左下角用户名（按钮「忽略」）；2026-12-25 10:58 实拍：静默下完更新后改弹「更新已就绪，是否重启？」（按钮「重启 / 稍后」，位于窗口最底端 y≈0.95，旧上界 0.9 把按钮行裁掉了）。这里只点「忽略/稍后」，绝不自动更新/重启；ocr_region_frac 底边扩至 1.0 完整覆盖底部按钮，没有弹窗时 optional 3s 后跳过。"
       },
       {
         "name": "关闭积分到账弹窗",
@@ -1121,6 +1122,11 @@
           0.3,
           1.0
         ],
+        "dismiss_texts": [
+          "忽略",
+          "稍后"
+        ],
+        "_comment_dismiss": "2026-12-08 12:25 实锤：更新弹窗「检测到当前有可更新版本，是否更新？」在主界面就绪约 17s 后才弹，晚于步骤2的 3s 窗口；2026-12-25 10:58 实锤：更新静默下载完成后弹「更新已就绪，是否重启？」（按钮「重启 / 稍后」），同样盖住左下角 user_。把「忽略」「稍后」都列为等待途中点掉的弹窗词：本步区域 [0.0, 0.85, 0.3, 1.0] 恰好覆盖按钮，点掉后继续等 user_，只推迟不更新/不重启。",
         "ocr_debug_snapshot": true,
         "enable_ocr_fallback": true,
         "confirm_type": "none",
@@ -1249,7 +1255,7 @@
         "nav_text": "兑换商店",
         "nav_region_frac": [
           0.0,
-          0.18,
+          0.12,
           0.2,
           0.95
         ],
@@ -1379,7 +1385,7 @@
         "nav_text": "兑换商店",
         "nav_region_frac": [
           0.0,
-          0.18,
+          0.12,
           0.2,
           0.95
         ],
@@ -3254,6 +3260,8 @@
   "WUWA_VERSION_SHOP": {
     "enabled": true,
     "handle_launcher_update_modal": true,
+    "handle_game_restart_modal": true,
+    "_comment_game_restart_modal": "2026-12-26 #1051：补丁合成到 100% 后游戏窗内弹出「提示：更新完成，游戏即将重启。 / 确认」；开启后自动 exact 点「确认」，等待旧窗口关闭并按目标游戏进程名（避免误接管仍在后台的 launcher_main.exe）重新接管重启后的窗口，继续当前步骤。",
     "_comment_launcher_update_modal": "2026-12-22：与 WuwaLauncher 同口径——启动器版本更新模态框（krupdatereminderdlg）会吞掉「进入游戏」点击并让步骤6 ESC×12 全空；开启后定位循环每轮先 exact 点弹窗「更新」并等弹窗消失。无弹窗时仅一次顶层窗枚举。",
     "_comment": "2026-12-06 用户需求：鸣潮「海市兑换 → 残振珊瑚」页随版本重置的折扣抽卡道具买满——浮金波纹×7 + 铸潮波纹×7（单价 70、-46%、每件限购 7，共 980 残振珊瑚；唤声涡纹是常驻唤取道具不买）。**该商店限购次数随新版本更新重置**（页面底部「部分商品限购次数将随新版本更新重置」），与自然月无关：一个月跨一次版本时月度标记会把新版本份额误判成「本月已买」，故走 version_cycle 门控（background_template_runner._run_version_cycle_flow：优先更新日历版本号变化才跑、未开服顺延，日历不可用 42 天 CD 兜底），不接 monthly_flow / weekly_flow 标记。导航：主世界 ESC → 终端「商城」→ 左侧「海市兑换」→ 顶部「残振珊瑚」。首跑按商店证据图与日志校准。",
     "exe_path": "<ProgramFiles>//Game//Wuthering Waves//launcher.exe",

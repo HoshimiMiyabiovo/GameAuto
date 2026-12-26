@@ -20,12 +20,16 @@
    `echo_of_war_timestamp`（上次完成 3 次的时间），按周刷新。
 5. 绝区零丽都周纪（OneDragon，每周积分上限 8000）：
    `app_run_record/ridu_weekly.yml` 的 `dt` + `run_status`，按周刷新。
+6. 白银之城每月商店（ok-sp 一条龙内嵌月度检测，每月 1 号刷新，买满审视弹/解谜弹）：
+   `<ok-sp>/configs/OneDragonTask.json`（开关「商城月度采购」/ 兼容旧键 `Run Mall Monthly`）、
+   `<ok-sp>/configs/mall-monthly-state.json`（`purchased_month` + `updated_at`）与
+   `<ok-sp>/configs/daily-pending.json`（`ActionJournal` 未核验购买记录）。
 
 **只报证据，不猜**：文件缺失、字段缺失、日期解析失败都返回 unknown，
 不会把「读不到」写成「已完成」；外部工具开关关闭单独报 disabled。
-路径从 `app_config.json` 的 launcher 配置解析（`March7th` /
-`OneDragonDirect`），也支持环境变量 `GAMEAUTO_MARCH7TH_ROOT` /
-`GAMEAUTO_ONEDRAGON_ROOT` 显式覆盖。
+路径从 `app_config.json` 解析（`March7th` / `OneDragonDirect` launcher 与
+`SilverPalace.module_mode.runtime_root`），也支持环境变量 `GAMEAUTO_MARCH7TH_ROOT` /
+`GAMEAUTO_ONEDRAGON_ROOT` / `GAMEAUTO_OKSP_ROOT` 显式覆盖。
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from pathlib import Path
@@ -75,6 +80,21 @@ _ICONS = {
 }
 
 _ONEDRAGON_TOTAL = 3
+_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+_OKSP_MALL_ITEMS_LABEL = "审视弹、解谜弹"
+_OKSP_MALL_ACTION_NAMES = {
+    "buy_audit": "审视弹",
+    "buy_puzzle": "解谜弹",
+}
+_OKSP_MALL_SWITCH_KEYS = ("商城月度采购", "Run Mall Monthly")
+_EXTERNAL_CYCLES: Dict[str, str] = {
+    "hsr_march7th": "每月",
+    "zzz_onedragon": "每周",
+    "hsr_currencywars": "每周",
+    "hsr_echo_of_war": "每周",
+    "zzz_ridu_weekly": "每周",
+    "sp_oksp_monthly": "每月",
+}
 
 
 @dataclass(frozen=True)
@@ -92,6 +112,11 @@ class ExternalProgress:
 def flow_key_map() -> Dict[str, str]:
     """本项目 flow_key → 外部监控 key（供巡检替换 handoff 行）。"""
     return dict(_FLOW_KEY_MAP)
+
+
+def cycle_map() -> Dict[str, str]:
+    """外部监控 key → 刷新周期标签（供 GUI 与巡检展示共用单一真相）。"""
+    return dict(_EXTERNAL_CYCLES)
 
 
 def format_line(progress: ExternalProgress) -> str:
@@ -116,6 +141,7 @@ def collect(now: Optional[datetime] = None) -> List[ExternalProgress]:
         ("hsr_currencywars", "崩铁货币战争周常（三月七）", read_march7th_currencywars),
         ("hsr_echo_of_war", "崩铁历战余响周常（三月七）", read_march7th_echo_of_war),
         ("zzz_ridu_weekly", "绝区零丽都周纪（OneDragon）", read_onedragon_ridu_weekly),
+        ("sp_oksp_monthly", "白银之城每月商店（ok-sp）", read_oksp_monthly),
     )
     out: List[ExternalProgress] = []
     for key, label, reader in readers:
@@ -195,6 +221,20 @@ def resolve_onedragon_root() -> Optional[Path]:
     return None
 
 
+def resolve_oksp_root() -> Optional[Path]:
+    """ok-sp 工程根目录：环境变量或 app_config 的 SilverPalace.module_mode.runtime_root。"""
+    env = os.environ.get("GAMEAUTO_OKSP_ROOT")
+    if env:
+        return Path(env)
+    cfg = _app_config("SilverPalace")
+    module = cfg.get("module_mode") if isinstance(cfg.get("module_mode"), dict) else {}
+    raw = str((module or {}).get("runtime_root") or "").strip()
+    if not raw:
+        return None
+    root = Path(raw)
+    return root if root.is_dir() else None
+
+
 # ── 通用读取 ─────────────────────────────────────────────────────────────
 
 
@@ -205,6 +245,24 @@ def _read_yaml(path: Path) -> Optional[Dict]:
         data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else None
     except Exception:  # noqa: BLE001 - 配置损坏只报 unknown，不抛
+        return None
+
+
+def _read_json(path: Path) -> Optional[Dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 - 外部 JSON 损坏只报 unknown，不抛
+        return None
+
+
+def _parse_iso_dt(value) -> Optional[datetime]:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
         return None
 
 
@@ -743,6 +801,194 @@ def read_onedragon_ridu_weekly(
     )
 
 
+# ── ok-sp：白银之城每月商店（思维砂砾：审视弹 / 解谜弹） ─────────────────
+
+
+def _read_oksp_mall_switch(od_path: Path) -> Tuple[Optional[bool], Optional[str]]:
+    """读取 ok-sp OneDragonTask.json 里的商城月度采购开关。
+
+    兼容 2026-12-25 迁移后的中文键「商城月度采购」与旧英文键 `Run Mall Monthly`；
+    文件存在但 JSON 损坏返回 (None, 错误说明)；文件不存在或两键均缺按 ok-sp 代码默认 True。
+    """
+    if not od_path.is_file():
+        return True, None
+    data = _read_json(od_path)
+    if data is None:
+        return None, f"ok-sp 一条龙配置读取失败（{od_path}）"
+    for key in _OKSP_MALL_SWITCH_KEYS:
+        if key in data and data[key] is not None:
+            parsed = _as_bool(data[key], default=None)
+            if parsed is None:
+                return None, f"ok-sp 一条龙配置开关无法解析（{key}={data[key]!r}）"
+            return parsed, None
+    return True, None
+
+
+def _read_oksp_mall_pending(pending_path: Path) -> Optional[str]:
+    """检查 ok-sp `configs/daily-pending.json` 是否有阻断/未核验的商城购买记录。
+
+    只在文件存在且属于 `mall_monthly`（或文件损坏无法排除商城模块）时返回告警文案；
+    其它模块的 pending 不干扰已完成的月商店状态。
+    """
+    if not pending_path.is_file():
+        return None
+    data = _read_json(pending_path)
+    if data is None:
+        return "存在无法读取的待核验账本（daily-pending.json），可能阻塞商城采购，请人工核对"
+    if str(data.get("module_id") or "").strip() != "mall_monthly":
+        return None
+    action_id = str(data.get("action_id") or "").strip()
+    item_name = _OKSP_MALL_ACTION_NAMES.get(action_id, action_id or "商城商品")
+    reason = str(data.get("uncertain") or "").strip()
+    suffix = f"：{reason}" if reason else ""
+    return f"存在未核验的商城购买记录（{item_name}{suffix}），请人工核对后删除 daily-pending.json"
+
+
+def read_oksp_monthly(
+    now: Optional[datetime] = None, root: Optional[Path] = None
+) -> ExternalProgress:
+    """读 ok-sp `configs/mall-monthly-state.json` 与一条龙商城月购开关。"""
+    now = now or datetime.now()
+    key = "sp_oksp_monthly"
+    label = "白银之城每月商店（ok-sp）"
+    root = Path(root) if root is not None else resolve_oksp_root()
+    if root is None:
+        return ExternalProgress(
+            key,
+            label,
+            STATUS_UNKNOWN,
+            "找不到 ok-sp 目录（app_config 的 SilverPalace.module_mode.runtime_root 未配置）",
+            attention=True,
+        )
+    configs_dir = root / "configs"
+    if not configs_dir.is_dir():
+        return ExternalProgress(
+            key,
+            label,
+            STATUS_UNKNOWN,
+            f"找不到 ok-sp 配置目录（{configs_dir}）",
+            attention=True,
+        )
+
+    od_path = configs_dir / "OneDragonTask.json"
+    state_path = configs_dir / "mall-monthly-state.json"
+    pending_path = configs_dir / "daily-pending.json"
+
+    enabled, switch_err = _read_oksp_mall_switch(od_path)
+    if switch_err is not None:
+        return ExternalProgress(
+            key, label, STATUS_UNKNOWN, switch_err, source=str(od_path), attention=True
+        )
+    if enabled is False:
+        return ExternalProgress(
+            key,
+            label,
+            STATUS_DISABLED,
+            "商城月度采购开关关闭，不会自动买",
+            source=str(od_path),
+        )
+
+    pending_issue = _read_oksp_mall_pending(pending_path)
+    current_month = now.strftime("%Y-%m")
+
+    if not state_path.is_file():
+        if pending_issue is not None:
+            return ExternalProgress(
+                key,
+                label,
+                STATUS_PARTIAL,
+                f"本月采购未核验：{pending_issue}",
+                source=str(pending_path),
+                attention=True,
+            )
+        if od_path.is_file():
+            return ExternalProgress(
+                key,
+                label,
+                STATUS_WAITING,
+                f"本月未确认（无成功记录；{_OKSP_MALL_ITEMS_LABEL}）",
+                source=str(od_path),
+                # 月初 1-4 号还在正常执行窗口内，先不刷告警；5 号起仍未确认才催
+                attention=now.day >= 5,
+            )
+        return ExternalProgress(
+            key,
+            label,
+            STATUS_UNKNOWN,
+            f"找不到 ok-sp 月度商店状态与一条龙配置（{state_path}）",
+            attention=True,
+        )
+
+    data = _read_json(state_path)
+    if data is None:
+        return ExternalProgress(
+            key,
+            label,
+            STATUS_UNKNOWN,
+            f"ok-sp 月度商店状态读取失败（{state_path}）",
+            source=str(state_path),
+            attention=True,
+        )
+
+    raw_month = data.get("purchased_month")
+    purchased_month = raw_month.strip() if isinstance(raw_month, str) else ""
+    if not _MONTH_RE.match(purchased_month):
+        return ExternalProgress(
+            key,
+            label,
+            STATUS_UNKNOWN,
+            f"月度商店记录字段缺失/无法解析（purchased_month={raw_month!r}）",
+            source=str(state_path),
+            attention=True,
+        )
+    if purchased_month > current_month:
+        return ExternalProgress(
+            key,
+            label,
+            STATUS_UNKNOWN,
+            f"月度商店记录月份在未来（purchased_month={purchased_month}）",
+            source=str(state_path),
+            attention=True,
+        )
+
+    updated_dt = _parse_iso_dt(data.get("updated_at"))
+    if pending_issue is not None:
+        month_note = f"状态记录 {purchased_month}"
+        return ExternalProgress(
+            key,
+            label,
+            STATUS_PARTIAL,
+            f"本月采购待核验（{month_note}）：{pending_issue}",
+            source=str(pending_path),
+            attention=True,
+        )
+
+    if purchased_month == current_month:
+        when = _fmt_time(updated_dt) if updated_dt is not None else purchased_month
+        return ExternalProgress(
+            key,
+            label,
+            STATUS_DONE,
+            f"本月已完成（{when}；{_OKSP_MALL_ITEMS_LABEL}）",
+            source=str(state_path),
+        )
+
+    last_desc = (
+        f"{purchased_month}，{_fmt_date(updated_dt)}"
+        if updated_dt is not None
+        else purchased_month
+    )
+    return ExternalProgress(
+        key,
+        label,
+        STATUS_WAITING,
+        f"本月未确认（上次 {last_desc}；{_OKSP_MALL_ITEMS_LABEL}）",
+        source=str(state_path),
+        # 月初 1-4 号还在正常执行窗口内，先不刷告警；5 号起仍未确认才催
+        attention=now.day >= 5,
+    )
+
+
 __all__ = [
     "STATUS_DONE",
     "STATUS_PARTIAL",
@@ -751,14 +997,17 @@ __all__ = [
     "STATUS_UNKNOWN",
     "ExternalProgress",
     "flow_key_map",
+    "cycle_map",
     "format_line",
     "needs_attention",
     "collect",
     "resolve_march7th_root",
     "resolve_onedragon_root",
+    "resolve_oksp_root",
     "read_march7th_monthly",
     "read_march7th_currencywars",
     "read_march7th_echo_of_war",
     "read_onedragon_notorious",
     "read_onedragon_ridu_weekly",
+    "read_oksp_monthly",
 ]

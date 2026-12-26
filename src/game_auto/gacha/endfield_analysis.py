@@ -370,7 +370,7 @@ def print_divider(char: str = "=", width: int = 60):
     print(char * width)
 
 
-def print_analysis(file_path: str):
+def print_analysis(file_path: str):  # noqa: C901
     records = load_all_records(file_path)
     overview = build_overview(records)
     pool_analysis = build_pool_analysis(records)

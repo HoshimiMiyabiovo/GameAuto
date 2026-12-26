@@ -672,7 +672,7 @@ def _text_matches(norm: str, target: str) -> bool:
         return True
     # 4 字中文标签允许 1 个字被 OCR 认错（12-08 实锤「进入游戏」读成「进人游戏」）。
     if len(norm) == len(target) == 4:
-        return sum(1 for a, b in zip(norm, target) if a == b) >= 3
+        return sum(1 for a, b in zip(norm, target, strict=False) if a == b) >= 3
     return False
 
 
@@ -897,7 +897,7 @@ def _click_shell_entry(
     )
 
 
-def _drive_to_main(
+def _drive_to_main(  # noqa: C901
     logger: logging.Logger,
     stop_check: Optional[Callable[[], bool]],
     deadline: float,

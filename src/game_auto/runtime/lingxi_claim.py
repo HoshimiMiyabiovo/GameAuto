@@ -283,7 +283,7 @@ def _close_success_dialog(
     return False
 
 
-def claim_daily(
+def claim_daily(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     scales=None,

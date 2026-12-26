@@ -229,7 +229,7 @@ def dismiss_minimax_update_popup(
             logger.warning("[MiniMax] 公告弹窗仍未关闭（overlay_guard 动作序列用尽）")
         return ok
     except Exception as exc:  # noqa: BLE001 - 关弹窗失败绝不阻断签到主流程
-        logger.debug("[MiniMax] 关公告弹窗失败: %s", exc)
+        logger.warning("[MiniMax] 关公告弹窗异常: %s", exc, exc_info=True)
         return False
 
 
@@ -260,48 +260,52 @@ def _click_minimax_sign_button(
     """
     if not hwnd or not target_text:
         return False
+    import win32con
+    import win32gui
+
+    from .foreground_flow_runner import (
+        _focus_window,
+        _foreground_click_block_reason,
+        _pyautogui_click_guarded,
+        _release_modifier_keys,
+        _window_rect,
+    )
+    from .ocr_click_tester import _normalize_text, ocr_window_content
+
     try:
-        import win32con
-        import win32gui
-
-        from .foreground_flow_runner import (
-            _focus_window,
-            _foreground_click_block_reason,
-            _pyautogui_click_guarded,
-            _release_modifier_keys,
-            _window_rect,
-        )
-        from .ocr_click_tester import _normalize_text, ocr_window_content
-
         results = ocr_window_content(logger, hwnd=hwnd) or []
-        want = _normalize_text(target_text)
-        best = None
-        for item in results:
-            text = _normalize_text(str(item.get("text") or ""))
-            if not want or want not in text:
-                continue
-            if best is None or float(item.get("confidence") or 0) > float(best.get("confidence") or 0):
-                best = item
-        if not best or not best.get("center"):
-            return False
         rect = _window_rect(hwnd)
-        if not rect:
-            return False
-        left, top, win_w, win_h = rect
-        box = best.get("box") or ()
-        center = best["center"]
-        # 窗口内坐标；出窗的点丢弃（窗口移动/遮挡时 OCR 坐标可能是陈旧帧的）
-        points = [(int(center[0]) - left, int(center[1]) - top)]
-        if len(box) == 4:
-            points.append((int(box[0]) - left - 18, int(center[1]) - top))  # 硬币图标候选位
-        points = [(lx, ly) for lx, ly in points if 0 <= lx < win_w and 0 <= ly < win_h]
-        if not points:
-            logger.warning("[MiniMax] 「%s」坐标换算后不在窗口内，放弃点击", target_text)
-            return False
-        # 强制置顶闭环：确认窗口在前台且点击点不被别的窗口压住后才发点击。
-        first_sx, first_sy = left + points[0][0], top + points[0][1]
-        reason = ""
-        topmost_held = False
+    except Exception as exc:
+        logger.warning("[MiniMax] 重试点签到按钮前 OCR/取窗失败: %s", exc)
+        return False
+    if not rect:
+        return False
+    want = _normalize_text(target_text)
+    best = None
+    for item in results:
+        text = _normalize_text(str(item.get("text") or ""))
+        if not want or want not in text:
+            continue
+        if best is None or float(item.get("confidence") or 0) > float(best.get("confidence") or 0):
+            best = item
+    if not best or not best.get("center"):
+        return False
+    left, top, win_w, win_h = rect
+    box = best.get("box") or ()
+    center = best["center"]
+    # 窗口内坐标；出窗的点丢弃（窗口移动/遮挡时 OCR 坐标可能是陈旧帧的）
+    points = [(int(center[0]) - left, int(center[1]) - top)]
+    if len(box) == 4:
+        points.append((int(box[0]) - left - 18, int(center[1]) - top))  # 硬币图标候选位
+    points = [(lx, ly) for lx, ly in points if 0 <= lx < win_w and 0 <= ly < win_h]
+    if not points:
+        logger.warning("[MiniMax] 「%s」坐标换算后不在窗口内，放弃点击", target_text)
+        return False
+    # 强制置顶闭环：确认窗口在前台且点击点不被别的窗口压住后才发点击。
+    first_sx, first_sy = left + points[0][0], top + points[0][1]
+    reason = ""
+    topmost_held = False
+    try:
         try:
             for attempt in range(3):
                 if attempt == 0:
@@ -345,7 +349,7 @@ def _click_minimax_sign_button(
                     # 失败最多让窗口继续保持置顶，不影响签到结果。
                     logger.debug("[MiniMax] 还原窗口置顶状态失败: %s", exc)
     except Exception as exc:
-        logger.debug("[MiniMax] 重试点签到按钮失败: %s", exc)
+        logger.warning("[MiniMax] 重试点签到按钮异常: %s", exc, exc_info=True)
         return False
 
 
@@ -398,10 +402,9 @@ def verify_minimax(
     # 立刻关掉并补点一次，不必干等半程超时。
     if hwnd and retry_click_text:
         try:
-            if dismiss_minimax_update_popup(logger, hwnd):
-                if _click_minimax_sign_button(logger, hwnd, retry_click_text):
-                    retried = True
-                    end = max(end, time.time() + max(5, int(timeout_sec)) // 2)
+            if dismiss_minimax_update_popup(logger, hwnd) and _click_minimax_sign_button(logger, hwnd, retry_click_text):
+                retried = True
+                end = max(end, time.time() + max(5, int(timeout_sec)) // 2)
         except Exception:  # noqa: BLE001 - 兜底失败不影响日志核验主流程
             logger.debug("[MiniMax] 进场关公告弹窗异常", exc_info=True)
     while time.time() < end:

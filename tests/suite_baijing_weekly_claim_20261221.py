@@ -277,7 +277,7 @@ def test_daily_flow_wiring():
     }
 
     with (
-        mock.patch.object(bdaily, "time", _NoSleep),
+        mock.patch.object(bdaily, "_sleep", return_value=True),
         mock.patch.object(bdaily, "_ensure_window", return_value=12345),
         mock.patch.object(bdaily, "_focus_game_window"),
         mock.patch.object(bdaily, "detect_baijing_main_ui", return_value=(True, "ok")),

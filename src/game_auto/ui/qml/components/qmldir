@@ -2,4 +2,7 @@ StatusPanel  1.0 StatusPanel.qml
 QueueItem    1.0 QueueItem.qml
 GachaMetricCard 1.0 GachaMetricCard.qml
 RoundedIcon 1.0 RoundedIcon.qml
+StatusPill 1.0 StatusPill.qml
+SegmentedBar 1.0 SegmentedBar.qml
+CommandPalette 1.0 CommandPalette.qml
 singleton Theme 1.0 Theme.qml

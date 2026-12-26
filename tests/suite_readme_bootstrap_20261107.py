@@ -151,6 +151,9 @@ def test_missing_tesseract_is_soft():
         def debug(self, *args, **kwargs):
             pass
 
+        def warning(self, *args, **kwargs):
+            pass
+
     with mock.patch(
         "game_auto.runtime.ocr_click_tester.ocr_find_any_text",
         side_effect=RuntimeError("boom"),

@@ -215,7 +215,7 @@ def _parse_summary_line(line: str) -> Optional[Tuple[str, str]]:
     return icon, name
 
 
-def parse_whimbox_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
+def parse_whimbox_log(file_path: str | Path) -> Optional[Dict[str, Any]]:  # noqa: C901
     """扫描整个 whimbox 日志，按关键任务白名单提取每类任务的最新状态。
 
     返回的 dict 始终包含 8 项关键任务（即使没有任何 ✅ 行），

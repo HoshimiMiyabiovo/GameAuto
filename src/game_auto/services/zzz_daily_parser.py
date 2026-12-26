@@ -112,7 +112,7 @@ def find_today_zzz_log() -> Optional[Path]:
     return None
 
 
-def parse_zzz_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
+def parse_zzz_log(file_path: str | Path) -> Optional[Dict[str, Any]]:  # noqa: C901
     """解析单个 ZZZ 日志文件，返回每日进度数据结构。"""
     try:
         content = read_text_tail(file_path)  # 尾部限读（审计 P2-4）
@@ -216,7 +216,7 @@ def parse_zzz_log(file_path: str | Path) -> Optional[Dict[str, Any]]:
 
     # 构建子任务列表（按 KEY_TASKS 顺序）
     subtasks: List[Dict[str, str]] = []
-    for key, display in KEY_TASKS.items():
+    for display in KEY_TASKS.values():
         if display in task_results:
             r = task_results[display]
             subtasks.append({

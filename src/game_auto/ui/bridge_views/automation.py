@@ -3,6 +3,7 @@
 import json
 import subprocess
 import threading
+import time
 from typing import ClassVar, Dict, List, Optional
 
 from PySide6.QtCore import Slot
@@ -32,6 +33,21 @@ class _BridgeBatchObserver:
     def on_queue(self, items: List[QueueItem]):
         b = self.b
         deferred = [it for it in items if it.state == "已排队（更新）"]
+        b._current_run_trace = {
+            "started_at": time.strftime("%H:%M"),
+            "finished_at": "",
+            "trigger": "手动运行",
+            "status": "running",
+            "items": [],
+            "starts": {},
+        }
+        b.emit_event("last_run_summary", data={
+            "started_at": b._current_run_trace["started_at"],
+            "finished_at": "",
+            "trigger": "手动运行",
+            "status": "running",
+            "items": [],
+        })
         b.emit_event("queue_list", items=[
             {
                 "app_key": it.app_key,
@@ -46,21 +62,21 @@ class _BridgeBatchObserver:
                 f"{len(deferred)} 个游戏更新中，已从本批剔除并排队补跑", "#b66f1f"
             )
         # 同步到 WebUI 共享状态，保证 WebUI 能看到 GUI 发起的任务
+        ws_queue = [
+            {
+                "app_key": it.app_key,
+                "display_name": it.task_name,
+                "script_choice": it.script_choice or it.script_label,
+                "state": "pending",
+            }
+            for it in items
+        ]
         try:
             from game_auto.ui.webui.state import (
                 set_running as _ws_set_running,
                 update_queue_state as _ws_upd,
                 logger as _ws_logger,
             )
-            ws_queue = [
-                {
-                    "app_key": it.app_key,
-                    "display_name": it.task_name,
-                    "script_choice": it.script_choice or it.script_label,
-                    "state": "pending",
-                }
-                for it in items
-            ]
             _ws_set_running(True, queue=ws_queue, source="gui")
             for it in deferred:
                 _ws_upd(it.app_key, "skipped", "更新中，已排队补跑")
@@ -69,7 +85,7 @@ class _BridgeBatchObserver:
                 ", ".join(it.app_key for it in items),
             )
         except Exception as exc:
-            logger.debug("[Bridge] 同步 WebUI 任务启动状态失败: %s", exc)
+            logger.warning("[Bridge] 同步 WebUI 任务启动状态失败: %s", exc)
 
     def on_deferred(self, item: Dict):
         from ...settings import get_app_display_name
@@ -94,6 +110,9 @@ class _BridgeBatchObserver:
     # ── 单任务 ──
     def on_app_started(self, app_key, script_choice, display_name):
         b = self.b
+        trace = getattr(b, "_current_run_trace", None)
+        if isinstance(trace, dict):
+            trace.setdefault("starts", {})[app_key] = time.monotonic()
         # 批次内「最近任务动静」基准：卡死兜底用它判断批次是否 30 分钟没动静
         b._post_run().note_progress()
         b.emit_event("queue_state", app_key=app_key, state="运行中")
@@ -119,6 +138,30 @@ class _BridgeBatchObserver:
             ui_state = "失败"
         b.emit_event("queue_state", app_key=app_key, state=ui_state)
         b.emit_event("queue_list_update", app_key=app_key, state=ui_state)
+        trace = getattr(b, "_current_run_trace", None)
+        if isinstance(trace, dict):
+            starts = trace.get("starts") or {}
+            started_mono = starts.pop(app_key, None)
+            elapsed_sec = max(0, int(time.monotonic() - started_mono)) if started_mono is not None else 0
+            display_name = getattr(result, "display_name", "") or app_key
+            try:
+                from ...settings import get_app_display_name
+                display_name = get_app_display_name(app_key) or display_name
+            except Exception as exc:
+                logger.debug("[Bridge] 解析显示名失败(%s): %s", app_key, exc)
+            trace.setdefault("items", []).append({
+                "app_key": app_key,
+                "display_name": display_name,
+                "state": ui_state,
+                "elapsed_sec": elapsed_sec,
+            })
+            b.emit_event("last_run_summary", data={
+                "started_at": trace.get("started_at", ""),
+                "finished_at": "",
+                "trigger": trace.get("trigger", "手动运行"),
+                "status": "running",
+                "items": list(trace["items"]),
+            })
         try:
             from game_auto.ui.webui.state import update_queue_state as _ws_upd
             ws_state = "completed" if result.success else "failed"
@@ -154,6 +197,23 @@ class AutomationView:
         email_on_finish: True 时，当天所有任务结束后统一发送一封每日进度邮件
         force_rerun: True 时，跳过"今日已完成"检查，强制重新执行所有任务
         """
+        self._start_automation_impl(
+            apps_json,
+            shutdown_on_finish=shutdown_on_finish,
+            email_on_finish=email_on_finish,
+            force_rerun=force_rerun,
+            single_run=False,
+        )
+
+    def _start_automation_impl(
+        self,
+        apps_json: str,
+        *,
+        shutdown_on_finish: bool = False,
+        email_on_finish: bool = False,
+        force_rerun: bool = False,
+        single_run: bool = False,
+    ):
         try:
             targets = json.loads(apps_json)
         except json.JSONDecodeError:
@@ -185,7 +245,8 @@ class AutomationView:
             # 20 分钟），旧实现只弹一句「已有任务在运行中」就丢掉请求，用户以为
             # 「补跑怎么又只有异环」。现在排队，当前批次结束后立刻接着跑。
             self._queue_user_batch(
-                apps_json, shutdown_on_finish, email_on_finish, force_rerun
+                apps_json, shutdown_on_finish, email_on_finish, force_rerun,
+                single_run=single_run,
             )
             return
         # 用户手动点"开始"→解除停止闸门，恢复定时任务/更新补跑的自动触发
@@ -199,11 +260,13 @@ class AutomationView:
         threading.Thread(
             target=self._run_automation_backend,
             args=(targets, force_rerun, bool(email_on_finish), bool(shutdown_on_finish)),
+            kwargs={"single_run": bool(single_run)},
             daemon=True,
         ).start()
 
     def _queue_user_batch(
-        self, apps_json: str, shutdown: bool, email: bool, force_rerun: bool
+        self, apps_json: str, shutdown: bool, email: bool, force_rerun: bool,
+        *, single_run: bool = False,
     ) -> None:
         """用户点开始时已有批次在跑：把这次请求排进队列，结批后自动开始。
 
@@ -216,6 +279,7 @@ class AutomationView:
             "shutdown": bool(shutdown),
             "email": bool(email),
             "force_rerun": bool(force_rerun),
+            "single_run": bool(single_run),
         }
         logger.info("[Bridge] 已有任务运行中，用户批次已排队（结批后自动开始）: %s", apps_json)
         self._request_toast("当前任务运行中，这批已排队：本轮结束后自动开始", "#b66f1f")
@@ -235,11 +299,12 @@ class AutomationView:
         if not pending:
             return False
         logger.info("[Bridge] 上轮结束，执行排队的用户批次")
-        self.startAutomation(
+        self._start_automation_impl(
             pending.get("apps") or "[]",
-            pending.get("shutdown", False),
-            pending.get("email", False),
-            pending.get("force_rerun", False),
+            shutdown_on_finish=pending.get("shutdown", False),
+            email_on_finish=pending.get("email", False),
+            force_rerun=pending.get("force_rerun", False),
+            single_run=pending.get("single_run", False),
         )
         return True
 
@@ -432,6 +497,28 @@ class AutomationView:
             return "[]"
 
     @staticmethod
+    def _external_status_cells(progress):
+        """单条外部交接项的图标、详情与配色 (icon, text, kind)，与批次巡检同源。"""
+        from ...runtime import external_handoff
+
+        external_icons = {
+            external_handoff.STATUS_DONE: "✅",
+            external_handoff.STATUS_PARTIAL: "⚠️",
+            external_handoff.STATUS_WAITING: "⏳",
+            external_handoff.STATUS_DISABLED: "⏭",
+            external_handoff.STATUS_UNKNOWN: "❓",
+        }
+        if external_handoff.needs_attention(progress):
+            kind = "warn"
+        else:
+            kind = {
+                external_handoff.STATUS_DONE: "ok",
+                external_handoff.STATUS_WAITING: "muted",
+                external_handoff.STATUS_DISABLED: "muted",
+            }.get(progress.status, "warn")
+        return external_icons.get(progress.status, "•"), progress.detail, kind
+
+    @staticmethod
     def _periodic_status_cells(flow_key, specs, external_map, external_progress, enabled):
         """单条周期流程的进度单元格 (icon, text, kind)。
 
@@ -439,13 +526,9 @@ class AutomationView:
         外部进度顶替——外部文件读不到时仍回落到「已停用 + 最后确认时间」，
         不会把 unknown 伪装成已完成。
         """
-        from ...runtime import external_handoff, periodic_status
+        from ...runtime import periodic_status
 
         periodic_icons = {"done": "✅", "overdue": "⚠️", "handoff": "⏭", "never": "❓"}
-        external_icons = {
-            "done": "✅", "partial": "⚠️", "waiting": "⏳",
-            "disabled": "⏭", "unknown": "❓",
-        }
         spec = specs.get(flow_key)
         if spec is None:
             return "", "", "muted"
@@ -461,17 +544,45 @@ class AutomationView:
         if flow_key in external_map and state.status == periodic_status.STATUS_HANDOFF:
             progress = external_progress.get(external_map[flow_key])
             if progress is not None:
-                kind = {
-                    external_handoff.STATUS_DONE: "ok",
-                    external_handoff.STATUS_WAITING: "muted",
-                    external_handoff.STATUS_DISABLED: "muted",
-                }.get(progress.status, "warn")
-                return external_icons.get(progress.status, "•"), progress.detail, kind
+                return AutomationView._external_status_cells(progress)
         kind = {
             periodic_status.STATUS_DONE: "ok",
             periodic_status.STATUS_HANDOFF: "muted",
         }.get(state.status, "warn")
         return periodic_icons.get(state.status, "•"), state.detail, kind
+
+    @Slot(result=str)
+    def getExternalPeriodicStatus(self) -> str:
+        """返回纯外部脚本负责的周期监控项（白银之城月商店、崩铁/绝区零周常等）。
+
+        仅返回未映射到上方 `getPeriodicFlows()` 开关表的项，避免与崩铁月商店/
+        绝区零恶名狩猎两行重复展示。JSON 数组：
+        [{"key","label","cycle","status","status_icon","status_text","status_kind","attention"}]。
+        """
+        try:
+            from ...runtime import external_handoff
+
+            mapped_keys = set(external_handoff.flow_key_map().values())
+            cycles = external_handoff.cycle_map()
+            rows = []
+            for progress in external_handoff.collect():
+                if progress.key in mapped_keys:
+                    continue
+                icon, text, kind = self._external_status_cells(progress)
+                rows.append({
+                    "key": progress.key,
+                    "label": progress.label,
+                    "cycle": cycles.get(progress.key, "外部"),
+                    "status": progress.status,
+                    "status_icon": icon,
+                    "status_text": text,
+                    "status_kind": kind,
+                    "attention": external_handoff.needs_attention(progress),
+                })
+            return json.dumps(rows, ensure_ascii=False)
+        except Exception as exc:
+            logger.warning("[Bridge] 读取外部脚本周期监控失败: %s", exc)
+            return "[]"
 
     @Slot(str)
     def savePeriodicSwitches(self, switches_json: str):
@@ -822,6 +933,7 @@ class AutomationView:
         force_rerun: bool = False,
         email_on_finish: bool = False,
         shutdown_on_finish: bool = False,
+        single_run: bool = False,
     ):
         """后台执行自动化任务。
 
@@ -852,7 +964,7 @@ class AutomationView:
                 preflight=getattr(self, "_split_maintenance_targets", None),
             )
             # 预检、队列、执行、未捕获异常都收进 outcome；finally 只做收尾
-            result = runner.run(target_apps, force_rerun=force_rerun)
+            result = runner.run(target_apps, force_rerun=force_rerun, single_run=single_run)
             run_error = result.error
         except Exception as exc:
             run_error = exc
@@ -895,9 +1007,31 @@ class AutomationView:
                 )
                 scheduled_shutdown = plan.shutdown_scheduled
 
-            # 一条龙结束后主动刷新每日进度，让 DailyView 立即看到今日记录
+            # 收口「上次运行」摘要，供总览仪表盘直接展示
+            trace = getattr(self, "_current_run_trace", None)
+            if isinstance(trace, dict):
+                trace_items = list(trace.get("items") or [])
+                has_fail = any(it.get("state") == "失败" for it in trace_items)
+                if run_error is not None:
+                    final_status = "failed"
+                elif has_fail:
+                    final_status = "partial"
+                else:
+                    final_status = "success"
+                self.emit_event("last_run_summary", data={
+                    "started_at": trace.get("started_at", ""),
+                    "finished_at": time.strftime("%H:%M"),
+                    "trigger": trace.get("trigger", "手动运行"),
+                    "status": final_status,
+                    "items": trace_items,
+                })
+                self._current_run_trace = None
+
+            # 一条龙结束后主动刷新每日进度与总览快照，让首页与 DailyView 立即看到今日记录
             try:
                 self.loadDailyProgress()
+                if hasattr(self, "loadOverviewSnapshot"):
+                    self.loadOverviewSnapshot()
             except Exception:
                 logger.debug("[Bridge] 结束后刷新每日进度失败", exc_info=True)
 

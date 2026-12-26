@@ -48,32 +48,32 @@ from typing import Dict, List, Optional, Tuple
 
 import pyautogui
 
-from .baijing_daily import (
+from .baijing_common import (
+    _abs_region,
+    _capture_daily_list_snapshot,
+    _click_ratio,
+    _dismiss_overlay,
+    _ensure_window,
+    _ocr_best_match,
+    _record_step_failure,
+    _resolve_column_entry,
+    _same_click_target,
+    _scene_results,
+    _stopped,
+    _wait_page_markers,
+    read_dialog_total,
+)
+from .baijing_core import _focus_game_window, _window_region, detect_baijing_main_ui
+from .baijing_retail import (
     SHOP_BUY_FALLBACK,
     SHOP_DIALOG_BUY_REGION,
     SHOP_DIALOG_BUY_TEXTS,
     SHOP_DIALOG_MARKERS,
     SHOP_DIALOG_REGION,
-    _click_ratio,
-    _dismiss_overlay,
-    _ensure_window,
     _leave_retail_shop,
-    _ocr_best_match,
     _open_retail_shop,
-    _stopped,
-    _wait_page_markers,
     _wait_purchase_settled,
 )
-from .baijing_common import (
-    _abs_region,
-    _capture_daily_list_snapshot,
-    _record_step_failure,
-    _resolve_column_entry,
-    _same_click_target,
-    _scene_results,
-    read_dialog_total,
-)
-from .baijing_flow import _focus_game_window, _window_region, detect_baijing_main_ui
 from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text, ocr_window_content
 
@@ -250,9 +250,12 @@ def _find_price_hit(results: List[Dict], name_center: Tuple[int, int], win_regio
             continue
         dx = (x - nx) / float(width)
         dy = (y - ny) / float(height)
-        if -CAT_PRICE_BAND_DX <= dx <= CAT_PRICE_BAND_DX and 0.005 <= dy <= CAT_PRICE_BAND_DY:
-            if best is None or conf > float(best.get("confidence") or 0.0):
-                best = r
+        if (
+            -CAT_PRICE_BAND_DX <= dx <= CAT_PRICE_BAND_DX
+            and 0.005 <= dy <= CAT_PRICE_BAND_DY
+            and (best is None or conf > float(best.get("confidence") or 0.0))
+        ):
+            best = r
     return best
 
 
@@ -343,9 +346,7 @@ def switch_cat_tab(logger: logging.Logger, hwnd, tab_name: str, stop_check=None)
         return False
     _pyautogui_click_guarded(*tab["center"])
     logger.info('[白荆回廊·有猫兑换] 切到页签 %r @ %s', tab_name, tab['center'])
-    if not _sleep(1.5, stop_check):
-        return False
-    return True
+    return _sleep(1.5, stop_check)
 
 
 def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None) -> Dict:
@@ -472,7 +473,7 @@ def _buy_one_cat_item(logger: logging.Logger, hwnd, item: Dict, stop_check=None)
     return out
 
 
-def buy_cat_exchange_items(
+def buy_cat_exchange_items(  # noqa: C901
     logger: logging.Logger,
     hwnd,
     items: List[Dict],

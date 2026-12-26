@@ -424,7 +424,7 @@ def _fraction_box_ok(value: Any) -> bool:
     return all(0.0 <= float(p) <= 1.0 for p in parsed)
 
 
-def _validate_overlay_guard(
+def _validate_overlay_guard(  # noqa: C901
     add: Callable[[str, int, str, str], None],
     guard: Any,
     *,
@@ -565,7 +565,7 @@ def _validate_overlay_guard(
 
 
 # ── 主校验入口 ────────────────────────────────────────────────────────────
-def validate_flow_config(
+def validate_flow_config(  # noqa: C901
     cfg: Any,
     flow_key: str = "",
     *,
@@ -748,15 +748,14 @@ def validate_flow_config(
                         f"wait_for_log 的 pattern 不是合法正则: {exc}",
                     )
 
-        if action == "press_key":
-            if not _key_configuration_ok(step.get("key") or "escape", aliases):
-                add(
-                    LEVEL_ERROR,
-                    step_no,
-                    display,
-                    f"press_key 的 key={step.get('key')!r} 无法映射成虚拟键码"
-                    "（_scancode_vk 会抛 ValueError 打断流程）",
-                )
+        if action == "press_key" and not _key_configuration_ok(step.get("key") or "escape", aliases):
+            add(
+                LEVEL_ERROR,
+                step_no,
+                display,
+                f"press_key 的 key={step.get('key')!r} 无法映射成虚拟键码"
+                "（_scancode_vk 会抛 ValueError 打断流程）",
+            )
 
         # ── 枚举字段 ───────────────────────────────────────────────────
         if "confirm_type" in step:

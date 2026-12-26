@@ -708,12 +708,9 @@ class Catalog:
                 url = str(item.get("icon_url") or "")
                 if url and icon_jobs.get(url):
                     item["icon_path"] = icon_jobs[url]
-        if game_code == "nikki":
-            # 暖暖头像不依赖五源元数据（lookup 里已直接拼 URL）：不联网刷新
-            # 图鉴表，只读已有缓存供「图鉴更新」指标卡显示
-            meta = self._memory or self._read_cache() or {}
-        else:
-            meta = self.load()
+        # 暖暖头像不依赖五源元数据（lookup 里已直接拼 URL）：不联网刷新图鉴表，
+        # 只读已有缓存供「图鉴更新」指标卡显示
+        meta = (self._memory or self._read_cache() or {}) if game_code == "nikki" else self.load()
         payload["catalog"] = {
             "updated_at": int(meta.get("updated_at") or 0),
             "errors": list(meta.get("errors") or [])[:8],

@@ -63,7 +63,7 @@ from .baijing_tasklist import (
     close_task_list,
 )
 from .baijing_echo import CLUB_BLANK_CLICK
-from .baijing_flow import _baijing_today_key, _focus_game_window, _window_region
+from .baijing_core import _baijing_today_key, _focus_game_window, _window_region
 from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text, grab_screen, ocr_window_content
 
@@ -502,7 +502,7 @@ def _confirm_action_power_use(logger: logging.Logger, hwnd, stop_check=None, max
 
 def _close_lab_dialog(logger: logging.Logger, hwnd, stop_check=None) -> bool:
     """关闭「白荆穹顶」弹窗：X 按钮（提示文字右侧）→ 空白处 → ESC。"""
-    for attempt in range(3):
+    for _attempt in range(3):
         if _stopped(stop_check):
             return False
         hwnd = _ensure_window(logger, hwnd)
@@ -739,7 +739,7 @@ def _back_to_memory_list(logger: logging.Logger, hwnd) -> bool:
 
 
 
-def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bool:
+def _handle_memory_exp_task(logger: logging.Logger, hwnd, stop_check=None) -> bool:  # noqa: C901
     """记忆烙痕经验任务：前往 → 逐张卡尝试强化 → 重置 → +1 → 确认 → 动画 → 回面板。
 
     2026-10-18 截图实测流程：点行内「前往」进入记忆烙痕列表页（3列卡片网格，
@@ -1027,17 +1027,13 @@ def _nudge_into_tea_scene(logger: logging.Logger, hwnd, stop_check=None) -> bool
     if hit:
         _pyautogui_click_guarded(*hit["center"])
         logger.info('[白荆回廊·日常] 角色详情页点击 %r @ %s', hit['text'], hit['center'])
-        if not _sleep(1.5, stop_check):
-            return False
-        return True
+        return _sleep(1.5, stop_check)
     if _wait_page_markers(
         logger, hwnd, TEA_SELECT_MARKERS, timeout=2.0, stop_check=stop_check
     ):
         # 仍停在角色选择页：点卡只是打勾选中，差的是右下「喝茶」确认（13:20 实锤）
         _click_ratio(logger, hwnd, TEA_SELECT_DRINK_RATIO, "角色选择页右下「喝茶」")
-        if not _sleep(1.5, stop_check):
-            return False
-        return True
+        return _sleep(1.5, stop_check)
     logger.warning(
         "[白荆回廊·日常] 点角色卡后未见茶憩场景，也没找到「邀请/开始茶憩/喝茶」类按钮"
     )
@@ -1062,9 +1058,7 @@ def _exit_focus_if_present(logger: logging.Logger, hwnd, stop_check=None) -> boo
         return False
     _pyautogui_click_guarded(*hit["center"])
     logger.info('[白荆回廊·日常] 点「退出关注」退出特写 @ %s', hit['center'])
-    if not _sleep(1.5, stop_check):
-        return False
-    return True
+    return _sleep(1.5, stop_check)
 
 
 
@@ -1309,7 +1303,7 @@ def _tea_cup_confirmed(logger, hwnd, stop_check=None) -> bool:
     return False
 
 
-def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> bool:
+def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> bool:  # noqa: C901
     """午后茶憩任务：前往→确定→任选角色→喝茶→再来一杯→摘要→返回→确定→主界面。
 
     2026-10-18 截图实测流程：点任务行「前往」后弹「是否前往茶憩?」确认框，
@@ -1383,28 +1377,26 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
         _return_to_task_panel(logger, hwnd, stop_check=stop_check)
         return False
     # 4) 茶憩场景 → 喝茶循环
-    if nudge_ok is False:
-        # 点了角色卡，但既没进场景、也没找到「邀请」入口、也没能在选择页点「喝茶」：
-        # 页面停在登记表之外的地方。2026-11-03 实锤——这时按老逻辑点底部
-        # (0.50,0.92) 会把页面退回休息室，然后两轮「喝茶」轮询全空。这里再给 10s
-        # 兜底，还进不去就落证据收工。
-        # 2026-11-07：特写在场时等不到场景，先退特写并按休息室路径重找一次入口
-        # （2026-11-06 09:15 实锤：特写帧右上「退出关注」(0.80) 没人点，链路干等
-        # 到失败——口径「点那个 X 就关掉了」）。
-        if not _wait_page_markers(
-            logger, hwnd, TEA_SCENE_MARKERS, timeout=10.0, stop_check=stop_check
-        ):
-            if not (
-                _exit_focus_if_present(logger, hwnd, stop_check=stop_check)
-                and _retry_tea_entry_after_focus(logger, hwnd, stop_check=stop_check)
-            ):
-                logger.warning("[白荆回廊·日常] 角色卡点击后仍未进入茶憩场景，跳过盲点推进")
-                _record_step_failure(
-                    logger, hwnd, "午后茶憩",
-                    "点角色卡后停在未知页，未找到「邀请/开始茶憩/喝茶」推进入口",
-                )
-                _return_to_task_panel(logger, hwnd, stop_check=stop_check)
-                return False
+    # 点了角色卡，但既没进场景、也没找到「邀请」入口、也没能在选择页点「喝茶」：
+    # 页面停在登记表之外的地方。2026-11-03 实锤——这时按老逻辑点底部
+    # (0.50,0.92) 会把页面退回休息室，然后两轮「喝茶」轮询全空。这里再给 10s
+    # 兜底，还进不去就落证据收工。
+    # 2026-11-07：特写在场时等不到场景，先退特写并按休息室路径重找一次入口
+    # （2026-11-06 09:15 实锤：特写帧右上「退出关注」(0.80) 没人点，链路干等
+    # 到失败——口径「点那个 X 就关掉了」）。
+    if nudge_ok is False and not _wait_page_markers(
+        logger, hwnd, TEA_SCENE_MARKERS, timeout=10.0, stop_check=stop_check
+    ) and not (
+        _exit_focus_if_present(logger, hwnd, stop_check=stop_check)
+        and _retry_tea_entry_after_focus(logger, hwnd, stop_check=stop_check)
+    ):
+        logger.warning("[白荆回廊·日常] 角色卡点击后仍未进入茶憩场景，跳过盲点推进")
+        _record_step_failure(
+            logger, hwnd, "午后茶憩",
+            "点角色卡后停在未知页，未找到「邀请/开始茶憩/喝茶」推进入口",
+        )
+        _return_to_task_panel(logger, hwnd, stop_check=stop_check)
+        return False
     scene_seen = _wait_page_markers(
         logger, hwnd, TEA_SCENE_MARKERS, timeout=TEA_SCENE_TIMEOUT_SEC, stop_check=stop_check
     )
@@ -1527,9 +1519,8 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
                 f"点气泡 {bubble_clicks} 次、点对话框 {dialogue_clicks} 次）",
             )
         # 4c) 每杯之间等待一段时间（口径：等待一段时间后再来一杯）
-        if rnd < TEA_DRINK_ROUNDS:
-            if not _sleep(TEA_DRINK_WAIT_SEC, stop_check):
-                return False
+        if rnd < TEA_DRINK_ROUNDS and not _sleep(TEA_DRINK_WAIT_SEC, stop_check):
+            return False
     # 5) 等「茶憩结束」摘要：边推进边等（旧实现纯等待 45s，卡在气泡上必然超时）
     if not summary_seen and not frozen:
         summary_seen, frozen = _drive_tea_summary(

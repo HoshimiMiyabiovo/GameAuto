@@ -42,8 +42,11 @@
   正文只有一张长图 → RapidOCR（CPU）兜底，详见 fetch_wuwa 注释。
 """
 
+import hashlib
 import json
 import logging
+import math
+import os
 import re
 import threading
 import time
@@ -52,9 +55,15 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from ..settings.paths import GAME_ACTIVITIES_CACHE
+from ..settings.paths import (
+    GAME_ACTIVITIES_CACHE,
+    GAME_ACTIVITIES_STATE_FILE,
+    is_production_data_path,
+    is_test_process,
+)
 from .announcement_ocr import ocr_image_text
 from .file_ownership import ensure_owner_full_control
+import contextlib
 
 logger = logging.getLogger("GameAutomation.GameActivities")
 
@@ -77,10 +86,18 @@ MIYOUSHO_RISK_COOLDOWN_HOURS = 2.0
 # 活动条目由 fetch_all 的"合并旧缓存、只增不减"保留，所以复用不会丢数据；
 # 3 天覆盖公告改期的常见窗口，又不至于让时间表更新漏太久
 MIYOUSHO_POST_REVISIT_DAYS = 3
-# 缓存文档里的字段名（QML 不读，只有本模块与 bridge mixin 用）
+# ── 2026-12-26 智能补抓与排序修复 ──
+# 米游社单款游戏成功后的新鲜窗口（小时）：活动不会瞬间结束，24h 内已抓成功
+# 的游戏直接跳过沿用缓存，把请求额度留给上次失败/被风控的游戏（如绝区零）。
+MIYOUSHO_GAME_FRESH_HOURS = 24.0
+# 米游社帖最大发布年限（天）：对齐暖暖/终末地/异环/鸣潮的 45 天窗口，防止
+# 置顶或陈年旧帖白耗 getPostFull 请求额度。
+MIYOUSHO_POST_MAX_AGE_DAYS = 45
+# 缓存文档里的字段名（QML 仅只读展示冷却提示与来源时间）
 COOLDOWN_UNTIL_KEY = "miyousho_cooldown_until"
 COOLDOWN_REASON_KEY = "miyousho_cooldown_reason"
 POST_INDEX_KEY = "miyousho_posts"
+GAME_FETCHED_AT_KEY = "game_fetched_at"
 
 _HTTP_HEADERS = {
     "User-Agent": (
@@ -96,6 +113,7 @@ MIYOUSHO_GAMES = [
     ("崩坏：星穹铁道", 6, 53),
     ("绝区零", 8, 58),
 ]
+MIYOUSHO_GAME_NAMES = frozenset(name for name, _, _ in MIYOUSHO_GAMES)
 
 # 米游社风控码：HTTP 200 + 业务 retcode=1034（2026-12-05 实测）。IP 级冷却
 # 1~2 小时，重试无效且继续打请求会加深风控——检测到必须立即熔断该游戏。
@@ -113,6 +131,10 @@ _CLIENT_LOCK = threading.Lock()
 # 由 _fetch_all_unlocked 在持 _FETCH_LOCK 时装载与回收，fetch_miyousho_game
 # 只在锁内读写它——保持"函数签名不变"，套件里按 5 个位置参数打桩仍然有效。
 _ROUND_POST_INDEX: Dict[str, Dict[str, Dict[str, Any]]] = {}
+# 跨游戏连发计数：fetch_all 运行期间设为 0，让原神/崩铁/绝区零共用同一个
+# MIYOUSHO_BURST_SIZE 暂停节拍（否则每款归零，跨款可连发 30+ 条撞 1034）；
+# 单函数独立调用时保持 None，退回局部计数。
+_ROUND_MIYOUSHO_FETCHED: Optional[int] = None
 
 
 def _iso(dt: datetime) -> str:
@@ -180,7 +202,7 @@ _PAIR_OPEN_END = re.compile(
 )
 
 
-def _parse_time_pairs(text: str, today: datetime) -> List[Dict[str, Any]]:
+def _parse_time_pairs(text: str, today: datetime) -> List[Dict[str, Any]]:  # noqa: C901
     """从纯文本提取时间区间。
 
     返回 [{"start": datetime|None, "end": datetime, "raw": str, "pos": int}]。
@@ -310,10 +332,50 @@ def _http_get_retry(client: httpx.Client, url: str, params: Optional[dict] = Non
     raise RuntimeError("unreachable")  # 循环内必然 return/raise，防御分支
 
 
+def _game_fresh_hours(label: str) -> float:
+    """按游戏返回新鲜期：米游社限流敏感取 24h，其余免风控源取 6h。"""
+    if label in MIYOUSHO_GAME_NAMES:
+        return MIYOUSHO_GAME_FRESH_HOURS
+    return float(CACHE_FRESH_HOURS)
+
+
+def _game_fetched_at(doc: Optional[Dict[str, Any]], label: str) -> Optional[datetime]:
+    """读取某个游戏最近一次完整成功抓取时间（兼容无 game_fetched_at 的老缓存）。"""
+    if not doc:
+        return None
+    per_game = doc.get(GAME_FETCHED_AT_KEY)
+    if isinstance(per_game, dict) and label in per_game:
+        return _parse_iso(per_game.get(label))
+    # 兼容迁移前落盘的缓存（如 2026-12-26T00:28:52 原神/崩铁 ok、绝区零风控）：
+    # 仅当旧 sources 明确为 ok 时回退用全局 fetched_at。
+    sources = doc.get("sources") or {}
+    if sources.get(label) == "ok":
+        return _parse_iso(doc.get("fetched_at"))
+    return None
+
+
+def _game_is_fresh(doc: Optional[Dict[str, Any]], label: str, today: datetime) -> bool:
+    """某游戏上次结果是否为 ok 且仍在自身新鲜期内（智能补抓据此跳过）。"""
+    if not doc:
+        return False
+    sources = doc.get("sources") or {}
+    if sources.get(label) != "ok":
+        return False
+    last_ok = _game_fetched_at(doc, label)
+    if last_ok is None:
+        return False
+    return (today - last_ok).total_seconds() < _game_fresh_hours(label) * 3600
+
+
 def _miyoushe_list_page(client: httpx.Client, gid: int, forum_id: int,
                         last_id: Optional[str]) -> tuple:
-    """米游社版区帖子列表一页；返回 (posts, last_id)。"""
-    params = {"forum_id": forum_id, "gids": gid, "sort_type": 1,
+    """米游社版区帖子列表一页；返回 (posts, last_id)。
+
+    sort_type=2 按最新发帖排序：sort_type=1（最新回复）会把几年前被路人回复的
+    漫画/公测预告顶回前两页，2026-12-26 实测原神 21 次正文请求里有 13+ 条是
+    陈年老帖，白白耗光 IP 请求额度。
+    """
+    params = {"forum_id": forum_id, "gids": gid, "sort_type": 2,
               "is_good": "false", "page_size": 20}
     if last_id:
         params["last_id"] = last_id
@@ -370,55 +432,81 @@ def fetch_miyousho_game(client: httpx.Client, name: str, gid: int, forum_id: int
             break
         time.sleep(0.5)
 
+    global _ROUND_MIYOUSHO_FETCHED
     prev_index = _ROUND_POST_INDEX.get(name) or {}
+    # 保留仍在复用期内的历史指纹，防止帖子短暂掉出前两页又回流时重复拉正文；
+    # 过期指纹自动淘汰，缓存体积不会无限增长。
     new_index: Dict[str, Dict[str, Any]] = {}
+    for pid, meta in prev_index.items():
+        if not isinstance(meta, dict):
+            continue
+        checked = _parse_iso(meta.get("checked"))
+        if checked is not None and (today - checked) < timedelta(days=MIYOUSHO_POST_REVISIT_DAYS):
+            new_index[pid] = meta
     rows: List[Dict[str, Any]] = []
     fetched = 0
-    for pid, p in posts.items():
-        title = str(p.get("title") or p.get("subject") or "").strip()
-        digest = _post_digest(p)
-        prev = prev_index.get(pid) or {}
-        if _post_reusable(prev, digest, today):
-            # 指纹没变：复用上一轮的正文结论（条目仍在缓存里），跳过请求
-            new_index[pid] = prev
-            continue
-        try:
-            rr = _http_get_retry(client, f"https://bbs-api.miyoushe.com/post/wapi/getPostFull?post_id={pid}")
-            payload = rr.json()
-            # 风控（1034）是 HTTP 200 + 业务码的形态：不熔断的话会把剩余帖子
-            # 全部烧在无效请求上，并进一步加深风控（2026-12-05 实测教训）
-            if int(payload.get("retcode") or 0) == MIYOUSHO_RISK_RETCODE:
-                raise MiyoushoRiskControl(
-                    "米游社风控(1034)，IP 冷却约 1~2 小时，本次放弃该游戏剩余帖子")
-            body = ((payload.get("data") or {}).get("post") or {}).get("post", {}).get("content") or ""
-        except MiyoushoRiskControl:
-            raise
-        except Exception as exc:
-            # 单帖失败只丢这一帖（常见：正文被删/临时网络抖动），不影响其余帖子；
-            # 不写指纹，下一轮会重试（别把"没抓到"记成"已抓过"）
-            logger.debug("[Activities] 米游社帖 %s 正文获取失败: %s", pid, exc)
-            if prev:
+    age_cutoff = today - timedelta(days=MIYOUSHO_POST_MAX_AGE_DAYS)
+    try:
+        for pid, p in posts.items():
+            title = str(p.get("title") or p.get("subject") or "").strip()
+            digest = _post_digest(p)
+            prev = prev_index.get(pid) or {}
+            # 跳过超过 45 天的老帖（如置顶公告），与其余四款数据源保持同口径
+            ct = p.get("created_at")
+            if ct:
+                try:
+                    if datetime.fromtimestamp(int(ct)) < age_cutoff:
+                        continue
+                except (TypeError, ValueError, OSError, OverflowError):
+                    pass
+            if _post_reusable(prev, digest, today):
+                # 指纹没变：复用上一轮的正文结论（条目仍在缓存里），跳过请求
                 new_index[pid] = prev
-            continue
-        new_index[pid] = {"digest": digest, "title": title, "checked": _iso(today)}
-        fetched += 1
-        txt = _strip_html(body)
-        for iv in _extract_future(txt, today):
-            rows.append({
-                "game": name,
-                "title": title,
-                "source": "miyoushe",
-                "url": f"https://www.miyoushe.com/sr/article/{pid}" if gid == 6 else
-                       f"https://www.miyoushe.com/zzz/article/{pid}" if gid == 8 else
-                       f"https://www.miyoushe.com/ys/article/{pid}",
-                **iv,
-            })
-        time.sleep(MIYOUSHO_REQUEST_GAP)
-        if fetched % MIYOUSHO_BURST_SIZE == 0:
-            logger.info("[Activities] 米游社 %s 已抓 %d 条正文，停 %.0fs 避开连发风控",
-                        name, fetched, MIYOUSHO_BURST_PAUSE)
-            time.sleep(MIYOUSHO_BURST_PAUSE)
-    _ROUND_POST_INDEX[name] = new_index
+                continue
+            try:
+                rr = _http_get_retry(client, f"https://bbs-api.miyoushe.com/post/wapi/getPostFull?post_id={pid}")
+                payload = rr.json()
+                # 风控（1034）是 HTTP 200 + 业务码的形态：不熔断的话会把剩余帖子
+                # 全部烧在无效请求上，并进一步加深风控（2026-12-05 实测教训）
+                if int(payload.get("retcode") or 0) == MIYOUSHO_RISK_RETCODE:
+                    raise MiyoushoRiskControl(
+                        "米游社风控(1034)，IP 冷却约 1~2 小时，本次放弃该游戏剩余帖子")
+                body = ((payload.get("data") or {}).get("post") or {}).get("post", {}).get("content") or ""
+            except MiyoushoRiskControl:
+                raise
+            except Exception as exc:
+                # 单帖失败只丢这一帖（常见：正文被删/临时网络抖动），不影响其余帖子；
+                # 不写指纹，下一轮会重试（别把"没抓到"记成"已抓过"）
+                logger.debug("[Activities] 米游社帖 %s 正文获取失败: %s", pid, exc)
+                if prev:
+                    new_index[pid] = prev
+                continue
+            new_index[pid] = {"digest": digest, "title": title, "checked": _iso(today)}
+            fetched += 1
+            if _ROUND_MIYOUSHO_FETCHED is not None:
+                _ROUND_MIYOUSHO_FETCHED += 1
+                burst_count = _ROUND_MIYOUSHO_FETCHED
+            else:
+                burst_count = fetched
+            txt = _strip_html(body)
+            for iv in _extract_future(txt, today):
+                rows.append({
+                    "game": name,
+                    "title": title,
+                    "source": "miyoushe",
+                    "url": f"https://www.miyoushe.com/sr/article/{pid}" if gid == 6 else
+                           f"https://www.miyoushe.com/zzz/article/{pid}" if gid == 8 else
+                           f"https://www.miyoushe.com/ys/article/{pid}",
+                    **iv,
+                })
+            time.sleep(MIYOUSHO_REQUEST_GAP)
+            if burst_count % MIYOUSHO_BURST_SIZE == 0:
+                logger.info("[Activities] 米游社本轮已抓 %d 条正文（当前 %s），停 %.0fs 避开连发风控",
+                            burst_count, name, MIYOUSHO_BURST_PAUSE)
+                time.sleep(MIYOUSHO_BURST_PAUSE)
+    finally:
+        # 即便中途撞 1034 熔断，也保留本轮已成功抓到的帖指纹，避免下一轮重复请求
+        _ROUND_POST_INDEX[name] = new_index
     return rows
 
 
@@ -675,73 +763,114 @@ def fetch_wuwa(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
 
 # ── 聚合与缓存 ───────────────────────────────────────────────────
 
-def _fetch_all_unlocked(force: bool, today: datetime) -> Dict[str, Any]:
+def _fetch_all_unlocked(force: bool, today: datetime,
+                        skip_fresh_games: bool = False) -> Dict[str, Any]:
     """fetch_all 的实际实现（调用方持模块锁）。返回缓存文档结构。
 
-    `force` 只跳过"新鲜窗口"这一层，跳不过风控冷却：1034 是 IP 级持久状态，
+    `force` 只跳过全局"新鲜窗口"这一层，跳不过风控冷却：1034 是 IP 级持久状态，
     冷却期内发请求既拿不到数据、又把冷却续上（2026-12-24 复盘）。
+    `skip_fresh_games=True` 时开启按游戏智能补抓：跳过近期已成功源（米游社 24h、
+    其余 6h），并把从未成功/上次成功最久的游戏排在米游社队列最前面，避免绝区零
+    永远排在最后挨 1034。
     """
-    if not force:
-        cached = load_cache()
-        if cached and _cache_is_fresh(cached, today):
-            return cached
-
     cached_doc = load_cache()
+    if not force and cached_doc and _cache_is_fresh(cached_doc, today):
+        return cached_doc
+
     if miyousho_in_cooldown(cached_doc, today):
         logger.info("[Activities] 米游社风控冷却中（至 %s），本轮不发请求，直接回缓存",
                     (cached_doc or {}).get(COOLDOWN_UNTIL_KEY))
         return cached_doc
 
-    global _ROUND_POST_INDEX
+    # 初始化各游戏最近成功时间（兼容没有 game_fetched_at 字段的老缓存）
+    all_labels = [name for name, _, _ in MIYOUSHO_GAMES] + ["无限暖暖", "终末地", "异环", "鸣潮"]
+    game_fetched_at: Dict[str, str] = {}
+    for lbl in all_labels:
+        prev_ok = _game_fetched_at(cached_doc, lbl)
+        if prev_ok is not None:
+            game_fetched_at[lbl] = _iso(prev_ok)
+
+    # 智能跳过判定：跳过仍在新鲜期内且上次状态为 ok 的源
+    skipped_fresh: set = set()
+    if skip_fresh_games and cached_doc:
+        for lbl in all_labels:
+            if _game_is_fresh(cached_doc, lbl, today):
+                skipped_fresh.add(lbl)
+        if len(skipped_fresh) == len(all_labels):
+            logger.info(
+                "[Activities] 全部数据源均在新鲜期内（米游社 %.0fh / 其他 %dh），本轮不发请求，沿用缓存",
+                MIYOUSHO_GAME_FRESH_HOURS, CACHE_FRESH_HOURS,
+            )
+            return cached_doc
+
+    global _ROUND_POST_INDEX, _ROUND_MIYOUSHO_FETCHED
     _ROUND_POST_INDEX = {
         k: dict(v) for k, v in ((cached_doc or {}).get(POST_INDEX_KEY) or {}).items()
         if isinstance(v, dict)
     }
+    _ROUND_MIYOUSHO_FETCHED = 0
 
     client = _get_client()
     activities: List[Dict[str, Any]] = []
     sources: Dict[str, str] = {}
-    # 风控按 IP 生效：任一米哈游游戏触发 1034 后，其余米哈游游戏直接跳过
+    # 风控按 IP 生效：任一米哈游游戏触发 1034 后，其余待抓米哈游游戏直接跳过
     # （列表接口虽未封，正文接口必触发，再打只会加深冷却）
     miyousho_risk = False
     cooldown_until: Optional[datetime] = None
 
-    tasks = (
-        (lambda: fetch_miyousho_game(client, "原神", 2, 28, today), "原神"),
-        (lambda: fetch_miyousho_game(client, "崩坏：星穹铁道", 6, 53, today), "崩坏：星穹铁道"),
-        (lambda: fetch_miyousho_game(client, "绝区零", 8, 58, today), "绝区零"),
+    # 米游社队列按「上次成功时间升序（从未成功最优先，平手保持原顺序）」动态排列，
+    # 避免固定排在末尾的绝区零长期拿不到请求额度。
+    ordered_miyousho = sorted(
+        enumerate(MIYOUSHO_GAMES),
+        key=lambda item: (_game_fetched_at(cached_doc, item[1][0]) or datetime.min, item[0]),
+    )
+    tasks = [
+        (lambda _n=name, _g=gid, _f=fid: fetch_miyousho_game(client, _n, _g, _f, today), name)
+        for _, (name, gid, fid) in ordered_miyousho
+    ] + [
         (lambda: fetch_nikki(client, today), "无限暖暖"),
         (lambda: fetch_endfield(client, today), "终末地"),
         (lambda: fetch_nte(client, today), "异环"),
         (lambda: fetch_wuwa(client, today), "鸣潮"),
-    )
-    for fn, label in tasks:
-        if miyousho_risk and label in ("原神", "崩坏：星穹铁道", "绝区零"):
-            sources[label] = "skipped: 米游社风控熔断（同 IP）"
-            logger.warning("[Activities] %s 因米游社风控跳过", label)
-            continue
-        try:
-            rows = fn()
-            activities.extend(rows)
-            sources[label] = "ok"
-            logger.info("[Activities] %s 抓取成功：%d 条活动", label, len(rows))
-        except MiyoushoRiskControl as exc:
-            # 风控熔断：记下冷却终点写进缓存，冷却期内连 force 刷新也不再发请求
-            miyousho_risk = True
-            cooldown_until = today + timedelta(hours=MIYOUSHO_RISK_COOLDOWN_HOURS)
-            sources[label] = f"risk-controlled: {exc}"
-            logger.warning("[Activities] %s 触发米游社风控熔断（冷却至 %s）: %s",
-                           label, _iso(cooldown_until), exc)
+    ]
+    try:
+        for fn, label in tasks:
+            if label in skipped_fresh:
+                sources[label] = "ok"
+                last_ok = _game_fetched_at(cached_doc, label)
+                age_h = (today - last_ok).total_seconds() / 3600 if last_ok else 0.0
+                logger.info("[Activities] %s 距上次成功 %.1fh（< %.0fh），本轮跳过沿用缓存",
+                            label, age_h, _game_fresh_hours(label))
+                continue
+            if miyousho_risk and label in MIYOUSHO_GAME_NAMES:
+                sources[label] = "skipped: 米游社风控熔断（同 IP）"
+                logger.warning("[Activities] %s 因米游社风控跳过", label)
+                continue
+            try:
+                rows = fn()
+                activities.extend(rows)
+                sources[label] = "ok"
+                game_fetched_at[label] = _iso(today)
+                logger.info("[Activities] %s 抓取成功：%d 条活动", label, len(rows))
+            except MiyoushoRiskControl as exc:
+                # 风控熔断：记下冷却终点写进缓存，冷却期内连 force 刷新也不再发请求
+                miyousho_risk = True
+                cooldown_until = today + timedelta(hours=MIYOUSHO_RISK_COOLDOWN_HOURS)
+                sources[label] = f"risk-controlled: {exc}"
+                logger.warning("[Activities] %s 触发米游社风控熔断（冷却至 %s）: %s",
+                               label, _iso(cooldown_until), exc)
+                time.sleep(0.5)
+                continue
+            except Exception as exc:
+                # 单游戏失败不拖垮整体：缓存里记失败原因，页面可见
+                sources[label] = f"failed: {exc}"
+                logger.warning("[Activities] %s 抓取失败: %s", label, exc)
             time.sleep(0.5)
-            continue
-        except Exception as exc:
-            # 单游戏失败不拖垮整体：缓存里记失败原因，页面可见
-            sources[label] = f"failed: {exc}"
-            logger.warning("[Activities] %s 抓取失败: %s", label, exc)
-        time.sleep(0.5)
+    finally:
+        _ROUND_MIYOUSHO_FETCHED = None
 
     # 按截止时间升序（最紧急排最前），起点为空的排同截止时间最后。
-    # 合并旧缓存：风控/失败轮的残缺结果不覆盖上一轮的好数据（只增不减），
+    # 合并旧缓存：风控/失败/智能跳过轮的残缺结果不覆盖上一轮的好数据（只增不减），
     # 再按当前时间滤掉已过期条目。
     old_acts = (load_cache() or {}).get("activities") or []
     merged: Dict[tuple, Dict[str, Any]] = {}
@@ -762,7 +891,9 @@ def _fetch_all_unlocked(force: bool, today: datetime) -> Dict[str, Any]:
         "sources": sources,
         "activities": activities,
     }
-    # 帖指纹索引：只保留本轮列表里出现过的帖，避免缓存文档无限增长
+    if game_fetched_at:
+        doc[GAME_FETCHED_AT_KEY] = game_fetched_at
+    # 帖指纹索引：只保留本轮活跃及复用期内的帖，避免缓存文档无限增长
     index = {k: v for k, v in _ROUND_POST_INDEX.items() if v}
     if index:
         doc[POST_INDEX_KEY] = index
@@ -770,28 +901,54 @@ def _fetch_all_unlocked(force: bool, today: datetime) -> Dict[str, Any]:
     if miyousho_risk and cooldown_until is not None:
         doc[COOLDOWN_UNTIL_KEY] = _iso(cooldown_until)
         doc[COOLDOWN_REASON_KEY] = "米游社 1034 风控（IP 级冷却），期内不发请求"
-    try:
-        GAME_ACTIVITIES_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        GAME_ACTIVITIES_CACHE.write_text(
-            json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-        ensure_owner_full_control(GAME_ACTIVITIES_CACHE)
-    except OSError as exc:
-        logger.warning("[Activities] 活动缓存写入失败: %s", exc)
+    _atomic_write_json(GAME_ACTIVITIES_CACHE, doc, "活动缓存")
     return doc
 
 
 _FETCH_LOCK = threading.Lock()
+_STATE_LOCK = threading.RLock()
+
+# ── 活动强提醒配置与持久化状态 ─────────────────────────────────
+DEFAULT_REMIND_DAYS = 3
+MIN_REMIND_DAYS = 1
+MAX_REMIND_DAYS = 30
+URGENT_HOURS = 24.0
+_COMMUNITY_TITLE_RE = re.compile(
+    r"【有奖活动】|征集|话题活动|话题讨论|有奖话题|创作激励"
+)
 
 
-def fetch_all(force: bool = False, today: Optional[datetime] = None) -> Dict[str, Any]:
-    """抓取全部游戏活动并写缓存（阻塞数分钟，调用方必须放后台线程）。
+def _atomic_write_json(path, payload: Dict[str, Any], label: str) -> bool:
+    """原子写盘 JSON，遵守测试进程拒写生产数据目录与属主归还约定。"""
+    if is_test_process() and is_production_data_path(path):
+        logger.debug("[Activities] 测试进程跳过写入生产文件: %s", path)
+        return False
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+        ensure_owner_full_control(path)
+        return True
+    except OSError as exc:
+        logger.warning("[Activities] %s写入失败: %s", label, exc)
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        return False
+
+
+def fetch_all(force: bool = False, today: Optional[datetime] = None,
+              skip_fresh_games: bool = False) -> Dict[str, Any]:
+    """抓取游戏活动并写缓存（阻塞数分钟，调用方必须放后台线程）。
 
     force=False 时缓存新鲜（≤CACHE_FRESH_HOURS）直接返回缓存，不联网。
+    skip_fresh_games=True 时启用智能补抓：按游戏跳过新鲜期内已成功源（米游社 24h、
+    其他 6h），并优先抓取从未成功或最久未成功的米游社游戏。
     任何游戏的抓取失败不影响其他游戏（结果里 sources 标记失败原因）。
     """
     today = today or datetime.now()
     with _FETCH_LOCK:
-        return _fetch_all_unlocked(force, today)
+        return _fetch_all_unlocked(force, today, skip_fresh_games=skip_fresh_games)
 
 
 def load_cache() -> Optional[Dict[str, Any]]:
@@ -802,10 +959,9 @@ def load_cache() -> Optional[Dict[str, Any]]:
         return json.loads(GAME_ACTIVITIES_CACHE.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
         logger.warning("[Activities] 活动缓存读取失败，忽略: %s", exc)
-        try:
-            GAME_ACTIVITIES_CACHE.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if not (is_test_process() and is_production_data_path(GAME_ACTIVITIES_CACHE)):
+            with contextlib.suppress(OSError):
+                GAME_ACTIVITIES_CACHE.unlink(missing_ok=True)
         return None
 
 
@@ -820,7 +976,7 @@ def _cache_is_fresh(doc: Dict[str, Any], today: datetime) -> bool:
 
 def filter_ending_soon(doc: Dict[str, Any], hours: float = 24.0,
                        now: Optional[datetime] = None) -> List[Dict[str, Any]]:
-    """从缓存文档里挑出将在 hours 小时内截止的活动（toast 提醒用）。"""
+    """从缓存文档里挑出将在 hours 小时内截止的活动。"""
     now = now or datetime.now()
     out = []
     for a in doc.get("activities") or []:
@@ -831,3 +987,314 @@ def filter_ending_soon(doc: Dict[str, Any], hours: float = 24.0,
         if now <= end <= now + timedelta(hours=hours):
             out.append(a)
     return out
+
+
+def activity_key(item: Dict[str, Any]) -> str:
+    """生成活动唯一稳定键（与 fetch_all 去重三元组一一对应）。"""
+    game = str((item or {}).get("game") or "").strip()
+    title = str((item or {}).get("title") or "").strip()
+    end = str((item or {}).get("end") or "").strip()
+    raw = f"{game}\u001f{title}\u001f{end}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def is_community_activity(item: Dict[str, Any]) -> bool:
+    """是否属于社区有奖征集 / 话题讨论类帖子（供过滤开关使用）。"""
+    title = str((item or {}).get("title") or "")
+    return bool(_COMMUNITY_TITLE_RE.search(title))
+
+
+def _clamp_remind_days(days: Any) -> int:
+    try:
+        val = int(days)
+    except (TypeError, ValueError):
+        return DEFAULT_REMIND_DAYS
+    return max(MIN_REMIND_DAYS, min(MAX_REMIND_DAYS, val))
+
+
+def _default_reminder_state() -> Dict[str, Any]:
+    return {
+        "remind_days": DEFAULT_REMIND_DAYS,
+        "exclude_community": False,
+        "ignored": {},
+        "snoozed_date": "",
+        "snoozed_keys": [],
+        "snoozed_urgent_keys": [],
+    }
+
+
+def _normalize_reminder_state(raw: Any, now: Optional[datetime] = None) -> Dict[str, Any]:
+    now = now or datetime.now()
+    base = _default_reminder_state()
+    if not isinstance(raw, dict):
+        return base
+    base["remind_days"] = _clamp_remind_days(raw.get("remind_days"))
+    base["exclude_community"] = bool(raw.get("exclude_community", False))
+    base["snoozed_date"] = str(raw.get("snoozed_date") or "")[:10]
+    base["snoozed_keys"] = [str(k) for k in (raw.get("snoozed_keys") or []) if str(k)]
+    base["snoozed_urgent_keys"] = [
+        str(k) for k in (raw.get("snoozed_urgent_keys") or []) if str(k)
+    ]
+
+    # 过期超过 2 天的忽略记录自动清理，防止状态文件无限膨胀
+    prune_before = now - timedelta(days=2)
+    ignored_out: Dict[str, Dict[str, str]] = {}
+    raw_ignored = raw.get("ignored")
+    if isinstance(raw_ignored, dict):
+        for k, meta in raw_ignored.items():
+            key = str(k or "").strip()
+            if not key or not isinstance(meta, dict):
+                continue
+            end_str = str(meta.get("end") or "").strip()
+            if end_str:
+                try:
+                    if datetime.strptime(end_str, "%Y-%m-%d %H:%M") < prune_before:
+                        continue
+                except ValueError:
+                    pass
+            ignored_out[key] = {
+                "game": str(meta.get("game") or ""),
+                "title": str(meta.get("title") or ""),
+                "end": end_str,
+                "ignored_at": str(meta.get("ignored_at") or ""),
+            }
+    base["ignored"] = ignored_out
+    return base
+
+
+def load_reminder_state(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """读取提醒偏好、单条忽略列表与今日已阅标记。"""
+    with _STATE_LOCK:
+        if not GAME_ACTIVITIES_STATE_FILE.exists():
+            return _default_reminder_state()
+        try:
+            raw = json.loads(GAME_ACTIVITIES_STATE_FILE.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning("[Activities] 提醒状态读取失败，回退默认: %s", exc)
+            return _default_reminder_state()
+        return _normalize_reminder_state(raw, now=now)
+
+
+def save_reminder_state(state: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """归一化并原子写入提醒状态文件。"""
+    with _STATE_LOCK:
+        normalized = _normalize_reminder_state(state, now=now)
+        _atomic_write_json(GAME_ACTIVITIES_STATE_FILE, normalized, "活动提醒状态")
+        return normalized
+
+
+def set_reminder_preferences(
+    remind_days: Optional[int] = None,
+    exclude_community: Optional[bool] = None,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """更新提醒天数或社区帖过滤开关。"""
+    with _STATE_LOCK:
+        st = load_reminder_state(now=now)
+        if remind_days is not None:
+            st["remind_days"] = _clamp_remind_days(remind_days)
+        if exclude_community is not None:
+            st["exclude_community"] = bool(exclude_community)
+        return save_reminder_state(st, now=now)
+
+
+def ignore_activity(item_or_key: Any, doc: Optional[Dict[str, Any]] = None,
+                    now: Optional[datetime] = None) -> Dict[str, Any]:
+    """将单条活动记为已处理/忽略（不再出现在提醒与角标里）。"""
+    now = now or datetime.now()
+    with _STATE_LOCK:
+        st = load_reminder_state(now=now)
+        meta: Dict[str, str] = {}
+        if isinstance(item_or_key, dict):
+            key = str(item_or_key.get("key") or activity_key(item_or_key))
+            meta = {
+                "game": str(item_or_key.get("game") or ""),
+                "title": str(item_or_key.get("title") or ""),
+                "end": str(item_or_key.get("end") or ""),
+            }
+        else:
+            key = str(item_or_key or "").strip()
+            src_doc = doc if doc is not None else load_cache()
+            for a in (src_doc or {}).get("activities") or []:
+                if activity_key(a) == key:
+                    meta = {
+                        "game": str(a.get("game") or ""),
+                        "title": str(a.get("title") or ""),
+                        "end": str(a.get("end") or ""),
+                    }
+                    break
+        if not key:
+            return st
+        st["ignored"][key] = {
+            "game": meta.get("game", ""),
+            "title": meta.get("title", ""),
+            "end": meta.get("end", ""),
+            "ignored_at": _iso(now),
+        }
+        return save_reminder_state(st, now=now)
+
+
+def unignore_activity(key: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """取消忽略某条活动，使其恢复提醒。"""
+    clean = str(key or "").strip()
+    with _STATE_LOCK:
+        st = load_reminder_state(now=now)
+        if clean in st["ignored"]:
+            st["ignored"].pop(clean, None)
+            return save_reminder_state(st, now=now)
+        return st
+
+
+def clear_ignored_activities(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """清空所有已忽略活动记录。"""
+    with _STATE_LOCK:
+        st = load_reminder_state(now=now)
+        if st["ignored"]:
+            st["ignored"] = {}
+            return save_reminder_state(st, now=now)
+        return st
+
+
+def _format_remaining_label(hours_left: float) -> str:
+    if hours_left <= 0:
+        return "已截止"
+    if hours_left <= URGENT_HOURS:
+        return "1 小时内截止" if hours_left < 1.0 else f"{round(hours_left)} 小时后截止"
+    return f"{math.ceil(hours_left / 24.0)} 天后截止"
+
+
+def build_activity_reminder_payload(
+    doc: Optional[Dict[str, Any]],
+    state: Optional[Dict[str, Any]] = None,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """根据活动缓存与用户提醒状态，计算弹窗/角标/横幅/日报共用的临期清单。"""
+    now = now or datetime.now()
+    st = _normalize_reminder_state(state, now=now) if state is not None else load_reminder_state(now=now)
+    remind_days = st["remind_days"]
+    exclude_community = st["exclude_community"]
+    ignored = st["ignored"]
+    horizon = now + timedelta(days=remind_days)
+
+    items: List[Dict[str, Any]] = []
+    community_hidden_count = 0
+    for a in (doc or {}).get("activities") or []:
+        try:
+            end = datetime.strptime(str(a.get("end") or ""), "%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+        if not (now <= end <= horizon):
+            continue
+        key = activity_key(a)
+        if key in ignored:
+            continue
+        community = is_community_activity(a)
+        if exclude_community and community:
+            community_hidden_count += 1
+            continue
+        hours_left = (end - now).total_seconds() / 3600.0
+        tier = "urgent" if hours_left <= URGENT_HOURS else "soon"
+        items.append({
+            "key": key,
+            "game": str(a.get("game") or ""),
+            "title": str(a.get("title") or ""),
+            "start": str(a.get("start") or ""),
+            "end": str(a.get("end") or ""),
+            "url": str(a.get("url") or ""),
+            "context": str(a.get("context") or ""),
+            "tier": tier,
+            "hours_left": round(hours_left, 1),
+            "remaining_text": _format_remaining_label(hours_left),
+            "is_community": community,
+        })
+
+    items.sort(key=lambda it: (it["end"], it["game"], it["title"]))
+    urgent_count = sum(1 for it in items if it["tier"] == "urgent")
+    soon_count = len(items) - urgent_count
+
+    today_key = now.strftime("%Y-%m-%d")
+    snoozed_today = (st["snoozed_date"] == today_key)
+    snoozed_keys = set(st["snoozed_keys"])
+    snoozed_urgent = set(st["snoozed_urgent_keys"])
+    unacked = [
+        it for it in items
+        if (not snoozed_today)
+        or (it["key"] not in snoozed_keys)
+        or (it["tier"] == "urgent" and it["key"] not in snoozed_urgent)
+    ]
+    should_popup = bool(unacked)
+    popup_sig = "|".join(f"{it['key']}:{it['tier']}" for it in items)
+
+    parts = []
+    if urgent_count > 0:
+        parts.append(f"{urgent_count} 项 24h 内截止")
+    if soon_count > 0:
+        parts.append(f"{soon_count} 项 {remind_days} 天内截止")
+    summary_text = "、".join(parts)
+    if items:
+        first = items[0]
+        summary_text += f"（最近：{first['game']}「{first['title'][:14]}」{first['remaining_text']}）"
+
+    return {
+        "remind_days": remind_days,
+        "exclude_community": exclude_community,
+        "total_alert_count": len(items),
+        "urgent_count": urgent_count,
+        "soon_count": soon_count,
+        "snoozed_today": snoozed_today,
+        "should_popup": should_popup,
+        "popup_sig": popup_sig,
+        "ignored_count": len(ignored),
+        "community_hidden_count": community_hidden_count,
+        "fetched_at": str((doc or {}).get("fetched_at") or ""),
+        "summary_text": summary_text,
+        "items": items,
+    }
+
+
+def snooze_reminder_today(doc: Optional[Dict[str, Any]] = None,
+                          now: Optional[datetime] = None) -> Dict[str, Any]:
+    """将当前所有临期活动标记为「今日已阅」（次日或跨入 24h 紧急期再弹）。"""
+    now = now or datetime.now()
+    src_doc = doc if doc is not None else load_cache()
+    with _STATE_LOCK:
+        st = load_reminder_state(now=now)
+        payload = build_activity_reminder_payload(src_doc, state=st, now=now)
+        st["snoozed_date"] = now.strftime("%Y-%m-%d")
+        st["snoozed_keys"] = [it["key"] for it in payload["items"]]
+        st["snoozed_urgent_keys"] = [
+            it["key"] for it in payload["items"] if it["tier"] == "urgent"
+        ]
+        return save_reminder_state(st, now=now)
+
+
+def enrich_activities_doc(
+    doc: Optional[Dict[str, Any]],
+    state: Optional[Dict[str, Any]] = None,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """为 QML 视图补充活动 key、社区标记、忽略标记与提醒配置，不改动磁盘缓存。"""
+    now = now or datetime.now()
+    st = _normalize_reminder_state(state, now=now) if state is not None else load_reminder_state(now=now)
+    base_doc = dict(doc or {})
+    ignored = st["ignored"]
+    enriched_acts: List[Dict[str, Any]] = []
+    for a in base_doc.get("activities") or []:
+        if not isinstance(a, dict):
+            continue
+        item = dict(a)
+        key = activity_key(item)
+        item["key"] = key
+        item["is_community"] = is_community_activity(item)
+        item["is_ignored"] = key in ignored
+        enriched_acts.append(item)
+    base_doc["activities"] = enriched_acts
+    base_doc["reminder_config"] = {
+        "remind_days": st["remind_days"],
+        "exclude_community": st["exclude_community"],
+    }
+    base_doc["ignored_items"] = sorted(
+        [{"key": k, **v} for k, v in ignored.items()],
+        key=lambda x: (str(x.get("end") or "9999"), str(x.get("game") or ""), str(x.get("title") or "")),
+    )
+    return base_doc

@@ -126,10 +126,7 @@ def _period_start(cycle: str, stored: str, now: datetime) -> Optional[date]:
 
 def _age_days(spec: PeriodicSpec, stored: str, now: datetime) -> Optional[int]:
     """距最后确认过去多少天（算不出就 None）。"""
-    if spec.cycle in (CYCLE_VERSION, CYCLE_INTERVAL):
-        stamp = _parse_stored_date(stored)
-    else:
-        stamp = _period_start(spec.cycle, stored, now)
+    stamp = _parse_stored_date(stored) if spec.cycle in (CYCLE_VERSION, CYCLE_INTERVAL) else _period_start(spec.cycle, stored, now)
     if stamp is None:
         return None
     return max((now.date() - stamp).days, 0)

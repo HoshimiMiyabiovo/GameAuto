@@ -201,10 +201,10 @@ def test_collect():
     keys = {p.key for p in collected}
     for expected in ("hsr_currencywars", "hsr_echo_of_war", "zzz_ridu_weekly"):
         check(f"collect 覆盖 {expected}", expected in keys, keys)
-    check("collect 返回 5 项", len(collected) == 5, len(collected))
+    check("collect 返回 6 项（含 2026-12-26 白银之城 ok-sp 月商店）", len(collected) == 6, len(collected))
     # 本机真实文件只读一遍，确认不抛且状态合法
     live = eh.collect()
-    check("真实环境 collect 不抛", len(live) == 5, len(live))
+    check("真实环境 collect 不抛", len(live) == 6, len(live))
     for p in live:
         check(f"真实 {p.key} 状态合法", p.status in (
             eh.STATUS_DONE, eh.STATUS_PARTIAL, eh.STATUS_WAITING,

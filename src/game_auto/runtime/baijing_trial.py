@@ -249,7 +249,7 @@ def _press_esc_dismiss(logger: logging.Logger, hwnd) -> None:
     try:
         import pyautogui
 
-        from .baijing_flow import _focus_game_window
+        from .baijing_core import _focus_game_window
 
         _focus_game_window(logger, hwnd)
         pyautogui.press("escape")
@@ -508,16 +508,17 @@ def _wait_battle_settled(
                 if tutorial_up:
                     # 浮层提示在场：先关浮层，且本轮**不**点「继续」——
                     # 浮层会吞掉按钮点击，点了也白点（12-06 当帧实锤）。
-                    if time.time() - last_dismiss >= TUTORIAL_DISMISS_COOLDOWN_SEC:
-                        if _ocr_click(logger, hwnd, "点击空白继续", "关闭技能同调教学浮层",
-                                      REGION_TUTORIAL_DISMISS,
-                                      fallback=P_TUTORIAL_DISMISS):
-                            last_dismiss = time.time()
+                    if (
+                        time.time() - last_dismiss >= TUTORIAL_DISMISS_COOLDOWN_SEC
+                        and _ocr_click(logger, hwnd, "点击空白继续", "关闭技能同调教学浮层",
+                                       REGION_TUTORIAL_DISMISS,
+                                       fallback=P_TUTORIAL_DISMISS)
+                    ):
+                        last_dismiss = time.time()
                     continue
-                if time.time() - last_resume >= RESUME_COOLDOWN_SEC:
-                    if _ocr_click(logger, hwnd, "继续", "战斗暂停继续",
-                                  REGION_RESUME, fallback=P_RESUME):
-                        last_resume = time.time()
+                if time.time() - last_resume >= RESUME_COOLDOWN_SEC and _ocr_click(logger, hwnd, "继续", "战斗暂停继续",
+                              REGION_RESUME, fallback=P_RESUME):
+                    last_resume = time.time()
         elif page == "trial" and seen_battle:
             logger.info('%s 战斗结束直接回到试玩页（未见结算页）', LOG_TAG)
             return True, "trial", items
@@ -530,7 +531,7 @@ def _wait_battle_settled(
     return False, last_page, last_items
 
 
-def _back_to_trial_page(
+def _back_to_trial_page(  # noqa: C901
     logger: logging.Logger,
     hwnd,
     page: str,

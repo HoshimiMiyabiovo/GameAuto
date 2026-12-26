@@ -726,7 +726,7 @@ def _wait_shelf_ready(logger, hwnd, stop_check, label):
     return results, rect
 
 
-def _buy_out_card(logger, hwnd, card: Dict[str, Any], ctx: Dict[str, Any],
+def _buy_out_card(logger, hwnd, card: Dict[str, Any], ctx: Dict[str, Any],  # noqa: C901
                   stop_check) -> Tuple[str, str, int]:
     """买空一张目标卡。返回 (结果码, 说明, 成交数量)。
 
@@ -878,43 +878,43 @@ def _scrollbar_thumb(logger, hwnd) -> Optional[Tuple[int, int]]:
     只读像素不点击：滑块是中性灰、轨道内芯深灰、轨道外侧是蓝色页面背景，
     三者在「近似无彩色 + 亮度带」上分得开（12-20 实帧顶部/底部两态都验过）。
     """
+    rect = _rect_of(hwnd)
+    if not rect:
+        return None
+    left, top, width, height = rect
+    x0, x1 = int(left + width * SCROLLBAR_X0_FRAC), int(left + width * SCROLLBAR_X1_FRAC)
+    y0 = int(top + height * TRACK_TOP_FRAC)
+    y1 = int(top + height * (TRACK_BOTTOM_FRAC + AT_BOTTOM_TOL_FRAC))
     try:
         from .ocr_click_tester import grab_screen
 
-        rect = _rect_of(hwnd)
-        if not rect:
-            return None
-        left, top, width, height = rect
-        x0, x1 = int(left + width * SCROLLBAR_X0_FRAC), int(left + width * SCROLLBAR_X1_FRAC)
-        y0 = int(top + height * TRACK_TOP_FRAC)
-        y1 = int(top + height * (TRACK_BOTTOM_FRAC + AT_BOTTOM_TOL_FRAC))
         img = grab_screen(region=(x0, y0, max(4, x1 - x0), max(4, y1 - y0))).convert("RGB")
-        px = img.load()
-        w, h = img.size
-        need = max(2, int(w * THUMB_MIN_COL_RATIO))
-        best: Optional[Tuple[int, int]] = None
-        run_start: Optional[int] = None
-        for yy in range(h):
-            gray = 0
-            for xx in range(w):
-                r, g, b = px[xx, yy][:3]
-                if (max(r, g, b) - min(r, g, b) <= THUMB_NEUTRAL_TOL
-                        and THUMB_LUM_MIN <= (r + g + b) // 3 <= THUMB_LUM_MAX):
-                    gray += 1
-            on = gray >= need
-            if on and run_start is None:
-                run_start = yy
-            if run_start is not None and (not on or yy == h - 1):
-                run_end = yy if on else yy - 1
-                if best is None or run_end - run_start > best[1] - best[0]:
-                    best = (run_start, run_end)
-                run_start = None
-        if best is None or (best[1] - best[0]) < height * THUMB_MIN_ROWS_FRAC:
-            return None
-        return (y0 + best[0] - top, y0 + best[1] - top)
     except Exception as exc:  # noqa: BLE001 - 读不到滑块按「不知道在哪」处理
         logger.debug("[%s] 读滚动条滑块失败: %s", DEFAULT_LABEL, exc)
         return None
+    px = img.load()
+    w, h = img.size
+    need = max(2, int(w * THUMB_MIN_COL_RATIO))
+    best: Optional[Tuple[int, int]] = None
+    run_start: Optional[int] = None
+    for yy in range(h):
+        gray = 0
+        for xx in range(w):
+            r, g, b = px[xx, yy][:3]
+            if (max(r, g, b) - min(r, g, b) <= THUMB_NEUTRAL_TOL
+                    and THUMB_LUM_MIN <= (r + g + b) // 3 <= THUMB_LUM_MAX):
+                gray += 1
+        on = gray >= need
+        if on and run_start is None:
+            run_start = yy
+        if run_start is not None and (not on or yy == h - 1):
+            run_end = yy if on else yy - 1
+            if best is None or run_end - run_start > best[1] - best[0]:
+                best = (run_start, run_end)
+            run_start = None
+    if best is None or (best[1] - best[0]) < height * THUMB_MIN_ROWS_FRAC:
+        return None
+    return (y0 + best[0] - top, y0 + best[1] - top)
 
 
 def _scrollbar_at_bottom(logger, hwnd) -> bool:
@@ -934,10 +934,8 @@ def _drag_scrollbar(logger, hwnd, label: str, stop_check) -> bool:
     left, top, width, height = rect
     x = int(left + width * (SCROLLBAR_X0_FRAC + SCROLLBAR_X1_FRAC) / 2)
     thumb = _scrollbar_thumb(logger, hwnd)
-    if thumb is not None:
-        y_start = int(top + (thumb[0] + thumb[1]) / 2)
-    else:
-        y_start = int(top + height * THUMB_TOP_CENTER_FRAC)   # 读不到滑块：按顶部态试一次
+    # 读不到滑块：按顶部态试一次
+    y_start = int(top + (thumb[0] + thumb[1]) / 2) if thumb is not None else int(top + height * THUMB_TOP_CENTER_FRAC)
     y_end = int(top + height * (TRACK_BOTTOM_FRAC - AT_BOTTOM_TOL_FRAC))
     if y_end - y_start < height * 0.05:
         return False       # 滑块已经在底端，没什么可拖
@@ -979,7 +977,7 @@ def _recover_to_shelf(logger, hwnd, step, label, scales, confidences, stop_check
     return results is not None
 
 
-def _buy_out_all(logger, hwnd, step: Dict, patterns, label: str, scales, confidences,
+def _buy_out_all(logger, hwnd, step: Dict, patterns, label: str, scales, confidences,  # noqa: C901
                  stop_check) -> Tuple[bool, str]:
     """循环「扫描 → 买掉最左上角目标卡 → 复核」，直到翻到底都没有目标。
 

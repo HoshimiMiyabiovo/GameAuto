@@ -29,18 +29,14 @@ from .bridge_views.common import (
     _mask_address,
     logger,
 )
+from .bridge_registry import get_active_bridge, set_active_bridge  # noqa: F401 - 对外保留原导出
 from .bridge_views.daily import DailyView
 from .bridge_views.disk_manager import DiskManagerView
 from .bridge_views.gacha import GachaView
+from .bridge_views.overview import OverviewViewMixin
 from .bridge_views.scheduler import SchedulerView
 from .bridge_views.setup import SetupWizardView
 from .bridge_views.tool_manager import ToolManagerView
-
-# 全局 Bridge 单例，供 WebUI 同步运行状态（WebUI 与 GUI 同进程时可见）
-_active_bridge: "UiBridge | None" = None
-
-def get_active_bridge() -> "UiBridge | None":
-    return _active_bridge
 
 
 class UiBridge(
@@ -52,6 +48,7 @@ class UiBridge(
     ToolManagerView,
     DiskManagerView,
     AutomationView,
+    OverviewViewMixin,
     SchedulerView,
     DailyView,
     GachaView,
@@ -87,6 +84,8 @@ class UiBridge(
     toastRequested = Signal(str, str)
     queueStateChanged = Signal()
     appListChanged = Signal(str)
+    overviewSnapshotChanged = Signal(str)
+    lastRunSummaryChanged = Signal(str)
     dailyProgressChanged = Signal(str)
     scheduledTasksChanged = Signal(str)
     dailyHistoryChanged = Signal(str)
@@ -120,13 +119,14 @@ class UiBridge(
     clickSeqPlayingChanged = Signal(bool)
     windowListChanged = Signal(str)
     gameActivitiesChanged = Signal(str)
+    activityReminderChanged = Signal(str)
+    activityReminderModalRequested = Signal(str)
     # 蓝色星原抽卡采集（提权子进程）进度/结果快照
     azurGachaCaptureChanged = Signal(str)
 
     def __init__(self, parent: Optional[QObject] = None):
         super().__init__(parent)
-        global _active_bridge
-        _active_bridge = self
+        set_active_bridge(self)
 
         # ── Private state ──
         self._current_view = "automation"
@@ -207,7 +207,8 @@ class UiBridge(
         # data/cache/script_versions.json 的 notified，见 script_version_check）
         QTimer.singleShot(5_000, self._auto_check_script_versions)
 
-        # ── 活动提醒：启动 20s 后静默刷新（缓存新鲜则只回显 + 补提醒）──
+        # ── 活动提醒：启动 1s 后先按本地缓存算角标与强弹窗，20s 后静默补抓 ──
+        QTimer.singleShot(1_000, self._bootstrap_activity_reminder)
         QTimer.singleShot(20_000, self._auto_refresh_activities)
 
         # ── Queue state (app_key → "待执行" | "运行中" | "已完成" | "失败" | "已停止") ──
@@ -216,6 +217,9 @@ class UiBridge(
 
         # ── Data properties (JSON strings for QML) ──
         self._app_list_json = "[]"
+        self._overview_snapshot_json = "{}"
+        self._last_run_summary_json = "{}"
+        self._current_run_trace = None
         self._daily_progress_json = "{}"
         self._daily_history_json = "{}"
         self._daily_stats_json = "{}"
@@ -255,6 +259,11 @@ class UiBridge(
         self._activities_refreshing = False
         self._activities_last_request_ts = ""
         self._game_activities_json = "{}"
+        self._activity_reminder_json = "{}"
+        self._activity_alert_count = 0
+        self._activity_urgent_count = 0
+        self._activity_soon_count = 0
+        self._activity_prompted_sig = None
 
         # ── 固定点击序列（录制 / 回放）──
         self._click_seq_recording = False
@@ -517,6 +526,14 @@ class UiBridge(
     def appListJson(self) -> str:
         return self._app_list_json
 
+    @Property(str, notify=overviewSnapshotChanged)
+    def overviewSnapshotJson(self) -> str:
+        return self._overview_snapshot_json
+
+    @Property(str, notify=lastRunSummaryChanged)
+    def lastRunSummaryJson(self) -> str:
+        return self._last_run_summary_json
+
     @Property(str, notify=dailyProgressChanged)
     def dailyProgressJson(self) -> str:
         return self._daily_progress_json
@@ -604,6 +621,22 @@ class UiBridge(
     def activitiesLastRequest(self) -> str:
         return self._activities_last_request_ts
 
+    @Property(str, notify=activityReminderChanged)
+    def activityReminderJson(self) -> str:
+        return self._activity_reminder_json
+
+    @Property(int, notify=activityReminderChanged)
+    def activityAlertCount(self) -> int:
+        return self._activity_alert_count
+
+    @Property(int, notify=activityReminderChanged)
+    def activityUrgentCount(self) -> int:
+        return self._activity_urgent_count
+
+    @Property(int, notify=activityReminderChanged)
+    def activitySoonCount(self) -> int:
+        return self._activity_soon_count
+
     @Property(str, notify=webUIStatusChanged)
     def webUIStatusJson(self) -> str:
         return self._webui_status_json
@@ -662,7 +695,7 @@ class UiBridge(
         valid = {
             "automation", "stamina_config", "wool", "daily", "gacha",
             "setup_wizard", "click_sequence", "webui", "tool_manager",
-            "disk_manager", "activities",
+            "disk_manager", "activities", "run_console",
         } | set(view_keys())
         if view_key not in valid:
             logger.warning("[UI] 未知视图: %s", view_key)
@@ -835,7 +868,7 @@ class UiBridge(
     #  Event dispatcher (runs on main thread via queued connection)
     # ═══════════════════════════════════════════════════════════════
 
-    def _handle_ui_event(self, kind: str, payload: dict):
+    def _handle_ui_event(self, kind: str, payload: dict):  # noqa: C901
         """Dispatch uiEvent signals on the main thread."""
         if kind == "log":
             self._append_log(payload.get("message", ""))
@@ -867,6 +900,18 @@ class UiBridge(
             return
         if kind == "app_list":
             self._update_app_list(payload.get("apps", []))
+            return
+        if kind == "overview_snapshot":
+            self._overview_snapshot_json = json.dumps(
+                payload.get("data") or {}, ensure_ascii=False, default=str
+            )
+            self.overviewSnapshotChanged.emit(self._overview_snapshot_json)
+            return
+        if kind == "last_run_summary":
+            self._last_run_summary_json = json.dumps(
+                payload.get("data") or {}, ensure_ascii=False, default=str
+            )
+            self.lastRunSummaryChanged.emit(self._last_run_summary_json)
             return
         if kind == "script_versions":
             # 后台脚本版本检查的回包：rows=报告 JSON，running=检查中状态，
@@ -963,6 +1008,13 @@ class UiBridge(
             self._request_toast(
                 payload.get("message", ""),
                 payload.get("color", "#2f7d4a"),
+            )
+            return
+        if kind == "activity_reminder_sync":
+            self._apply_activity_reminder_payload(
+                doc=payload.get("doc"),
+                allow_popup=bool(payload.get("allow_popup", False)),
+                force_popup=bool(payload.get("force_popup", False)),
             )
             return
         if kind == "gacha_accounts":

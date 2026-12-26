@@ -34,6 +34,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+import contextlib
 
 # 白银之城已知进程（小写）：
 #   SilverPalaceClient-Win64-Shipping.exe  UE 客户端本体（游戏进程）
@@ -133,10 +134,8 @@ def _window_info(pid: int) -> tuple[str, bool]:
         found["hung"] = bool(user32.IsHungAppWindow(hwnd))
         return False
 
-    try:
+    with contextlib.suppress(Exception):
         user32.EnumWindows(enum_proc(_cb), 0)
-    except Exception:
-        pass
     return found["title"], found["hung"]
 
 
@@ -301,10 +300,8 @@ def _elevate_and_run(wait_sec: float) -> int:
     script = str(Path(__file__).resolve())
     fd, result_path = tempfile.mkstemp(prefix="ga_kill_sp_", suffix=".json")
     os.close(fd)
-    try:
+    with contextlib.suppress(OSError):
         os.unlink(result_path)
-    except OSError:
-        pass
 
     params = f"{_quote(script)} --elevated --result {_quote(result_path)}"
     shell32 = ctypes.windll.shell32
@@ -337,19 +334,15 @@ def _elevate_and_run(wait_sec: float) -> int:
             except Exception:
                 time.sleep(0.2)
                 continue
-            try:
+            with contextlib.suppress(OSError):
                 path.unlink()
-            except OSError:
-                pass
             _print_report(result)
             return 0 if result.get("ok") else 1
         time.sleep(0.2)
 
     print(f"等待提权进程结果超时（{wait_sec:.0f}s）：UAC 可能还没确认，或提权进程被拦截。")
-    try:
+    with contextlib.suppress(OSError):
         path.unlink()
-    except OSError:
-        pass
     return 1
 
 

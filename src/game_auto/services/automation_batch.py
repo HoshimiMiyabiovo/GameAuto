@@ -217,6 +217,7 @@ class BatchRunner:
         force_rerun: bool = False,
         xm_enabled: bool = False,
         cj_enabled: bool = False,
+        single_run: bool = False,
     ) -> BatchOutcome:
         executor = self._batch_executor or _default_batch_executor
         if executor is None:
@@ -252,6 +253,8 @@ class BatchRunner:
             kwargs["xm_enabled"] = True
         if cj_enabled:
             kwargs["cj_enabled"] = True
+        if single_run:
+            kwargs["single_run"] = True
         try:
             batch = executor(
                 self._controller, pre.runnable, **kwargs

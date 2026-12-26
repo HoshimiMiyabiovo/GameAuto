@@ -172,9 +172,14 @@ def dismiss_blocking_popups(
                     logger.info('[弹窗清理] 已点击关闭 X: %r', title)
                 # 点偏没命中 X 时窗口仍在 → 最小化兜底，避免挡住游戏
                 time.sleep(0.3)
-                if win32gui is not None and win32gui.IsWindow(hwnd) and win32gui.IsWindowVisible(hwnd):
-                    if minimize_window(hwnd) and logger:
-                        logger.info('[弹窗清理] 点击未关闭，已最小化兜底: %r', title)
+                if (
+                    win32gui is not None
+                    and win32gui.IsWindow(hwnd)
+                    and win32gui.IsWindowVisible(hwnd)
+                    and minimize_window(hwnd)
+                    and logger
+                ):
+                    logger.info('[弹窗清理] 点击未关闭，已最小化兜底: %r', title)
         else:
             # 默认 minimize：零误伤，弹窗随主窗最小化一起消失
             if minimize_window(hwnd):

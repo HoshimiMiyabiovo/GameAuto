@@ -4,147 +4,191 @@ import QtQuick.Layouts
 import HuskarUI.Basic
 import "../components"
 
-// Automation View — Task selection, run/stop, log output
+// 总览仪表盘（原 AutomationView）：Hero 执行预测 + 4 张 KPI 指标卡 + 预计执行预览 + 上次运行/快捷启动/建议检查。
+// 实时日志流与完整队列/定时管理已拆至独立 RunConsoleView.qml；周期流程开关仍在「一条龙配置」页。
 Item {
     id: root
+    objectName: "automationOverviewRoot"
+
     readonly property real fs: Application.window ? Application.window.fontScale : 1
-    // 12px 物理下限：窗口窄于 1400 时 fs<1，中文在 9~10px 必然发虚
     function fsPx(base) { return Math.max(12, Math.round(base * root.fs)) }
 
-    // ── Local state ──
-    property var appList: []          // parsed from bridge.appListJson
-    property var queueItems: []       // parsed from bridge.queueListJson
-    property bool shutdownAfterFinish: false  // 一条龙：完成后自动关机
-    property bool emailAfterFinish: false     // 一条龙：完成后发送每日进度邮件
-    property bool forceRerun: false           // 强制重跑：跳过"今日已完成"检查
-    property var schedTasks: []               // 定时启动任务列表（bridge.scheduledTasksJson）
-    property int enabledCount: 0              // 已勾选任务数（状态卡进度条用）
-    property int totalCount: 0                // 任务总数
+    // ── 数据状态 ──
+    property var appList: []
+    property var overviewData: ({})
+    property var lastRunData: ({})
+    property var queueItems: []
+    property var schedTasks: []
+    property bool shutdownAfterFinish: false
+    property bool emailAfterFinish: false
+    property bool forceRerun: false
+    property bool reorderMode: false
+    property bool showDisabledTasks: false
+    property bool singleRunMenuOpen: false
+    property double _lastOverviewLoadTs: 0
 
-    // ── 表格列宽 ──
-    // 固定列写死、任务列 fillWidth 吃掉剩余宽度：表头与数据行用同一套配置即可逐列对齐，
-    // 且不依赖兄弟节点宽度（反推会形成绑定循环）。
-    // 「类型」列已删：app_config 里没人配 task_type，16 行全是同一个「常规任务」，零信息。
-    readonly property real colOrderW: 92
-    readonly property real colCheckW: 40
-    readonly property real colLauncherW: Math.round(210 * root.fs)
-    // 右栏宽度：窗口越宽越宽（把富余横向空间给日志），左栏任务表封顶 820 不再无限拉伸
-    readonly property real rightColW: Math.round(Math.max(340, Math.min(820, root.width - 834)))
-    // 页面最小内容宽：窗口窄于此值时整页横向滚动，不再把右栏挤出窗口。
-    // 900 = 左栏最小宽 540 + 右栏下限 340 + 间距 14，即窗口宽度 ≥1173 时无需滚动。
-    readonly property real pageMinW: 900
-
-    // ── Email config dialog state ──
+    // ── 邮件弹窗状态 ──
     property bool emailDialogOpen: false
     property var emailDraft: ({})
-    property string emailDialogStatus: ""        // 表单底部提示
-    property color emailDialogStatusColor: "#71717a"
+    property string emailDialogStatus: ""
+    property color emailDialogStatusColor: Theme.textSecondary
 
-    function openEmailConfigDialog() {
-        try {
-            var raw = bridge.getEmailConfig()
-            var cfg = JSON.parse(raw || "{}")
-        } catch(e) { cfg = {} }
-        root.emailDraft = {
-            smtp_host: cfg.smtp_host || "",
-            smtp_port: cfg.smtp_port || 465,
-            use_ssl: cfg.use_ssl !== false,
-            sender: cfg.sender || "",
-            password: "",
-            has_password: !!cfg.has_password,
-            recipients: (cfg.recipients || []).join(", "),
-            subject_prefix: cfg.subject_prefix || "[GameAuto]"
+    // ── 定时弹窗状态 ──
+    property bool scheduleDialogOpen: false
+
+    readonly property var dailySummary: root.overviewData.today_daily || ({})
+    readonly property var appStatesMap: root.dailySummary.app_states || ({})
+    readonly property var maintenanceMap: (root.overviewData.maintenance && root.overviewData.maintenance.by_app) || ({})
+    readonly property var pendingRetries: (root.overviewData.maintenance && root.overviewData.maintenance.pending_retries) || []
+    readonly property var periodicSummary: root.overviewData.periodic || ({})
+    readonly property var scheduleSummary: root.overviewData.schedule || ({})
+    readonly property var healthChecks: root.overviewData.checks || []
+    readonly property var woolSummary: root.overviewData.wool || ({})
+
+    readonly property var enabledApps: {
+        var out = []
+        for (var i = 0; i < root.appList.length; i++) {
+            if (root.appList[i] && root.appList[i].enabled) out.push(root.appList[i])
         }
-        root.emailDialogStatus = cfg.has_password
-            ? "已保存授权码（加密）；如需更换请在下方重新输入"
-            : "首次配置：QQ/163/Gmail 等需在邮箱后台开启 SMTP 并使用授权码"
-        root.emailDialogStatusColor = "#71717a"
-        root.emailDialogOpen = true
-        passwordField.clear()
+        return out
     }
 
-    function submitEmailConfig() {
-        // 直接从输入框读值，不依赖 emailDraft 对象内部属性（QML property var 修改内部属性不可靠）
-        var smtpHost = smtpHostField.text || ""
-        var sender = senderField.text || ""
-        var recipientsRaw = recipientsField.text || ""
-        var recipients = recipientsRaw.split(/[,，;；\n]/).map(function(s){ return s.trim() }).filter(function(s){ return s.length > 0 })
-        var password = passwordField.text || ""
-        var smtpPort = parseInt(smtpPortField.text) || 465
-        var useSsl = useSslField.checked
-        var subjectPrefix = subjectPrefixField.text || "[GameAuto]"
-
-        if (!smtpHost || !sender || recipients.length === 0) {
-            root.emailDialogStatus = "SMTP 主机、发件人、收件人不能为空"
-            root.emailDialogStatusColor = "#dc2626"
-            return
+    readonly property var disabledApps: {
+        var out = []
+        for (var i = 0; i < root.appList.length; i++) {
+            if (root.appList[i] && !root.appList[i].enabled) out.push(root.appList[i])
         }
-        if (!root.emailDraft.has_password && !password) {
-            root.emailDialogStatus = "请填写 SMTP 授权码（或关闭弹窗保持现有配置）"
-            root.emailDialogStatusColor = "#dc2626"
-            return
-        }
-        var payload = {
-            enabled: true,
-            smtp_host: smtpHost,
-            smtp_port: smtpPort,
-            use_ssl: useSsl,
-            sender: sender,
-            password: password,  // 空 = 沿用旧密码
-            recipients: recipients,
-            subject_prefix: subjectPrefix
-        }
-        bridge.saveEmailConfig(JSON.stringify(payload))
-        root.emailDialogOpen = false
+        return out
     }
 
-    // ── Parse bridge JSON when it changes ──
-    Connections {
-        target: bridge
-        function onAppListChanged(jsonStr) {
-            try { root.appList = JSON.parse(jsonStr || "[]") } catch(e) { root.appList = [] }
-            // 同步到定时启动的任务下拉框
-            schedTaskModel.clear()
-            for (var j = 0; j < root.appList.length; j++) {
-                schedTaskModel.append({ label: root.appList[j].display_name || root.appList[j].app_key })
-            }
-            taskListModel.clear()
-            for (var i = 0; i < root.appList.length; i++) {
-                var app = root.appList[i]
-                taskListModel.append({
-                    app_key: app.app_key,
-                    taskName: app.display_name,
-                    enabled: app.enabled,
-                    script_choice: app.script_choice,
-                    launcherLabelsJson: JSON.stringify(app.launcher_labels || []),
-                    launcherValuesJson: JSON.stringify(app.launcher_values || []),
-                    taskType: app.task_type || "常规任务",
-                    description: app.description || "",
-                    iconPath: app.icon_path || "",
-                    orderNum: app.order
-                })
-            }
-            root.updateSelectionSummary()
-        }
-        function onQueueListChanged(jsonStr) {
-            try { root.queueItems = JSON.parse(jsonStr || "[]") } catch(e) { root.queueItems = [] }
-            queueListModel.clear()
-            for (var i = 0; i < root.queueItems.length; i++) {
-                var item = root.queueItems[i]
-                queueListModel.append({
-                    index: i + 1,
-                    taskName: item.task_name || "",
-                    scriptLabel: item.script_label || "",
-                    state: item.state || "待执行"
-                })
+    readonly property var runPrediction: {
+        var willRun = 0, done = 0, maint = 0, failed = 0
+        for (var i = 0; i < root.enabledApps.length; i++) {
+            var a = root.enabledApps[i]
+            var m = root.maintenanceMap[a.app_key]
+            var st = root.appStatesMap[a.app_key]
+            if (m && m.in_maintenance) {
+                maint++
+            } else if (!root.forceRerun && st && st.state === "completed") {
+                done++
+            } else {
+                willRun++
+                if (st && st.state === "failed") failed++
             }
         }
-        function onLogTextChanged() {
-            logTextArea.text = bridge.logText
+        return { willRun: willRun, done: done, maint: maint, failed: failed, total: root.enabledApps.length }
+    }
+
+    readonly property string greetingText: {
+        var h = new Date().getHours()
+        if (h < 6) return "夜深了，注意休息"
+        if (h < 11) return "早上好"
+        if (h < 14) return "中午好"
+        if (h < 18) return "下午好"
+        return "晚上好"
+    }
+
+    readonly property string heroStatusTone: {
+        if (bridge.isRunning) return "info"
+        var t = String(bridge.statusTitle || "")
+        if (t.indexOf("失败") >= 0) return "danger"
+        if (t.indexOf("结束") >= 0 || t.indexOf("完成") >= 0) return "success"
+        return "accent"
+    }
+
+    readonly property string heroStatusLabel: {
+        if (bridge.isRunning) return "运行中"
+        var t = String(bridge.statusTitle || "")
+        if (t.indexOf("失败") >= 0) return "运行异常"
+        if (t.indexOf("结束") >= 0 || t.indexOf("完成") >= 0) return "已完成"
+        return "就绪"
+    }
+
+    readonly property var displayLastRunItems: {
+        if (bridge.isRunning && root.queueItems.length > 0) {
+            return root.queueItems.map(function(q) {
+                return {
+                    app_key: q.app_key || "",
+                    display_name: q.task_name || q.app_key || "",
+                    state: q.state || "待执行",
+                    elapsed_sec: -1
+                }
+            })
         }
-        function onScheduledTasksChanged(jsonStr) {
-            try { root.schedTasks = JSON.parse(jsonStr || "[]") } catch(e) { root.schedTasks = [] }
+        return (root.lastRunData && root.lastRunData.items) || []
+    }
+
+    readonly property string lastRunTone: {
+        if (bridge.isRunning) return "info"
+        var st = String((root.lastRunData && root.lastRunData.status) || "")
+        if (st === "failed") return "danger"
+        if (st === "partial") return "warning"
+        if (st === "success") return "success"
+        return "muted"
+    }
+
+    readonly property string lastRunLabel: {
+        if (bridge.isRunning) return "执行中"
+        var st = String((root.lastRunData && root.lastRunData.status) || "")
+        if (st === "failed") return "异常结束"
+        if (st === "partial") return "部分失败"
+        if (st === "success") return "全部成功"
+        return "暂无记录"
+    }
+
+    function appPillInfo(app) {
+        var key = app ? app.app_key : ""
+        var m = root.maintenanceMap[key]
+        if (m && m.in_maintenance) {
+            return { text: "维护中", tone: "warning" }
         }
+        var st = root.appStatesMap[key]
+        if (root.forceRerun) {
+            return { text: "将强制重跑", tone: "warning" }
+        }
+        if (st && st.state === "completed") {
+            return { text: "今日已完成", tone: "success" }
+        }
+        if (st && st.state === "failed") {
+            return { text: "上次失败", tone: "danger" }
+        }
+        if (st && st.state === "unknown") {
+            return { text: "将执行", tone: "info" }
+        }
+        return { text: "将执行", tone: "accent" }
+    }
+
+    function scriptLabelFor(app) {
+        if (!app) return "默认启动"
+        var vals = app.launcher_values || []
+        var labels = app.launcher_labels || []
+        for (var i = 0; i < vals.length; i++) {
+            if (vals[i] === app.script_choice) return labels[i] || vals[i]
+        }
+        return labels.length > 0 ? labels[0] : "默认启动"
+    }
+
+    function appSubtitle(app) {
+        var parts = []
+        var sLabel = root.scriptLabelFor(app)
+        if (sLabel && sLabel !== "默认启动") parts.push(sLabel)
+        var m = root.maintenanceMap[app.app_key]
+        if (m && m.in_maintenance && m.open_at) {
+            parts.push("预计 " + m.open_at + " 开服后补跑")
+        } else {
+            var st = root.appStatesMap[app.app_key]
+            if (st && st.progress_text) parts.push("进度 " + st.progress_text)
+            else if (app.description) parts.push(app.description)
+        }
+        return parts.join(" · ") || "常规自动化任务"
+    }
+
+    function formatElapsed(sec) {
+        var n = Number(sec)
+        if (!isFinite(n) || n < 0) return ""
+        if (n === 0) return ""
+        if (n < 60) return "不到 1 分钟"
+        return Math.round(n / 60) + " 分钟"
     }
 
     function updateSelectionSummary() {
@@ -152,9 +196,31 @@ Item {
         for (var i = 0; i < taskListModel.count; i++) {
             if (taskListModel.get(i).enabled) count++
         }
-        root.enabledCount = count
-        root.totalCount = taskListModel.count
         bridge.selectionSummary = count > 0 ? ("已选择 " + count + " 个任务") : "还没有选择任务"
+    }
+
+    function rebuildTaskModel(apps) {
+        taskListModel.clear()
+        schedTaskModel.clear()
+        for (var i = 0; i < apps.length; i++) {
+            var app = apps[i]
+            schedTaskModel.append({ label: app.display_name || app.app_key })
+            taskListModel.append({
+                app_key: app.app_key,
+                taskName: app.display_name,
+                enabled: !!app.enabled,
+                script_choice: app.script_choice || "",
+                launcherLabelsJson: JSON.stringify(app.launcher_labels || []),
+                launcherValuesJson: JSON.stringify(app.launcher_values || []),
+                description: app.description || "",
+                iconPath: app.icon_path || "",
+                orderNum: app.order || (i + 1)
+            })
+        }
+        if (schedTaskModel.count > 0 && schedTaskSelect.currentIndex < 0) {
+            schedTaskSelect.currentIndex = 0
+        }
+        root.updateSelectionSummary()
     }
 
     function collectSelectedApps() {
@@ -177,428 +243,564 @@ Item {
         return JSON.stringify(prefs)
     }
 
-    // 当前列表的完整 app_key 顺序（用于持久化任务排序）
-    function collectFullOrder() {
-        var keys = []
-        for (var i = 0; i < taskListModel.count; i++) {
-            keys.push(taskListModel.get(i).app_key)
+    function toggleAppEnabled(appKey, nextEnabled) {
+        var nextList = []
+        for (var i = 0; i < root.appList.length; i++) {
+            var a = Object.assign({}, root.appList[i])
+            if (a.app_key === appKey) a.enabled = !!nextEnabled
+            nextList.push(a)
         }
-        return JSON.stringify(keys)
+        root.appList = nextList
+        for (var j = 0; j < taskListModel.count; j++) {
+            if (taskListModel.get(j).app_key === appKey) {
+                taskListModel.setProperty(j, "enabled", !!nextEnabled)
+                break
+            }
+        }
+        root.updateSelectionSummary()
+        bridge.saveLaunchPreferences(root.collectPreferences())
+        root.refreshOverview(true)
     }
 
-    // 上移/下移：交换 ListModel 中相邻任务并重排序号，随后持久化顺序
     function moveTask(index, dir) {
         var j = index + dir
         if (j < 0 || j >= taskListModel.count) return
         taskListModel.move(index, j, 1)
+        var keys = []
         for (var k = 0; k < taskListModel.count; k++) {
             taskListModel.setProperty(k, "orderNum", k + 1)
+            keys.push(taskListModel.get(k).app_key)
         }
-        bridge.reorderApps(root.collectFullOrder())
+        bridge.reorderApps(JSON.stringify(keys))
+    }
+
+    function refreshOverview(force) {
+        if (typeof bridge.loadOverviewSnapshot !== "function") return
+        var nowMs = Date.now()
+        if (!force && nowMs - root._lastOverviewLoadTs < 15000) return
+        root._lastOverviewLoadTs = nowMs
+        bridge.loadOverviewSnapshot()
+    }
+
+    function handleHealthCheckAction(item) {
+        if (!item) return
+        if (item.action_type === "open_email_dialog") {
+            root.openEmailConfigDialog()
+        } else if (item.action_type === "open_schedule_modal") {
+            root.scheduleDialogOpen = true
+        } else if (item.action_type === "switch_view" && item.target) {
+            bridge.switchView(item.target)
+        }
+    }
+
+    function openEmailConfigDialog() {
+        var cfg = {}
+        try {
+            var raw = bridge.getEmailConfig()
+            cfg = JSON.parse(raw || "{}")
+        } catch (e) { cfg = {} }
+        root.emailDraft = {
+            smtp_host: cfg.smtp_host || "",
+            smtp_port: cfg.smtp_port || 465,
+            use_ssl: cfg.use_ssl !== false,
+            sender: cfg.sender || "",
+            password: "",
+            has_password: !!cfg.has_password,
+            recipients: (cfg.recipients || []).join(", "),
+            subject_prefix: cfg.subject_prefix || "[GameAuto]"
+        }
+        root.emailDialogStatus = cfg.has_password
+            ? "已保存授权码（加密）；如需更换请在下方重新输入"
+            : "首次配置：QQ/163/Gmail 等需在邮箱后台开启 SMTP 并使用授权码"
+        root.emailDialogStatusColor = Theme.textSecondary
+        root.emailDialogOpen = true
+        passwordField.clear()
+    }
+
+    function submitEmailConfig() {
+        var smtpHost = smtpHostField.text || ""
+        var sender = senderField.text || ""
+        var recipientsRaw = recipientsField.text || ""
+        var recipients = recipientsRaw.split(/[,，;；\n]/).map(function(s) { return s.trim() }).filter(function(s) { return s.length > 0 })
+        var password = passwordField.text || ""
+        var smtpPort = parseInt(smtpPortField.text) || 465
+        var useSsl = useSslField.checked
+        var subjectPrefix = subjectPrefixField.text || "[GameAuto]"
+
+        if (!smtpHost || !sender || recipients.length === 0) {
+            root.emailDialogStatus = "SMTP 主机、发件人、收件人不能为空"
+            root.emailDialogStatusColor = Theme.danger
+            return
+        }
+        if (!root.emailDraft.has_password && !password) {
+            root.emailDialogStatus = "请填写 SMTP 授权码（或关闭弹窗保持现有配置）"
+            root.emailDialogStatusColor = Theme.danger
+            return
+        }
+        bridge.saveEmailConfig(JSON.stringify({
+            enabled: true,
+            smtp_host: smtpHost,
+            smtp_port: smtpPort,
+            use_ssl: useSsl,
+            sender: sender,
+            password: password,
+            recipients: recipients,
+            subject_prefix: subjectPrefix
+        }))
+        root.emailDialogOpen = false
+        root.refreshOverview(true)
     }
 
     function _pad2(n) { return (n < 10 ? "0" : "") + n }
 
-    // ── Load app list on startup ──
+    ListModel { id: taskListModel }
+    ListModel { id: schedTaskModel }
+    ListModel { id: schedHourModel }
+    ListModel { id: schedMinModel }
+
+    Connections {
+        target: bridge
+        function onAppListChanged(jsonStr) {
+            try { root.appList = JSON.parse(jsonStr || "[]") } catch (e) { root.appList = [] }
+            root.rebuildTaskModel(root.appList)
+        }
+        function onOverviewSnapshotChanged(jsonStr) {
+            try { root.overviewData = JSON.parse(jsonStr || "{}") } catch (e) { root.overviewData = ({}) }
+        }
+        function onLastRunSummaryChanged(jsonStr) {
+            try { root.lastRunData = JSON.parse(jsonStr || "{}") } catch (e) { root.lastRunData = ({}) }
+        }
+        function onQueueListChanged(jsonStr) {
+            try { root.queueItems = JSON.parse(jsonStr || "[]") } catch (e) { root.queueItems = [] }
+        }
+        function onScheduledTasksChanged(jsonStr) {
+            try { root.schedTasks = JSON.parse(jsonStr || "[]") } catch (e) { root.schedTasks = [] }
+            root.refreshOverview(true)
+        }
+    }
+
+    onVisibleChanged: {
+        if (visible) root.refreshOverview(false)
+    }
+
     Component.onCompleted: {
         bridge.loadAppList()
+        if (bridge.overviewSnapshotJson) {
+            try { root.overviewData = JSON.parse(bridge.overviewSnapshotJson || "{}") } catch (e) { root.overviewData = ({}) }
+        }
+        if (bridge.lastRunSummaryJson) {
+            try { root.lastRunData = JSON.parse(bridge.lastRunSummaryJson || "{}") } catch (e) { root.lastRunData = ({}) }
+        }
+        if (bridge.queueListJson) {
+            try { root.queueItems = JSON.parse(bridge.queueListJson || "[]") } catch (e) { root.queueItems = [] }
+        }
         try {
             var prefs = JSON.parse(bridge.loadPostRunPrefs() || "{}")
             root.emailAfterFinish = !!prefs.email
             root.shutdownAfterFinish = !!prefs.shutdown
-        } catch(e) {}
-        try { root.schedTasks = JSON.parse(bridge.getScheduledTasks() || "[]") } catch(e) { root.schedTasks = [] }
-        // 定时启动的小时/分钟下拉：默认选中当前时间，不用手填
-        try {
-            for (var h = 0; h < 24; h++) schedHourModel.append({ label: root._pad2(h) })
-            for (var m = 0; m < 60; m++) schedMinModel.append({ label: root._pad2(m) })
-            var now = new Date()
-            schedHourSelect.currentIndex = now.getHours()
-            schedMinSelect.currentIndex = now.getMinutes()
-        } catch(e) {}
+        } catch (e) {}
+        try { root.schedTasks = JSON.parse(bridge.getScheduledTasks() || "[]") } catch (e) { root.schedTasks = [] }
+        for (var h = 0; h < 24; h++) schedHourModel.append({ label: root._pad2(h) })
+        for (var m = 0; m < 60; m++) schedMinModel.append({ label: root._pad2(m) })
+        var now = new Date()
+        schedHourSelect.currentIndex = now.getHours()
+        schedMinSelect.currentIndex = now.getMinutes()
+        root.refreshOverview(true)
     }
 
-    // ── Layout: left (task table) + right (run control / tabs / log) ──
-    // 整页包一层双向 ScrollView：窗口窄于 pageMinW 时出横向滚动条（2026-12-08 前右栏会被挤到屏幕外）；
-    // 右栏五张卡都是内容高度，实测 1920x1057 下合计 1194px 而可用高度只有 987px，
-    // 竖向必须跟着内容长（2026-12-13 前 contentHeight 锁成 availableHeight，
-    // 日志卡整张被 clip 到可视区外且滚不到）。
+    // ── 内联小组件：KPI 指标卡 ──
+    component KpiCard: Rectangle {
+        id: kpi
+        property string label: ""
+        property string valueText: ""
+        property string subText: ""
+        property string actionText: ""
+        property color valueColor: Theme.text
+        property int barTotal: 0
+        property int barDone: 0
+        property int barFailed: 0
+        property bool barSegmented: false
+        property color barColor: Theme.accent
+        property bool showBar: true
+        signal cardClicked()
+
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        implicitHeight: kpiCol.implicitHeight + 28
+        radius: 12
+        color: Theme.bgSurface
+        border.color: kpiHover.containsMouse ? Theme.borderStrong : Theme.hairline
+        border.width: 1
+
+        MouseArea {
+            id: kpiHover
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: kpi.cardClicked()
+        }
+
+        ColumnLayout {
+            id: kpiCol
+            anchors.fill: parent
+            anchors.margins: 14
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                HusText {
+                    Layout.fillWidth: true
+                    text: kpi.label
+                    font.pixelSize: root.fsPx(12)
+                    font.bold: true
+                    color: Theme.textSecondary
+                    elide: Text.ElideRight
+                }
+                HusIconText {
+                    iconSource: HusIcon.RightOutlined
+                    iconSize: 11
+                    color: kpiHover.containsMouse ? Theme.accent : Theme.textTertiary
+                }
+            }
+
+            HusText {
+                text: kpi.valueText
+                font.pixelSize: Math.max(20, Math.round(22 * root.fs))
+                font.bold: true
+                color: kpi.valueColor
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+
+            SegmentedBar {
+                visible: kpi.showBar
+                Layout.fillWidth: true
+                total: kpi.barTotal
+                completed: kpi.barDone
+                failed: kpi.barFailed
+                segmented: kpi.barSegmented
+                fillColor: kpi.barColor
+                barHeight: 6
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                HusText {
+                    Layout.fillWidth: true
+                    text: kpi.subText
+                    font.pixelSize: root.fsPx(11)
+                    color: Theme.textTertiary
+                    elide: Text.ElideRight
+                }
+                HusText {
+                    visible: kpi.actionText !== ""
+                    text: kpi.actionText
+                    font.pixelSize: root.fsPx(11)
+                    font.bold: true
+                    color: Theme.accent
+                }
+            }
+        }
+    }
+
+    // ── 内联小组件：2×2 快捷启动按钮 ──
+    component QuickTile: Rectangle {
+        id: qt
+        property string label: ""
+        property var iconSource: HusIcon.PlayCircleOutlined
+        property int badgeCount: 0
+        property bool enabledTile: true
+        signal triggered()
+
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.preferredHeight: 46
+        radius: 10
+        opacity: enabledTile ? 1.0 : 0.55
+        color: qtHover.containsMouse && enabledTile ? Theme.bgSelected : Theme.bgSubtle
+        border.color: qtHover.containsMouse && enabledTile ? Theme.accentSoftBorder : Theme.hairline
+        border.width: 1
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 10
+            spacing: 7
+
+            HusIconText {
+                iconSource: qt.iconSource
+                iconSize: 15
+                color: qtHover.containsMouse && qt.enabledTile ? Theme.accentStrong : Theme.textSecondary
+            }
+            HusText {
+                Layout.fillWidth: true
+                text: qt.label
+                font.pixelSize: root.fsPx(12)
+                font.bold: true
+                color: qtHover.containsMouse && qt.enabledTile ? Theme.accentStrong : Theme.text
+                elide: Text.ElideRight
+            }
+            Rectangle {
+                visible: qt.badgeCount > 0
+                implicitWidth: Math.max(18, qtBadge.implicitWidth + 8)
+                implicitHeight: 18
+                radius: 9
+                color: Theme.warning
+                HusText {
+                    id: qtBadge
+                    anchors.centerIn: parent
+                    text: String(qt.badgeCount)
+                    font.pixelSize: 10
+                    font.bold: true
+                    color: "#ffffff"
+                }
+            }
+        }
+
+        MouseArea {
+            id: qtHover
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: qt.enabledTile
+            cursorShape: Qt.PointingHandCursor
+            onClicked: qt.triggered()
+        }
+    }
+
+    // ── 主体垂直滚动内容 ──
     ScrollView {
         id: pageScroll
         anchors.fill: parent
         clip: true
-        contentWidth: Math.max(pageScroll.availableWidth, root.pageMinW)
-        contentHeight: Math.max(pageScroll.availableHeight, pageRow.implicitHeight)
-        // Basic 样式里两个滚动条的 active 互相绑定，窄窗口下横条会跟着隐身，显式保持 active。
-        ScrollBar.horizontal: ScrollBar {
-            parent: pageScroll
-            x: pageScroll.leftPadding
-            y: pageScroll.height - height
+        contentWidth: availableWidth
+
+        ColumnLayout {
             width: pageScroll.availableWidth
-            active: true
-        }
+            spacing: 14
 
-        Item {
-            width: pageScroll.contentWidth
-            height: pageScroll.contentHeight
+            // ── 1) Hero 总览执行卡 ──
+            Rectangle {
+                id: overviewHeroCard
+                objectName: "overviewHeroCard"
+                Layout.fillWidth: true
+                implicitHeight: heroCol.implicitHeight + 36
+                radius: 14
+                border.color: Theme.heroBorder
+                border.width: 1
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: Theme.heroStart }
+                    GradientStop { position: 1.0; color: Theme.heroEnd }
+                }
 
-            RowLayout {
-                id: pageRow
-                anchors.fill: parent
-                spacing: 14
-
-                // ============================================================
-                // LEFT COLUMN: 任务表
-                // ============================================================
                 ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.minimumWidth: 540
-                    Layout.maximumWidth: 820
+                    id: heroCol
+                    anchors.fill: parent
+                    anchors.leftMargin: 22
+                    anchors.rightMargin: 22
+                    anchors.topMargin: 18
+                    anchors.bottomMargin: 16
                     spacing: 12
 
-                    HusCard {
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        padding: 14
+                        spacing: 12
 
-                        contentItem: ColumnLayout {
-                            spacing: 8
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
 
-                            // Header row（左右各缩 12，与表头/数据行的内缩一致，避免两套左边缘）
                             RowLayout {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 12
-                                Layout.rightMargin: 12
                                 spacing: 8
-
+                                StatusPill {
+                                    text: root.heroStatusLabel
+                                    tone: root.heroStatusTone
+                                    showDot: true
+                                }
+                                HusSpin {
+                                    visible: bridge.progressVisible
+                                    Layout.preferredWidth: 16
+                                    Layout.preferredHeight: 16
+                                }
                                 HusText {
-                                    text: "勾选需要运行的任务，可调整顺序和启动方式。"
-                                    font.pixelSize: root.fsPx(13)
+                                    visible: bridge.isRunning && !!bridge.statusBody
+                                    text: bridge.statusBody
+                                    font.pixelSize: root.fsPx(12)
                                     color: Theme.textSecondary
                                     elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-
-                                HusButton { text: "全选"; type: HusButton.Type_Text; onClicked: {
-                                    for (var i = 0; i < taskListModel.count; i++) taskListModel.setProperty(i, "enabled", true)
-                                    root.updateSelectionSummary()
-                                }}
-                                HusButton { text: "清空"; type: HusButton.Type_Text; onClicked: {
-                                    for (var i = 0; i < taskListModel.count; i++) taskListModel.setProperty(i, "enabled", false)
-                                    root.updateSelectionSummary()
-                                }}
-                                HusButton { text: "保存设置"; type: HusButton.Type_Text; onClicked: bridge.saveLaunchPreferences(root.collectPreferences()) }
-                                HusButton { text: "重新读取"; type: HusButton.Type_Text; onClicked: bridge.reloadConfig() }
-                            }
-
-                            // Table header
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 32
-                                color: Theme.bgSubtle
-                                radius: 8
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    spacing: 4
-
-                                    HusText { text: "顺序"; Layout.preferredWidth: root.colOrderW; font.pixelSize: root.fsPx(12); color: Theme.textSecondary }
-                                    HusText { text: "启用"; Layout.preferredWidth: root.colCheckW; horizontalAlignment: Text.AlignHCenter; font.pixelSize: root.fsPx(12); color: Theme.textSecondary }
-                                    HusText { text: "任务"; Layout.fillWidth: true; Layout.minimumWidth: 140; font.pixelSize: root.fsPx(12); color: Theme.textSecondary }
-                                    HusText { text: "启动方式"; Layout.preferredWidth: root.colLauncherW; font.pixelSize: root.fsPx(12); color: Theme.textSecondary }
                                 }
                             }
 
-                            // Task rows
-                            ListView {
-                                id: taskListView
+                            HusText {
+                                text: root.greetingText + "，自动化已准备就绪"
+                                font.pixelSize: Math.max(20, Math.round(23 * root.fs))
+                                font.bold: true
+                                color: Theme.text
+                            }
+
+                            HusText {
                                 Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                clip: true
-
-                                model: ListModel { id: taskListModel }
-
-                                delegate: Rectangle {
-                                    id: delegateRect
-                                    width: taskListView.width
-                                    height: 46
-                                    // 2026-11-17 现代化：去隔行变色与逐行描边，改悬停高亮 + 发丝分隔线
-                                    color: rowHover.hovered ? Theme.bgSubtle : "transparent"
-                                    radius: 8
-
-                                    // 捕获 delegate 数据，避免被 HusSelect.model 遮蔽
-                                    property string appKey: model.app_key || ""
-                                    property bool isEnabled: model.enabled || false
-                                    property string scriptChoice: model.script_choice || ""
-                                    property string launcherLabelsJson: model.launcherLabelsJson || "[]"
-                                    property string launcherValuesJson: model.launcherValuesJson || "[]"
-                                    // 多数应用没配 launcher_options：这些行不该摆一个空下拉框
-                                    readonly property bool hasLauncher: launcherLabelsJson !== "[]" && launcherLabelsJson !== ""
-
-                                    // HoverHandler 不拦截子控件（复选/下拉/按钮）的鼠标事件
-                                    HoverHandler { id: rowHover }
-
-                                    // 行底分隔线（最后一行不画）
-                                    Rectangle {
-                                        anchors.bottom: parent.bottom
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.leftMargin: 12
-                                        anchors.rightMargin: 12
-                                        height: 1
-                                        color: Theme.hairline
-                                        visible: index < taskListModel.count - 1
+                                text: {
+                                    if (root.enabledApps.length === 0) {
+                                        return "当前尚未启用任何任务，请在下方勾选或点击「调整顺序」。"
                                     }
+                                    var p = root.runPrediction
+                                    var msg = "本次完整运行预计执行 " + p.willRun + " 项"
+                                    var extra = []
+                                    if (p.done > 0) extra.push(p.done + " 项今日已完成跳过")
+                                    if (p.maint > 0) extra.push(p.maint + " 项维护中将排队补跑")
+                                    if (p.failed > 0) extra.push(p.failed + " 项上次失败")
+                                    if (extra.length > 0) msg += "（" + extra.join("，") + "）"
+                                    return msg + "。"
+                                }
+                                font.pixelSize: root.fsPx(13)
+                                color: Theme.textSecondary
+                                wrapMode: Text.Wrap
+                            }
 
-                                    // 左侧主色竖条：勾选状态不该只靠一个小勾
-                                    Rectangle {
-                                        anchors.left: parent.left
-                                        anchors.leftMargin: 4
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 3
-                                        height: 22
-                                        radius: 2
-                                        color: delegateRect.isEnabled ? Theme.accent : Theme.border
-                                    }
+                            RowLayout {
+                                Layout.topMargin: 4
+                                spacing: 10
 
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 12
-                                        anchors.rightMargin: 12
-                                        spacing: 4
+                                HusButton {
+                                    visible: !bridge.isRunning
+                                    objectName: "overviewStartBtn"
+                                    text: "开始完整运行"
+                                    type: HusButton.Type_Primary
+                                    onClicked: bridge.startAutomation(
+                                        root.collectSelectedApps(),
+                                        root.shutdownAfterFinish,
+                                        root.emailAfterFinish,
+                                        root.forceRerun
+                                    )
+                                }
 
-                                        // Order number + move buttons（自绘，避免 HusButton Type_Text 在委托内透明不可见）
-                                        RowLayout {
-                                            Layout.preferredWidth: root.colOrderW
-                                            spacing: 3
+                                HusButton {
+                                    visible: bridge.isRunning
+                                    text: "停止运行"
+                                    type: HusButton.Type_Outlined
+                                    onClicked: bridge.stopAutomation()
+                                }
 
-                                            HusText {
-                                                Layout.preferredWidth: 26
-                                                text: model.orderNum || (index + 1)
-                                                font.pixelSize: root.fsPx(13)
-                                                color: Theme.textSecondary
-                                            }
+                                HusButton {
+                                    id: singleRunBtn
+                                    text: "运行单项 ▾"
+                                    type: HusButton.Type_Outlined
+                                    enabled: root.appList.length > 0
+                                    onClicked: singleRunPopup.open()
 
-                                            Rectangle {
-                                                id: upBtn
-                                                Layout.preferredWidth: 30
-                                                Layout.preferredHeight: 28
-                                                radius: 8
-                                                color: upArea.containsMouse ? "#e4e4e7" : "#f4f4f5"
-                                                enabled: index > 0 && !bridge.isRunning
+                                    Popup {
+                                        id: singleRunPopup
+                                        y: singleRunBtn.height + 6
+                                        width: 260
+                                        height: Math.min(340, root.appList.length * 40 + 16)
+                                        padding: 6
+                                        modal: false
+                                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                                        background: Rectangle {
+                                            radius: 10
+                                            color: Theme.bgSurface
+                                            border.color: Theme.border
+                                            border.width: 1
+                                        }
+
+                                        contentItem: ListView {
+                                            clip: true
+                                            model: root.appList
+                                            spacing: 2
+                                            ScrollBar.vertical: ScrollBar {}
+
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                width: ListView.view.width
+                                                height: 38
+                                                radius: 7
+                                                color: srHover.containsMouse ? Theme.bgSelected : "transparent"
+
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 10
+                                                    anchors.rightMargin: 8
+                                                    spacing: 8
+
+                                                    HusText {
+                                                        Layout.fillWidth: true
+                                                        text: modelData.display_name || modelData.app_key
+                                                        font.pixelSize: 12
+                                                        color: Theme.text
+                                                        elide: Text.ElideRight
+                                                    }
+                                                    StatusPill {
+                                                        readonly property var info: root.appPillInfo(modelData)
+                                                        text: info.text
+                                                        tone: info.tone
+                                                        compact: true
+                                                        fontSize: 10
+                                                    }
+                                                }
+
                                                 MouseArea {
-                                                    id: upArea
+                                                    id: srHover
                                                     anchors.fill: parent
                                                     hoverEnabled: true
-                                                    enabled: parent.enabled
-                                                    onClicked: root.moveTask(index, -1)
-                                                }
-                                                HusText {
-                                                    anchors.centerIn: parent
-                                                    text: "↑"
-                                                    font.pixelSize: Math.round(14 * root.fs)
-                                                    color: (index > 0 && !bridge.isRunning) ? "#52525b" : "#c4c4c8"
-                                                }
-                                            }
-
-                                            Rectangle {
-                                                id: downBtn
-                                                Layout.preferredWidth: 30
-                                                Layout.preferredHeight: 28
-                                                radius: 8
-                                                color: downArea.containsMouse ? "#e4e4e7" : "#f4f4f5"
-                                                enabled: index < taskListModel.count - 1 && !bridge.isRunning
-                                                MouseArea {
-                                                    id: downArea
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    enabled: parent.enabled
-                                                    onClicked: root.moveTask(index, 1)
-                                                }
-                                                HusText {
-                                                    anchors.centerIn: parent
-                                                    text: "↓"
-                                                    font.pixelSize: Math.round(14 * root.fs)
-                                                    color: (index < taskListModel.count - 1 && !bridge.isRunning) ? "#52525b" : "#c4c4c8"
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        singleRunPopup.close()
+                                                        if (typeof bridge.runSingleApp === "function") {
+                                                            bridge.runSingleApp(modelData.app_key, modelData.script_choice || "", root.forceRerun)
+                                                        } else {
+                                                            bridge.startAutomation(
+                                                                JSON.stringify([{ app_key: modelData.app_key, script_choice: modelData.script_choice || "" }]),
+                                                                false, false, root.forceRerun
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
-                                        }
-
-                                        // Checkbox（列内居中，与表头「启用」对齐）
-                                        Item {
-                                            Layout.preferredWidth: root.colCheckW
-                                            Layout.fillHeight: true
-
-                                            HusCheckBox {
-                                                anchors.centerIn: parent
-                                                checked: delegateRect.isEnabled
-                                                onClicked: {
-                                                    taskListModel.setProperty(index, "enabled", checked)
-                                                    root.updateSelectionSummary()
-                                                }
-                                            }
-                                        }
-
-                                        // 游戏图标（由 Python 侧从本机 exe 抽好并圆角化）；抽不到才退回首字徽标
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 140
-                                            Layout.alignment: Qt.AlignVCenter
-                                            spacing: 10
-
-                                            Rectangle {
-                                                Layout.preferredWidth: 32
-                                                Layout.preferredHeight: 32
-                                                radius: 8
-                                                color: delegateRect.isEnabled ? Theme.bgSelected : Theme.bgSubtle
-
-                                                HusText {
-                                                    anchors.centerIn: parent
-                                                    visible: (model.iconPath || "") === ""
-                                                    text: (model.taskName || "?").charAt(0)
-                                                    font.pixelSize: root.fsPx(13)
-                                                    font.bold: true
-                                                    color: delegateRect.isEnabled ? Theme.accent : Theme.textTertiary
-                                                }
-
-                                                Image {
-                                                    anchors.fill: parent
-                                                    source: model.iconPath || ""
-                                                    visible: (model.iconPath || "") !== ""
-                                                    fillMode: Image.PreserveAspectCrop
-                                                    sourceSize: Qt.size(
-                                                        Math.round(32 * Math.max(1, Screen.devicePixelRatio)),
-                                                        Math.round(32 * Math.max(1, Screen.devicePixelRatio))
-                                                    )
-                                                    asynchronous: true
-                                                    cache: true
-                                                    smooth: true
-                                                    mipmap: true
-                                                    opacity: delegateRect.isEnabled ? 1 : 0.45
-                                                }
-                                            }
-
-                                            ColumnLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 1
-
-                                                HusText {
-                                                    Layout.fillWidth: true
-                                                    text: model.taskName || ""
-                                                    font.pixelSize: Math.round(14 * root.fs)
-                                                    elide: Text.ElideRight
-                                                }
-                                                HusText {
-                                                    Layout.fillWidth: true
-                                                    visible: (model.description || "") !== ""
-                                                    text: model.description || ""
-                                                    font.pixelSize: root.fsPx(12)
-                                                    color: Theme.textSecondary
-                                                    elide: Text.ElideRight
-                                                }
-                                            }
-                                        }
-
-                                        // Launcher：没配启动器选项的行显示灰色「默认启动」，不摆空下拉框
-                                        HusSelect {
-                                            id: launcherSelect
-                                            visible: delegateRect.hasLauncher
-                                            Layout.preferredWidth: root.colLauncherW
-                                            Layout.preferredHeight: 34
-                                            clearEnabled: false
-                                            textRole: "label"
-                                            model: ListModel { id: launcherModel }
-                                            currentIndex: {
-                                                var sc = delegateRect.scriptChoice
-                                                var vals = JSON.parse(delegateRect.launcherValuesJson)
-                                                for (var i = 0; i < vals.length; i++) {
-                                                    if (vals[i] === sc) return i
-                                                }
-                                                return 0
-                                            }
-                                            Component.onCompleted: {
-                                                launcherModel.clear()
-                                                var labels = JSON.parse(delegateRect.launcherLabelsJson)
-                                                for (var i = 0; i < labels.length; i++) {
-                                                    launcherModel.append({label: labels[i]})
-                                                }
-                                            }
-                                            onActivated: {
-                                                var vals = JSON.parse(delegateRect.launcherValuesJson)
-                                                if (currentIndex >= 0 && currentIndex < vals.length) {
-                                                    taskListModel.setProperty(index, "script_choice", vals[currentIndex])
-                                                }
-                                            }
-                                        }
-
-                                        HusText {
-                                            visible: !delegateRect.hasLauncher
-                                            Layout.preferredWidth: root.colLauncherW
-                                            text: "默认启动"
-                                            font.pixelSize: root.fsPx(13)
-                                            color: Theme.textTertiary
                                         }
                                     }
+                                }
+
+                                HusButton {
+                                    text: "查看运行控制台 >"
+                                    type: HusButton.Type_Text
+                                    onClicked: bridge.switchView("run_console")
                                 }
                             }
                         }
                     }
-                }
 
-                // ============================================================
-                // RIGHT SIDEBAR: 运行控制 + 选项卡 + 日志
-                // ============================================================
-                ColumnLayout {
-                    Layout.preferredWidth: root.rightColW
-                    Layout.minimumWidth: 340
-                    Layout.maximumWidth: 820
-                    Layout.fillHeight: true
-                    spacing: 12
-
-                    // ── Status panel ─────────────────────────────────────
-                    StatusPanel {
-                        id: statusPanel
+                    // 紧凑一行运行选项条
+                    Rectangle {
                         Layout.fillWidth: true
+                        implicitHeight: optRow.implicitHeight + 12
+                        radius: 9
+                        color: "#ffffff"
+                        opacity: 0.9
+                        border.color: Theme.heroBorder
+                        border.width: 1
 
-                        running: bridge.isRunning
-                        summaryText: bridge.selectionSummary
-                        statusTitleText: bridge.statusTitle
-                        statusBodyText: bridge.statusBody
-                        badgeLabel: bridge.statusBadge
-                        showSpinner: bridge.progressVisible
-                        enabledCount: root.enabledCount
-                        totalCount: root.totalCount
-
-                        onStartClicked: bridge.startAutomation(root.collectSelectedApps(), root.shutdownAfterFinish, root.emailAfterFinish, root.forceRerun)
-                        onStopClicked: bridge.stopAutomation()
-                    }
-
-                    // ── 运行选项（强制重跑 + 完成后操作合并成一张卡）─────────
-                    HusCard {
-                        Layout.fillWidth: true
-                        padding: 14
-
-                        contentItem: ColumnLayout {
-                            spacing: 8
-
-                            HusText {
-                                text: "运行选项"
-                                font.pixelSize: root.fsPx(13)
-                                font.bold: true
-                            }
+                        Flow {
+                            id: optRow
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 16
 
                             HusCheckBox {
-                                text: "强制重跑（忽略\"今日已完成\"）"
+                                text: "强制重跑（忽略今日已完成）"
                                 checked: root.forceRerun
                                 enabled: !bridge.isRunning
                                 onClicked: root.forceRerun = checked
                             }
 
                             HusCheckBox {
-                                text: "完成后发送每日进度邮件"
+                                text: "完成后发送邮件日报"
                                 checked: root.emailAfterFinish
                                 enabled: !bridge.isRunning
                                 onClicked: {
@@ -607,39 +809,8 @@ Item {
                                 }
                             }
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                HusText {
-                                    Layout.fillWidth: true
-                                    text: bridge.emailConfigured
-                                        ? "邮件账号已就绪"
-                                        : "邮件未配置，发送会失败"
-                                    font.pixelSize: root.fsPx(12)
-                                    color: bridge.emailConfigured ? Theme.success : Theme.warning
-                                    wrapMode: Text.Wrap
-                                }
-
-                                HusButton {
-                                    text: "配置邮件"
-                                    type: HusButton.Type_Outlined
-                                    enabled: !bridge.isRunning && bridge.dpapiAvailable
-                                    onClicked: root.openEmailConfigDialog()
-                                }
-                            }
-
-                            HusText {
-                                visible: !bridge.dpapiAvailable
-                                text: "当前环境无 win32crypt（DPAPI），无法安全保存密码；请安装 pywin32 后重启 UI。"
-                                font.pixelSize: root.fsPx(12)
-                                color: Theme.danger
-                                wrapMode: Text.Wrap
-                                Layout.fillWidth: true
-                            }
-
                             HusCheckBox {
-                                text: "完成后自动关机（60 秒延迟，可取消）"
+                                text: "完成后自动关机（60s）"
                                 checked: root.shutdownAfterFinish
                                 enabled: !bridge.isRunning
                                 onClicked: {
@@ -649,355 +820,839 @@ Item {
                             }
 
                             HusButton {
-                                text: "取消计划中的关机"
-                                type: HusButton.Type_Outlined
-                                Layout.fillWidth: true
+                                text: bridge.emailConfigured ? "邮件已就绪" : "配置邮件"
+                                type: HusButton.Type_Text
+                                enabled: !bridge.isRunning && bridge.dpapiAvailable
+                                onClicked: root.openEmailConfigDialog()
+                            }
+
+                            HusButton {
                                 visible: bridge.shutdownScheduled
+                                text: "取消计划关机"
+                                type: HusButton.Type_Outlined
                                 onClicked: bridge.cancelShutdown()
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 2) 临期活动提醒条（保持既定 objectName: "activityAlertBanner" 契约）──
+            Rectangle {
+                id: activityAlertBanner
+                objectName: "activityAlertBanner"
+                Layout.fillWidth: true
+                visible: bridge.activityAlertCount > 0
+                implicitHeight: bannerRow.implicitHeight + 16
+                radius: 10
+                color: bridge.activityUrgentCount > 0 ? Theme.dangerSoft : Theme.warningSoft
+                border.color: bridge.activityUrgentCount > 0 ? Theme.dangerSoftBorder : Theme.warningSoftBorder
+                border.width: 1
+
+                property var reminderDoc: ({})
+                readonly property string summaryText: (reminderDoc && reminderDoc.summary_text)
+                    ? reminderDoc.summary_text
+                    : ("有 " + bridge.activityAlertCount + " 项活动即将截止")
+
+                Connections {
+                    target: bridge
+                    function onActivityReminderChanged(jsonStr) {
+                        try { activityAlertBanner.reminderDoc = JSON.parse(jsonStr || "{}") }
+                        catch (e) { activityAlertBanner.reminderDoc = ({}) }
+                    }
+                }
+                Component.onCompleted: {
+                    try { reminderDoc = JSON.parse(bridge.activityReminderJson || "{}") }
+                    catch (e) { reminderDoc = ({}) }
+                }
+
+                RowLayout {
+                    id: bannerRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 14
+                    spacing: 10
+
+                    Rectangle {
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        radius: 7
+                        color: bridge.activityUrgentCount > 0 ? "#fee2e2" : "#fef3c7"
+                        HusIconText {
+                            anchors.centerIn: parent
+                            iconSource: HusIcon.BellOutlined
+                            iconSize: 15
+                            color: bridge.activityUrgentCount > 0 ? Theme.danger : Theme.warning
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        HusText {
+                            text: bridge.activityUrgentCount > 0 ? "活动紧急提醒" : "近期活动提醒"
+                            font.pixelSize: root.fsPx(12)
+                            font.bold: true
+                            color: bridge.activityUrgentCount > 0 ? Theme.danger : Theme.warning
+                        }
+                        HusText {
+                            text: activityAlertBanner.summaryText
+                            font.pixelSize: root.fsPx(12)
+                            color: Theme.text
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+                    HusButton {
+                        text: "弹窗查看"
+                        type: HusButton.Type_Outlined
+                        topPadding: 5; bottomPadding: 5; leftPadding: 10; rightPadding: 10
+                        font.pixelSize: root.fsPx(12)
+                        onClicked: bridge.openActivityReminderModal()
+                    }
+                    HusButton {
+                        text: "前往处理"
+                        type: HusButton.Type_Primary
+                        topPadding: 5; bottomPadding: 5; leftPadding: 12; rightPadding: 12
+                        font.pixelSize: root.fsPx(12)
+                        onClicked: bridge.switchView("activities")
+                    }
+                }
+            }
+
+            // ── 3) 4 张 KPI 指标卡 ──
+            GridLayout {
+                Layout.fillWidth: true
+                columns: root.width >= 900 ? 4 : 2
+                columnSpacing: 12
+                rowSpacing: 12
+
+                KpiCard {
+                    label: "今日完成度"
+                    valueText: (root.dailySummary.completed || 0) + " / " + (root.dailySummary.enabled_games || 0) + " 款"
+                    subText: (root.dailySummary.failed || 0) > 0
+                        ? (root.dailySummary.failed + " 款有失败项，建议检查")
+                        : ((root.dailySummary.pending || 0) > 0 ? ("还有 " + root.dailySummary.pending + " 款待执行") : "已启用游戏全部完成")
+                    barTotal: root.dailySummary.enabled_games || 0
+                    barDone: root.dailySummary.completed || 0
+                    barFailed: root.dailySummary.failed || 0
+                    barColor: Theme.accent
+                    onCardClicked: bridge.switchView("daily")
+                }
+
+                KpiCard {
+                    label: "周期任务"
+                    valueText: (root.periodicSummary.done || 0) + " / " + (root.periodicSummary.total || 0) + " 项"
+                    subText: (root.periodicSummary.attention || 0) > 0
+                        ? (root.periodicSummary.attention + " 项月商店/周常待处理")
+                        : "本周期均已完成或等待中"
+                    barTotal: root.periodicSummary.total || 0
+                    barDone: root.periodicSummary.done || 0
+                    barSegmented: true
+                    barColor: Theme.info
+                    onCardClicked: {
+                        if (Application.window && typeof Application.window.openStaminaConfigFor === "function") {
+                            Application.window.openStaminaConfigFor("", 1)
+                        } else {
+                            bridge.switchView("stamina_config")
+                        }
+                    }
+                }
+
+                KpiCard {
+                    label: "临期活动"
+                    valueText: bridge.activityAlertCount + " 项"
+                    valueColor: bridge.activityUrgentCount > 0 ? Theme.danger : (bridge.activityAlertCount > 0 ? Theme.warning : Theme.text)
+                    subText: bridge.activityAlertCount > 0
+                        ? ("24h 内 " + bridge.activityUrgentCount + " 项 · 临近 " + bridge.activitySoonCount + " 项")
+                        : "当前提醒窗口内无临期活动"
+                    barTotal: Math.max(1, bridge.activityAlertCount)
+                    barDone: bridge.activityUrgentCount > 0 ? bridge.activityUrgentCount : bridge.activitySoonCount
+                    barColor: bridge.activityUrgentCount > 0 ? Theme.danger : Theme.warning
+                    onCardClicked: bridge.switchView("activities")
+                }
+
+                KpiCard {
+                    label: "下次定时运行"
+                    valueText: String(root.scheduleSummary.next_label || "未安排")
+                    subText: root.pendingRetries.length > 0
+                        ? ("另有 " + root.pendingRetries.length + " 项维护补跑等待中")
+                        : String(root.scheduleSummary.next_name || "还没有定时运行")
+                    actionText: "管理定时"
+                    showBar: false
+                    onCardClicked: root.scheduleDialogOpen = true
+                }
+            }
+
+            // ── 4) 双栏主体：左预计执行预览 + 右上次运行/快捷启动/建议检查 ──
+            GridLayout {
+                Layout.fillWidth: true
+                columns: root.width >= 960 ? 2 : 1
+                columnSpacing: 14
+                rowSpacing: 14
+
+                // 左栏：完整运行将执行
+                HusCard {
+                    id: overviewRunPreviewCard
+                    objectName: "overviewRunPreviewCard"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: root.width >= 960 ? 18 : 1
+                    Layout.alignment: Qt.AlignTop
+                    padding: 16
+
+                    contentItem: ColumnLayout {
+                        spacing: 10
+
+                        // 标题栏
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                HusText {
+                                    text: "完整运行将执行"
+                                    font.pixelSize: root.fsPx(15)
+                                    font.bold: true
+                                    color: Theme.text
+                                }
+                                HusText {
+                                    text: root.reorderMode
+                                        ? "拖拽/上下按钮调整顺序，勾选启停任务，修改后记得保存。"
+                                        : "按当前设置预览完整运行队列，点击行可直接跳到对应配置。"
+                                    font.pixelSize: root.fsPx(12)
+                                    color: Theme.textSecondary
+                                }
+                            }
+
+                            HusButton {
+                                text: "刷新"
+                                type: HusButton.Type_Text
+                                onClicked: {
+                                    bridge.reloadConfig()
+                                    root.refreshOverview(true)
+                                }
+                            }
+
+                            HusButton {
+                                objectName: "toggleReorderModeBtn"
+                                text: root.reorderMode ? "完成调整" : "调整顺序"
+                                type: root.reorderMode ? HusButton.Type_Primary : HusButton.Type_Outlined
+                                onClicked: {
+                                    if (root.reorderMode) {
+                                        bridge.saveLaunchPreferences(root.collectPreferences())
+                                    }
+                                    root.reorderMode = !root.reorderMode
+                                }
+                            }
+                        }
+
+                        // 排序模式工具条
+                        RowLayout {
+                            visible: root.reorderMode
+                            Layout.fillWidth: true
+                            spacing: 8
+                            HusButton {
+                                text: "全选"
+                                type: HusButton.Type_Outlined
+                                onClicked: {
+                                    for (var i = 0; i < taskListModel.count; i++) taskListModel.setProperty(i, "enabled", true)
+                                    root.updateSelectionSummary()
+                                }
+                            }
+                            HusButton {
+                                text: "清空"
+                                type: HusButton.Type_Outlined
+                                onClicked: {
+                                    for (var i = 0; i < taskListModel.count; i++) taskListModel.setProperty(i, "enabled", false)
+                                    root.updateSelectionSummary()
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                            HusButton {
+                                text: "保存勾选与启动方式"
+                                type: HusButton.Type_Text
+                                onClicked: bridge.saveLaunchPreferences(root.collectPreferences())
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            color: Theme.hairline
+                        }
+
+                        // ── 预览模式：已启用列表 + 底部折叠未启用 ──
+                        ColumnLayout {
+                            visible: !root.reorderMode
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            HusEmpty {
+                                visible: root.enabledApps.length === 0
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 110
+                                description: "尚未启用任何任务，点击右上角「调整顺序」或展开下方列表开启"
+                            }
+
+                            Repeater {
+                                model: root.enabledApps
+
+                                delegate: Rectangle {
+                                    id: previewRow
+                                    required property var modelData
+                                    required property int index
+                                    readonly property var pill: root.appPillInfo(modelData)
+
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 54
+                                    radius: 9
+                                    color: pHover.containsMouse ? Theme.bgSubtle : "transparent"
+
+                                    Rectangle {
+                                        anchors.bottom: parent.bottom
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.leftMargin: 46
+                                        height: 1
+                                        color: Theme.hairline
+                                        visible: previewRow.index < root.enabledApps.length - 1
+                                    }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        spacing: 11
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 32
+                                            Layout.preferredHeight: 32
+                                            radius: 8
+                                            color: Theme.bgSelected
+
+                                            HusText {
+                                                anchors.centerIn: parent
+                                                visible: !(previewRow.modelData.icon_path)
+                                                text: String(previewRow.modelData.display_name || "?").charAt(0)
+                                                font.pixelSize: 13
+                                                font.bold: true
+                                                color: Theme.accentStrong
+                                            }
+                                            Image {
+                                                anchors.fill: parent
+                                                visible: !!(previewRow.modelData.icon_path)
+                                                source: previewRow.modelData.icon_path || ""
+                                                fillMode: Image.PreserveAspectCrop
+                                                asynchronous: true
+                                                cache: true
+                                                smooth: true
+                                                mipmap: true
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            HusText {
+                                                Layout.fillWidth: true
+                                                text: previewRow.modelData.display_name || previewRow.modelData.app_key
+                                                font.pixelSize: root.fsPx(13)
+                                                font.bold: true
+                                                color: Theme.text
+                                                elide: Text.ElideRight
+                                            }
+                                            HusText {
+                                                Layout.fillWidth: true
+                                                text: root.appSubtitle(previewRow.modelData)
+                                                font.pixelSize: root.fsPx(11)
+                                                color: Theme.textSecondary
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        StatusPill {
+                                            text: previewRow.pill.text
+                                            tone: previewRow.pill.tone
+                                        }
+
+                                        HusIconText {
+                                            iconSource: HusIcon.RightOutlined
+                                            iconSize: 12
+                                            color: Theme.textTertiary
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: pHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (previewRow.modelData.app_key === "WoolFlow") {
+                                                bridge.switchView("wool")
+                                            } else if (Application.window && typeof Application.window.openStaminaConfigFor === "function") {
+                                                Application.window.openStaminaConfigFor(previewRow.modelData.app_key, 0)
+                                            } else {
+                                                bridge.switchView("stamina_config")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 折叠未启用任务按钮
+                            Rectangle {
+                                objectName: "toggleDisabledTasksBtn"
+                                visible: root.disabledApps.length > 0
+                                Layout.fillWidth: true
+                                Layout.topMargin: 6
+                                Layout.preferredHeight: 34
+                                radius: 8
+                                color: disBtnHover.containsMouse ? Theme.bgSubtle : "transparent"
+
+                                RowLayout {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 6
+                                    HusText {
+                                        text: (root.showDisabledTasks ? "收起未启用的 " : "显示未启用的 ") + root.disabledApps.length + " 项"
+                                        font.pixelSize: root.fsPx(12)
+                                        font.bold: true
+                                        color: Theme.textSecondary
+                                    }
+                                    HusIconText {
+                                        iconSource: root.showDisabledTasks ? HusIcon.UpOutlined : HusIcon.DownOutlined
+                                        iconSize: 11
+                                        color: Theme.textTertiary
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: disBtnHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.showDisabledTasks = !root.showDisabledTasks
+                                }
+                            }
+
+                            // 展开的未启用项
+                            ColumnLayout {
+                                visible: root.showDisabledTasks && root.disabledApps.length > 0
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Repeater {
+                                    model: root.disabledApps
+
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 44
+                                        radius: 8
+                                        color: Theme.bgSubtle
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 10
+                                            spacing: 10
+
+                                            HusText {
+                                                Layout.fillWidth: true
+                                                text: modelData.display_name || modelData.app_key
+                                                font.pixelSize: root.fsPx(12)
+                                                color: Theme.textSecondary
+                                                elide: Text.ElideRight
+                                            }
+                                            StatusPill {
+                                                text: "未开启"
+                                                tone: "muted"
+                                                compact: true
+                                            }
+                                            HusSwitch {
+                                                checked: false
+                                                enabled: !bridge.isRunning
+                                                onClicked: root.toggleAppEnabled(modelData.app_key, true)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── 排序编辑模式 ──
+                        ListView {
+                            visible: root.reorderMode
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(540, Math.max(120, taskListModel.count * 50))
+                            clip: true
+                            model: taskListModel
+                            ScrollBar.vertical: ScrollBar {}
+
+                            delegate: Rectangle {
+                                id: editRow
+                                width: ListView.view.width
+                                height: 48
+                                radius: 8
+                                color: editHover.hovered ? Theme.bgSubtle : "transparent"
+
+                                property string launcherLabelsJson: model.launcherLabelsJson || "[]"
+                                property string launcherValuesJson: model.launcherValuesJson || "[]"
+                                readonly property bool hasLauncher: launcherLabelsJson !== "[]" && launcherLabelsJson !== ""
+
+                                HoverHandler { id: editHover }
+
+                                Rectangle {
+                                    anchors.bottom: parent.bottom
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    height: 1
+                                    color: Theme.hairline
+                                    visible: index < taskListModel.count - 1
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 6
+                                    anchors.rightMargin: 6
+                                    spacing: 6
+
+                                    HusText {
+                                        Layout.preferredWidth: 22
+                                        text: model.orderNum || (index + 1)
+                                        font.pixelSize: 12
+                                        color: Theme.textTertiary
+                                    }
+                                    Rectangle {
+                                        Layout.preferredWidth: 26; Layout.preferredHeight: 26; radius: 6
+                                        color: upArea.containsMouse ? "#e4e4e7" : Theme.bgSubtle
+                                        enabled: index > 0 && !bridge.isRunning
+                                        HusText { anchors.centerIn: parent; text: "↑"; font.pixelSize: 13; color: parent.enabled ? Theme.text : Theme.textDisabled }
+                                        MouseArea { id: upArea; anchors.fill: parent; hoverEnabled: true; enabled: parent.enabled; onClicked: root.moveTask(index, -1) }
+                                    }
+                                    Rectangle {
+                                        Layout.preferredWidth: 26; Layout.preferredHeight: 26; radius: 6
+                                        color: dnArea.containsMouse ? "#e4e4e7" : Theme.bgSubtle
+                                        enabled: index < taskListModel.count - 1 && !bridge.isRunning
+                                        HusText { anchors.centerIn: parent; text: "↓"; font.pixelSize: 13; color: parent.enabled ? Theme.text : Theme.textDisabled }
+                                        MouseArea { id: dnArea; anchors.fill: parent; hoverEnabled: true; enabled: parent.enabled; onClicked: root.moveTask(index, 1) }
+                                    }
+                                    HusCheckBox {
+                                        checked: !!model.enabled
+                                        enabled: !bridge.isRunning
+                                        onClicked: {
+                                            taskListModel.setProperty(index, "enabled", checked)
+                                            root.updateSelectionSummary()
+                                        }
+                                    }
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        text: model.taskName || ""
+                                        font.pixelSize: root.fsPx(13)
+                                        elide: Text.ElideRight
+                                    }
+                                    HusSelect {
+                                        visible: editRow.hasLauncher
+                                        Layout.preferredWidth: 165
+                                        Layout.preferredHeight: 32
+                                        clearEnabled: false
+                                        textRole: "label"
+                                        model: ListModel { id: editLauncherModel }
+                                        currentIndex: {
+                                            var vals = JSON.parse(editRow.launcherValuesJson)
+                                            for (var i = 0; i < vals.length; i++) if (vals[i] === model.script_choice) return i
+                                            return 0
+                                        }
+                                        Component.onCompleted: {
+                                            editLauncherModel.clear()
+                                            var labels = JSON.parse(editRow.launcherLabelsJson)
+                                            for (var i = 0; i < labels.length; i++) editLauncherModel.append({ label: labels[i] })
+                                        }
+                                        onActivated: {
+                                            var vals = JSON.parse(editRow.launcherValuesJson)
+                                            if (currentIndex >= 0 && currentIndex < vals.length) {
+                                                taskListModel.setProperty(index, "script_choice", vals[currentIndex])
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 右栏：上次运行 + 快捷启动 + 建议检查
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: root.width >= 960 ? 10 : 1
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 14
+
+                    // 上次运行摘要卡
+                    HusCard {
+                        id: lastRunCard
+                        objectName: "lastRunCard"
+                        Layout.fillWidth: true
+                        padding: 16
+
+                        contentItem: ColumnLayout {
+                            spacing: 10
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                HusText {
+                                    text: bridge.isRunning ? "当前运行" : "上次运行"
+                                    font.pixelSize: root.fsPx(14)
+                                    font.bold: true
+                                    color: Theme.text
+                                }
+                                StatusPill {
+                                    text: root.lastRunLabel
+                                    tone: root.lastRunTone
+                                    showDot: true
+                                    compact: true
+                                }
+                                Item { Layout.fillWidth: true }
+                                HusButton {
+                                    text: "查看日志 >"
+                                    type: HusButton.Type_Text
+                                    onClicked: bridge.switchView("run_console")
+                                }
                             }
 
                             HusText {
-                                text: "邮件失败不影响关机；运行中这两项不可改。"
+                                visible: !!(root.lastRunData && (root.lastRunData.started_at || root.lastRunData.trigger))
+                                text: {
+                                    var t = String((root.lastRunData && root.lastRunData.started_at) || "")
+                                    var src = String((root.lastRunData && root.lastRunData.trigger) || "")
+                                    return [t, src].filter(function(x) { return x !== "" }).join(" · ")
+                                }
+                                font.pixelSize: root.fsPx(11)
+                                color: Theme.textTertiary
+                            }
+
+                            HusText {
+                                visible: root.displayLastRunItems.length === 0
+                                text: "还没有运行记录，点击上方「开始完整运行」开始。"
                                 font.pixelSize: root.fsPx(12)
                                 color: Theme.textSecondary
                                 wrapMode: Text.Wrap
                                 Layout.fillWidth: true
                             }
+
+                            Repeater {
+                                model: root.displayLastRunItems.slice(0, 6)
+
+                                delegate: RowLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    HusIconText {
+                                        iconSource: {
+                                            var s = modelData.state || ""
+                                            if (s === "已完成") return HusIcon.CheckCircleOutlined
+                                            if (s === "失败") return HusIcon.CloseCircleOutlined
+                                            if (s === "运行中") return HusIcon.SyncOutlined
+                                            return HusIcon.ClockCircleOutlined
+                                        }
+                                        iconSize: 13
+                                        color: {
+                                            var s = modelData.state || ""
+                                            if (s === "已完成") return Theme.success
+                                            if (s === "失败") return Theme.danger
+                                            if (s === "运行中") return Theme.info
+                                            return Theme.textTertiary
+                                        }
+                                    }
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        text: modelData.display_name || modelData.app_key || ""
+                                        font.pixelSize: root.fsPx(12)
+                                        color: Theme.text
+                                        elide: Text.ElideRight
+                                    }
+                                    HusText {
+                                        text: root.formatElapsed(modelData.elapsed_sec) || (modelData.state || "")
+                                        font.pixelSize: root.fsPx(11)
+                                        color: modelData.state === "失败" ? Theme.danger : Theme.textTertiary
+                                    }
+                                }
+                            }
+
+                            HusText {
+                                visible: root.displayLastRunItems.length > 6
+                                text: "以及另外 " + (root.displayLastRunItems.length - 6) + " 项"
+                                font.pixelSize: root.fsPx(11)
+                                color: Theme.textTertiary
+                            }
                         }
                     }
 
-                    // ── 随日常自动执行（周期门控流程开关）已迁到「一条龙配置」页（2026-12-21）──
-                    // 主页面只留开启/顺序/启动方式/运行选项；月商店、一条龙任务开关与跑完关游戏
-                    // 统一在「一条龙配置」页改。
-
-                    // ── 定时启动 / 本轮顺序 / 工具箱（选项卡，按内容高度收缩，剩余高度给日志）──
+                    // 快捷启动 2×2
                     HusCard {
+                        id: quickLaunchCard
+                        objectName: "quickLaunchCard"
                         Layout.fillWidth: true
-                        padding: 14
+                        padding: 16
+
+                        contentItem: ColumnLayout {
+                            spacing: 10
+
+                            HusText {
+                                text: "快捷启动"
+                                font.pixelSize: root.fsPx(14)
+                                font.bold: true
+                                color: Theme.text
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 8
+                                rowSpacing: 8
+
+                                QuickTile {
+                                    label: "仅跑未完成"
+                                    iconSource: HusIcon.RocketOutlined
+                                    enabledTile: !bridge.isRunning
+                                    onTriggered: {
+                                        if (typeof bridge.runPendingApps === "function") {
+                                            bridge.runPendingApps(root.emailAfterFinish, root.shutdownAfterFinish)
+                                        }
+                                    }
+                                }
+                                QuickTile {
+                                    label: "一键全部签到"
+                                    iconSource: HusIcon.CheckCircleOutlined
+                                    enabledTile: !bridge.isRunning
+                                    onTriggered: {
+                                        if (typeof bridge.runAllStartupSign === "function") {
+                                            bridge.runAllStartupSign()
+                                        }
+                                    }
+                                }
+                                QuickTile {
+                                    label: "薅羊毛集合"
+                                    iconSource: HusIcon.WalletOutlined
+                                    badgeCount: Number(root.woolSummary.pending_count || 0)
+                                    onTriggered: bridge.switchView("wool")
+                                }
+                                QuickTile {
+                                    label: "刷新全部进度"
+                                    iconSource: HusIcon.SyncOutlined
+                                    onTriggered: {
+                                        bridge.loadDailyProgress()
+                                        root.refreshOverview(true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 建议检查
+                    HusCard {
+                        id: healthChecksCard
+                        objectName: "healthChecksCard"
+                        Layout.fillWidth: true
+                        padding: 16
 
                         contentItem: ColumnLayout {
                             spacing: 8
 
-                            // 自绘下划线选项卡：HusSegmented 的指示块在本主题下是白底压白底，
-                            // 选中态看不出来；文字左对齐才能跟卡片正文左边缘对齐。
-                            Item {
-                                id: rightTabs
-                                objectName: "rightTabs"
+                            HusText {
+                                text: "建议检查"
+                                font.pixelSize: root.fsPx(14)
+                                font.bold: true
+                                color: Theme.text
+                            }
+
+                            Rectangle {
+                                visible: root.healthChecks.length === 0
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 30
+                                implicitHeight: okRow.implicitHeight + 16
+                                radius: 9
+                                color: Theme.successSoft
+                                border.color: "#bbf7d0"
+                                border.width: 1
 
-                                property int currentIndex: 0
-                                readonly property var labels: ["定时启动", "本轮顺序", "工具箱"]
-
-                                Row {
-                                    anchors.left: parent.left
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    spacing: 22
-
-                                    Repeater {
-                                        model: rightTabs.labels
-
-                                        Item {
-                                            width: tabLabel.implicitWidth
-                                            height: rightTabs.height
-
-                                            HusText {
-                                                id: tabLabel
-                                                anchors.left: parent.left
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: modelData
-                                                font.pixelSize: root.fsPx(13)
-                                                font.bold: rightTabs.currentIndex === index
-                                                color: rightTabs.currentIndex === index ? Theme.accent : Theme.textSecondary
-                                            }
-
-                                            Rectangle {
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.bottom: parent.bottom
-                                                height: 2
-                                                radius: 1
-                                                color: Theme.accent
-                                                visible: rightTabs.currentIndex === index
-                                            }
-
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: rightTabs.currentIndex = index
-                                            }
-                                        }
+                                RowLayout {
+                                    id: okRow
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    spacing: 8
+                                    HusIconText {
+                                        iconSource: HusIcon.SafetyCertificateOutlined
+                                        iconSize: 15
+                                        color: Theme.success
                                     }
-                                }
-
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    height: 1
-                                    color: Theme.hairline
+                                    HusText {
+                                        text: "所有关键配置与脚本状态均正常"
+                                        font.pixelSize: root.fsPx(12)
+                                        color: Theme.accentStrong
+                                        Layout.fillWidth: true
+                                    }
                                 }
                             }
 
-                            StackLayout {
-                                Layout.fillWidth: true
-                                currentIndex: rightTabs.currentIndex
+                            Repeater {
+                                model: root.healthChecks
 
-                                // ── Tab 0: 定时启动 ──
-                                ColumnLayout {
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    readonly property bool isWarn: modelData.tone === "warning"
                                     Layout.fillWidth: true
-                                    spacing: 8
-
-                                    HusText {
-                                        text: "每天到点自动启动所选任务（GUI 需保持运行）。"
-                                        font.pixelSize: root.fsPx(12)
-                                        color: Theme.textSecondary
-                                        wrapMode: Text.Wrap
-                                        Layout.fillWidth: true
-                                    }
+                                    implicitHeight: chkRow.implicitHeight + 16
+                                    radius: 9
+                                    color: isWarn ? Theme.warningSoft : Theme.infoSoft
+                                    border.color: isWarn ? Theme.warningSoftBorder : Theme.infoSoftBorder
+                                    border.width: 1
 
                                     RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 6
-                                        HusSelect {
-                                            id: schedTaskSelect
-                                            clearEnabled: false
-                                            model: ListModel { id: schedTaskModel }
-                                            currentIndex: -1
+                                        id: chkRow
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        spacing: 8
+
+                                        HusIconText {
+                                            Layout.alignment: Qt.AlignTop
+                                            iconSource: isWarn ? HusIcon.WarningOutlined : HusIcon.InfoCircleOutlined
+                                            iconSize: 14
+                                            color: isWarn ? Theme.warning : Theme.info
+                                        }
+
+                                        ColumnLayout {
                                             Layout.fillWidth: true
-                                            Layout.minimumWidth: 110
+                                            spacing: 1
+                                            HusText {
+                                                text: modelData.title || ""
+                                                font.pixelSize: root.fsPx(12)
+                                                font.bold: true
+                                                color: Theme.text
+                                                Layout.fillWidth: true
+                                                wrapMode: Text.Wrap
+                                            }
+                                            HusText {
+                                                text: modelData.detail || ""
+                                                font.pixelSize: root.fsPx(11)
+                                                color: Theme.textSecondary
+                                                Layout.fillWidth: true
+                                                wrapMode: Text.Wrap
+                                            }
                                         }
-                                        HusSelect {
-                                            id: schedHourSelect
-                                            clearEnabled: false
-                                            textRole: "label"
-                                            model: ListModel { id: schedHourModel }
-                                            Layout.preferredWidth: 62
-                                        }
-                                        HusText { text: ":"; font.pixelSize: root.fsPx(13) }
-                                        HusSelect {
-                                            id: schedMinSelect
-                                            clearEnabled: false
-                                            textRole: "label"
-                                            model: ListModel { id: schedMinModel }
-                                            Layout.preferredWidth: 62
-                                        }
+
                                         HusButton {
-                                            text: "添加"
-                                            type: HusButton.Type_Primary
-                                            onClicked: {
-                                                var idx = schedTaskSelect.currentIndex
-                                                if (idx < 0) {
-                                                    schedErrorText.text = "请先选择要定时启动的任务"
-                                                    return
-                                                }
-                                                var app = root.appList[idx] || {}
-                                                if (!app.app_key) return
-                                                var hh = root._pad2(schedHourSelect.currentIndex)
-                                                var mm = root._pad2(schedMinSelect.currentIndex)
-                                                var okFlag = bridge.addScheduledTask(JSON.stringify({
-                                                    name: (app.display_name || app.app_key) + " @ " + hh + ":" + mm,
-                                                    time: hh + ":" + mm,
-                                                    apps: [{ app_key: app.app_key, script_choice: app.script_choice || null }],
-                                                    enabled: true,
-                                                    skip_if_done_today: schedSkipDoneCheck.checked
-                                                }))
-                                                if (okFlag) { schedErrorText.text = "" }
-                                            }
+                                            text: modelData.action_label || "查看"
+                                            type: HusButton.Type_Text
+                                            onClicked: root.handleHealthCheckAction(modelData)
                                         }
                                     }
-
-                                    HusCheckBox {
-                                        id: schedSkipDoneCheck
-                                        text: "仅补跑今日未完成"
-                                    }
-
-                                    HusText {
-                                        id: schedErrorText
-                                        text: ""
-                                        visible: text !== ""
-                                        font.pixelSize: root.fsPx(12)
-                                        color: Theme.danger
-                                        wrapMode: Text.Wrap
-                                        Layout.fillWidth: true
-                                    }
-
-                                    HusText {
-                                        visible: root.schedTasks.length === 0
-                                        text: "暂无定时任务"
-                                        font.pixelSize: root.fsPx(12)
-                                        color: Theme.textTertiary
-                                    }
-
-                                    ListView {
-                                        id: schedList
-                                        Layout.fillWidth: true
-                                        // 卡片按内容收缩：列表高度跟条目数走，封顶后内部滚动
-                                        Layout.preferredHeight: Math.min(200, Math.max(60, schedList.contentHeight))
-                                        clip: true
-                                        spacing: 6
-                                        model: root.schedTasks
-
-                                        delegate: Rectangle {
-                                            width: ListView.view.width
-                                            height: 52
-                                            radius: 8
-                                            color: Theme.bgSubtle
-
-                                            ColumnLayout {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: 10
-                                                anchors.rightMargin: 10
-                                                anchors.topMargin: 6
-                                                anchors.bottomMargin: 6
-                                                spacing: 2
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: 8
-                                                    HusText {
-                                                        text: modelData.time
-                                                        font.pixelSize: Math.round(15 * root.fs)
-                                                        font.bold: true
-                                                        color: modelData.enabled ? Theme.text : Theme.textTertiary
-                                                    }
-                                                    HusText {
-                                                        Layout.fillWidth: true
-                                                        // name 里常带「@ HH:MM」或「HH:MM」后缀，时间已单独显示，重复一遍是噪音
-                                                        text: (modelData.name || "").replace(/\s*@?\s*\d{1,2}:\d{2}$/, "")
-                                                        font.pixelSize: root.fsPx(13)
-                                                        color: modelData.enabled ? Theme.text : Theme.textTertiary
-                                                        elide: Text.ElideRight
-                                                    }
-                                                }
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: 8
-                                                    HusText {
-                                                        visible: modelData.skip_if_done_today === true
-                                                        text: "仅补跑"
-                                                        font.pixelSize: root.fsPx(12)
-                                                        color: Theme.success
-                                                    }
-                                                    HusText {
-                                                        visible: modelData.last_fired_date === Qt.formatDate(new Date(), "yyyy-MM-dd")
-                                                        text: "今日已触发"
-                                                        font.pixelSize: root.fsPx(12)
-                                                        color: Theme.success
-                                                    }
-                                                    Item { Layout.fillWidth: true }
-                                                    HusCheckBox {
-                                                        text: "启用"
-                                                        checked: modelData.enabled
-                                                        onClicked: bridge.toggleScheduledTask(modelData.id, checked)
-                                                    }
-                                                    HusButton {
-                                                        text: "删除"
-                                                        type: HusButton.Type_Text
-                                                        onClicked: bridge.removeScheduledTask(modelData.id)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // ── Tab 1: 本轮顺序 ──
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-
-                                    HusEmpty {
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 120
-                                        visible: queueListModel.count === 0
-                                        description: "开始运行后显示本轮任务顺序"
-                                    }
-
-                                    ListView {
-                                        id: queueListView
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: Math.min(220, Math.max(60, queueListView.contentHeight))
-                                        clip: true
-                                        spacing: 6
-                                        visible: queueListModel.count > 0
-
-                                        model: ListModel { id: queueListModel }
-
-                                        delegate: QueueItem {
-                                            width: queueListView.width
-                                            indexNumber: model.index
-                                            taskName: model.taskName || ""
-                                            scriptLabel: model.scriptLabel || ""
-                                            stateText: model.state || "待执行"
-                                            stateColor: {
-                                                switch (model.state) {
-                                                    case "运行中": return Theme.info
-                                                    case "已完成": return Theme.success
-                                                    case "失败":   return Theme.danger
-                                                    case "已停止": return Theme.warning
-                                                    default:      return Theme.textSecondary
-                                                }
-                                            }
-                                            stateBg: {
-                                                switch (model.state) {
-                                                    case "运行中": return Theme.infoSoft
-                                                    case "已完成": return Theme.successSoft
-                                                    case "失败":   return Theme.dangerSoft
-                                                    case "已停止": return Theme.warningSoft
-                                                    default:      return Theme.bgSubtle
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // ── Tab 2: 工具箱 ──
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-
-                                    HusButton { text: "打开配置文件"; type: HusButton.Type_Outlined; Layout.fillWidth: true; onClicked: bridge.openConfigFile() }
-                                    HusButton { text: "打开日志目录"; type: HusButton.Type_Outlined; Layout.fillWidth: true; onClicked: bridge.openLogDir() }
-                                }
-                            }
-                        }
-                    }
-
-                    // ── Log panel ────────────────────────────────────────
-                    HusCard {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.minimumHeight: 140
-                        Layout.preferredHeight: 190
-                        padding: 14
-
-                        contentItem: ColumnLayout {
-                            spacing: 6
-
-                            HusText {
-                                text: "运行日志"
-                                font.pixelSize: root.fsPx(13)
-                                font.bold: true
-                            }
-
-                            ScrollView {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                clip: true
-
-                                TextArea {
-                                    id: logTextArea
-                                    readOnly: true
-                                    wrapMode: TextArea.Wrap
-                                    font.family: "Consolas"
-                                    font.pixelSize: root.fsPx(12)
-                                    color: Theme.text
-                                    background: Rectangle { color: "#ffffff" }
-                                    placeholderText: "开始运行后在此输出日志"
-                                    text: bridge.logText
                                 }
                             }
                         }
@@ -1007,29 +1662,21 @@ Item {
         }
     }
 
-    // ── Email config modal dialog ────────────────────────────
+    // ── 邮件配置弹窗（保留 CredentialInput 掩码契约）──
     Item {
-        id: emailDialogBackdrop
         anchors.fill: parent
         visible: root.emailDialogOpen
         z: 999
-        // 阻止点击穿透到下层控件
         MouseArea { anchors.fill: parent; onWheel: function(w) { w.accepted = true } }
+        Rectangle { anchors.fill: parent; color: "#000000"; opacity: 0.4 }
 
         Rectangle {
-            anchors.fill: parent
-            color: "#000000"
-            opacity: 0.45
-        }
-
-        Rectangle {
-            id: emailDialogCard
             anchors.centerIn: parent
-            width: Math.min(parent.width - 48, 540)
+            width: Math.min(parent.width - 48, 520)
             implicitHeight: emailDialogCol.implicitHeight + 32
-            color: "#ffffff"
+            color: Theme.bgSurface
             radius: 12
-            border.color: "#e4e4e7"
+            border.color: Theme.border
             border.width: 1
 
             ColumnLayout {
@@ -1039,96 +1686,47 @@ Item {
                 spacing: 10
 
                 HusText {
-                    text: "配置邮件账号"
-                    font.pixelSize: Math.round(18 * root.fs)
+                    text: "配置每日进度邮件"
+                    font.pixelSize: root.fsPx(16)
                     font.bold: true
                 }
-
-                HusText {
-                    text: "密码经 Windows DPAPI 加密后落盘到 app_config.json，跨用户/跨机器不可读。"
-                    font.pixelSize: root.fsPx(11)
-                    color: Theme.textSecondary
-                    wrapMode: Text.Wrap
-                    Layout.fillWidth: true
-                }
-
-                // SMTP host
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    HusText { text: "SMTP 主机"; Layout.preferredWidth: 96 }
-                    HusInput {
-                        id: smtpHostField
-                        Layout.fillWidth: true
-                        text: root.emailDraft.smtp_host || ""
-                        placeholderText: "smtp.qq.com"
-                    }
+                    Layout.fillWidth: true; spacing: 8
+                    HusText { text: "SMTP 主机"; Layout.preferredWidth: 88 }
+                    HusInput { id: smtpHostField; Layout.fillWidth: true; text: root.emailDraft.smtp_host || ""; placeholderText: "smtp.qq.com" }
                 }
-
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    HusText { text: "端口"; Layout.preferredWidth: 96 }
-                    HusInput {
-                        id: smtpPortField
-                        Layout.preferredWidth: 120
-                        text: String(root.emailDraft.smtp_port || 465)
-                    }
-                    HusCheckBox {
-                        id: useSslField
-                        text: "SSL/TLS"
-                        checked: root.emailDraft.use_ssl !== false
-                    }
+                    Layout.fillWidth: true; spacing: 8
+                    HusText { text: "端口"; Layout.preferredWidth: 88 }
+                    HusInput { id: smtpPortField; Layout.preferredWidth: 110; text: String(root.emailDraft.smtp_port || 465) }
+                    HusCheckBox { id: useSslField; text: "SSL/TLS"; checked: root.emailDraft.use_ssl !== false }
                 }
-
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    HusText { text: "发件人"; Layout.preferredWidth: 96 }
-                    HusInput {
-                        id: senderField
-                        Layout.fillWidth: true
-                        text: root.emailDraft.sender || ""
-                        placeholderText: "your@qq.com"
-                    }
+                    Layout.fillWidth: true; spacing: 8
+                    HusText { text: "发件人"; Layout.preferredWidth: 88 }
+                    HusInput { id: senderField; Layout.fillWidth: true; text: root.emailDraft.sender || ""; placeholderText: "your@qq.com" }
                 }
-
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    HusText { text: "授权码"; Layout.preferredWidth: 96 }
+                    Layout.fillWidth: true; spacing: 8
+                    HusText { text: "授权码"; Layout.preferredWidth: 88 }
                     CredentialInput {
                         id: passwordField
                         Layout.fillWidth: true
                         placeholderText: root.emailDraft.has_password
-                            ? "（已留空时沿用旧授权码，重新输入则覆盖）"
+                            ? "（留空沿用旧授权码）"
                             : "SMTP 授权码（非登录密码）"
                     }
                 }
-
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    HusText { text: "收件人"; Layout.preferredWidth: 96 }
-                    HusInput {
-                        id: recipientsField
-                        Layout.fillWidth: true
-                        text: root.emailDraft.recipients || ""
-                        placeholderText: "a@example.com, b@example.com"
-                    }
+                    Layout.fillWidth: true; spacing: 8
+                    HusText { text: "收件人"; Layout.preferredWidth: 88 }
+                    HusInput { id: recipientsField; Layout.fillWidth: true; text: root.emailDraft.recipients || ""; placeholderText: "a@example.com, b@example.com" }
                 }
-
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    HusText { text: "主题前缀"; Layout.preferredWidth: 96 }
-                    HusInput {
-                        id: subjectPrefixField
-                        Layout.fillWidth: true
-                        text: root.emailDraft.subject_prefix || "[GameAuto]"
-                    }
+                    Layout.fillWidth: true; spacing: 8
+                    HusText { text: "主题前缀"; Layout.preferredWidth: 88 }
+                    HusInput { id: subjectPrefixField; Layout.fillWidth: true; text: root.emailDraft.subject_prefix || "[GameAuto]" }
                 }
-
                 HusText {
                     text: root.emailDialogStatus
                     font.pixelSize: root.fsPx(11)
@@ -1136,21 +1734,102 @@ Item {
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
                 }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    Item { Layout.fillWidth: true }
+                    HusButton { text: "取消"; type: HusButton.Type_Outlined; onClicked: root.emailDialogOpen = false }
+                    HusButton { text: "保存"; type: HusButton.Type_Primary; onClicked: root.submitEmailConfig() }
+                }
+            }
+        }
+    }
+
+    // ── 快速管理定时运行弹窗 ──
+    Item {
+        anchors.fill: parent
+        visible: root.scheduleDialogOpen
+        z: 999
+        MouseArea { anchors.fill: parent; onWheel: function(w) { w.accepted = true } }
+        Rectangle { anchors.fill: parent; color: "#000000"; opacity: 0.4 }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 48, 500)
+            implicitHeight: schedDlgCol.implicitHeight + 32
+            color: Theme.bgSurface
+            radius: 12
+            border.color: Theme.border
+            border.width: 1
+
+            ColumnLayout {
+                id: schedDlgCol
+                anchors.fill: parent
+                anchors.margins: 16
+                spacing: 10
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 8
-                    Item { Layout.fillWidth: true }
+                    HusText { text: "定时运行计划"; font.pixelSize: root.fsPx(16); font.bold: true; Layout.fillWidth: true }
+                    HusButton { text: "打开运行控制台"; type: HusButton.Type_Text; onClicked: { root.scheduleDialogOpen = false; bridge.switchView("run_console") } }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    HusSelect { id: schedTaskSelect; Layout.fillWidth: true; clearEnabled: false; textRole: "label"; model: schedTaskModel; currentIndex: -1 }
+                    HusSelect { id: schedHourSelect; Layout.preferredWidth: 66; clearEnabled: false; textRole: "label"; model: schedHourModel }
+                    HusText { text: ":" }
+                    HusSelect { id: schedMinSelect; Layout.preferredWidth: 66; clearEnabled: false; textRole: "label"; model: schedMinModel }
                     HusButton {
-                        text: "取消"
-                        type: HusButton.Type_Outlined
-                        onClicked: root.emailDialogOpen = false
-                    }
-                    HusButton {
-                        text: "保存"
+                        text: "添加"
                         type: HusButton.Type_Primary
-                        onClicked: root.submitEmailConfig()
+                        onClicked: {
+                            var idx = schedTaskSelect.currentIndex
+                            if (idx < 0 || idx >= root.appList.length) return
+                            var app = root.appList[idx]
+                            var hh = root._pad2(schedHourSelect.currentIndex)
+                            var mm = root._pad2(schedMinSelect.currentIndex)
+                            bridge.addScheduledTask(JSON.stringify({
+                                name: (app.display_name || app.app_key) + " @ " + hh + ":" + mm,
+                                time: hh + ":" + mm,
+                                apps: [{ app_key: app.app_key, script_choice: app.script_choice || null }],
+                                enabled: true,
+                                skip_if_done_today: schedSkipDone.checked
+                            }))
+                        }
                     }
+                }
+                HusCheckBox { id: schedSkipDone; text: "仅补跑今日未完成"; checked: true }
+
+                ListView {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(220, Math.max(48, root.schedTasks.length * 48))
+                    clip: true
+                    spacing: 6
+                    model: root.schedTasks
+                    ScrollBar.vertical: ScrollBar {}
+                    delegate: Rectangle {
+                        required property var modelData
+                        width: ListView.view.width
+                        height: 42
+                        radius: 8
+                        color: Theme.bgSubtle
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10; anchors.rightMargin: 8
+                            spacing: 8
+                            HusText { text: modelData.time || ""; font.bold: true; font.pixelSize: 13 }
+                            HusText { Layout.fillWidth: true; text: String(modelData.name || "").replace(/\s*@?\s*\d{1,2}:\d{2}$/, ""); font.pixelSize: 12; elide: Text.ElideRight }
+                            HusSwitch { checked: !!modelData.enabled; onClicked: bridge.toggleScheduledTask(modelData.id, checked) }
+                            HusButton { text: "删除"; type: HusButton.Type_Text; onClicked: bridge.removeScheduledTask(modelData.id) }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    HusButton { text: "关闭"; type: HusButton.Type_Outlined; onClicked: root.scheduleDialogOpen = false }
                 }
             }
         }

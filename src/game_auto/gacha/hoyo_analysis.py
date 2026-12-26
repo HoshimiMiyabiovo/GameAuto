@@ -28,7 +28,7 @@ def _format_percent(count: int, total: int) -> str:
 def get_rank_order(game_code: str) -> List[str]:
     config = get_game_config(game_code)
     labels = config.get("rank_labels", {})
-    return sorted((str(rank) for rank in labels.keys()), key=lambda rank: int(rank), reverse=True)
+    return sorted((str(rank) for rank in labels), key=lambda rank: int(rank), reverse=True)
 
 
 def get_rank_label(game_code: str, rank: str) -> str:

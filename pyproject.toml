@@ -1,7 +1,46 @@
-# 项目工具配置。
+# 项目打包元数据与工具配置。
 # 运行时依赖的唯一来源仍是 requirements.txt（以及由环境冻结出的 requirements.lock），
-# 这里不声明 [project].dependencies，避免出现第三份依赖清单。
+# [project].dependencies 故意留空，避免出现第三份依赖清单。
 # 开发工具安装：uv pip install --python .venv/Scripts/python.exe -r requirements-dev.txt
+#
+# 打包口径（2026-12-26 起）：**只支持可编辑安装**，且必须带 --no-deps
+#     uv pip install --python .venv/Scripts/python.exe -e . --no-deps
+# 为什么不出 wheel / 不推荐 pip install .：assets/、data/、src/onnxocr（vendored
+# OneDragon OCR）都在包目录之外，settings/_layout.py 的 BASE_DIR 走
+# `Path(__file__).parents[3]` 反推仓库根——非 -e 安装会把这两样都算成
+# site-packages，装完必然起不来。给 [project] 只是为了让开发机拿得到
+# `pip install -e .`、可查的版本号与 `game-auto` 命令，不改变部署方式
+# （正式安装仍是 setup_deps.bat）。
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "game-auto"
+# 版本号唯一来源：src/game_auto/__init__.py 的 __version__（CalVer）。
+# 跟 changelog 的日期标题对得上，用户报 bug 时报版本号就能落到那批改动。
+dynamic = ["version"]
+description = "Windows 桌面手游日常自动化助手（PySide6 + QML，GUI/CLI 双入口）"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = []
+
+# GUI / CLI 两个入口都复用现成的 main()，不额外造壳函数。
+[project.scripts]
+game-auto = "game_auto.app.gui:main"
+game-auto-cli = "game_auto.app.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+# src/onnxocr 是 vendored 第三方 OCR（OneDragon fork），不属于本分发包
+include = ["game_auto*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "game_auto.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -27,12 +66,34 @@ exclude = [".venv", "data/reference", "artifacts", "tools/flet", "tests/suite_*.
 # 2026-12-12 全量清零后扩入：F401 未用导入、F841 未用变量、E741 歧义变量名、
 # E731 lambda 赋值、E501 超长行（line-length=140）。这批原先靠人盯，现已
 # 逐处人工核过（F401 含动态/副作用导入判断）+ 全量回归验证，规则常开。
-# 仍未启用及原因：
+# 2026-12-26 再从「只挡语法」扩到质量面（全部存量清零后常开）：
+#   B    —— bugbear：异常链（B904）、可变默认参数（B006/B008）、循环闭包（B023）等；
+#   C901 —— 圈复杂度门禁，阈值见 [tool.ruff.lint.mccabe]；
+#   SIM  —— 可简化的写法（嵌套 if / 布尔返回 / try-except-pass → contextlib.suppress）；
+#   TRY  —— 异常处理劣化（except 里 error 当 exception 用、类型错误抛错类型不对等）。
+# 仍不启用及原因：
 #   E402 module-import-not-at-top（24 处）——多为 sys.path 引导后的有意导入
 #       （settings/manager.py、ui/webui/app.py 等），开规则等于逼着加 noqa；
 #   E701 同行多语句、BLE001 宽捕获——噪音大，静默 pass 由评审规则约束；
 #   mypy 走 .github/workflows/typecheck.yml 的增量门禁，不在此重复。
-select = ["E9", "F401", "F821", "F822", "F823", "F841", "E722", "E731", "E741", "E501", "W292", "W293", "F541"]
+select = [
+    "E9", "F401", "F821", "F822", "F823", "F841", "E722", "E731", "E741", "E501", "W292", "W293", "F541",
+    "B", "C901", "SIM", "TRY",
+]
+# TRY 的存量豁免（全库清零代价高且多数只是风格，不构成质量劣化）：
+#   TRY003 —— 「异常消息要写进异常类」：本仓库习惯把中文可读消息直接写在 raise 处，
+#             全量 343 处，改异常类体系收益低、改动面大；
+#   TRY300 —— try/except 后面该用 else：90 处，纯风格；
+#   TRY301 —— try 内不要 raise：16 处，多为「校验失败立刻抛、由下面 except 统一兜住」的有意写法；
+#   TRY004 —— 类型错误该抛 TypeError 而非 ValueError：7 处，存量约定，改异常类型属行为变更。
+# 保留的 TRY 规则仍有实际价值：TRY400（except 里 logger.error 丢堆栈）、TRY401（重复打印异常对象）。
+ignore = ["TRY003", "TRY300", "TRY301", "TRY004"]
+
+[tool.ruff.lint.mccabe]
+# 圈复杂度阈值 20（默认 10 在存量 388 个函数上全线飘红，失去门禁意义）。
+# 存量超过 20 的 82 个函数在定义行挂 `# noqa: C901` 逐个豁免，新代码不得再超标；
+# 拆分后可顺手删掉标记。
+max-complexity = 20
 
 # ---- mypy 类型检查（2026-11-30 接入） ----
 # 只在 CI 跑（.github/workflows/typecheck.yml → tools/typecheck_gate.py），本地不强制。

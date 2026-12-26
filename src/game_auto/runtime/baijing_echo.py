@@ -43,7 +43,7 @@ from .baijing_common import (
     _wait_page_markers,
 )
 from .baijing_scene import _ensure_main_ui
-from .baijing_flow import _focus_game_window, detect_baijing_main_ui
+from .baijing_core import _focus_game_window, detect_baijing_main_ui
 from .foreground_flow_runner import _pyautogui_click_guarded
 from .ocr_click_tester import _normalize_text
 
@@ -689,7 +689,7 @@ def _echo_deploy_phase_pending(items: List[Dict]) -> bool:
 
 
 
-def _echo_wait_battle_settled(
+def _echo_wait_battle_settled(  # noqa: C901
     logger: logging.Logger, hwnd, stop_check, deadline: float
 ) -> Tuple[bool, str, List[Dict]]:
     """战斗开始后自适应等收敛：结算/战败/奖励/浮层逐个点掉，回猎区地图算完成。
@@ -1022,7 +1022,7 @@ def _echo_confirm_autoteam(logger: logging.Logger, hwnd, items: List[Dict]) -> N
 
 
 
-def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str, str]:
+def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str, str]:  # noqa: C901
     """中央 boss 计分战：地图 → boss 面板 → 战斗闸门 → 开始降噪 → 收敛。
 
     战斗闸门（计分战无重复收益，别天天白打）：面板出现「重新降噪/快速降噪」
@@ -1160,7 +1160,7 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
         if not _wait_deploy_settled(logger, hwnd, stop_check):
             return "failed", "boss：用户停止"
         ok_started, last_page = False, "deploy"
-        for attempt in range(1, BATTLE_START_MAX_ATTEMPTS + 1):
+        for _attempt in range(1, BATTLE_START_MAX_ATTEMPTS + 1):
             if _stopped(stop_check):
                 return "failed", "boss：用户停止"
             if not _click(logger, hwnd, P_BATTLE_START, "开始战斗"):
@@ -1354,9 +1354,13 @@ def _echo_boss_and_map_rewards(logger: logging.Logger, hwnd, stop_check=None) ->
                 return out
     # 阶梯领取：须在 boss 面板；不在（如战斗直接回图）则重开一次面板
     claimed, claim_detail = _echo_boss_claim_ladder(logger, hwnd, stop_check)
-    if claimed == 0 and "不在 boss 面板" in claim_detail and fight_status != "failed":
-        if _echo_boss_open_panel(logger, hwnd, stop_check):
-            claimed, claim_detail = _echo_boss_claim_ladder(logger, hwnd, stop_check)
+    if (
+        claimed == 0
+        and "不在 boss 面板" in claim_detail
+        and fight_status != "failed"
+        and _echo_boss_open_panel(logger, hwnd, stop_check)
+    ):
+        claimed, claim_detail = _echo_boss_claim_ladder(logger, hwnd, stop_check)
     parts.append(claim_detail)
     out["claims"] = claim_detail
     # 回地图领左下「猎区累计分贝奖励」
@@ -1401,9 +1405,8 @@ def _echo_read_form(items: List[Dict], region=None, min_conf: float = 0.55) -> s
         if float(it.get("confidence") or 0) < min_conf:
             continue
         cx, cy = it.get("center") or (0, 0)
-        if aw is not None and ah is not None:
-            if not (ax <= cx <= ax + aw and ay <= cy <= ay + ah):
-                continue
+        if aw is not None and ah is not None and not (ax <= cx <= ax + aw and ay <= cy <= ay + ah):
+            continue
         found.append((t, float(cx)))
     if not found:
         return "unknown"
@@ -1428,9 +1431,8 @@ def _echo_form_center(items: List[Dict], text: str, region=None, min_conf: float
         if float(it.get("confidence") or 0) < min_conf:
             continue
         cx, cy = it.get("center") or (0, 0)
-        if aw is not None and ah is not None:
-            if not (ax <= cx <= ax + aw and ay <= cy <= ay + ah):
-                continue
+        if aw is not None and ah is not None and not (ax <= cx <= ax + aw and ay <= cy <= ay + ah):
+            continue
         if best is None or float(it.get("confidence") or 0) > float(best.get("confidence") or 0):
             best = it
     if best is None:

@@ -1021,25 +1021,25 @@ def login_by_password(account: str, password: str) -> Dict[str, Any]:
     try:
         cookies = asyncio.run(_login())
     except genshin.InvalidCookies:
-        raise MihoyoSignError("密码登录失败：账号或密码错误。")
+        raise MihoyoSignError("密码登录失败：账号或密码错误。") from None
     except genshin.GenshinException as exc:
         retcode = getattr(exc, "retcode", None)
         msg = getattr(exc, "msg", "")
-        raise MihoyoSignError(f"密码登录失败：{msg or retcode or str(exc)}")
+        raise MihoyoSignError(f"密码登录失败：{msg or retcode or str(exc)}") from exc
     except Exception as exc:
-        raise MihoyoSignError(f"genshin 密码登录异常：{exc}")
+        raise MihoyoSignError(f"genshin 密码登录异常：{exc}") from exc
 
     LOGGER.info("[米游社] genshin 密码登录成功，cookies: %s", sorted(cookies.keys()))
     return {"cookies": cookies, "raw": {"retcode": 0, "message": "ok"}}
 
 
-def login_by_qrcode_genshin() -> Dict[str, Any]:
+def login_by_qrcode_genshin() -> Dict[str, Any]:  # noqa: C901
     import asyncio
     import genshin
     from genshin.models.auth.qrcode import QRCodeStatus as _QRCodeStatus
     from genshin.utility import auth as _auth_util
 
-    async def _login():
+    async def _login():  # noqa: C901
         client = genshin.Client(region=genshin.Region.CHINESE)
         creation = await client._create_qrcode()
         qr_url = creation.url
@@ -1161,9 +1161,9 @@ def login_by_qrcode_genshin() -> Dict[str, Any]:
         cookies = asyncio.run(_login())
     except genshin.GenshinException as exc:
         msg = getattr(exc, "msg", "")
-        raise MihoyoSignError(f"genshin 扫码登录失败：{msg or str(exc)}")
+        raise MihoyoSignError(f"genshin 扫码登录失败：{msg or str(exc)}") from exc
     except Exception as exc:
-        raise MihoyoSignError(f"genshin 扫码登录异常：{exc}")
+        raise MihoyoSignError(f"genshin 扫码登录异常：{exc}") from exc
 
     LOGGER.info("[米游社] genshin 扫码登录成功，cookies: %s", sorted(cookies.keys()))
     return {"cookies": cookies, "raw": {"retcode": 0, "message": "ok"}}
@@ -1260,7 +1260,7 @@ def _http_post_json(url: str, body: Dict[str, Any], headers: Dict[str, str]) -> 
         return json.loads(resp.read().decode("utf-8"))
 
 
-def login_by_qrcode_app() -> Dict[str, Any]:
+def login_by_qrcode_app() -> Dict[str, Any]:  # noqa: C901
     """使用 FufuLauncher 的 App QR 扫码登录（直接返回 stoken）。
 
     与 login_by_qrcode_genshin 不同，此方式通过 passport-api.mihoyo.com 的
@@ -1336,7 +1336,7 @@ def login_by_qrcode_app() -> Dict[str, Any]:
     stoken = ""
     mid = ""
     aid = ""
-    for i in range(150):
+    for _i in range(150):
         time.sleep(3)
         poll_body = {"ticket": ticket}
         poll_body_str = json.dumps(poll_body)
@@ -1663,7 +1663,7 @@ def extract_cookie_from_browser(browser_name: str = "edge") -> Dict[str, Any]:
         )
         if admin_error:
             raise MihoyoSignError(
-                f"当前环境读取 {browser_name} 浏览器 Cookie 需要管理员权限。请用管理员身份启动 Flet GUI 后重试。"
+                f"当前环境读取 {browser_name} 浏览器 Cookie 需要管理员权限。请用管理员身份启动 GUI（00_START_HERE_GUI_ADMIN.bat）后重试。"
             )
         decrypt_error = next(
             (
@@ -1703,7 +1703,7 @@ def extract_cookie_from_browser(browser_name: str = "edge") -> Dict[str, Any]:
     if enriched.get("added_fields"):
         LOGGER.info(
             "[米游社] 已自动补齐游戏记录认证字段：%s",
-            "、".join(sorted(str(key) for key in enriched.get("added_fields", {}).keys())),
+            "、".join(sorted(str(key) for key in enriched.get("added_fields", {}))),
         )
     return {
         "browser": browser_name,

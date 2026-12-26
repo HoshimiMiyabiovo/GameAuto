@@ -512,10 +512,9 @@ def _handle_popup(logger, hwnd: int, scales, threshold: float, logged_in: bool):
 
     for path in CONFIRM_TEMPLATES:
         hit = _match_template(hwnd, path, CONFIRM_ROIS[path], scales, threshold)
-        if hit:
-            if _click(hwnd, hit):
-                logger.info("%s 点击确认弹窗 @ %s（%.2f）", LOG_TAG, hit[:2], hit[2])
-                return True
+        if hit and _click(hwnd, hit):
+            logger.info("%s 点击确认弹窗 @ %s（%.2f）", LOG_TAG, hit[:2], hit[2])
+            return True
 
     hit = _match_template(hwnd, CLAIM_TEMPLATE, CLAIM_ROI, scales, 0.97)
     if hit:
@@ -532,7 +531,7 @@ def _handle_popup(logger, hwnd: int, scales, threshold: float, logged_in: bool):
     return False
 
 
-def enter_main_interface(
+def enter_main_interface(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     step: dict,

@@ -662,9 +662,7 @@ def _version_shop_open(
             open_cmp = open_dt
         if cur_cmp < open_cmp + _td(minutes=5):
             return False
-        if open_delay_days > 0 and cur_cmp.date() < open_cmp.date() + _td(days=open_delay_days):
-            return False
-        return True
+        return not (open_delay_days > 0 and cur_cmp.date() < open_cmp.date() + _td(days=open_delay_days))
     except (TypeError, ValueError):  # noqa: BLE001 - 仍比不了的极端情况才放行
         return True
 

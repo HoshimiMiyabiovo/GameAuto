@@ -136,10 +136,12 @@ class RdpConnector:
         wc.lpfnWndProc = wintypes.WNDPROC(lambda hwnd, msg, wp, lp: ctypes.windll.user32.DefWindowProcW(
             hwnd, msg, wp, lp))
         wc.hInstance = ctypes.windll.kernel32.GetModuleHandleW(None)
-        if not user32.RegisterClassW(ctypes.byref(wc)):
-            # 已注册（同进程二次连接）不算错误
-            if ctypes.get_last_error() != 1410:  # ERROR_CLASS_ALREADY_EXISTS
-                raise RdpError(f'RegisterClassW failed (error {ctypes.get_last_error()})')
+        # 已注册（同进程二次连接）不算错误
+        if (
+            not user32.RegisterClassW(ctypes.byref(wc))
+            and ctypes.get_last_error() != 1410  # ERROR_CLASS_ALREADY_EXISTS
+        ):
+            raise RdpError(f'RegisterClassW failed (error {ctypes.get_last_error()})')
         # WS_OVERLAPPED 且从不 ShowWindow：窗口保持隐藏，消息循环仍照常运行
         hwnd = user32.CreateWindowExW(0, WND_CLASS_NAME, 'game_auto child session', 0,
                                       0, 0, 100, 100, None, None, wc.hInstance, None)

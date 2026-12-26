@@ -157,7 +157,7 @@ class MonitorMixin:
         except Exception:  # noqa: BLE001 - 探针挂载失败不影响任务本身
             self.logger.warning("[AP活跃度] 挂载失败（任务继续，日报不加活跃度行）", exc_info=True)
 
-    def _monitor_game(
+    def _monitor_game(  # noqa: C901
         self,
         app_name: str,
         config: dict,

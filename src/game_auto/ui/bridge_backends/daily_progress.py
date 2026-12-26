@@ -135,6 +135,22 @@ def _send_daily_email_report(
     automation_success = sum(1 for line in automation_report if "✅" in line or "已完成" in line)
     automation_failed = sum(1 for line in automation_report if "❌" in line or "失败" in line)
 
+    upcoming_activities: List[Dict[str, Any]] = []
+    remind_days = 3
+    try:
+        from ...services.game_activities import (
+            build_activity_reminder_payload,
+            load_cache as _load_activities_cache,
+        )
+
+        act_doc = _load_activities_cache()
+        if act_doc:
+            act_payload = build_activity_reminder_payload(act_doc)
+            upcoming_activities = list(act_payload.get("items") or [])
+            remind_days = int(act_payload.get("remind_days") or 3)
+    except Exception as exc:
+        logger.warning("[Bridge] 读取临期活动汇总失败（不阻断发信）: %s", exc)
+
     subject, body = build_daily_report(
         automation_report=automation_report,
         automation_warnings=automation_warnings,
@@ -143,6 +159,8 @@ def _send_daily_email_report(
         automation_failed=automation_failed,
         daily_snapshot=daily_snapshot,
         snapshot_fresh=snapshot_fresh,
+        upcoming_activities=upcoming_activities,
+        remind_days=remind_days,
     )
 
     try:
@@ -575,7 +593,13 @@ def _attach_completion_state(games_data: List[Dict[str, Any]]):
                 g["progress_source"] = (
                     "real" if rec.real_progress_percent() is not None else "script"
                 )
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "[每日进度] 计算 %s 完成态失败: %s",
+                g.get("game_key") if isinstance(g, dict) else type(g).__name__,
+                exc,
+                exc_info=True,
+            )
             continue
 
 

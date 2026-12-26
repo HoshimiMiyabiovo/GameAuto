@@ -175,10 +175,10 @@ class ClickSequenceView:
 
     def _ensure_protected_backup(self):
         """确保受保护序列有备份；缺失时从备份恢复不影响主流程，仅打日志。"""
+        import shutil
+        from ...settings.paths import CLICK_SEQUENCES_DIR, PROTECTED_BACKUP_DIR
+        from ...runtime.click_sequence import sequence_path
         try:
-            import shutil
-            from ...settings.paths import CLICK_SEQUENCES_DIR, PROTECTED_BACKUP_DIR
-            from ...runtime.click_sequence import sequence_path
             PROTECTED_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
             # 1) 有原文件 → 同步到备份（仅当备份不存在时创建，保留首次可恢复版本，不随覆盖更新）
             for name in PROTECTED_CLICK_SEQUENCES:
@@ -189,16 +189,13 @@ class ClickSequenceView:
                         shutil.copy2(str(src), str(dst))
                         ensure_owner_full_control(dst)
                     except Exception:
-                        logger.debug("[Bridge] 备份受保护序列失败: %s", name, exc_info=True)
+                        logger.warning("[Bridge] 备份受保护序列失败: %s", name, exc_info=True)
             # 2) 检测缺失（仅日志，不自动恢复，避免与用户有意清理冲突；恢复由 restoreProtectedSequences 手动触发）
-            missing = []
-            for name in PROTECTED_CLICK_SEQUENCES:
-                if not sequence_path(name).exists():
-                    missing.append(name)
+            missing = [name for name in PROTECTED_CLICK_SEQUENCES if not sequence_path(name).exists()]
             if missing:
                 logger.warning("[Bridge] 检测到受保护序列缺失: %s（可点击“恢复内置序列”）", "、".join(missing))
         except Exception:
-            logger.debug("[Bridge] 受保护备份检查失败", exc_info=True)
+            logger.warning("[Bridge] 受保护备份检查失败", exc_info=True)
 
     @Slot()
     def refreshClickSequences(self):

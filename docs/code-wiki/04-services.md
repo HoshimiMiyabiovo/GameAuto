@@ -1,10 +1,12 @@
 # 04 · 服务层（services/）
 
 `services/` 提供"与 UI 无关、可被 runtime/bridge/CLI 复用"的能力。依赖方向：
-`services` → `settings` / `storage` / `clients` / `games`（只读注册表数据），
-**不依赖 `ui`**。`automation_batch.py` 调用 `runtime.task_batch_runner` 执行批次，
-属服务层→执行层的单向调用；`runtime` 不反向依赖它。
-（`settings.discovery` 反向依赖 `runtime.process_supervisor` 是历史例外，见 07。）
+`services` → `settings` / `storage` / `clients` / `games`（仅函数内只读注册表数据），
+**严格不依赖 `ui` 与 `runtime`**。`automation_batch.py` 通过 `TaskBatchHooks` 与
+`register_batch_executor()` 定义批次执行契约，由 `runtime/task_batch_runner.py`
+注册默认执行器；原 `process_supervisor.py` 与 `screen_capture.py`（`grab_screen`）
+已下沉到 `services/`，供 `settings.discovery`、`script_tool_installer`、
+`game_shot_service` 直接调用，`runtime/` 仅保留兼容转发。
 
 ---
 
@@ -33,6 +35,8 @@
 | `stamina_configs/` | 第三方刷本配置适配器 | `registry.get_adapter()` / `list_configs()` |
 | `launch_task_catalog.py` | 独立虚拟任务目录 | `STANDALONE_TASK_APPS` / `merge_launch_apps()` |
 | `disk_usage.py` | 磁盘管理扫描 | `collect_targets()` / `scan_all()` / `disk_overview()` |
+| `process_supervisor.py` | 进程快照、进程树定位与终止 | `ProcessSnapshot` / `ProcessSupervisor` |
+| `screen_capture.py` | 全屏与窗口截图（WGC / pyautogui） | `grab_screen()` |
 | `game_shot_service.py` | 全局热键截图 | `GameShotService.start/stop` |
 | `app_icons.py` | 从 exe 抽任务图标并缓存 | 由 bridge 应用列表调用 |
 | `popup_dismisser.py` | 启动前清理挡路弹窗 | `dismiss_blocking_popups()` |
@@ -165,7 +169,8 @@
 
 - `fetch_all(force=False)` 抓取各游戏活动，`httpx` 串行/并发混合；
 - `load_cache()` 进页面即时展示，过期后台刷新；
-- `filter_ending_soon(doc, hours=24)` 供 UI 高亮即将结束的活动；
+- `build_activity_reminder_payload()` 结合 `data/cache/game_activities_state.json`（提醒天数阈值、社区帖过滤、单条忽略、今日已阅/24h 升级重弹）驱动弹窗、侧栏角标、首页提醒条与每日邮件汇总；
+- `filter_ending_soon(doc, hours=24)` 保留向后兼容查询；
 - 鸣潮长图活动使用 `announcement_ocr` 纯 CPU OCR 兜底（与实时 onnxocr 引擎互不影响）。
 
 ---
@@ -178,7 +183,7 @@
 - `IMPORT_NAME_BY_PACKAGE` 只登记"包名 ≠ import 名"的例外（`pywin32→win32gui`、`Pillow→PIL` 等）；
 - `run_full_dependency_check(logger) -> DependencyCheckReport`：`ok/installed_packages/failed_packages/missing_packages/warnings/errors/info`；
 - **只检查不安装**；安装统一 `setup_deps.bat`（普通权限，uv + lock `--no-deps`）；
-- 模块顶层不得 import `settings`（会拉起 `discovery → runtime.process_supervisor`，而 psutil 正是待检查项）。
+- 模块顶层仍避免 import `settings`（维持依赖检查零重依赖；`discovery` 已改为函数内通过 `services.process_supervisor` 读 `psutil`）。
 
 ### 6.2 `instance_lock.py`
 

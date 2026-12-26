@@ -228,11 +228,64 @@ def test_run_flow_window_wait_failure():
 
 
 
+def test_preserved_handlers_not_duplicated():
+    print("[6] UILogHandler/WebLogHandler 重建后只触发一次且不被误关")
+    import time
+
+    class _CountingHandler(logging.Handler):
+        def __init__(self):
+            super().__init__(level=logging.INFO)
+            self.messages = []
+            self.closed = False
+
+        def emit(self, record):
+            self.messages.append(record.getMessage())
+
+        def close(self):
+            self.closed = True
+            super().close()
+
+    UILogHandler = type("UILogHandler", (_CountingHandler,), {})
+    WebLogHandler = type("WebLogHandler", (_CountingHandler,), {})
+
+    logger = logging.getLogger("GameAutomation")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    ui_h = UILogHandler()
+    web_h = WebLogHandler()
+    logger.addHandler(ui_h)
+    logger.addHandler(web_h)
+    try:
+        with patch.object(_IMPL, "_file_log_disabled", return_value=True), \
+             patch.object(_IMPL, "_LOG_GUARD_STOP", threading.Event()):
+            _IMPL._rebuild_log_queue(logger)
+            _IMPL._rebuild_log_queue(logger)
+            listener_handlers = getattr(_IMPL._LOG_LISTENER, "handlers", ()) or ()
+            check("UILogHandler 不在 QueueListener.handlers 中",
+                  ui_h not in listener_handlers)
+            check("WebLogHandler 不在 QueueListener.handlers 中",
+                  web_h not in listener_handlers)
+            check("UILogHandler 仍在 logger.handlers 且未关闭",
+                  ui_h in logger.handlers and not ui_h.closed)
+            check("WebLogHandler 仍在 logger.handlers 且未关闭",
+                  web_h in logger.handlers and not web_h.closed)
+            logger.info("once-only-check")
+            # 给消费线程足够时间，若仍被双挂就会出现第 2 条
+            time.sleep(0.15)
+            check("UILogHandler 精确收到 1 条",
+                  ui_h.messages == ["once-only-check"], ui_h.messages)
+            check("WebLogHandler 精确收到 1 条",
+                  web_h.messages == ["once-only-check"], web_h.messages)
+    finally:
+        _cleanup_logger(logger)
+
+
 def main():
     test_rebuild_atomicity()
     test_listener_alive()
     test_window_wait_diagnostics()
     test_run_flow_window_wait_failure()
+    test_preserved_handlers_not_duplicated()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED {len(FAILURES)}: {FAILURES}")

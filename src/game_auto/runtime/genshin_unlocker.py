@@ -49,6 +49,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ..services.file_ownership import ensure_owner_full_control
 from ..settings.defaults import DEFAULT_GENSHIN_UNLOCKER
 from ..settings.paths import BASE_DIR, CONFIG_BACKUP_DIR
+import contextlib
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -303,10 +304,8 @@ def _atomic_write_text(path: Path, content: str, encoding: str) -> None:
         os.replace(tmp_path, str(path))
         ensure_owner_full_control(path)
     except Exception:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_path)
-        except OSError:
-            pass
         raise
 
 

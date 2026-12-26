@@ -88,7 +88,7 @@ class WebBatchObserver:
     @staticmethod
     def _mirror_gui(kind, **payload):
         try:
-            from game_auto.ui.bridge import get_active_bridge
+            from game_auto.ui.bridge_registry import get_active_bridge
             br = get_active_bridge()
             if br is not None:
                 br.emit_event(kind, **payload)
@@ -164,11 +164,14 @@ def status(request: Request):
     st = get_run_status()
     stop_req = bool(getattr(ctrl, "stop_current_task", False))
     try:
-        from game_auto.ui.bridge import get_active_bridge
+        from game_auto.ui.bridge_registry import get_active_bridge
         br = get_active_bridge()
-        if br is not None and getattr(br, "_controller", None) is not None:
-            if bool(getattr(br._controller, "stop_current_task", False)):
-                stop_req = True
+        if (
+            br is not None
+            and getattr(br, "_controller", None) is not None
+            and bool(getattr(br._controller, "stop_current_task", False))
+        ):
+            stop_req = True
     except Exception as exc:
         logger.debug("[WebUI] 读取共享控制器停止标志失败: %s", exc)
     etag_base = {
@@ -255,7 +258,7 @@ def run(payload: dict):
             set_running(False)
             logger.info("[WebUI][运行] 任务结束")
             try:
-                from game_auto.ui.bridge import get_active_bridge
+                from game_auto.ui.bridge_registry import get_active_bridge
                 br = get_active_bridge()
                 if br is not None:
                     br.emit_event("finished", toast=True)
@@ -283,7 +286,7 @@ def run(payload: dict):
 
 def _notify_gui_run_started(queue: List[Dict]) -> None:
     """同步到 GUI 桥接（若 GUI 正在运行，前端可实时看到 WebUI 发起的队列）。"""
-    from game_auto.ui.bridge import get_active_bridge
+    from game_auto.ui.bridge_registry import get_active_bridge
     br = get_active_bridge()
     if br is not None:
         # 将 WebUI 队列映射为 Bridge 的 queue_list 格式
@@ -305,7 +308,7 @@ def stop():
     ctrl.stop_current_task = True
     # 同时停止 GUI 侧控制器（同进程双控制器场景）
     try:
-        from game_auto.ui.bridge import get_active_bridge
+        from game_auto.ui.bridge_registry import get_active_bridge
         br = get_active_bridge()
         if br is not None and getattr(br, "_controller", None) is not None:
             try:
