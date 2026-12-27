@@ -1,6 +1,6 @@
 """抽卡图鉴（名称 + 头像）与本地图片缓存。
 
-七个游戏的名称/头像都在这里补齐（暖暖只有文字图鉴层，头像 URL 由
+各游戏的名称/头像都在这里补齐（暖暖只有文字图鉴层，头像 URL 由
 item_id 直接拼出，不需要元数据抓取）：
   - 原神/星铁/绝区零：米哈游官方活动配置接口（按 item_id）
   - 原神补名字头像：米游社观测枢（抽卡记录 item_id 为空时按名字兜底）
@@ -8,6 +8,7 @@ item_id 直接拼出，不需要元数据抓取）：
   - 终末地：官网干员页 + 社区武器表
   - 异环：NTE_Gacha_Exporter 名称表 + 官网立绘/头像
   - 无限暖暖：gongeo.us CDN 部件图标（与名称/星级同源的社区数据站）
+  - 蓝色星原：BWIKI（wiki.biligame.com/ap）角色方形头像 + 灵子图鉴图标
 
 铁律：元数据表（名称/图标 URL）24 小时刷新，抓取失败一律回退旧缓存；头像下载失败只影响图片，不让抽卡页报错。
 图标文件按 URL 哈希落盘、长期复用不重下（2026-11-29 定案：已上线物品的图不会变，
@@ -22,6 +23,7 @@ import json
 import logging
 import re
 import time
+import urllib.error
 import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -52,6 +54,12 @@ NTE_MAPS_PATH = "gh/Anong0u0/NTE_Gacha_Exporter@main/crates/nte-assets/resources
 # 环世全鉴（wiki.mysqil.com）：武器（弧盘）没有官网页签图，物品图标只能靠它——
 # /weapons /characters 列表页静态可解析，img alt 即物品名
 NTE_WIKI_BASE = "https://wiki.mysqil.com"
+# 异环官方静态素材 CDN（塔吉多名片 H5 bundle 的 Ne 常量，2026-12-27 实测 200）：
+# 角色方形头像 200×200 `/character/tall/<数字id>.PNG`（注意大写后缀），
+# 弧盘图标 256×256 `/character/fork/<fork_xxx>.png`（小写后缀）。
+# 官网 role-tab 页签只覆盖部分老角色，环世全鉴对新角色/新弧盘收录滞后
+# （1.6 妮夏 / e8=Q# / 静候彩铃三处同时缺图），官方 CDN 按 item_id 直接拼、随版本同步。
+NTE_ASSET_BASE = "https://webstatic.tajiduo.com/bbs/yh-game-records-web-source"
 # 无限暖暖部件头像：gongeo.us CDN（名称/星级同源的 dastrokes/gongeo.us-nikki-tracker
 # imageProvider 同款路径），URL 由 item_id 直接拼出、无需联网拉元数据；
 # 新部件未上架 CDN 时下载失败，自动退回文字头像。
@@ -69,6 +77,17 @@ ZZZ_SQUARE_AVATAR_URL = (
     "https://act-webstatic.mihoyo.com/game_record/zzzv2/role_square_avatar/"
     "role_square_avatar_{item_id}.png"
 )
+# 蓝色星原 BWIKI：抽卡记录是原生 UI，没有官方图鉴接口；BWIKI 的「角色」与「灵子」
+# 两个分类都带 SMW `Id` 属性（与客户端 item_id 一致），可批量反查图标 URL。
+# 角色方形头像文件名固定为 `Tex icon hero m <id>.png`（336×336 左右方图，不是
+# hero_l 竖版立绘或 hero_get 大图）；灵子文件名取灵子图鉴页的 `图片` 字段。
+AZUR_WIKI_API = "https://wiki.biligame.com/ap/api.php"
+AZUR_WIKI_ORIGIN = "https://wiki.biligame.com/ap/"
+AZUR_HERO_ICON_FILE = "Tex icon hero m {item_id}.png"
+AZUR_IMAGEINFO_BATCH = 50  # MediaWiki 匿名查询 titles 单次上限 50
+AZUR_HERO_ITEM_TYPE = "1"  # azur_promilia_mapping.json item_type_names：1=角色，9=灵子
+# TTL 内旧缓存缺桶时允许单独补抓的源：只列新增源，避免老源偶发空桶导致每次进页面都绕开 24h TTL 重试
+LAZY_BACKFILL_SOURCES = ("azur_promilia",)
 ENDFIELD_SLUG_ALIAS = {
     "azrila": "alesh",
     "aglina": "gilberta",
@@ -399,12 +418,207 @@ def _fetch_nte_meta() -> Dict[str, Any]:
     return out
 
 
+def _azur_wiki_get(params: Dict[str, Any], timeout: int = 20, retries: int = 3) -> Dict[str, Any]:
+    """BWIKI api.php GET：带 Referer，对 429/503/567 风控限流做退避重试。
+
+    BWIKI 对密集请求会返回 HTTP 567（非标准状态码，2026-12-27 实测），
+    因此必须带 Referer、控制批量与间隔，不能逐条请求 Special:FilePath。
+    """
+    url = AZUR_WIKI_API + "?" + urllib.parse.urlencode(params)
+    last_exc: Optional[Exception] = None
+    for attempt in range(max(1, retries)):
+        if attempt:
+            time.sleep(0.8 * attempt)
+        try:
+            req = Request(url, headers={
+                "User-Agent": UA,
+                "Referer": AZUR_WIKI_ORIGIN,
+                "Accept": "application/json,text/plain,*/*",
+            })
+            with urlopen(req, timeout=timeout) as resp:
+                raw = _decode_body(resp.read(), resp.headers.get("Content-Encoding") or "")
+                return json.loads(raw.decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code not in (429, 503, 567) or attempt + 1 >= retries:
+                raise
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 >= retries:
+                raise
+    raise RuntimeError(f"BWIKI 请求失败: {last_exc}")
+
+
+def _azur_smw_printouts(query: str, page_size: int = 50) -> List[Dict[str, Any]]:
+    """SMW ``action=ask`` 分页拉取，返回每项的 printouts 字典列表。"""
+    out: List[Dict[str, Any]] = []
+    offset = 0
+    base_query = re.sub(r"\|(?:limit|offset)=\d+", "", query)
+    while True:
+        data = _azur_wiki_get({
+            "action": "ask",
+            "query": f"{base_query}|limit={page_size}|offset={offset}",
+            "format": "json",
+        })
+        results = ((data or {}).get("query") or {}).get("results") or {}
+        if not isinstance(results, dict) or not results:
+            break
+        for item in results.values():
+            if isinstance(item, dict):
+                po = item.get("printouts")
+                out.append(po if isinstance(po, dict) else {})
+        if len(results) < page_size:
+            break
+        offset += page_size
+        time.sleep(0.2)
+    return out
+
+
+def _azur_file_key(title: Any) -> str:
+    """把 MediaWiki 文件标题规范成可比对的键（去 `File:`/`文件:` 前缀、空格转下划线、小写）。"""
+    text = str(title or "").strip()
+    for prefix in ("文件:", "File:", "file:"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    return text.replace(" ", "_").lower()
+
+
+def _azur_resolve_file_urls(filenames: List[str]) -> Dict[str, str]:
+    """批量 `action=query&prop=imageinfo` 解析文件名 → 真实 URL。
+
+    返回键为传入文件名的规范化形式（`_azur_file_key`），只包含有图的条目。
+    内部沿 `normalized` → `redirects` 把返回页面映射回请求文件名，避免同批
+    多个文件互相错配。
+    """
+    out: Dict[str, str] = {}
+    for start in range(0, len(filenames), AZUR_IMAGEINFO_BATCH):
+        batch = filenames[start:start + AZUR_IMAGEINFO_BATCH]
+        titles = "|".join("File:" + fn for fn in batch)
+        data = _azur_wiki_get({
+            "action": "query",
+            "titles": titles,
+            "prop": "imageinfo",
+            "iiprop": "url",
+            "redirects": "1",
+            "format": "json",
+        })
+        query = (data or {}).get("query") or {}
+        chain = {_azur_file_key(fn): _azur_file_key(fn) for fn in batch}
+        for step_key in ("normalized", "redirects"):
+            for entry in query.get(step_key) or []:
+                if not isinstance(entry, dict):
+                    continue
+                src, dst = _azur_file_key(entry.get("from")), _azur_file_key(entry.get("to"))
+                for orig in chain:
+                    if chain[orig] == src:
+                        chain[orig] = dst
+        pages = query.get("pages") or {}
+        page_list = pages.values() if isinstance(pages, dict) else pages
+        url_by_page_key: Dict[str, str] = {}
+        for page in page_list:
+            if not isinstance(page, dict):
+                continue
+            info = (page.get("imageinfo") or [{}])[0]
+            if isinstance(info, dict) and info.get("url"):
+                url_by_page_key[_azur_file_key(page.get("title"))] = str(info["url"])
+        for orig, target in chain.items():
+            if target in url_by_page_key:
+                out[orig] = url_by_page_key[target]
+        if start + AZUR_IMAGEINFO_BATCH < len(filenames):
+            time.sleep(0.2)
+    return out
+
+
+def _azur_first_printout(po: Dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        value = po.get(key)
+        if isinstance(value, list) and value:
+            return str(value[0] or "").strip()
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _fetch_azur_promilia_icons() -> Dict[str, Any]:
+    """蓝色星原 BWIKI 图鉴：返回 {"by_id", "by_name", "errors"}。
+
+    角色与灵子的数字 ID 段不重叠（角色 6 位 101xxx、灵子 5 位 10xxx），
+    所以可同时放进 ``by_id`` 供按 ``item_id`` 查询；``by_name`` 按名兜底
+    （OCR 链路或缺 item_id 时可用）。同名冲突不覆盖先写入的条目。
+    """
+    out: Dict[str, Any] = {"by_id": {}, "by_name": {}, "errors": []}
+    heroes: List[Dict[str, str]] = []
+    spirits: List[Dict[str, str]] = []
+
+    try:
+        for po in _azur_smw_printouts("[[分类:角色]]|?id|?名称"):
+            item_id = _azur_first_printout(po, "Id", "id")
+            name = _azur_first_printout(po, "名称")
+            if item_id.isdigit():
+                heroes.append({"item_id": item_id, "name": name, "file": AZUR_HERO_ICON_FILE.format(item_id=item_id)})
+    except Exception as exc:  # noqa: BLE001 - 角色失败不拖累灵子抓取
+        out["errors"].append(f"蓝原角色列表: {exc}")
+
+    # 补漏：映射表内置了客户端全量角色 ID，但 BWIKI 对男女主等合页角色只在页面
+    # SMW 里登记一个 `Id`（如「星临者」页只登记 199001，漏了 199002）。角色方形
+    # 头像文件名规则固定为 `Tex icon hero m <id>.png`，这里只补「映射表有、SMW
+    # 没单列」的角色 ID 进 imageinfo 候选——必须真实解析出 URL 才入表，不盲拼。
+    known_hero_ids = {h["item_id"] for h in heroes}
+    try:
+        from .azur_promilia_sync import load_mapping
+
+        for key, entry in (load_mapping().get("items") or {}).items():
+            if not str(key).startswith(f"{AZUR_HERO_ITEM_TYPE}:") or not isinstance(entry, dict):
+                continue
+            item_id = str(key.split(":", 1)[1]).strip()
+            if item_id.isdigit() and item_id not in known_hero_ids:
+                heroes.append({
+                    "item_id": item_id,
+                    "name": str(entry.get("name") or "").strip(),
+                    "file": AZUR_HERO_ICON_FILE.format(item_id=item_id),
+                })
+                known_hero_ids.add(item_id)
+    except Exception as exc:  # noqa: BLE001 - 映射表读取失败只跳过补漏，不影响 BWIKI 主流程
+        safe_debug(LOGGER, "[图鉴] 蓝原角色映射表补漏跳过: %s", exc)
+
+    time.sleep(0.2)
+    try:
+        for po in _azur_smw_printouts("[[分类:灵子]]|?id|?名称|?图片"):
+            item_id = _azur_first_printout(po, "Id", "id")
+            name = _azur_first_printout(po, "名称")
+            icon_file = _azur_first_printout(po, "图片")
+            if item_id.isdigit() and icon_file:
+                spirits.append({"item_id": item_id, "name": name, "file": icon_file})
+    except Exception as exc:  # noqa: BLE001
+        out["errors"].append(f"蓝原灵子列表: {exc}")
+
+    # 先按文件名去重再解析 URL，避免重复文件名触发同批 key 歧义
+    all_files = list(dict.fromkeys([h["file"] for h in heroes] + [s["file"] for s in spirits]))
+    try:
+        urls = _azur_resolve_file_urls(all_files) if all_files else {}
+    except Exception as exc:  # noqa: BLE001
+        urls = {}
+        out["errors"].append(f"蓝原图标解析: {exc}")
+
+    for item in heroes + spirits:
+        icon = urls.get(_azur_file_key(item["file"]), "")
+        if not icon:
+            continue
+        entry = {"name": item["name"], "icon": icon.replace("http:", "https:")}
+        out["by_id"][item["item_id"]] = entry
+        if entry["name"]:
+            out["by_name"].setdefault(entry["name"], entry)
+    return out
+
+
 _DEFAULT_FETCHERS: Dict[str, Callable[[], Any]] = {
     "hoyo": _fetch_hoyo_metadata,
     "genshin_icons": _fetch_genshin_observatory,
     "wuwa_icons": _fetch_wuwa_icons,
     "endfield": _fetch_endfield_meta,
     "nte": _fetch_nte_meta,
+    "azur_promilia": _fetch_azur_promilia_icons,
 }
 
 
@@ -425,6 +639,8 @@ def _has_data(key: str, value: Any) -> bool:
     if key == "nte":
         icons = (value.get("by_name") or {}).values()
         return bool(value.get("items")) or any(item.get("icon") for item in icons)
+    if key == "azur_promilia":
+        return bool(value.get("by_id"))
     return bool(value)
 
 
@@ -456,6 +672,7 @@ class Catalog:
                 "wuwa": {"by_name": {}},
                 "endfield": {"by_slug": {}, "by_name": {}, "weapons": {}},
                 "nte": {"items": {}, "by_name": {}},
+                "azur_promilia": {"by_id": {}, "by_name": {}},
             },
             "errors": [],
         }
@@ -504,8 +721,8 @@ class Catalog:
             **(wuwa.get("by_name") or {}),
         }
         result["errors"].extend(wuwa.get("errors") or [])
-        # 终末地 / 异环：请求失败时保留旧数据
-        for key in ("endfield", "nte"):
+        # 终末地 / 异环 / 蓝色星原：请求失败时保留旧数据
+        for key in ("endfield", "nte", "azur_promilia"):
             old_game = (old.get("games") or {}).get(key) or {}
             new_game = fresh.get(key) or {}
             merged = dict(old_game)
@@ -522,17 +739,40 @@ class Catalog:
 
     def load(self, force: bool = False) -> Dict[str, Any]:
         cached = self._memory or self._read_cache()
-        if cached and not force and time.time() - int(cached.get("updated_at") or 0) < TTL:
+        now = time.time()
+        if cached and not force and now - int(cached.get("updated_at") or 0) < TTL:
+            # 新增图鉴源后旧缓存 TTL 尚未到期：只给缓存里缺失的源桶补抓一次并合并，
+            # 不为补一个源去全量重抓其他五个源。
+            cached_games = cached.get("games") or {}
+            missing = [
+                key for key in self.fetchers
+                if key in LAZY_BACKFILL_SOURCES and not (cached_games.get(key) or {}).get("by_id")
+            ]
+            if not missing or now - self._last_attempt < 300:
+                self._memory = cached
+                return cached
+            self._last_attempt = now
+            fresh: Dict[str, Any] = {}
+            for key in missing:
+                try:
+                    fresh[key] = self.fetchers[key]()
+                except Exception as exc:  # noqa: BLE001
+                    fresh.setdefault("errors", []).append(f"{key}: {exc}")
+            if any(_has_data(key, fresh.get(key)) for key in missing):
+                merged = self._merge(cached, fresh)
+                self._write_cache(merged)
+                self._memory = merged
+                return merged
             self._memory = cached
             return cached
         # 上次刷新失败（或刚试过）时，5 分钟内不再反复联网；
-# 否则每个出金条目 lookup 都会触发一轮 5 源抓取。
-        if cached and not force and time.time() - self._last_attempt < 300:
+        # 否则每个出金条目 lookup 都会触发一轮全源抓取。
+        if cached and not force and now - self._last_attempt < 300:
             self._memory = cached
             return cached
-        self._last_attempt = time.time()
-        fresh: Dict[str, Any] = {"errors": []}
-        with ThreadPoolExecutor(max_workers=5) as pool:
+        self._last_attempt = now
+        fresh = {"errors": []}
+        with ThreadPoolExecutor(max_workers=len(self.fetchers) or 1) as pool:
             futures = {pool.submit(fetcher): key for key, fetcher in self.fetchers.items()}
             for future in as_completed(futures):
                 key = futures[future]
@@ -549,6 +789,11 @@ class Catalog:
             merged["updated_at"] = 0
             self._memory = merged
             return merged
+        self._write_cache(merged)
+        self._memory = merged
+        return merged
+
+    def _write_cache(self, merged: Dict[str, Any]) -> None:
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             tmp = self.meta_path.with_suffix(".tmp")
@@ -556,9 +801,7 @@ class Catalog:
             tmp.replace(self.meta_path)
             ensure_owner_full_control(self.meta_path)
         except Exception as exc:  # noqa: BLE001
-            LOGGER.debug("[GachaCatalog] 缓存写入失败: %s", exc)
-        self._memory = merged
-        return merged
+            safe_debug(LOGGER, "[GachaCatalog] 缓存写入失败: %s", exc)
 
     # ── 查询 / 附加 ──
     def lookup(self, game_code: str, item_id: str, name: str, item_type: str = "") -> Optional[Dict[str, Any]]:
@@ -606,7 +849,50 @@ class Catalog:
                 candidates.append(game["items"][item_id])
             if name and name in (game.get("by_name") or {}):
                 candidates.append(game["by_name"][name])
+            return self._lookup_nte(game, item_id, name, candidates)
+        elif game_code == "azur_promilia":
+            return self._lookup_azur_promilia(game, item_id, name)
         return candidates[0] if candidates else None
+
+    @staticmethod
+    def _lookup_nte(
+        game: Dict[str, Any],
+        item_id: str,
+        name: str,
+        candidates: List[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        """异环头像：图鉴有图优先（任一有图候选），无图按官方 CDN 拼兜底。
+
+        - ``items[id]`` 与 ``by_name[name]`` 经 meta.json 序列化往返后是不同 dict，
+          只取 ``candidates[0]`` 会在 id 条目 icon 为空时漏掉 by_name 已有的图；
+        - 官方 CDN 规则与导出器 ``core.json`` 类别一一对应：纯数字 id 为角色，
+          ``fork_`` 前缀为弧盘（骰子/时装/滑翔翼等非抽卡 ID 两者皆不命中，不乱拼）；
+        - 该兜底在 lookup 内完成、不依赖 24h 元数据 TTL，老缓存无需强制刷新即可生效。
+        """
+        with_icon = next((c for c in candidates if c.get("icon")), None)
+        if with_icon:
+            return with_icon
+        icon = ""
+        if item_id.startswith("fork_") and re.fullmatch(r"fork_[A-Za-z0-9_]+", item_id):
+            icon = f"{NTE_ASSET_BASE}/character/fork/{item_id}.png"
+        elif item_id.isdigit():
+            icon = f"{NTE_ASSET_BASE}/character/tall/{item_id}.PNG"
+        if icon:
+            return {"name": (candidates[0].get("name") if candidates else "") or name, "icon": icon}
+        return candidates[0] if candidates else None
+
+    @staticmethod
+    def _lookup_azur_promilia(game: Dict[str, Any], item_id: str, name: str) -> Optional[Dict[str, Any]]:
+        """蓝原按 ID 优先、按名兜底（角色 6 位 ID 与灵子 5 位 ID 段不重叠）。
+
+        若同名多 ID（如男女主「星临者」199001/199002 同有头像），名字命中只作
+        次选——优先返回按 `item_id` 精确命中的头像。
+        """
+        by_id = (game.get("by_id") or {}).get(item_id) if item_id else None
+        by_name = (game.get("by_name") or {}).get(name) if name else None
+        if by_id and (not name or not by_id.get("name") or by_id.get("name") == name):
+            return by_id
+        return by_name or by_id
 
     @staticmethod
     def _square_crop(data: bytes) -> bytes:
@@ -708,7 +994,7 @@ class Catalog:
                 url = str(item.get("icon_url") or "")
                 if url and icon_jobs.get(url):
                     item["icon_path"] = icon_jobs[url]
-        # 暖暖头像不依赖五源元数据（lookup 里已直接拼 URL）：不联网刷新图鉴表，
+        # 暖暖头像不依赖元数据（lookup 里已直接拼 URL）：不联网刷新图鉴表，
         # 只读已有缓存供「图鉴更新」指标卡显示
         meta = (self._memory or self._read_cache() or {}) if game_code == "nikki" else self.load()
         payload["catalog"] = {

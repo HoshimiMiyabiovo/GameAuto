@@ -596,8 +596,9 @@ def test_ok_sp(tmp: Path):
         check("缺少 runtime_root 时明确报错", False)
     except ConfigError as exc:
         check("缺少 runtime_root 时明确报错", "runtime_root" in str(exc), str(exc))
-    check("进程守卫含游戏本体进程",
-          "SilverPalaceClient-Win64-Shipping.exe" in OkSpConfigAdapter.extra_process_names)
+    check("游戏本体进程归入 game_process_names（只开着游戏不锁）",
+          "SilverPalaceClient-Win64-Shipping.exe" in OkSpConfigAdapter.game_process_names
+          and "SilverPalaceClient-Win64-Shipping.exe" not in OkSpConfigAdapter.script_process_names)
     blocked = OkSpConfigAdapter(app_config=cfg)
     blocked.running_reason = lambda: "SilverPalaceClient-Win64-Shipping.exe 正在运行"
     before = one_dragon.read_text(encoding="utf-8")

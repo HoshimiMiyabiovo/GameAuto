@@ -21,11 +21,16 @@
    文字仍在，点它等于空点。熔断 `BOX_OPEN_MAX_ROUNDS=20`。
 4. **硬证据**：顶部「本周开宝次数」开箱前后上涨，或浮层右上角真读到「风云宝箱：0」；
    都没有就如实失败（不认「点了开箱按钮就算开过」）。
-5. **福袋 / 开宝奖励**：左下四个风云礼袋优先按袋下数字定位（每帧整体漂移十几像素，
-   认不到退实测点 `BOX_BAG_POINTS_FRAC`）；再点右上角三颗开宝奖励小图标
-   （`BOX_REWARD_ICON_POINTS_FRAC`）。**成功证据是点了弹出「恭喜获得」浮层**
-   （“已领”小字全窗 OCR 常读成“色领”，只做辅助计数）；领完的袋子/图标再点没弹层，
-   不写失败。
+5. **开宝奖励 / 福袋（2026-12-27 改顺序与闸门）**：先点右上角三颗开宝奖励小图标里
+   **亮着的那几颗**（`BOX_REWARD_ICON_POINTS_FRAC` + 亮度闸
+   `BOX_REWARD_ICON_LIT_MIN`：2026-12-27 实机帧实测可领的第三颗 198~205、前两颗
+   「已领」97~107，取中点 160），亮的排前面、右边先点；**再**点左下四个风云礼袋
+   （优先按袋下数字定位，认不到退实测点 `BOX_BAG_POINTS_FRAC`）。顺序为什么反了：
+   已领/未解锁的小图标与礼袋点开只弹「委托令 / 风云礼袋」物品说明，先点它们会把后面
+   那颗真可领的图标挡在弹层下面（12-27 四轮实跑：三颗全点、一个浮层都没弹）。
+   **成功证据是「点了弹出领奖浮层」或「该图标光晕熄灭（亮度掉回暗档）」**；
+   “已领”小字全窗 OCR 常读成“色领”，只做辅助计数；领完的袋子/图标再点没弹层、
+   也不写失败。截图取不到时（亮度量不到）退回老口径「三颗都点一下」，不静默跳过。
 6. **ESC 回日课页面**（用户口径）：ESC 关面板（没关掉再补一次），再用
    `nshm_youli._back_to_main_world` 以 HUD 锚点复核落在大世界；看板随后 `_ensure_board`
    按 F1 重开青崖书（停在看板上再按 F1 可能反把它关掉，所以先归位主世界）。
@@ -429,6 +434,58 @@ def box_claimed_marks(results: Sequence[Dict], region, region_frac) -> int:
     return count
 
 
+# ── 开宝奖励小图标「亮的才点」（2026-12-27 加）─────────────────────────────
+# 用户 12-27 口径：「这个也可以领」（附 1915×1076 实机帧：本周开宝次数 25、已拥有 0 箱，
+# 右上三颗开宝奖励图标里前两颗盖着「已领」，第三颗（开宝 24 次解锁）带白色光晕）。
+# 同帧量了三颗图标格子的平均灰度：第三颗 198~205（亮像素占比 36~46%），前两颗 97~107
+# （亮像素占比 0~2%）——「亮 = 可领」在这一帧上分离得很干净，取中点 160 当阈值，
+# 两档各留 40 以上余量。反面证据来自 12-27 的四轮实跑日志：三颗图标全点，
+# `开宝奖励小图标 3 个` 却一个「恭喜获得」都没弹（已领/未解锁的图标点开只弹
+# 「委托令」物品说明，还会把后面那颗真可领的挡住）。
+BOX_REWARD_ICON_LIT_MIN = 160.0
+# 图标格子（窗口比例半宽/半高）：实测光晕圆盘半径 ≈30×28px（1915×1076 帧）
+BOX_REWARD_ICON_CELL_HALF = (0.0157, 0.0260)
+# 每颗亮图标最多点几次：第一次点完既没领奖浮层、光晕也没熄，才补点一次
+BOX_REWARD_ICON_TRIES = 2
+
+
+def box_reward_icon_lit(image, region, point: Tuple[float, float]) -> Optional[float]:
+    """一颗开宝奖励图标格子的平均灰度；截图/区域取不到返回 None。
+
+    None 的含义是「量不到」，调用方据此退回老口径（三颗都点一下），
+    绝不把「量不到」当成「不可领」——那会让整段小图标静默失效。
+    """
+    cx, cy = float(point[0]), float(point[1])
+    hw, hh = BOX_REWARD_ICON_CELL_HALF
+    try:
+        return common._mean_brightness(image, (cx - hw, cy - hh, cx + hw, cy + hh), region)
+    except Exception:  # noqa: BLE001 - 亮度旁路失败按「量不到」处理
+        return None
+
+
+def box_reward_icon_targets(
+    image, region,
+) -> Tuple[List[Tuple[float, float]], Dict[Tuple[float, float], Optional[float]]]:
+    """三颗开宝奖励小图标 → (要点的点位, {点位: 点前平均灰度})。
+
+    - 亮度量不到（截图失败/没装 PIL）→ 三颗全要，按实测点从右往左点（老口径
+      「小图标都点一下」照旧，不因为量不到就整段跳过）；
+    - 亮度量得到 → **只留平均灰度 ≥ `BOX_REWARD_ICON_LIT_MIN` 的（可领 = 高亮）**，
+      并且亮的排前面、同档右边先点（右边那颗是后解锁、最新可领的）。
+
+    为什么不按「已领」小字筛：全窗 OCR 对这个 2 号小字常读成「色领」，
+    亮暗才是同一帧里可量、可复现的信号。
+    """
+    points = list(BOX_REWARD_ICON_POINTS_FRAC)
+    lit = {pt: box_reward_icon_lit(image, region, pt) for pt in points}
+    if all(v is None for v in lit.values()):
+        return sorted(points, key=lambda pt: -pt[0]), lit
+    picked = [pt for pt in points
+              if lit[pt] is not None and lit[pt] >= BOX_REWARD_ICON_LIT_MIN]
+    picked.sort(key=lambda pt: (-(lit[pt] or 0.0), -pt[0]))
+    return picked, lit
+
+
 def _do_weekly_box(
     logger, hwnd, step, rect, stop_check, deadline: Optional[float] = None,
 ) -> Tuple[bool, str, bool]:
@@ -702,15 +759,21 @@ def _run_weekly_box_flow(logger, hwnd, step, rect, stop_check, deadline=None):  
                     f"点了 {opens} 次开箱按钮，但「本周开宝次数」没涨、也没读到剩余 0 箱"
                     f"（{times_before}→{times_after}）", results)
 
-    # 5) 左下风云礼袋 + 右上开宝奖励：逐个点，弹「恭喜获得」就是领到的证据。
+    # 5) 右上开宝奖励小图标 + 左下风云礼袋：逐个点，弹「恭喜获得」就是领到的证据。
+    #    **顺序是「亮的图标先、礼袋后」**（2026-12-27 改）：已领/未解锁的小图标与礼袋
+    #    点开只弹「委托令 / 风云礼袋」物品说明，没有奖励浮层；先点它们会把后面那颗真
+    #    可领的图标挡在弹层下面——12-27 四轮实跑就是这么写成「开宝奖励小图标 3 个
+    #    （未见领取反馈）」，而第三颗（开宝 24 次解锁）在帧上明明亮着（见
+    #    `BOX_REWARD_ICON_LIT_MIN` 的实测灰度）。
     #    空态（本周一次都没开过 + 已拥有 0 箱）：2026-12-15 实机手控面板上只有
     #    「本周开宝次数:0」「已拥有风云宝箱:0」——左下是风云令累积里程碑
     #    （300/600/900/1200 锁定宝箱，不是福袋数字，旧实现按数字定袋会把它们当袋点）、
-    #    右上三颗开宝奖励图标点开只弹「委托令」等物品说明（解锁条件是开宝 8/16/24 次），
-    #    没有奖励浮层。此时整段跳过，别把里程碑数字点成一片物品说明浮层。
+    #    右上三颗开宝奖励图标点开只弹「委托令」等物品说明。此时整段跳过，别把里程碑
+    #    数字点成一片物品说明浮层。
     popup_seen = False
     bags_clicked = 0
     icons_clicked = 0
+    icons_claimed = 0
     bags_skipped_empty = False
     bag_before = box_claimed_marks(results, region, BOX_BAG_REGION_FRAC)
     icon_before = box_claimed_marks(results, region, BOX_REWARD_ICON_REGION_FRAC)
@@ -721,6 +784,66 @@ def _run_weekly_box_flow(logger, hwnd, step, rect, stop_check, deadline=None):  
         bags_skipped_empty = True
         logger.info("%s 0 箱可开（已拥有 0 / 本周开宝次数 %s）→ 跳过福袋与开宝奖励小图标",
                     LOG_TAG, "未识别" if times_before is None else times_before)
+
+    # 亮度闸要像素：重取一帧带截图。截图/区域拿不到时 `frame_image` 为 None，
+    # 后面按老口径「三颗都点一下」走，不因为量不到亮度就整段跳过。
+    frame_image = None
+    if not no_box_rewards:
+        fresh = common._scan(logger, hwnd)
+        if fresh[0]:
+            results = fresh[0]
+        frame_image = fresh[1]
+        if fresh[2] is not None:
+            region = fresh[2]
+    lit_known = frame_image is not None and region is not None
+
+    icon_targets: List[Tuple[float, float]] = []
+    icon_lit: Dict[Tuple[float, float], Optional[float]] = {}
+    if not no_box_rewards:
+        icon_targets, icon_lit = box_reward_icon_targets(frame_image, region)
+        logger.info("%s 开宝奖励小图标：%s（阈值 %.0f）", LOG_TAG,
+                    f"可点 {len(icon_targets)}/{len(BOX_REWARD_ICON_POINTS_FRAC)} 颗"
+                    if lit_known else f"亮度量不到 → 三颗都点（{len(icon_targets)} 颗）",
+                    BOX_REWARD_ICON_LIT_MIN)
+
+    for pt in icon_targets:
+        if common._stopped(stop_check):
+            return False, "用户停止", False
+        if time.time() > deadline:
+            break
+        before = icon_lit.get(pt)
+        claimed = False
+        for _attempt in range(BOX_REWARD_ICON_TRIES):
+            ok, results, popped = _click_and_close_popup(
+                logger, hwnd, rect, (float(pt[0]), float(pt[1])), stop_check)
+            if not ok:
+                break
+            icons_clicked += 1
+            popup_seen = popup_seen or popped
+            if popped:
+                claimed = True
+                break
+            # 没浮层就再看光晕：领过的图标会掉回暗档（实测 <160），这也算到账——
+            # 有的奖励直接进背包、不弹「恭喜获得」，只认浮层会把真领到的写成没领到。
+            res_after, image_after, region_after = common._scan(logger, hwnd)
+            if res_after:
+                results = res_after
+            if region_after is not None:
+                region = region_after
+            after = box_reward_icon_lit(image_after, region_after, pt)
+            if before is None or after is None:
+                # 亮度量不到就**不补点**：没有可复现的证据，第二次点击只是空点
+                break
+            if after < BOX_REWARD_ICON_LIT_MIN:
+                logger.info("%s 开宝奖励图标 @ %s 光晕熄灭（%.0f→%.0f）→ 按已领计",
+                            LOG_TAG, (round(pt[0], 4), round(pt[1], 4)), before, after)
+                claimed = True
+                break
+            logger.info("%s 开宝奖励图标 @ %s 点完仍亮着（%.0f→%.0f），%s",
+                        LOG_TAG, (round(pt[0], 4), round(pt[1], 4)), before, after,
+                        "补点一次" if _attempt + 1 < BOX_REWARD_ICON_TRIES else "不再补点")
+        icons_claimed += 1 if claimed else 0
+
     bag_points = [] if no_box_rewards else box_bag_points(results, region)
     for pt in bag_points:
         if common._stopped(stop_check):
@@ -736,25 +859,13 @@ def _run_weekly_box_flow(logger, hwnd, step, rect, stop_check, deadline=None):  
     logger.info("%s 福袋点击 %d/%d（%s）", LOG_TAG, bags_clicked, len(bag_points),
                 "有领奖浮层" if popup_seen else "未见领奖浮层")
 
-    icon_points = () if no_box_rewards else BOX_REWARD_ICON_POINTS_FRAC
-    for pt in icon_points:
-        if common._stopped(stop_check):
-            return False, "用户停止", False
-        if time.time() > deadline:
-            break
-        ok, results, popped = _click_and_close_popup(
-            logger, hwnd, rect, (float(pt[0]), float(pt[1])), stop_check)
-        if not ok:
-            break
-        icons_clicked += 1
-        popup_seen = popup_seen or popped
     if not _is_box_page(results):
         results = _escape_recover(logger, hwnd, stop_check)
     bag_after = box_claimed_marks(results, region, BOX_BAG_REGION_FRAC) if _is_box_page(results) else bag_before
     icon_after = box_claimed_marks(results, region, BOX_REWARD_ICON_REGION_FRAC) if _is_box_page(results) else icon_before
     clicked_claimed = ((bag_after > bag_before) + (icon_after > icon_before)) > 0
     weekly_gained = (verified_opens > 0 or saw_zero
-                     or popup_seen or clicked_claimed)
+                     or popup_seen or clicked_claimed or icons_claimed > 0)
 
     # 6) 收尾：用户口径「esc 返回日课页面」——ESC 关面板（没关掉再补一次）；
     #    最后再用 `_back_to_main_world` 以 HUD 锚点复核并落在大世界：`run_daily_board`
@@ -784,10 +895,17 @@ def _run_weekly_box_flow(logger, hwnd, step, rect, stop_check, deadline=None):  
     if bags_skipped_empty:
         parts.append("无箱可开：跳过福袋/开宝奖励小图标")
     else:
+        if lit_known:
+            parts.append(
+                f"开宝奖励图标 亮 {len(icon_targets)}/{len(BOX_REWARD_ICON_POINTS_FRAC)} 颗"
+                f"（点 {icons_clicked} 次、到账 {icons_claimed} 颗）"
+            )
+        else:
+            # 截图/亮度量不到：退回老口径「三颗都点一下」，文案也照旧
+            parts.append(f"开宝奖励小图标 {icons_clicked} 个")
         parts.append(
             f"福袋 {bags_clicked} 个（{'有领取反馈' if popup_seen else '未见领取反馈'}）"
         )
-        parts.append(f"开宝奖励小图标 {icons_clicked} 个")
     parts.append("ESC 回日课页面（随后看板 F1 重开）")
     detail = "；".join(parts)
     if weekly_gained:

@@ -53,17 +53,30 @@ Item {
     readonly property var pools: hub.pools || []
     readonly property var recent: hub.recent || []
     readonly property var topItems: hub.top_items || []
-    readonly property var azurCapture: {
-        try { return JSON.parse(bridge.azurCaptureJson || "{}") } catch (e) { return ({}) }
-    }
-    readonly property bool azurCapturing: !!root.azurCapture.running
     readonly property var luckHead: (hub.luck && hub.luck.headline) ? hub.luck.headline : ({})
     readonly property string highLabel: hub.high_label || "5★"
     readonly property bool pageActive: bridge.currentView === "gacha"
 
+    // 蓝色星原外部悠悠采集器（用户自备 exe，本程序不提供下载）
+    property var azurYoyo: ({})
+    readonly property bool azurYoyoRunning: !!azurYoyo.running
+    readonly property bool azurYoyoBusy: !!azurYoyo.busy
+    readonly property bool azurYoyoInstalled: !!azurYoyo.installed
+
+    function refreshAzurYoyo() {
+        var raw = bridge.getAzurYoyoState()
+        try { root.azurYoyo = JSON.parse(raw || "{}") } catch (e) { root.azurYoyo = ({}) }
+        if (!root.azurYoyoBusy && azurYoyoSwitch) azurYoyoSwitch.checked = root.azurYoyoRunning
+    }
+
+    function toggleAzurYoyo(on) {
+        if (!bridge.setAzurYoyoEnabled(on)) root.refreshAzurYoyo()
+    }
+
     Component.onCompleted: {
         bridge.loadGachaHub(root.selectedGame)
         bridge.loadCredentials()
+        root.refreshAzurYoyo()
     }
 
     function categoryLabel(cat) {
@@ -352,6 +365,14 @@ Item {
         onTriggered: root.scrollToPool(targetPool, precise)
     }
 
+    Timer {
+        id: azurYoyoTimer
+        interval: 1500
+        repeat: true
+        running: root.visible && root.selectedGame === "azur_promilia"
+        onTriggered: root.refreshAzurYoyo()
+    }
+
     Connections {
         target: bridge
         function onGachaHubChanged(jsonStr) {
@@ -464,6 +485,16 @@ Item {
         onAccepted: {
             var path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\/\//, ""))
             bridge.importAzurYoyo(path)
+        }
+    }
+    FileDialog {
+        id: azurYoyoExeDialog
+        title: "选择悠悠采集器程序（自行下载，本程序不提供下载）"
+        nameFilters: ["可执行文件 (*.exe)", "所有文件 (*)"]
+        onAccepted: {
+            var path = decodeURIComponent(selectedFile.toString().replace(/^file:\/\/\//, ""))
+            bridge.setAzurYoyoExe(path)
+            root.refreshAzurYoyo()
         }
     }
 
@@ -1481,9 +1512,11 @@ Item {
                         spacing: 8
                         visible: root.selectedGame === "azur_promilia"
                         HusText {
-                            text: "蓝色星原：抽卡记录是游戏原生页面、没有可复制的记录链接，需在「管理员权限」下旁路抓包。"
-                                  + "点「开始采集」并确认 UAC 后，在游戏里打开抽卡记录页并翻到底，再点「完成入库」。"
-                                  + "\n外部悠悠采集器导出的 data.json 也可直接只读导入（本程序不下载、不代跑）。"
+                            text: "蓝色星原：抽卡记录是游戏原生页面、没有可复制的记录链接。取数请用「OCR 读屏采集」"
+                                  + "（普通权限，先让游戏停在抽卡记录页）或导入「悠悠 data.json」；"
+                                  + "提权抓包只能看到 KCP 密文、解不出记录，已停用。"
+                                  + "\n首次用 OCR 前请先导入一次悠悠 data.json 建立账号（自动带 uid）；"
+                                  + "本程序不下载、不分发外部采集器，可自行获取后在下方选择 exe 启动。"
                             font.pixelSize: root.fsPx(12)
                             color: Theme.textSecondary
                             wrapMode: Text.Wrap
@@ -1492,44 +1525,60 @@ Item {
                         RowLayout {
                             spacing: 8
                             HusButton {
-                                text: "开始采集"
-                                type: HusButton.Type_Primary
-                                enabled: !root.azurCapturing
-                                onClicked: bridge.startAzurGachaCapture()
-                            }
-                            HusButton {
-                                text: root.azurCapturing ? "完成入库" : "刷新"
-                                type: HusButton.Type_Outlined
-                                enabled: root.azurCapturing
-                                onClicked: bridge.stopAzurGachaCapture()
-                            }
-                            HusButton {
                                 objectName: "azurOcrCollectButton"
                                 text: "OCR 读屏采集"
-                                type: HusButton.Type_Outlined
-                                enabled: !root.azurCapturing
+                                type: HusButton.Type_Primary
                                 onClicked: bridge.startAzurGachaOcr()
                             }
                             HusButton {
                                 objectName: "azurYoyoImportButton"
                                 text: "导入悠悠 data.json"
                                 type: HusButton.Type_Outlined
-                                enabled: !root.azurCapturing
                                 onClicked: azurYoyoFileDialog.open()
                             }
+                        }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.hairline }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
                             HusText {
-                                text: root.azurCapturing ? (root.azurCapture.detail || "采集中…")
-                                                         : (root.azurCapture.error
-                                                            ? ("失败：" + root.azurCapture.error)
-                                                            : (root.azurCapture.total
-                                                               ? ("已入库 " + root.azurCapture.total + " 条（新增 "
-                                                                  + (root.azurCapture.inserted || 0) + "）")
-                                                               : "未开始采集"))
+                                text: "悠悠采集器（外部，自备）"
                                 font.pixelSize: root.fsPx(12)
-                                color: (root.azurCapture.error && !root.azurCapturing) ? Theme.danger : Theme.textSecondary
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
+                                font.bold: true
+                                color: Theme.text
                             }
+                            HusText {
+                                Layout.fillWidth: true
+                                text: root.azurYoyo.exe_path
+                                      || "未选择程序（本程序不提供下载，请自行获取 yoyo-gate-inner.exe）"
+                                font.pixelSize: root.fsPx(11)
+                                color: root.azurYoyoInstalled ? Theme.textSecondary : Theme.warning
+                                elide: Text.ElideMiddle
+                            }
+                            HusButton {
+                                objectName: "azurYoyoExeButton"
+                                text: "选择程序"
+                                type: HusButton.Type_Outlined
+                                enabled: !root.azurYoyoBusy && !root.azurYoyoRunning
+                                onClicked: azurYoyoExeDialog.open()
+                            }
+                            HusSwitch {
+                                id: azurYoyoSwitch
+                                objectName: "azurYoyoSwitch"
+                                text: root.azurYoyoRunning ? "运行中" : "启动"
+                                checked: root.azurYoyoRunning
+                                loading: root.azurYoyoBusy
+                                enabled: !root.azurYoyoBusy
+                                onClicked: root.toggleAzurYoyo(checked)
+                            }
+                        }
+                        HusText {
+                            text: root.azurYoyo.message
+                                  || "启动后按采集器提示在游戏里翻完抽卡记录页，空闲约 25 秒自动收尾；新生成的 data.json 会自动导入。"
+                            font.pixelSize: root.fsPx(11)
+                            color: Theme.textSecondary
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
                         }
                         HusText {
                             text: root.hub.source_note || ""

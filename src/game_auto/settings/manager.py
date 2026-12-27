@@ -27,6 +27,7 @@ LOGGER = logging.getLogger("GameAutomation")
 
 from .defaults import (
     DEFAULT_AGENT_CONFIG,
+    DEFAULT_AZUR_YOYO,
     DEFAULT_BAIJING_CAT_EXCHANGE,
     DEFAULT_GAME_SHOT,
     DEFAULT_GENSHIN_UNLOCKER,
@@ -190,6 +191,7 @@ def _default_config() -> Dict:
         "script_tools": copy.deepcopy(DEFAULT_SCRIPT_TOOLS),
         "game_shot": copy.deepcopy(DEFAULT_GAME_SHOT),
         "genshin_unlocker": copy.deepcopy(DEFAULT_GENSHIN_UNLOCKER),
+        "azur_yoyo": copy.deepcopy(DEFAULT_AZUR_YOYO),
         # Agent 本地控制面默认关闭（agent.enabled=false），开启后需重启 GUI
         "agent": copy.deepcopy(DEFAULT_AGENT_CONFIG),
         "log": {"dir": "data/logs", "file": "auto_runner.log", "backup_count": 0},
@@ -496,6 +498,11 @@ def get_genshin_unlocker_config() -> Dict:
     return load().get("genshin_unlocker", copy.deepcopy(DEFAULT_GENSHIN_UNLOCKER))
 
 
+def get_azur_yoyo_config() -> Dict:
+    """蓝色星原外部悠悠采集器配置（exe_path；不提供下载）。"""
+    return load().get("azur_yoyo", copy.deepcopy(DEFAULT_AZUR_YOYO))
+
+
 def get_log_config() -> Dict:
     cfg = load().get("log", {})
     return {
@@ -541,6 +548,10 @@ def update_script_tools_config(data: Dict) -> None:
 
 def update_genshin_unlocker_config(data: Dict) -> None:
     update_config(lambda cfg: cfg.__setitem__("genshin_unlocker", data))
+
+
+def update_azur_yoyo_config(data: Dict) -> None:
+    update_config(lambda cfg: cfg.__setitem__("azur_yoyo", data))
 
 
 def update_log_config(data: Dict) -> None:

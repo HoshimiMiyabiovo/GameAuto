@@ -213,3 +213,10 @@ DEFAULT_GENSHIN_UNLOCKER: Dict = {
     "remove_team_anim": True,      # island_lite / fufu_plugin：移除队伍打开加载条
     "game_args": "",               # 可选附加启动参数（如 -popupwindow）
 }
+
+
+# 蓝色星原外部悠悠采集器（yoyo-gate）：本仓不提供下载 / 不分发，用户自备 exe。
+# 开关（启停）是运行态，不落配置；这里只保存用户选定的程序路径。
+DEFAULT_AZUR_YOYO: Dict[str, str] = {
+    "exe_path": "",
+}

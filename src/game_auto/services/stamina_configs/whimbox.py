@@ -21,11 +21,11 @@ class WhimboxConfigAdapter(JsonConfigAdapter):
     display_name = "无限暖暖 / whimbox"
     app_key = "InfinityNikki"
     primary_file = "config"
-    extra_process_names = (
+    script_process_names = (
         "whimbox.exe",
         "whimbox_launcher.exe",
-        "X6Game-Win64-Shipping.exe",
     )
+    game_process_names = ("X6Game-Win64-Shipping.exe",)
 
     def _resolve_files(self) -> Dict[str, Path]:
         # 一条龙路径由 app_config 的 launcher 固定（whibox 的 bat 会 cd 到自己目录），

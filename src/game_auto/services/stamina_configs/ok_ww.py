@@ -17,7 +17,8 @@ class OkWwConfigAdapter(JsonConfigAdapter):
     display_name = "鸣潮 / ok-ww"
     app_key = "WutheringWaves"
     primary_file = "daily"
-    extra_process_names = ("ok-ww.exe", "Wuthering Waves.exe")
+    script_process_names = ("ok-ww.exe",)
+    game_process_names = ("Wuthering Waves.exe",)
 
     def _resolve_files(self) -> Dict[str, Path]:
         root = script_root(self.app_config, self.app_key)

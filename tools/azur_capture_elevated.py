@@ -20,7 +20,12 @@
 
 状态机
 ------
-    starting → waiting_game → capturing → decoding → done / error
+    starting → capturing → decoding → done / error
+
+现状（2026-12-27）：线上 KCP 载荷是 AES-GCM 密文，本链路没有解密层，
+收到消息也解不出记录。旧逻辑只在 records>0 时 idle_stop，于是每轮白等满
+timeout（默认 600 秒）。现在收到 KCP 消息后 ``--no-record-stop`` 秒仍为
+0 条记录就直接写 error 收尾——本脚本只用于协议诊断，取数走 OCR/悠悠导入。
 
 `--stop-file` 出现即停止采集：GUI 点「完成」时由父进程创建该文件，
 避免依赖控制台输入（提权窗口里读不到父进程的 stdin）。
@@ -44,6 +49,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 from game_auto.gacha import azur_promilia_capture as cap
 from game_auto.gacha import azur_promilia_kcp as kcp
 from game_auto.gacha import azur_promilia_sync as sync
+from game_auto.gacha import azur_promilia_job as premilia_job
 
 # 状态文件里保留多少行预览（父进程刷新 UI 够用，又不让高频小文件变大）
 PREVIEW_LIMIT = 200
@@ -101,6 +107,8 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=cap.DEFAULT_CAPTURE_TIMEOUT)
     parser.add_argument("--idle-stop", type=float, default=90.0,
                         help="连续多少秒没有新记录就自动收尾（防止忘记点完成）")
+    parser.add_argument("--no-record-stop", type=float, default=premilia_job.NO_RECORD_STOP_SEC,
+                        help="收到 KCP 消息后多少秒仍 0 条记录就报错收尾（当前载荷未解密）")
     args = parser.parse_args()
 
     out_path = Path(args.out)
@@ -141,6 +149,9 @@ def main() -> int:
     last_progress = time.time()
     last_count = -1
     idle_limit = max(10.0, float(args.idle_stop))
+    no_record_limit = max(5.0, float(args.no_record_stop))
+    first_message_at = 0.0
+    blocked_reason = ""
     try:
         while True:
             if stop_path is not None and stop_path.exists():
@@ -152,13 +163,16 @@ def main() -> int:
 
             records = kcp.collect_records(session._messages)
             count = len(records)
+            messages = len(session._messages)
+            if messages and not first_message_at:
+                first_message_at = time.time()
             if count != last_count:
                 last_count = count
                 last_progress = time.time()
 
             state.update(
                 segments_seen=session._reassembler.stats.get("segments_seen", 0),
-                messages=len(session._messages),
+                messages=messages,
                 records=count,
             )
             if session._error is not None:
@@ -169,9 +183,22 @@ def main() -> int:
             if count > 0 and time.time() - last_progress > idle_limit:
                 state["phase"] = "idle_stop"
                 break
+            blocked_reason = premilia_job.no_record_reason(
+                messages, count, first_message_at, time.time(), no_record_limit
+            )
+            if blocked_reason:
+                state.update(phase="error", error=blocked_reason)
+                write_state(out_path, **state)
+                break
             time.sleep(0.5)
     finally:
         result = session.stop()
+
+    if blocked_reason:
+        state.update(phase="error", error=blocked_reason, records=len(result.records))
+        write_state(out_path, **state)
+        print(f"ERROR: {blocked_reason}")
+        return 5
 
     state.update(phase="decoding", records=len(result.records))
     write_state(out_path, **state)

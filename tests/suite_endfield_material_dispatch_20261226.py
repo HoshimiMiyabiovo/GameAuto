@@ -561,10 +561,112 @@ def test_sold_out_card_handling():
     ok = obj._buy_all_in_shop("武陵", patterns)
     check("全程无确认按钮且无售罄证据 → FAIL 不假成功", ok is False, ok)
 
-    # D：确认购买后没等到成功弹窗（硬失败）→ 立即 FAIL
+    # D：未知 outcome（防御分支；正常流程不再产出 "failed"）→ 仍立即 FAIL
     obj, state = _harness([[name_box(x=152), name_box(x=383, y=523, w=109)]], [("failed", None)])
     ok = obj._buy_all_in_shop("武陵", patterns)
-    check("确认后没等到成功弹窗 → FAIL", ok is False and obj._bought == 0, (ok, obj._bought))
+    check("未知 outcome 走防御分支 → FAIL", ok is False and obj._bought == 0, (ok, obj._bought))
+
+    # E：确认购买两次都没成交（not_purchased）→ 跳过这张继续买下一张，收口才判 FAIL
+    # （2026-12-27 实况：一张卡点不动就把该地区剩下 7/15 项全废掉）
+    n_e = name_box(x=152)
+    scan_e = [n_e, name_box(x=383, y=523, w=109)]
+    scan_e_after = [name_box(x=152), stock0, header]
+    obj, state = _harness(
+        [scan_e, scan_e, scan_e_after],
+        [("not_purchased", scan_e), ("bought", None)],
+    )
+    ok = obj._buy_all_in_shop("武陵", patterns)
+    check("未成交 → 不中断，继续买下一张",
+          state["buy_goods"] == ["武陵刻写券", "武陵刻写券"] and obj._bought == 1, state)
+    check("未成交 → 地区收口判 FAIL（不当买完）", ok is False, ok)
+    check("未成交 → 跳过与收口都写日志",
+          any(level == "warn" and "未成交" in msg for level, msg in obj.logs)
+          and any(level == "error" and "未成交" in msg for level, msg in obj.logs), obj.logs)
+
+
+def test_buy_one_confirm_retry():
+    print("== 确认点击分段重试（2026-12-27 卡死复盘）==")
+    mod = _load_task_module()
+    cls = mod.MaterialDispatchBuyAllTask
+
+    class Good:
+        name = "蓄石秘剂"
+
+    def make(popup_seq, button_seq=(True,)):
+        obj = cls.__new__(cls)
+        obj.width, obj.height = 1920, 1080
+        obj.logs = []
+        calls = {"click": [], "popup": [], "back": 0, "shot": 0, "ocr": 0}
+        state = {"popup": list(popup_seq), "button": list(button_seq)}
+        obj.log_info = lambda m: obj.logs.append(("info", m))
+        obj.log_warning = lambda m: obj.logs.append(("warn", m))
+        obj.log_error = lambda m: obj.logs.append(("error", m))
+        obj.sleep = lambda *a, **k: None
+        obj.wait_ui_stable = lambda *a, **k: None
+        obj.box_of_screen = lambda *a, **k: "BOX"
+        obj.plus_max = lambda: True
+        obj._scan_shop_boxes = lambda: ["SCAN"]
+
+        def _back(*a, **k):
+            calls["back"] += 1
+
+        obj.back = _back
+        obj.click = lambda target: calls["click"].append(target)
+        obj.wait_feature = lambda **kw: state["button"].pop(0) if state["button"] else None
+
+        def _pop_up(**kw):
+            calls["popup"].append(kw.get("time_out"))
+            return state["popup"].pop(0) if state["popup"] else False
+
+        obj.wait_pop_up = _pop_up
+
+        def _shot(*a, **k):
+            calls["shot"] += 1
+
+        obj.screenshot = _shot
+
+        def _ocr(*a, **k):
+            calls["ocr"] += 1
+            return [_box(0, 0, "操作过快，请稍后再试", 300, 24)]
+
+        obj.ocr = _ocr
+        return obj, calls
+
+    good = Good()
+
+    # 1) 首段就等到成功弹窗：只点一次确认，不取证、不重点
+    obj, calls = make([True])
+    outcome, fresh = cls._buy_one(obj, good)
+    check("首次即成 → bought，只点一次确认且不取证",
+          outcome == "bought" and fresh is None and len(calls["click"]) == 2
+          and calls["popup"] == [mod.CONFIRM_WAIT_FIRST] and calls["shot"] == 0,
+          (outcome, calls))
+
+    # 2) 首段落空、确认按钮还在 → 先取证，再原地重点一次即成交
+    obj, calls = make([False, True], button_seq=(True, True))
+    outcome, fresh = cls._buy_one(obj, good)
+    check("首段落空 → 取证后重点一次买成",
+          outcome == "bought" and len(calls["click"]) == 3
+          and calls["popup"] == [mod.CONFIRM_WAIT_FIRST, mod.CONFIRM_WAIT_RETRY]
+          and calls["shot"] == 1 and calls["ocr"] == 1 and calls["back"] == 0,
+          (outcome, calls))
+    check("取证把游戏原话写进日志",
+          any(level == "warn" and "操作过快" in msg for level, msg in obj.logs), obj.logs)
+
+    # 3) 两次都不成交 → not_purchased，关弹窗并交回重扫结果
+    obj, calls = make([False, False], button_seq=(True, True))
+    outcome, fresh = cls._buy_one(obj, good)
+    check("两次都不成交 → not_purchased 且关弹窗重扫",
+          outcome == "not_purchased" and fresh == ["SCAN"] and calls["back"] == 1
+          and any(level == "error" and "两次" in msg for level, msg in obj.logs),
+          (outcome, calls))
+
+    # 4) 首段落空且确认按钮已消失（弹窗已关）→ 不再盲点原坐标
+    obj, calls = make([False], button_seq=(True, None))
+    outcome, fresh = cls._buy_one(obj, good)
+    check("按钮已消失 → 不重点（防点到商店列表误开卡）",
+          outcome == "not_purchased" and len(calls["click"]) == 2
+          and calls["popup"] == [mod.CONFIRM_WAIT_FIRST], (outcome, calls))
 
 
 def test_task_sync():
@@ -670,6 +772,7 @@ def main():
     test_result_marker_verification()
     test_repo_task_contract()
     test_sold_out_card_handling()
+    test_buy_one_confirm_retry()
     test_task_sync()
     test_wiring_and_registry()
     print()

@@ -388,7 +388,8 @@ def test_hub_payload_azur() -> None:
         check("总抽数 8", overview.get("total_pulls") == 8, str(overview.get("total_pulls")))
         check("出金 2", overview.get("high_rarity_count") == 2, str(overview.get("high_rarity_count")))
         check("当前最大垫数 2", overview.get("current_pity") == 2, str(overview.get("current_pity")))
-        check("有来源说明", "抓包" in str(payload.get("source_note") or ""), payload.get("source_note"))
+        source_note = str(payload.get("source_note") or "")
+        check("有来源说明（OCR/悠悠）", "OCR" in source_note or "悠悠" in source_note, source_note)
         check("mode=raw（有时间范围）", payload.get("mode") == "raw", str(payload.get("mode")))
 
         pools = {pool["pool_name"]: pool for pool in payload["pools"]}
@@ -516,6 +517,16 @@ def test_hub_other_games_unaffected() -> None:
         check("原神无蓝原来源说明", not payload.get("source_note"), str(payload.get("source_note")))
 
 
+def test_no_record_early_abort() -> None:
+    print("\n[22] 收到 KCP 消息但解不出记录：限时提前收尾")
+    check("尚无消息不提前收尾", job.no_record_reason(0, 0, 0.0, 2000.0, 20.0) == "")
+    check("有消息但未到时限不提前收尾", job.no_record_reason(5, 0, 1000.0, 1019.0, 20.0) == "")
+    reason = job.no_record_reason(171, 0, 1000.0, 1021.0, 20.0)
+    check("超时且 0 记录给可读原因", "AES-GCM" in reason and "171" in reason, reason)
+    check("提示改用 OCR/悠悠", "OCR" in reason and "悠悠" in reason, reason)
+    check("已有记录不触发提前收尾", job.no_record_reason(171, 1, 1000.0, 9999.0, 20.0) == "")
+
+
 def main() -> int:
     test_start_launches_and_writes_flags()
     test_start_rejects_uac_cancel()
@@ -538,6 +549,7 @@ def main() -> int:
     test_pool_category_by_mapping()
     test_pool_dimension_before_rename()
     test_hub_other_games_unaffected()
+    test_no_record_early_abort()
 
     print("\n" + "=" * 60)
     if FAILURES:

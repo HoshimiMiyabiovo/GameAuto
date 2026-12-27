@@ -1,0 +1,103 @@
+# 终末地 ok-ef 插件包自动发版（2026-12-27，方案 D）。
+#
+# 打 tag（v1.0.0 / v2026.12.27）→ 出包 → 建 GitHub Release 并挂上 zip。
+# ok-ef 插件页填仓库地址后，用 release tag 与已装版本比对（ok/util/version.py 的
+# compare_versions）自动提示更新；资产必须挂在公开仓库的 release 上——ok-ef 的
+# plugins.download_plugin() 只校验 https + github.com、github_release_assets() 是匿名
+# GET，私有仓库一律 401/404。
+#
+# 为什么用它而不是本机 gh：发版只需要仓库自带 GITHUB_TOKEN，本机零凭据零安装，
+# 打 tag 即发；以后加任务也只改 tools/ok_ef_tasks/build_plugin.py 的清单。
+#
+# 版本号口径：tag 去掉前缀 v 后必须能被 compare_versions 解析——1.0.0 / 2026.12.27
+# 可以，2026-12-27 不行（连字符会被当 pre/post 分隔符）。打包脚本会先校验并 exit 1，
+# 所以非法 tag 在「Build plugin package」这一步就停住，不会发出 ok-ef 判不出新旧的版本。
+name: okef-plugin-release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "插件版本（不带 v，如 1.0.0 或 2026.12.27）"
+        required: true
+        default: ""
+
+permissions:
+  contents: write # 建 release + 上传资产
+
+# 发版不自动取消：避免取消到一半留下半截 release
+concurrency:
+  group: okef-plugin-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: 打包并发版
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONIOENCODING: utf-8
+      FORCE_COLOR: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # tag 推送取 ref_name，手动触发取 inputs.version；统一去掉 v 前缀。
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}" }
+          $ver = ($raw -replace '^[vV]', '').Trim()
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            Write-Error "版本为空：tag 需形如 v1.0.0，或手动触发时填 version"
+            exit 1
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "resolved version=$ver tag=v$ver"
+
+      # 打包脚本按 ok-script 规则校验 manifest（file_name / version 可比较 /
+      # tasks=[模块,类名]），并回读 zip 自检；任一不合法即 exit 1，卡在这里不发版。
+      - name: Build plugin package
+        run: python tools/ok_ef_tasks/build_plugin.py --version ${{ steps.ver.outputs.version }} --output-dir dist
+
+      # 二次确认产物内容（与打包脚本内部自检互为兜底）：manifest 在包根、声明的任务文件都在。
+      - name: Verify package contents
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist\*.zip | Select-Object -First 1
+          if (-not $zip) { Write-Error "没有产物"; exit 1 }
+          python -c "import json,zipfile,sys;z=zipfile.ZipFile(sys.argv[1]);n=set(z.namelist());m=json.loads(z.read('manifest.json'));assert 'manifest.json' in n;assert all(f'{mod}.py' in n for mod,_ in m['tasks']),n;print('manifest ok:',json.dumps(m,ensure_ascii=False),'files:',sorted(n))" $zip.FullName
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: 终末地扩展 v${{ steps.ver.outputs.version }}
+          body: |
+            ok-ef「GameAuto 终末地扩展」插件包 v${{ steps.ver.outputs.version }}
+
+            安装：ok-ef → 插件页 → 填仓库地址 `HoshimiMiyabiovo/GameAuto` → 选本 release 的 zip 安装。
+            之后 ok-ef 会按 tag 与已装版本自动比对，有新版时提示「Update to」。
+
+            打包内容见 `tools/ok_ef_tasks/build_plugin.py` 的 `DEFAULT_TASKS`。
+          files: dist/*.zip
+          generate_release_notes: true
+          # 预发布（rc/beta/alpha）标 prerelease：ok-ef 的更新检查优先挑非 prerelease 资产。
+          prerelease: ${{ contains(steps.ver.outputs.version, 'rc') || contains(steps.ver.outputs.version, 'beta') || contains(steps.ver.outputs.version, 'alpha') }}
+
+      # 产物留档：release 发布失败或需要回取时不用重打。
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gameauto_endfield-${{ steps.ver.outputs.version }}
+          path: dist/*.zip
+          retention-days: 30

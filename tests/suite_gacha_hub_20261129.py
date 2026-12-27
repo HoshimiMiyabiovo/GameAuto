@@ -291,7 +291,8 @@ def test_record_tags():
     check("非下界", luck_tag_for_pity(75, 90) == "非", luck_tag_for_pity(75, 90))
     check("吃满硬保底=非", luck_tag_for_pity(90, 90) == "非", luck_tag_for_pity(90, 90))
     check("鸣潮 80 抽换算", luck_tag_for_pity(66, 80) == "正常" and luck_tag_for_pity(40, 80) == "欧")
-    check("终末地 99 抽换算", luck_tag_for_pity(50, 99) == "欧" and luck_tag_for_pity(62, 99) == "正常" and luck_tag_for_pity(99, 99) == "非")
+    check("终末地 99 抽换算", luck_tag_for_pity(50, 99) == "欧"
+          and luck_tag_for_pity(62, 99) == "正常" and luck_tag_for_pity(99, 99) == "非")
     check("非法输入", luck_tag_for_pity(0, 90) == "" and luck_tag_for_pity(10, 0) == "")
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -869,8 +870,6 @@ def test_qml_load():
         ]
         check("展开区无 QML 错误", len(expand_errors) == len(errors), expand_errors[len(errors):][:3])
 
-        from PySide6.QtQuick import QQuickItem
-
         def find_visual(name, node):
             hits = []
             if node is None:
@@ -910,14 +909,13 @@ def test_qml_load():
         check("池机制说明已渲染", len(notes) == 1 and "60 抽" in note_text and "80 抽" in note_text,
               note_text)
 
-        # 蓝色星原：面板与采集状态绑定必须在真引擎里实例化一次——
-        # 该面板用到了 azurCapture/azurCapturing 两个派生属性，
-        # 语法或绑定写错只有真加载才暴露（离屏加载会静默降级）。
+        # 蓝色星原：面板必须在真引擎里实例化一次——2026-12-27 起提权抓包入口
+        # 已撤下（载荷 AES-GCM 解密不了），现行入口只剩 OCR 与悠悠导入。
         root.setProperty("selectedGame", "azur_promilia")
         root.setProperty("hub", {
             "game_code": "azur_promilia", "label": "蓝色星原", "high_label": "5★",
             "pools": [], "recent": [], "top_items": [], "accounts": [], "games": [],
-            "overview": {}, "source_note": "记录来自本地 KCP 抓包（需管理员权限）。",
+            "overview": {}, "source_note": "记录来自本地 OCR 读屏采集或悠悠 data.json 导入。",
         })
         app.processEvents()
         errors_azur = [
@@ -925,8 +923,6 @@ def test_qml_load():
             if "GachaView.qml" in m or "ReferenceError" in m or "TypeError" in m
         ]
         check("蓝原面板无绑定错误", not errors_azur, errors_azur[:3])
-        check("蓝原采集状态默认未运行", root.property("azurCapturing") is False,
-              str(root.property("azurCapturing")))
         # OCR 读屏采集入口（2026-12-05）：与提权抓包互补的第二条数据源。
         # 按钮被误删/objectName 改动会让入口静默消失，这里锁住它的存在。
         ocr_buttons = find_visual("azurOcrCollectButton", scene)
@@ -935,6 +931,23 @@ def test_qml_load():
         # 按钮靠 objectName 锚定，防止改版时被顺手删掉。
         yoyo_buttons = find_visual("azurYoyoImportButton", scene)
         check("蓝原悠悠导入入口存在", len(yoyo_buttons) == 1, len(yoyo_buttons))
+        # 外部悠悠采集器（自备 exe，不提供下载）的启停开关与选程序入口
+        yoyo_switches = find_visual("azurYoyoSwitch", scene)
+        check("蓝原悠悠采集器开关存在", len(yoyo_switches) == 1, len(yoyo_switches))
+        yoyo_exe_buttons = find_visual("azurYoyoExeButton", scene)
+        check("蓝原悠悠采集器选程序入口存在", len(yoyo_exe_buttons) == 1, len(yoyo_exe_buttons))
+
+        # 已停用的提权抓包槽位：旧 QML/外部调用必须立即拒绝并指向 OCR/悠悠，
+        # 不能再拉起 600 秒的提权子进程（2026-12-27 用户实报白等）。
+        from game_auto.ui.bridge_views.gacha import GachaView
+
+        toasts: list[str] = []
+        stub = object.__new__(GachaView)
+        stub._request_toast = lambda msg, _color: toasts.append(msg)
+        GachaView.startAzurGachaCapture(stub)
+        check("蓝原提权采集槽位立即拒绝并指向 OCR/悠悠",
+              len(toasts) == 1 and "OCR" in toasts[0] and "悠悠" in toasts[0], toasts)
+        check("拒绝时不创建采集 job", getattr(stub, "_azur_job", None) is None)
     finally:
         catalog_mod.get_catalog = old_get
 

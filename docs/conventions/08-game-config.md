@@ -74,8 +74,9 @@
   可选字段为空时下拉带「(空/保持当前)」。
 - **安全规则**：只改白名单字段；写前复制到
   `storage/cache/config_backups/<game>/<file>.<时间>.bak`；同目录临时文件 +
-  `os.replace` 原子替换；脚本/游戏进程运行中拒绝写入；未知字段/越界值拒绝。
-  JSON 会按 indent=2 重排，但只影响被写的文件。
+  `os.replace` 原子替换；脚本在跑（或 GameAuto 正在执行该游戏任务）时拒绝写入，
+  **只开着游戏不锁**（2026-12-27 起 B 口径，见文末「配置写守卫 B 口径」）；
+  未知字段/越界值拒绝。JSON 会按 indent=2 重排，但只影响被写的文件。
 - **第二期（2026-10-29 已完成，见文末「刷本配置第二期」）**：崩铁 March7th
   `config.yaml`、绝区零 ZZZ OneDragon `config/01/one_dragon/charge_plan.yml`
   + `config/01/team.yml`。YAML 必须用 `ruamel.yaml` 保留注释/顺序，
@@ -325,8 +326,9 @@
   runtime_root 缺失时适配器直接报错并在页面显示错误卡，不猜路径。暴露 7 个字段
   （消耗精力作战 / 体力耗尽模式 / 体力材料 / 耗尽模式最大轮数 / 最多战斗次数 /
   作战轮数 / 作战等待秒数），`日常后领取福利` 不属于刷本，故意不暴露。
-- **进程守卫**：ok-ap 额外挡 `AzurPromilia.exe`，ok-hna 挡 `NexusAnima.exe`；
-  ok-hna 实际跑在 python 里，无法按进程名识别脚本本体，运行中写入主要靠游戏进程。
+- **进程守卫**：ok-ap 按脚本名挡 `ok-ap.exe`（游戏本体 `AzurPromilia.exe` 归
+  `game_process_names`，只开着游戏不锁）；ok-hna 跑在 python 里认不出进程名，靠
+  GameAuto 任务运行登记锁（2026-12-27 起，见文末「配置写守卫 B 口径」）。
 - **回归**：`tests/suite_stamina_configs_okap_okhna_20261205.py`（合成配置：
   两种路径解析 / 字段回显 / 下拉常量一致 / 白名单写入 / 备份 / 未知字段 /
   非法枚举 / 越界 int / 运行中拒绝 / 缺 runtime_root 报错 / 注册表 9 个）；
@@ -349,12 +351,45 @@
   `tasks/training_dungeons.py`（5 分类 21 副本），难度（`auto` 或 1-6）/倍率（`single`/`double`/`auto`）
   对齐 `tasks/training_plan.py`；`Training Select Difficulty` / `Training Max Unlocked Tier` /
   `Max Dungeon Runs`（旧链路）不暴露（需坐标或与增强字段重叠）。
-- **进程守卫**：`SilverPalaceClient-Win64-Shipping.exe`（ok-sp 实际跑在自身
-  `.venv` 的 python 里，无法按进程名识别脚本本体，运行中写入主要靠游戏进程）。
+- **进程守卫**：游戏本体 `SilverPalaceClient-Win64-Shipping.exe` 归 `game_process_names`
+  （只开着游戏不锁）；ok-sp 跑在自身 `.venv` 的 python 里认不出进程名，靠 GameAuto
+  任务运行登记锁（2026-12-27 起，见文末「配置写守卫 B 口径」）。
 - **回归**：`tests/suite_onedragon_config_page_20261221.py` 的 [8b] 段（路径解析 / 14 个开关 /
   历练字段 / 缺键默认回显 / 写入与未触碰键保持 / 非法下拉与越界与未知字段拒绝 /
   `module_close_game` 假 update_config 截获与零文件备份 / 缺 runtime_root 报错 / 运行中拒绝），
   该套件共 102 项 ALL PASS。
+
+## 配置写守卫 B 口径：只锁脚本、不锁游戏（2026-12-27）
+
+- **为什么改**：旧 `running_reason()` 把 `app_config` 里所有相关 exe（脚本 +
+  游戏 + 启动器）一视同仁按进程名扫，只开着游戏没跑脚本也会报「正在运行，请先
+  关闭脚本/游戏再改配置」；而 ok-hna / ok-sp 跑在 python 里根本认不出脚本名，
+  只能拿游戏进程当替身。
+- **新口径（用户拍板 B）**：写入前 `JsonConfigAdapter.running_reason()` 依次查：
+  1. `services/script_activity.py`：运行时在 `AutomationController.execute_task_outcome`
+     全程 `begin_task(app_key, label)` / finally `end_task(token)` 登记（覆盖 ok-hna /
+     ok-sp 等 python 脚本与所有 GameAuto 发起的任务）；启动后把本轮 `runtime_processes`
+     （脚本进程快照）与模块 runner PID 经 `track_process()` 登记为「本轮进程树」，
+     任务结束但进程成孤儿仍按 PID + 创建时间（防 PID 复用）继续锁；
+  2. 手工在 GameAuto 之外启动、能按进程名认出的脚本本体：`_script_process_names()` =
+     适配器 `script_process_names` + `app_config` 的 `script_process_name` /
+     `script_exe_path` / `launcher_options[].script_process_name|launcher(.exe)`，
+     再剔除游戏名（`game_process_names` + `game.process_name` + `_discovery.game_*`）
+     与外壳进程（`WRAPPER_PROCESS_NAMES`：python / pythonw / cmd 等）。
+- **不参与锁定**：游戏本体进程、app 级 `launcher`（可能是官方启动器 stub，如
+  `Launcher.exe`）、外壳进程名。适配器属性由 `extra_process_names` 拆成
+  `script_process_names` / `game_process_names`；ok-hna 与 ok-sp 的
+  `script_process_names` 为空（只靠任务登记锁）。
+- **已知局限**：用户在 GameAuto 之外手工启动 ok-hna / ok-sp（或 ZZZ OneDragonDirect
+  的 pythonw）这类纯 python 脚本时，按进程名认不出来，配置页不会锁；需要时在脚本
+  自带界面改，或先关掉该脚本再回页面刷新。
+- **界面**：`StaminaConfigView.qml` 文案同步为「只开着游戏不影响；关闭脚本/任务后
+  点右上角刷新重新检测」。运行时代码/QML 改动需重启 GUI 生效。
+- **回归**：`tests/suite_script_config_guard_20261227.py`（登记表 token/重入/进程树
+  活死/PID 复用；只开游戏不锁、脚本名/选项脚本/配置推导锁；同名游戏进程剔除、
+  pythonw 过滤；任务在跑 write 拒绝且文件不变、释放后可写；控制器/模块模式/QML
+  接线锚点），已登记 CI；同步更新 `suite_onedragon_config_page_20261221.py` 的
+  进程守卫断言（游戏本体归 `game_process_names`）。
 
 
 ## flow_configs 加载期 schema 校验（2026-12-12）

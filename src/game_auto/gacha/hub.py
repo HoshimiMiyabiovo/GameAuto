@@ -10,7 +10,8 @@
 
 各游戏原始解析仍留在自己的分析器里；本模块只做「取数 → 统一字段」的适配，
 不复制一套逐游戏的统计逻辑。异环走 NTE_Gacha_Exporter/塔吉多导入，
-蓝色星原走本地 KCP 旁路采集（见 gacha/azur_promilia_*.py）。
+蓝色星原走本地 OCR 读屏 / 悠悠 data.json 导入（KCP 抓包仅作协议诊断，
+见 gacha/azur_promilia_*.py）。
 """
 
 from __future__ import annotations
@@ -83,7 +84,7 @@ GACHA_GAME_DEFS: Dict[str, Dict[str, Any]] = {
         "icon_group": "nte",
     },
     "azur_promilia": {
-        # 抽卡记录来自本地 KCP 抓包（azur_promilia_capture/sync），非官方接口。
+        # 抽卡记录来自本地 OCR 读屏 / 悠悠 data.json 导入（azur_promilia_ocr/yoyo），非官方接口。
         # 保底口径：角色池 90 抽、灵子池 80 抽且不歪，取角色池作统一上限。
         "label": "蓝色星原",
         "high_rank": "5",
@@ -840,7 +841,7 @@ def _build_nte(db, uid: str) -> Dict[str, Any]:
 # ── 蓝色星原 ────────────────────────────────────────────────────
 
 def _build_azur_promilia(db, uid: str) -> Dict[str, Any]:
-    """蓝色星原：旅谣 抽卡页装配（数据源为本地 KCP 抓包入库的行）。
+    """蓝色星原：旅谣 抽卡页装配（数据源为 OCR 读屏 / 悠悠导入入库的行）。
 
     与其它游戏的口径差异：
     - 记录里 ``gacha_type`` 存的是**池显示名**、``uigf_gacha_type`` 存池号，
@@ -925,10 +926,10 @@ def _build_azur_promilia(db, uid: str) -> Dict[str, Any]:
         "azur_promilia", uid, overview_raw, pools, recent, latest, {},
     )
     payload["mode"] = "raw" if records else "empty"
-    # 抓包来源没有「官方聚合快照」，页面用 overview 就够；这里只补一个来源
+    # OCR/悠悠导入没有「官方聚合快照」，页面用 overview 就够；这里只补一个来源
     # 说明，供 UI 解释「数据是本地采集、不是官方导出」。
     payload["source_note"] = (
-        "记录来自本地 KCP 抓包（需管理员权限）；未采集到的历史不会自动补全。"
+        "记录来自本地 OCR 读屏采集或悠悠 data.json 导入；未采集到的历史不会自动补全。"
     )
     return payload
 

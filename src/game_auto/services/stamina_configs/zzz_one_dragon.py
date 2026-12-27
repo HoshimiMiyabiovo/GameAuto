@@ -158,11 +158,11 @@ class ZzzOneDragonConfigAdapter(YamlConfigAdapter):
     display_name = "绝区零 / OneDragon"
     app_key = "ZenlessZoneZero"
     primary_file = "charge"
-    extra_process_names = (
+    script_process_names = (
         "OneDragon ScriptChainer Runner.exe",
         "OneDragon-Launcher.exe",
-        "ZenlessZoneZero.exe",
     )
+    game_process_names = ("ZenlessZoneZero.exe",)
 
     def _resolve_files(self) -> Dict[str, Path]:
         root = find_one_dragon_root(self.app_config)

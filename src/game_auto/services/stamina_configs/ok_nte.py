@@ -17,7 +17,8 @@ class OkNteConfigAdapter(JsonConfigAdapter):
     display_name = "异环 / ok-nte"
     app_key = "NevernessToEverness"
     primary_file = "routine"
-    extra_process_names = ("ok-nte.exe", "HTGame.exe")
+    script_process_names = ("ok-nte.exe",)
+    game_process_names = ("HTGame.exe",)
 
     def _resolve_files(self) -> Dict[str, Path]:
         root = script_root(self.app_config, self.app_key)

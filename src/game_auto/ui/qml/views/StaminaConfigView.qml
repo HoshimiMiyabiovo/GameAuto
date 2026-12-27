@@ -410,7 +410,7 @@ Item {
                 id: tipsBody
                 anchors.fill: parent
                 anchors.margins: 10
-                text: "保存前自动备份旧文件；脚本或游戏运行中禁止写入；绝区零 OneDragon 仅支持单账户（固定 config/01）；在脚本自带界面里改过配置后，请点右上角「刷新」同步。"
+                text: "保存前自动备份旧文件；脚本在跑或 GameAuto 正在执行该游戏任务时禁止写入（只开着游戏不影响）；绝区零 OneDragon 仅支持单账户（固定 config/01）；在脚本自带界面里改过配置后，请点右上角「刷新」同步。"
                 font.pixelSize: root.fsPx(12)
                 color: Theme.textSecondary
                 wrapMode: Text.Wrap
@@ -945,7 +945,7 @@ Item {
                                 id: lockText
                                 anchors.fill: parent
                                 anchors.margins: 8
-                                text: "脚本/游戏正在运行，暂不允许修改。已经全部关闭的话，点右上角「刷新」重新检测；仍锁着说明有相关进程没退出。"
+                                text: "脚本正在运行（或 GameAuto 正在执行该游戏任务），暂不允许修改。只开着游戏不影响；关闭脚本/任务后点右上角「刷新」重新检测；仍锁着说明脚本进程没退出。"
                                 color: Theme.warning
                                 font.pixelSize: root.fsPx(12)
                                 wrapMode: Text.Wrap
@@ -1291,7 +1291,7 @@ Item {
                         text: root.activeError
                               ? "当前配置读取异常，暂不可保存"
                               : (root.activeLocked
-                                 ? "脚本/游戏正在运行中，已锁定写入"
+                                 ? "脚本或 GameAuto 任务正在运行中，已锁定写入"
                                  : (root.activeDirtyCount > 0
                                     ? "有 " + root.activeDirtyCount + " 项修改未保存（仅写入改过的字段，保存前自动备份）"
                                     : "当前配置已同步 · 保存前自动备份旧文件"))

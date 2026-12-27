@@ -156,7 +156,8 @@ class March7thConfigAdapter(YamlConfigAdapter):
     display_name = "崩铁 / March7th"
     app_key = "HonkaiStarRail"
     primary_file = "config"
-    extra_process_names = ("March7th Assistant.exe", "StarRail.exe")
+    script_process_names = ("March7th Assistant.exe",)
+    game_process_names = ("StarRail.exe",)
 
     def _resolve_files(self) -> Dict[str, Path]:
         root = find_march7th_root(self.app_config)

@@ -1,5 +1,10 @@
 """蓝色星原抽卡采集的"提权子进程 + 入库"编排层。
 
+现状（2026-12-27）：线上 KCP 载荷是 AES-GCM 密文，本链路没有解密层，
+正常流量 ``records`` 永远为 0。抽卡页已撤下提权采集入口（旧桥接槽位
+立即拒绝并提示改用 OCR/悠悠导入）；本模块保留作协议诊断与回归资产，
+当前取数走 OCR 读屏采集与悠悠 data.json 导入。
+
 为什么要单独一层
 ----------------
 采集本身（``azur_promilia_capture``）必须管理员权限才能加载 WinDivert 驱动。
@@ -65,6 +70,30 @@ TERMINAL_PHASES = frozenset({"done", "error", "stopped_by_user", "idle_stop", "c
 # 仍没有状态文件说明大概率是用户点了取消（ShellExecuteW 返回 <=32 会
 # 直接报错，不会走到这里），所以这里只做兜底。
 LAUNCH_TIMEOUT = 30.0
+
+# 收到 KCP 消息后仍解不出抽卡记录的最长等待（秒）。线上载荷是 AES-GCM 密文，
+# 没有解密层，等再久也是 0 条；2026-12-27 前 idle_stop 只在 records>0 时生效，
+# 每轮白等满 timeout=600s。工具侧用这个判定提前收尾并报可读原因。
+NO_RECORD_STOP_SEC = 20.0
+
+
+def no_record_reason(
+    messages: int,
+    records: int,
+    first_message_at: float,
+    now: float,
+    limit: float = NO_RECORD_STOP_SEC,
+) -> str:
+    """收到 KCP 消息却一直解不出记录时返回原因；否则返回空串。"""
+    if records > 0 or messages <= 0 or not first_message_at:
+        return ""
+    if now - first_message_at < limit:
+        return ""
+    return (
+        f"已收到 {messages} 条 KCP 消息但没有解出任何抽卡记录：载荷是 AES-GCM 密文，"
+        "本链路没有解密实现，继续等也不会有记录。"
+        "请改用 OCR 读屏采集或导入悠悠 data.json。"
+    )
 
 
 class AzurCaptureJobError(RuntimeError):
@@ -429,7 +458,10 @@ def import_capture_result(db, result: Dict[str, Any], uid: str, source: str = ""
         if captured == 0:
             return ImportOutcome(
                 uid=uid,
-                message="这次没抓到抽卡记录（未解密/未打开记录页），重新采集试试",
+                message=(
+                    "这次没抓到抽卡记录（KCP 载荷未解密，或没打开记录页）。"
+                    "提权抓包解不了密，请改用 OCR 读屏采集或导入悠悠 data.json"
+                ),
             )
         return ImportOutcome(uid=uid, message="采集结果结构不完整，无法入库")
 

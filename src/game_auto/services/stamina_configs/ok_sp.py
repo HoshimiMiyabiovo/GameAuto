@@ -69,7 +69,9 @@ class OkSpConfigAdapter(JsonConfigAdapter):
     display_name = "白银之城 / ok-sp"
     app_key = "SilverPalace"
     primary_file = "one_dragon"
-    extra_process_names = ("SilverPalaceClient-Win64-Shipping.exe",)
+    # ok-sp 脚本本体跑在自己的 .venv python 里，认不出进程名：靠 GameAuto 任务登记锁
+    script_process_names = ()
+    game_process_names = ("SilverPalaceClient-Win64-Shipping.exe",)
 
     def _resolve_files(self) -> Dict[str, Path]:
         app = app_section(self.app_config, self.app_key)

@@ -7,8 +7,9 @@ import os
 import threading
 from typing import Dict, Optional, Tuple
 
-from ..process_supervisor import ProcessSnapshot
+from ..process_supervisor import ProcessSnapshot, ProcessSupervisor
 from ..task_run import TaskRun
+from ...services import script_activity
 from ._deps import ac
 
 
@@ -219,6 +220,14 @@ class ModuleModeMixin:
 
         self._module_session = session
         self._module_task_result = None
+        # 配置写守卫（2026-12-27）：模块 runner 就是 ok-ww / ok-hna / ok-sp 的脚本本体
+        try:
+            script_activity.track_process(
+                getattr(self._run(), "app_name", ""),
+                ProcessSupervisor.snapshot_pid(session.pid),
+            )
+        except Exception as exc:  # noqa: BLE001 - 守卫登记失败不能拖垮模块任务
+            self.logger.debug("[%s] 登记模块 runner 进程失败（不影响任务）: %s", self._module_display, exc)
         self.logger.info(
             "[%s] 模块 runner 已启动 (PID=%s, task=%s, timeout=%ss, close_game=%s, bootstrap=%s)",
             self._module_display,

@@ -128,7 +128,7 @@ flowchart LR
         EFJ["终末地 JSON / Token"]
         NIKKI["暖暖共鸣 JSON / Pearpal"]
         NTE["异环塔吉多快照"]
-        AZUR["蓝色星原抓包"]
+        AZUR["蓝色星原 OCR / 悠悠导入"]
     end
 
     subgraph Import["导入层"]
@@ -137,7 +137,7 @@ flowchart LR
         WA["wuwa_analysis"]
         EA["endfield_analysis"]
         NF["nikki_resonance_fetch"]
-        AS["azur_promilia_sync/job"]
+        AS["azur_promilia_sync / yoyo"]
     end
 
     DB[("workflow.sqlite3<br/>gacha_imports + gacha_records")]
@@ -183,14 +183,15 @@ flowchart LR
 | `endfield_analysis.py` | 终末地 gachaData JSON | `load_endfield_gacha` / `build_overview` / `build_six_star_history` / `build_pity_analysis` |
 | `wuwa_analysis.py` | 库街区 XLSX / whimbox pool JSON | `load_wuwa_gacha` / `load_wuwa_pool_json` / `build_wuwa_*` / `db_to_wuwa_records` |
 | `sync.py` | 游戏本地缓存/日志 | `sync_hoyo_gacha`（API URL 提取）、`sync_wuwa_gacha`（elog 解密）、`sync_endfield_gacha_from_log` |
-| `catalog.py` | 米游社/库街区/终末地/异环 wiki | `Catalog` 单例、`get_catalog()`、图鉴 CDN 7 天缓存 |
+| `catalog.py` | 米哈游活动配置/观测枢、库街区、终末地官网、异环名称表/wiki、暖暖 gongeo CDN、蓝色星原 BWIKI | `Catalog` 单例、`get_catalog()`、元数据 24h 缓存（旧缓存缺蓝原桶自动单源补刷）、图标按 URL 哈希长期缓存 |
 | `luck_analysis.py` | DB 记录 | `build_hoyo_luck` / `build_wuwa_luck` / `pool_up_stats` / 欧非度 |
 | `nikki_resonance_fetch.py` | Pearpal/ClickHouse | JWT/momoToken、snappy 解码、`fetch_all_records` |
 | `nikki_resonance_analysis.py` | 共鸣 JSON | 归一化/统计 |
 | `nikki_item_catalog.py` | GitHub/jsdelivr locale JSON | item_id → 中文名/类型，7 天缓存 |
-| `azur_promilia_kcp.py` | 抓包数据 | 仅 KCP 重组 + protobuf 解码，不碰网卡/驱动 |
-| `azur_promilia_capture.py` / `_job.py` | 提权子进程 | 采集任务、文件握手、进度 |
-| `azur_promilia_ocr.py` / `_sync.py` / `_yoyo.py` | OCR/映射表/第三方工具 | 记录归一化、池分类、字段适配 |
+| `azur_promilia_kcp.py` | 抓包数据（诊断） | KCP 重组 + protobuf 解码，不碰网卡/驱动；线上载荷是 AES-GCM 密文，解不出记录 |
+| `azur_promilia_capture.py` / `_job.py` | 提权子进程（已停用） | 采集任务、文件握手、进度；2026-12-27 起仅作协议诊断，收到 KCP 消息 20 秒 0 记录即报错 |
+| `azur_promilia_ocr.py` / `_sync.py` / `_yoyo.py` | OCR/映射表/第三方工具（现行） | 记录归一化、池分类、字段适配 |
+| `azur_promilia_yoyo_runner.py` | 外部 yoyo-gate exe（自备，不提供下载） | 校验 exe、`ShellExecuteExW(runas)` 启停、监视 `data.json`（稳定两轮）后交给 `_yoyo.py` 入库 |
 
 ### 3.4 数据落库约定
 

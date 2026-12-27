@@ -97,7 +97,7 @@ class GachaView:
 
     @Slot(str)
     def importAzurYoyo(self, file_path: str):
-        """导入外部悠悠采集器导出的 data.json（只读文件，不上传/不代跑）。"""
+        """手动导入外部悠悠采集器导出的 data.json（只读文件，不上传）。"""
         if not file_path:
             self._request_toast("请选择悠悠采集器导出的 data.json", "#b04b44")
             return
@@ -133,41 +133,23 @@ class GachaView:
 
     @Slot()
     def startAzurGachaCapture(self):
-        """蓝色星原：拉起提权 KCP 采集（需用户在 UAC 弹窗里确认一次）。
+        """已停用的蓝色星原提权抓包入口（保留槽位给旧调用明确提示）。
 
-        采集期间本槽位立即返回，进度由 QTimer 轮询状态文件推送
-        ``azurGachaCapture`` 事件；用户在游戏里翻一遍抽卡记录页即可。
+        2026-12-27：KCP 载荷是 AES-GCM 密文，抓包链路没有解密层，记录永远是 0 条，
+        旧实现还要等满 600 秒超时才收尾。这里不再拉起提权子进程，直接引导到现行
+        取数路径（OCR 读屏 / 悠悠 data.json 导入）。
         """
-        if getattr(self, "_azur_job", None) is not None:
-            self._request_toast("采集已在进行中", "#b66f1f")
-            return
-        if getattr(self, "_azur_importing", False):
-            # 上一轮结果还在入库（后台线程）：此时再起一轮会两边同时写库，
-            # 也让"刚入库的记录"被下一轮覆盖，直接挡住更安全。
-            self._request_toast("上一轮结果仍在入库，请稍候", "#b66f1f")
-            return
-        try:
-            from ...gacha.azur_promilia_job import AzurCaptureJob
-
-            job = AzurCaptureJob()
-            job.start()
-        except Exception as exc:  # noqa: BLE001 - 启动失败要给可读原因
-            logger.warning("[Bridge] 蓝色星原抽卡采集启动失败: %s", exc)
-            self._request_toast(f"采集启动失败: {exc}", "#b04b44")
-            return
-        self._azur_job = job
-        timer = QTimer(self)
-        timer.setInterval(700)
-        timer.timeout.connect(self._poll_azur_gacha_capture)
-        timer.start()
-        self._azur_capture_timer = timer
-        self._request_toast("采集中：请在游戏里打开抽卡记录页并翻完", "#295d86")
+        self._request_toast(
+            "蓝色星原提权抓包解不了 KCP 密文（永远 0 条记录），已停用；"
+            "请改用「OCR 读屏采集」或「导入悠悠 data.json」",
+            "#b66f1f",
+        )
 
     @Slot()
     def startAzurGachaOcr(self):
         """蓝色星原：OCR 读屏采集抽卡历史（普通权限，无需 UAC）。
 
-        与提权抓包互补：抓包快但解不了密（AES-GCM），OCR 慢但确定。
+        现行主路径：提权抓包解不了 KCP 密文，OCR 慢但确定。
         槽位立即返回，后台线程跑「认页面 → 逐屏解析 → 翻到底 → 入库」，
         进度走 ``azurGachaOcr`` 事件。
 
@@ -186,7 +168,7 @@ class GachaView:
         uid = str((accounts[0].get("uid") if accounts else "") or "")
         if not uid:
             # OCR 读不到 player_id，没有 uid 就无法确定入库账号。
-            self._request_toast("请先用抓包采集一次（自动取 uid），或手工配置账号", "#b66f1f")
+            self._request_toast("请先导入悠悠 data.json 建立账号（自动带 uid），再跑 OCR 采集", "#b66f1f")
             return
         self._azur_ocr_running = True
         threading.Thread(
@@ -252,125 +234,198 @@ class GachaView:
 
     @Slot()
     def stopAzurGachaCapture(self):
-        """请求结束采合并立刻入库（用户点「完成」）。"""
-        job = getattr(self, "_azur_job", None)
-        if job is None:
-            return
-        job.request_stop()
-        self._request_toast("正在收尾采集…", "#295d86")
+        """已停用入口的兼容槽位：没有可停止的提权进程，不做事。"""
 
-    @Slot()
-    def _poll_azur_gacha_capture(self):
-        """QTimer 驱动：读进度、结束则入库并刷新抽卡页。
+    # ── 蓝色星原外部悠悠采集器（自备 exe，不提供下载） ──────────────
 
-        失败/结束都要**停掉 timer 并清空 job**，否则下一轮启动会被
-        「采集已在进行中」挡住，且 timer 会一直空转。
-        """
-        job = getattr(self, "_azur_job", None)
-        if job is None:
-            self._stop_azur_timer()
-            return
+    @Slot(result=str)
+    def getAzurYoyoState(self) -> str:
+        """外部悠悠采集器状态 JSON（开关/路径/进度轮询用）。"""
         try:
-            progress = job.poll()
-        except Exception as exc:  # noqa: BLE001 - 轮询异常不该打穿 UI
-            logger.warning("[Bridge] 蓝色星原抽卡采集轮询失败: %s", exc)
-            progress = None
-        if progress is not None and progress.running:
-            self.emit_event(
-                "azur_gacha_capture",
-                payload={
-                    "running": True,
-                    "phase": progress.phase,
-                    "detail": progress.detail,
-                    "segments": progress.segments,
-                    "messages": progress.messages,
-                    "records": progress.records,
-                },
-            )
-            return
-        self._stop_azur_timer()
-        self._azur_job = None
-        if progress is None:
-            self.emit_event(
-                "azur_gacha_capture",
-                payload={"running": False, "error": "采集轮询失败，请重试"},
-            )
-            return
-        result = progress.result or {}
-        if progress.error or str(result.get("phase") or "") == "error":
-            message = progress.error or str(result.get("error") or "采集失败")
-            self.emit_event(
-                "azur_gacha_capture",
-                payload={"running": False, "error": message, "phase": progress.phase},
-            )
-            self._request_toast(f"蓝色星原抽卡采集失败: {message}", "#b04b44")
-            return
-        self._import_azur_capture_result(result)
+            from ...gacha.azur_promilia_yoyo_runner import AzurYoyoError, validate_exe
+            from ...settings import manager as cm
 
-    def _stop_azur_timer(self):
-        timer = getattr(self, "_azur_capture_timer", None)
-        if timer is not None:
+            exe_path = str((cm.get_azur_yoyo_config() or {}).get("exe_path") or "")
+            installed = False
+            if exe_path:
+                try:
+                    validate_exe(exe_path)
+                    installed = True
+                except AzurYoyoError:
+                    installed = False
+            runner = getattr(self, "_azur_yoyo_runner", None)
+            return json.dumps({
+                "exe_path": exe_path,
+                "installed": installed,
+                "running": bool(runner is not None and runner.running),
+                "busy": bool(getattr(self, "_azur_yoyo_busy", False)),
+                "message": str(getattr(self, "_azur_yoyo_message", "") or ""),
+            }, ensure_ascii=False)
+        except Exception as exc:  # noqa: BLE001 - 状态查询失败不该打穿 QML
+            logger.warning("[Bridge] 读取蓝色星原悠悠采集器状态失败: %s", exc)
+            return json.dumps({"running": False, "busy": False, "installed": False,
+                               "error": str(exc)}, ensure_ascii=False)
+
+    @Slot(str, result=bool)
+    def setAzurYoyoExe(self, file_path: str) -> bool:
+        """保存用户自备的悠悠采集器 exe 路径（不下载、不校验来源）。"""
+        try:
+            from ...gacha.azur_promilia_yoyo_runner import validate_exe
+            from ...settings import manager as cm
+
+            runner = getattr(self, "_azur_yoyo_runner", None)
+            if runner is not None and runner.running:
+                self._request_toast("请先停止当前悠悠采集器再更换程序", "#b66f1f")
+                return False
+            exe = validate_exe(file_path)
+            cm.update_azur_yoyo_config({"exe_path": str(exe)})
+            self._azur_yoyo_message = ""
+            logger.info("[Bridge] 蓝色星原悠悠采集器路径已保存")
+            self._request_toast("已保存悠悠采集器程序（本程序不提供下载）", "#3b7d3b")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[Bridge] 保存蓝色星原悠悠采集器路径失败: %s", exc)
+            self._request_toast(f"保存悠悠采集器程序失败：{exc}", "#b04b44")
+            return False
+
+    @Slot(bool, result=bool)
+    def setAzurYoyoEnabled(self, enabled: bool) -> bool:
+        """启停外部悠悠采集器；只拉起用户自己提供的 exe（不提供下载）。"""
+        if getattr(self, "_azur_yoyo_busy", False):
+            self._request_toast("悠悠采集器正在处理，请稍候", "#b66f1f")
+            return False
+        if enabled:
+            if getattr(self, "_azur_yoyo_runner", None) is not None:
+                self._request_toast("悠悠采集器仍在运行或收尾，请稍候", "#b66f1f")
+                return False
             try:
-                timer.stop()
-                timer.deleteLater()
-            except Exception:  # noqa: BLE001 - Qt 对象生命周期竞态，忽略即可
-                pass
-        self._azur_capture_timer = None
+                from ...gacha.azur_promilia_yoyo_runner import validate_exe
+                from ...settings import manager as cm
 
-    def _import_azur_capture_result(self, result: dict):
-        """把采集结果入库并刷新抽卡页（后台线程，避免 DB 写卡住 UI）。
-
-        ``poll`` 在 QTimer 主线程里跑，入库可能是几千行 + 磁盘写；重活必须
-        挪到线程，事件用 ``emit_event`` 回主线程（bridge 保证跨线程排队）。
-        """
-        self._azur_importing = True
+                exe = validate_exe((cm.get_azur_yoyo_config() or {}).get("exe_path") or "")
+            except Exception as exc:  # noqa: BLE001 - 缺程序给可读提示
+                self._request_toast(str(exc), "#b66f1f")
+                return False
+            self._azur_yoyo_busy = True
+            self._azur_yoyo_message = "正在启动悠悠采集器…"
+            threading.Thread(
+                target=self._start_azur_yoyo_worker,
+                args=(str(exe),),
+                name="AzurYoyoStart",
+                daemon=True,
+            ).start()
+            return True
+        runner = getattr(self, "_azur_yoyo_runner", None)
+        if runner is None:
+            return True
+        stop_event = getattr(self, "_azur_yoyo_stop", None)
+        if stop_event is not None:
+            stop_event.set()
+        self._azur_yoyo_busy = True
+        self._azur_yoyo_message = "正在停止悠悠采集器…"
         threading.Thread(
-            target=self._run_azur_import,
-            args=(result,),
-            name="AzurGachaImport",
+            target=self._stop_azur_yoyo_worker,
+            args=(runner,),
+            name="AzurYoyoStop",
             daemon=True,
         ).start()
+        return True
 
-    def _run_azur_import(self, result: dict):
+    def _start_azur_yoyo_worker(self, exe_path: str) -> None:
+        """启动采集器后留在本线程监视 data.json，直到停止或进程自行退出。"""
+        from ...gacha.azur_promilia_yoyo_runner import AzurYoyoRunner
+
+        stop_event = threading.Event()
+        runner = None
         try:
-            from ...gacha.azur_promilia_job import import_capture_result
+            runner = AzurYoyoRunner(exe_path)
+            ok, message = runner.start()
+            if not ok:
+                self._azur_yoyo_message = message
+                self._request_toast(f"悠悠采集器启动失败：{message}", "#b04b44")
+                return
+            self._azur_yoyo_runner = runner
+            self._azur_yoyo_stop = stop_event
+            self._azur_yoyo_busy = False
+            self._azur_yoyo_message = "运行中：请在游戏里翻完抽卡记录页，空闲约 25 秒自动收尾"
+            logger.info("[Bridge] 已拉起蓝色星原悠悠采集器: pid=%s", runner.pid)
+            self._request_toast("悠悠采集器已启动：请在游戏里翻完抽卡记录页", "#295d86")
+            self._monitor_azur_yoyo(runner, stop_event)
+        except Exception as exc:  # noqa: BLE001 - 外挂启动失败要可读
+            logger.exception("[Bridge] 启动蓝色星原悠悠采集器失败")
+            self._azur_yoyo_message = f"启动失败：{exc}"
+            self._request_toast(f"悠悠采集器启动失败：{exc}", "#b04b44")
+        finally:
+            self._azur_yoyo_busy = False
+            if runner is not None and self._azur_yoyo_runner is runner and not runner.running:
+                self._azur_yoyo_runner = None
+
+    def _monitor_azur_yoyo(self, runner, stop_event) -> None:
+        """轮询 data.json（稳定两轮）→ 自动导入；采集器自行退出后收尾。"""
+        exit_checks = 0
+        while not stop_event.is_set():
+            data_path = runner.poll_new_data()
+            if data_path is not None:
+                self._auto_import_azur_yoyo_data(runner, data_path)
+                continue
+            if runner.running:
+                exit_checks = 0
+            else:
+                exit_checks += 1
+                if exit_checks >= 3:
+                    break
+            stop_event.wait(0.8)
+        if stop_event.is_set():
+            return
+        if self._azur_yoyo_runner is runner:
+            self._azur_yoyo_runner = None
+        if getattr(self, "_azur_yoyo_stop", None) is stop_event:
+            self._azur_yoyo_stop = None
+        if str(getattr(self, "_azur_yoyo_message", "")).startswith("运行中"):
+            self._azur_yoyo_message = "采集器已结束；未发现新的 data.json"
+
+    def _auto_import_azur_yoyo_data(self, runner, data_path) -> None:
+        """把采集器新写出的 data.json 入库；失败只提示不重试（防半截文件刷屏）。"""
+        try:
+            from ...gacha.azur_promilia_yoyo import import_yoyo_file
 
             db = self._get_preference_db()
-            outcome = import_capture_result(db, result, str(result.get("uid") or ""))
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("[Bridge] 蓝色星原抽卡入库失败")
-            self.emit_event(
-                "azur_gacha_capture",
-                payload={"running": False, "error": f"入库失败: {exc}"},
-            )
-            self._request_toast(f"蓝色星原抽卡入库失败: {exc}", "#b04b44")
-            self._azur_importing = False
+            uid, stats, total = import_yoyo_file(db, str(data_path))
+        except Exception as exc:  # noqa: BLE001 - 坏文件不重试、要把原因显示出来
+            runner.mark_data_handled(data_path)
+            logger.warning("[Bridge] 蓝色星原悠悠 data.json 自动导入失败: %s", exc)
+            self._azur_yoyo_message = f"自动导入失败：{exc}"
+            self._request_toast(f"悠悠 data.json 自动导入失败：{exc}", "#b04b44")
             return
-        self._azur_importing = False
-        if not outcome.imported:
-            self.emit_event(
-                "azur_gacha_capture",
-                payload={
-                    "running": False,
-                    "error": outcome.message,
-                    "records": int(result.get("records") or 0),
-                },
-            )
-            self._request_toast(outcome.message or "未采集到记录", "#b66f1f")
-            return
-        self.emit_event(
-            "azur_gacha_capture",
-            payload={
-                "running": False,
-                "uid": outcome.uid,
-                "total": outcome.total,
-                "inserted": outcome.inserted,
-                "updated": outcome.updated,
-                "summary": outcome.summary,
-            },
+        runner.mark_data_handled(data_path)
+        message = (
+            f"悠悠 data.json 已自动导入：共 {total} 条，"
+            f"新增 {stats['inserted_count']}，更新 {stats['updated_count']}"
         )
-        self._request_toast(outcome.message, "#2f7d4a")
+        logger.info(
+            "[Bridge] 蓝色星原悠悠采集器自动导入完成: uid=%s total=%d inserted=%d updated=%d",
+            uid, total, stats["inserted_count"], stats["updated_count"],
+        )
+        self._azur_yoyo_message = message
+        self._request_toast(message, "#2f7d4a")
         self.loadGachaHub("azur_promilia")
+
+    def _stop_azur_yoyo_worker(self, runner) -> None:
+        try:
+            ok, message = runner.stop()
+        except Exception as exc:  # noqa: BLE001
+            ok, message = False, str(exc)
+        finally:
+            if self._azur_yoyo_runner is runner:
+                self._azur_yoyo_runner = None
+            self._azur_yoyo_stop = None
+            self._azur_yoyo_busy = False
+        if ok:
+            self._azur_yoyo_message = "已停止"
+            self._request_toast("悠悠采集器已停止", "#3b7d3b")
+        else:
+            self._azur_yoyo_message = message
+            self._request_toast(message, "#b66f1f")
 
     @Slot()
     def loadWuwaGacha(self):

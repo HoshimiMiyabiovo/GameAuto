@@ -27,7 +27,8 @@ class BetterGIConfigAdapter(JsonConfigAdapter):
     display_name = "原神 / BetterGI"
     app_key = "GenshinImpact"
     primary_file = "onedragon"
-    extra_process_names = ("BetterGI.exe", "YuanShen.exe")
+    script_process_names = ("BetterGI.exe",)
+    game_process_names = ("YuanShen.exe",)
 
     def _resolve_files(self) -> Dict[str, Path]:
         root = script_root(self.app_config, self.app_key)

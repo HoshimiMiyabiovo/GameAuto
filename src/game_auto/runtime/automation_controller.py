@@ -87,6 +87,7 @@ from .task_run import (
     TaskRun,
 )
 from .window_detector import WindowDetector  # noqa: F401 - 供探测经门面读取
+from ..services import script_activity
 from ..services.utils import get_saved_script_choice
 from ..settings import (
     CHECK_INTERVAL,  # noqa: F401 - 供监控经门面读取
@@ -603,6 +604,11 @@ class AutomationController(
                 module_info=dict(run.module_info),
             )
 
+        # 配置写守卫（2026-12-27）：任务全程登记「该 app 的脚本任务在跑」，让
+        # 一条龙配置页锁写入（ok-hna / ok-sp 这类 python 脚本按进程名认不出来）
+        activity_token = script_activity.begin_task(
+            app_name, label=f"{game_display} · {script_display}"
+        )
         try:
             for mon_name, mon in (monitors or {}).items():
                 if mon is not None:
@@ -737,6 +743,16 @@ class AutomationController(
                         logger=self.logger,
                     )
 
+            # 本轮拉起的脚本进程登记给配置写守卫：任务结束后若成孤儿仍能锁住配置
+            try:
+                for snapshot in run.runtime_processes.values():
+                    if isinstance(snapshot, ProcessSnapshot):
+                        script_activity.track_process(app_name, snapshot)
+                if script_pid:
+                    script_activity.track_process(app_name, ProcessSupervisor.snapshot_pid(script_pid))
+            except Exception as exc:  # noqa: BLE001 - 守卫登记失败不能拖垮任务
+                self.logger.debug("[%s] 登记本轮脚本进程失败（不影响任务）: %s", game_display, exc)
+
             self._click_game_window_after_launch(launch_config, game_display)
 
             settled = self._run_post_launch_hooks(
@@ -793,6 +809,7 @@ class AutomationController(
                 self.logger.debug("[%s] 清除线程心跳挂载失败: %s", game_display, exc)
             # ExitStack 逆序拆掉全部任务级监控器/守卫与模块 runner 会话
             run.close()
+            script_activity.end_task(activity_token)
             if self._current_run is run:
                 self._current_run = None
             _elapsed = int(time.time() - run.launch_started_at) if run.launch_started_at else 0

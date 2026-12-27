@@ -23,7 +23,15 @@
 - **显示方向**：各 `_records_*` / `_sort_records` 一律先按真实抽序升序算垫数与
   逐条标签，`build_high_rarity_records` 末尾过滤最高星后整体 `reverse()` 成新→旧。
 
-### 蓝色星原抽卡记录采集（2026-12-05 落地，链路与坑）
+### 蓝色星原抽卡记录采集（提权抓包 2026-12-05 落地，**2026-12-27 停用**）
+
+> **2026-12-27 停用**：用户实报「提权采集怎么这么菜/这么久」后复核——线上 KCP
+> 载荷是 AES-GCM 密文，抓包链路没有解密层，`records` 永远 0；旧脚本 `idle-stop`
+> 只在 `records > 0` 时生效，所以每轮白等满 600 秒才收尾。抽卡页已撤下「开始采集 /
+> 完成入库」按钮与采集状态，桥接旧槽位立即拒绝并提示改用 OCR/悠悠导入；
+> `capture/job/kcp` 与 `tools/azur_capture_elevated.py` 只保留作协议诊断与回归资产
+> （收到 KCP 消息 20 秒仍 0 条记录即报错收尾）。**现行取数见下方「OCR 读屏采集」与
+> 「悠悠 data.json 导入」两节**。
 
 抽卡记录是**游戏原生 UI**，没有 authkey 链接、没有 HTTP 接口，协议是 KCP over
 UDP 2001 上的 `manjuu/gate/v3` 加密通道（详见
@@ -37,9 +45,9 @@ UDP 2001 上的 `manjuu/gate/v3` 加密通道（详见
 | 采集 | `gacha/azur_promilia_capture.py` | WinDivert 旁路，**强制 recv→send 回注** |
 | 提权 | `tools/azur_capture_elevated.py` | 管理员子进程，状态机写文件；全量行写 `*.rows.jsonl` |
 | 编排 | `gacha/azur_promilia_job.py` | 起子进程、轮询状态、读回行、入库（uid 解析） |
-| 展示 | `gacha/hub.py` / `GachaView.qml` | 蓝原装配分支 + 采集面板 |
+| 展示 | `gacha/hub.py` / `GachaView.qml` | 蓝原装配分支 + OCR/悠悠入口（提权采集面板已撤下） |
 
-**必须记住的四条口径**：
+**历史口径（提权抓包链路，仅诊断代码仍遵守）**：
 
 1. **uid 只从记录里取**：`GachaRecord.player_id`（回包字段 1）是唯一「从协议
    直采」的身份来源。抓包侧不读账号配置；一条都没有时**拒写**而不是造一个
@@ -56,12 +64,11 @@ UDP 2001 上的 `manjuu/gate/v3` 加密通道（详见
 保底：角色池 90、灵子池 80（灵子池不歪）。灵子池判定先用映射表大类，
 未登记的池才退回「池名含灵子」。
 
-实机注意：采集需要管理员权限（WinDivert 驱动），主进程非管理员时由
-`ShellExecuteW(runas)` 只把采集这一件事提权，采完即退出、权限不外溢。
-玩家需要在游戏里打开抽卡记录页并翻到底，服务端只按 category 分页下发。
+历史实机注意（已不适用）：提权只用于加载 WinDivert 驱动，采完即退出、权限不外溢；
+但载荷解不了密，服务端按 category 分页下发的密文对现有代码无用。
 
 回归：`tests/suite_azur_gacha_kcp_20261205.py`（协议/映射，26 组）+
-`tests/suite_azur_gacha_job_20261205.py`（编排/装配，19 组）。
+`tests/suite_azur_gacha_job_20261205.py`（编排/装配，22 组）。
 
 ### OCR 读屏采集（2026-12-05 落地，第二条数据源）
 
@@ -89,8 +96,8 @@ UDP 2001 上的 `manjuu/gate/v3` 加密通道（详见
    比次高者高 ≥0.08」；分不出选中态返回空串并跳过该屏的池归属——
    用错池号会让垫数跨池串味，比少采更糟。
 5. **uid 必须由调用方给**：OCR 读不到 `player_id`。缺 uid 直接失败，
-   **不编 uid**（与抓包链路口径一致）。UI 从账号列表取第一个，没有就提示
-   先跑一次抓包。
+   **不编 uid**。UI 从账号列表取第一个，没有就提示先导入一次悠悠 data.json
+   建立账号（自动带 uid）——提权抓包解不了密、拿不到记录，不能再让人先跑抓包。
 
 翻页：逐格发滚轮（`pyautogui.scroll(-1)` 之间留 80ms，Unity 逐帧吃事件，
 一次性发 delta 会整段被吞）、**方向为负（向下 = 更早）**、用「文本集合签名」
@@ -104,12 +111,24 @@ UDP 2001 上的 `manjuu/gate/v3` 加密通道（详见
 回归：`tests/suite_azur_gacha_ocr_20261205.py`（12 组 50 项，含端到端写临时库
 与幂等、HUD 拒采、池标签歧义拒猜、跨年时间推断）。
 
-### 悠悠 data.json 导入（2026-12-06 落地，第三条数据源）
+### 悠悠采集器与 data.json 导入（2026-12-06 落地；2026-12-27 加自备 exe 启停开关）
 
 外部悠悠采集器（`yoyo-gate`，闭源、带 WinDivert、需管理员）在用户本机采完后
-会导出 `yoyo-data` v2 JSON。本仓**只读文件**：不下载、不缓存、不打包、不代跑，
-也不把它的二进制放进仓库（无 LICENSE）。入口是抽卡页「导入悠悠 data.json」
-（`azurYoyoImportButton`）→ `bridge.importAzurYoyo` → `gacha/azur_promilia_yoyo.py`。
+会导出 `yoyo-data` v2 JSON。**本仓不下载、不缓存、不打包、不分发它的二进制**
+（无 LICENSE）；用户自行获取 `yoyo-gate-inner.exe`（推荐），在抽卡页蓝原面板
+「选择程序」选定后，用同一行的开关启停（`getAzurYoyoState` /
+`setAzurYoyoEnabled` / `setAzurYoyoExe`）。开关是运行态：启动走
+`ShellExecuteExW(runas)`（需要管理员，弹一次 UAC），**只按自己拿到的 PID 停止**，
+不按进程名扫杀；`exe_path` 存 `app_config.azur_yoyo.exe_path`。
+
+程序工作目录固定为 exe 目录，监视新写出的 `data.json`：**启动前已有旧文件
+不计入本次**，新文件连续两轮快照一致（约 0.8 秒稳定）才自动导入，导入成功/
+明确失败后推进基线，不会重复导入；采集器自行退出后开关自动回到停止态。
+实现见 `gacha/azur_promilia_yoyo_runner.py`（纯逻辑，可注入 launcher/存活/终止
+函数，回归 `tests/suite_azur_yoyo_gate_20261227.py`）。
+
+手动导入入口仍在：抽卡页「导入悠悠 data.json」（`azurYoyoImportButton`）→
+`bridge.importAzurYoyo` → `gacha/azur_promilia_yoyo.py`。
 
 **三条口径**（都来自实机 61 抽校验）：
 
@@ -129,6 +148,7 @@ UDP 2001 上的 `manjuu/gate/v3` 加密通道（详见
 实机校验：61 抽 / 5 批次 / 3 个池 / 2 个五星，30 个物品 ID 全部命中映射表
 （resource_version 2302423）。回归：`tests/suite_azur_yoyo_import_20261206.py`
 （校验/合成键/分类池名/回填/未知回退/时间口径/重复导入只更新）。
+此外它是 OCR 的 uid 前置：先在账号列表里有一个来自悠悠导入的账号，OCR 才能入库。
 
 ### 抽卡页「歪/中」判定口径（2026-12-06 补终末地）
 

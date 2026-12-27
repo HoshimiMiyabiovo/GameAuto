@@ -234,6 +234,11 @@ class UiBridge(
         self._azur_capture_timer = None
         # 采集结果的后台入库是否还在跑（防两轮同时写库）
         self._azur_importing = False
+        # 蓝色星原外部悠悠采集器（自备 exe）运行态
+        self._azur_yoyo_runner = None
+        self._azur_yoyo_stop = None
+        self._azur_yoyo_busy = False
+        self._azur_yoyo_message = ""
         self._wuwa_gacha_json = "{}"
         self._wuwa_daily_json = "{}"
         self._endfield_gacha_json = "{}"

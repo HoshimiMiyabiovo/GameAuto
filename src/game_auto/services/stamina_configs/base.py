@@ -4,7 +4,8 @@
 - 各脚本的配置格式/路径都不同，但 GameAuto 只想暴露统一的字段（刷什么、次数、
   队伍、树脂策略），QML 不应该知道某个脚本的 JSON 路径；
 - 第三方配置里有大量 GameAuto 不关心的键、注释和顺序，必须只改白名单字段，
-  写入前备份、原子替换，脚本/游戏运行中拒绝写入，避免写坏配置。
+  写入前备份、原子替换；脚本在跑（或 GameAuto 正在跑该游戏任务）时拒绝写入，
+  避免写坏配置 / 改完被脚本覆盖；只开着游戏不影响修改。
 
 数据流：
     app_config.json（脚本安装路径） → adapter._resolve_files()
@@ -186,7 +187,12 @@ class JsonConfigAdapter:
     display_name = ""
     app_key = ""
     primary_file = ""
-    extra_process_names: Tuple[str, ...] = ()
+    # 写配置守卫（2026-12-27 起 B 口径）：只锁「脚本在跑」，只开着游戏不锁。
+    # script_process_names：能按进程名直接认出的脚本本体（手工启动也能挡）；
+    # game_process_names：本游戏进程名，仅用于从 app_config 推导进程名时剔除同名项
+    # （如 ok-hna 的 NexusAnima.exe 同时被记成 script_process_name / 游戏进程）。
+    script_process_names: Tuple[str, ...] = ()
+    game_process_names: Tuple[str, ...] = ()
 
     def __init__(
         self,
@@ -211,39 +217,78 @@ class JsonConfigAdapter:
         app = (apps or {}).get(self.app_key)
         return app if isinstance(app, dict) else {}
 
-    def _process_names(self) -> Tuple[str, ...]:
+    @staticmethod
+    def _is_wrapper_name(name: str) -> bool:
+        """外壳进程（python / cmd 等）不能按名字当脚本本体，否则任何 python 都误锁。"""
+        try:
+            from ...settings.discovery import WRAPPER_PROCESS_NAMES
+        except Exception:
+            WRAPPER_PROCESS_NAMES = frozenset({"cmd.exe", "python.exe", "pythonw.exe"})
+        return name.lower() in WRAPPER_PROCESS_NAMES
+
+    def _game_process_names(self) -> Tuple[str, ...]:
         app = self._app()
         disc = app.get("_discovery") if isinstance(app.get("_discovery"), dict) else {}
-        names: set[str] = set(self.extra_process_names)
+        game_cfg = app.get("game") if isinstance(app.get("game"), dict) else {}
+        names: set[str] = {Path(str(n)).name.lower() for n in self.game_process_names if n}
         for container in (app, disc):
-            for key in ("script_process_name", "game_process_name"):
+            for key in ("game_process_name", "game_exe_path"):
                 value = container.get(key)
-                if value:
-                    names.add(Path(str(value)).name)
-            for key in ("script_exe_path", "game_exe_path", "launcher"):
-                value = container.get(key)
-                if value and str(value).lower().endswith(".exe"):
-                    names.add(Path(str(value)).name)
+                if value and (key == "game_process_name" or str(value).lower().endswith(".exe")):
+                    names.add(Path(str(value)).name.lower())
+        if game_cfg.get("process_name"):
+            names.add(Path(str(game_cfg.get("process_name"))).name.lower())
+        return tuple(sorted(n for n in names if n and not self._is_wrapper_name(n)))
+
+    def _script_process_names(self) -> Tuple[str, ...]:
+        """可由进程名直接认出的脚本本体（不含游戏/启动器/外壳进程）。"""
+        app = self._app()
+        disc = app.get("_discovery") if isinstance(app.get("_discovery"), dict) else {}
+        game_names = set(self._game_process_names())
+        names: set[str] = {Path(str(n)).name.lower() for n in self.script_process_names if n}
+        for container in (app, disc):
+            value = container.get("script_process_name")
+            if value:
+                names.add(Path(str(value)).name.lower())
+            value = container.get("script_exe_path")
+            if value and str(value).lower().endswith(".exe"):
+                names.add(Path(str(value)).name.lower())
         for opt in app.get("launcher_options") or []:
             if not isinstance(opt, dict):
                 continue
-            for key in ("script_process_name", "launcher"):
-                value = opt.get(key)
-                if value and str(value).lower().endswith(".exe"):
-                    names.add(Path(str(value)).name)
-        return tuple(sorted({n.lower() for n in names if n}))
+            value = opt.get("script_process_name")
+            if value:
+                names.add(Path(str(value)).name.lower())
+            value = opt.get("launcher")
+            if value and str(value).lower().endswith(".exe"):
+                names.add(Path(str(value)).name.lower())
+        # app 级 launcher 不参与：它可能是官方启动器 stub（Launcher.exe），开着不该锁
+        return tuple(
+            sorted(n for n in names if n and n not in game_names and not self._is_wrapper_name(n))
+        )
 
     def running_reason(self) -> str:
-        if not self._process_names():
+        """脚本在跑（或 GameAuto 正在跑该游戏任务）返回原因；只开着游戏返回空串。"""
+        # ① GameAuto 任务运行状态 + 本轮亲手拉起的脚本/runner 进程（覆盖 python 脚本）
+        try:
+            from ..script_activity import busy_reason
+
+            reason = busy_reason(self.app_key)
+            if reason:
+                return reason
+        except Exception as exc:
+            LOGGER.debug("[刷本配置] 查询运行时任务状态失败（继续按进程名检查）: %s", exc)
+        # ② 手工在 GameAuto 之外启动、且能按名字认出的脚本本体
+        wanted = set(self._script_process_names())
+        if not wanted:
             return ""
         try:
             import psutil
 
-            wanted = set(self._process_names())
             for proc in psutil.process_iter(["name"]):
                 name = str((proc.info or {}).get("name") or "").lower()
                 if name and name in wanted:
-                    return f"{name} 正在运行，请先关闭脚本/游戏再改配置"
+                    return f"{name} 正在运行，请先关闭脚本再改配置"
         except Exception as exc:
             LOGGER.debug("[刷本配置] 检查进程失败（按未运行处理）: %s", exc)
         return ""

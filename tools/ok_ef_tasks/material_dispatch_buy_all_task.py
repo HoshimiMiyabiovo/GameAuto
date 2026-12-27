@@ -18,7 +18,14 @@
 - 点开卡片没出现确认购买按钮时：先用重扫结果复核该卡是否已售罄（库存 0/售罄标记）
   → 是则记跳过继续买下一张；没读到售罄证据则记「未能确认可购」继续试别的卡，
   但该地区收口时仍判 FAIL（可能调度券不足，不把没买成当买完）；
-- 一个地区失败仍继续另一个地区，只有两个地区都无剩余目标且无未确认可购卡才 SUCCESS。
+- 点「确认购买」后没等到成功弹窗（2026-12-27 复盘）：实况是「点了既不弹成功窗、也不关
+  购买弹窗、调度券一分没扣」，同一坐标前 5 笔都成、第 6 笔没反应 —— 偶发丢点击和游戏侧
+  静默拒绝都是这个现象。所以先复核购买弹窗和确认按钮是否还在，还在就**原地再点一次**
+  （间隔 ~1s）；两次都等不到才判「未成交」，立即截图 + 整屏 OCR 把游戏原话写进日志
+  （toast 只留 2~3 秒，等满 15 秒再取证就什么都没有），然后跳过这张卡继续买下一张；
+  该地区收口时把未成交张数计进 FAIL，让下批重试——不再一张卡没点动就废掉整区剩余项目；
+- 一个地区失败仍继续另一个地区，只有两个地区都无剩余目标、无未确认可购卡、无未成交卡
+  才 SUCCESS。
 
 结果标记：`MaterialDispatchBuyAllTask:MaterialDispatchResult:SUCCESS/FAIL`。
 ok-ef 的 -e 单次任务失败也会以 0 退出并打印 Successfully Executed Task，
@@ -104,6 +111,23 @@ CARD_MARK_ABOVE_FRAC = 0.28
 CARD_MARK_BELOW_FRAC = 0.06
 # 单地区最多跳过（售罄/不可购）次数，防重复点同一张卡造成死循环。
 MAX_SKIPS_PER_AREA = 60
+# 点「确认购买」后等成功弹窗的分段超时（秒），2026-12-27 卡死复盘后定：
+# 实测买成时弹窗最慢 1.9s 就出来（14:59 那笔 0.2s、19:10 那几笔 1.4~1.9s），所以首段
+# 只等 2.5s——把取证时机留在点击后 2.5s 左右，才捞得到一闪而过的 toast；首段落空且
+# 确认按钮还在就间隔 1s 重点一次，第二段给足 12s。
+CONFIRM_WAIT_FIRST = 2.5
+CONFIRM_RETRY_SLEEP = 1.0
+CONFIRM_WAIT_RETRY = 12
+
+
+def _skip_problem_text(uncertain_skips, unpurchased):
+    """地区收口时「没买全」的人话描述；两项都为 0 返回空串。"""
+    parts = []
+    if uncertain_skips:
+        parts.append(f"{uncertain_skips} 张未能确认可购（无确认按钮且未见售罄标记，可能调度券不足）")
+    if unpurchased:
+        parts.append(f"{unpurchased} 张确认购买两次未成交（已截图取证）")
+    return "、".join(parts)
 
 
 def _compact(text):
@@ -270,6 +294,7 @@ class MaterialDispatchBuyAllTask(Common):
         area_bought = 0
         skipped_sold_out = 0
         uncertain_skips = 0
+        unpurchased = 0
         skip_keys = set()  # 本地区已判定跳过的卡片键（名字 + 列位置，纵向滚动不变）
         while True:
             boxes = self._scan_shop_boxes()
@@ -302,17 +327,29 @@ class MaterialDispatchBuyAllTask(Common):
                             "（无确认购买按钮且没读到售罄/库存 0，可能调度券不足或售罄漏识）"
                         )
                     skip_keys.add(_box_key(good))
-                    if skipped_sold_out + uncertain_skips > MAX_SKIPS_PER_AREA:
+                    if skipped_sold_out + uncertain_skips + unpurchased > MAX_SKIPS_PER_AREA:
+                        self.log_error(f"{area} 跳过次数超过上限 {MAX_SKIPS_PER_AREA}，停止以免死循环")
+                        return False
+                    continue
+                if outcome == "not_purchased":
+                    # 确认购买点了两次都没成交（已截图取证）。一张卡没点动不该废掉本区
+                    # 后面十几项，所以记跳过继续买；收口时计入 FAIL 让下批重试。
+                    unpurchased += 1
+                    skip_keys.add(_box_key(good))
+                    self.log_warning(
+                        f"未成交，跳过继续: {getattr(good, 'name', '')}（已存帧+OCR 取证）"
+                    )
+                    if skipped_sold_out + uncertain_skips + unpurchased > MAX_SKIPS_PER_AREA:
                         self.log_error(f"{area} 跳过次数超过上限 {MAX_SKIPS_PER_AREA}，停止以免死循环")
                         return False
                     continue
                 self.log_error(f"{area} 购买失败，停在: {getattr(good, 'name', '')}")
                 return False
             if self._sold_out_header_y(boxes) is not None:
-                if uncertain_skips:
+                problems = _skip_problem_text(uncertain_skips, unpurchased)
+                if problems:
                     self.log_error(
-                        f"{area} 仍有 {uncertain_skips} 张目标卡未能确认可购（无确认按钮且未见售罄标记），"
-                        "不能确认已买完（可能调度券不足）"
+                        f"{area} 已到「已售罄」分区，但仍有 {problems}，不能确认已买完（下批重试）"
                     )
                     return False
                 self.log_info(
@@ -324,10 +361,10 @@ class MaterialDispatchBuyAllTask(Common):
             if signature == last_signature:
                 stale_scrolls += 1
                 if stale_scrolls >= 2:
-                    if uncertain_skips:
+                    problems = _skip_problem_text(uncertain_skips, unpurchased)
+                    if problems:
                         self.log_error(
-                            f"{area} 已滚到底但仍有 {uncertain_skips} 张目标卡未能确认可购，"
-                            "不能确认已买完（可能调度券不足）"
+                            f"{area} 已滚到底但仍有 {problems}，不能确认已买完（下批重试）"
                         )
                         return False
                     self.log_info(f"{area} 已滚到底且无目标商品（本次 {area_bought} 次购买）")
@@ -447,12 +484,19 @@ class MaterialDispatchBuyAllTask(Common):
     def _buy_one(self, good):
         """点开一张目标商品卡 → 点满数量 → 确认购买 → 等成功弹窗。
 
+        确认后没等到弹窗时的处理（2026-12-27 复盘）：先复核购买弹窗和确认按钮是否还在，
+        还在就原地**再点一次**（间隔 ~1s），两次都等不到才算未成交。实况是点击后既没弹
+        成功窗、也没关购买弹窗、调度券一分没扣，同一坐标前 5 笔都成、第 6 笔没反应——
+        偶发丢点击和游戏侧静默拒绝都长这样，重点一次能盖掉前者。
+
         返回 (outcome, fresh_boxes)：
         - "bought"：本次买成，弹窗已关、界面已稳；
         - "unavailable"：点开后没出现确认购买按钮（卡片已售罄/不可购/调度券不足），
           已关掉弹窗并重扫，fresh_boxes 交给上层复核售罄证据；
-        - "failed"：确认购买后没等到成功弹窗（硬失败，上层判本区失败）。
+        - "not_purchased"：确认购买点了两次都没成交，已截图 + 整屏 OCR 取证并关掉弹窗，
+          fresh_boxes 交给上层跳过这张卡继续买（地区收口时仍判 FAIL）。
         """
+        name = getattr(good, "name", "")
         self.click(good)
         can_buy = self.wait_feature(
             feature=fL.skip_dialog_confirm,
@@ -474,10 +518,63 @@ class MaterialDispatchBuyAllTask(Common):
         else:
             self.log_info("已点满购买数量")
         self.click(can_buy)
-        if not self.wait_pop_up():
-            self.log_error("点击确认购买后未等到购买成功弹窗")
-            return "failed", None
-        # 等购买成功弹窗关闭、卡片归入已售罄/列表重排稳定后再重扫，避免读到旧帧。
+        if self.wait_pop_up(time_out=CONFIRM_WAIT_FIRST):
+            self.wait_ui_stable(refresh_interval=0.2)
+            self.log_info(f"已购买: {name}")
+            return "bought", None
+        # 第一次没等到：只有「弹窗还在、确认按钮还在」才重点。按钮不见了说明购买弹窗
+        # 已经关了（可能已成交只是漏识弹窗），这时再点原坐标会落到商店列表上误开别的卡。
+        again = self.wait_feature(
+            feature=fL.skip_dialog_confirm,
+            box=self.box_of_screen(*PURCHASE_CONFIRM_BOX),
+            time_out=1,
+            raise_if_not_found=False,
+        )
+        # 取证要赶在 toast 消失之前：确认后 2.5s 落空就先存一帧 + 整屏 OCR，再谈重点。
+        self._dump_untraded_evidence(good)
+        if again:
+            self.log_warning(
+                f"确认购买后 {CONFIRM_WAIT_FIRST}s 未见成功弹窗，原地重点一次: {name}"
+            )
+            self.sleep(CONFIRM_RETRY_SLEEP)
+            self.click(again)
+            if self.wait_pop_up(time_out=CONFIRM_WAIT_RETRY):
+                self.wait_ui_stable(refresh_interval=0.2)
+                self.log_info(f"重点一次后买成: {name}")
+                return "bought", None
+        else:
+            self.log_warning(
+                f"确认购买后未见成功弹窗，且确认按钮已消失（可能已成交/漏识弹窗）: {name}"
+            )
+        # 两次都没成交（或弹窗已关但看不到成功窗）：按未成交处理，不清零证据、不判整区死。
+        self.log_error(f"确认购买两次仍未成交: {name}")
+        self.back()
+        self.sleep(0.3)
         self.wait_ui_stable(refresh_interval=0.2)
-        self.log_info(f"已购买: {getattr(good, 'name', '')}")
-        return "bought", None
+        return "not_purchased", self._scan_shop_boxes()
+
+    def _dump_untraded_evidence(self, good):
+        """未成交取证：存一帧 + 整屏 OCR，把游戏原话（含一闪而过的 toast）写进日志。
+
+        2026-12-27 两次卡死都停在「购买商品」弹窗、确认按钮仍亮、调度券没扣，日志里却
+        没有任何游戏侧文案——因为旧逻辑等满 15s 才判失败，那时 toast 早就消失了。
+        """
+        name = getattr(good, "name", "") or "unknown"
+        try:
+            self.screenshot(f"untraded_{name}")
+        except Exception as exc:  # noqa: BLE001 - 取证失败不能拖垮任务
+            self.log_warning(f"[未成交取证] 截图失败: {exc}")
+        try:
+            boxes = self.ocr(log=False)
+        except Exception as exc:  # noqa: BLE001
+            self.log_warning(f"[未成交取证] OCR 失败: {exc}")
+            return
+        texts = []
+        for box in boxes or []:
+            text = str(getattr(box, "name", "") or "").strip()
+            if text:
+                texts.append(text)
+        self.log_warning(
+            f"[未成交取证] {name} 屏幕文字: "
+            + (" / ".join(texts) if texts else "（未识别到任何文字）")
+        )

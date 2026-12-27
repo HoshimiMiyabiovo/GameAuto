@@ -74,6 +74,9 @@ def test_manual_start_clears_pause():
     b._shutdown_pending = False
     b._shutdown_deferred = False
     b._run_automation_backend = lambda *a, **k: None
+    # startAutomation 已拆成薄入口 + _start_automation_impl（single_run 复用）；
+    # 桩对象上补绑真实实现，否则会 AttributeError 测不到「解除暂停」。
+    b._start_automation_impl = lambda *a, **k: AutomationView._start_automation_impl(b, *a, **k)
     AutomationView.startAutomation(b, '[{"app_key":"GenshinImpact"}]')
     check("再次开始时解除暂停", b._auto_run_paused is False)
 

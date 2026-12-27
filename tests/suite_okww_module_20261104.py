@@ -207,6 +207,11 @@ def test_runner_protocol():
         "startup_timeout": 120,
     }
     session = OkwwModuleSession.from_app_config(module_config)
+    # data/okww/src/logs 是指向真实安装目录（Program Files）的 junction，非提权跑
+    # 测试写不进去会 PermissionError；ok-ww 自带 OK_DISABLE_FILE_LOG=1 跳过文件日志
+    # （ok/util/logger.py::_should_skip_file_logging），协议测试不需要写生产日志。
+    prev_disable = os.environ.get("OK_DISABLE_FILE_LOG")
+    os.environ["OK_DISABLE_FILE_LOG"] = "1"
     try:
         session.start()
         pong = session.request("ping", timeout=10)
@@ -217,6 +222,10 @@ def test_runner_protocol():
         check("runner 版本是 v3.7.17", session.ready.get("version") == "v3.7.17",
               session.ready.get("version"))
     finally:
+        if prev_disable is None:
+            os.environ.pop("OK_DISABLE_FILE_LOG", None)
+        else:
+            os.environ["OK_DISABLE_FILE_LOG"] = prev_disable
         session.stop()
 
 

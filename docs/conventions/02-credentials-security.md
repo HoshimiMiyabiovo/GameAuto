@@ -166,6 +166,13 @@ QML 迁移后凭据获取按钮一度是死的（有按钮无 onClicked），只
   **稀有出货明细**（charid/rareCount=距上次出货抽数/luckyType/timeStamp 毫秒），
   **不是逐抽流水**；明细 `time` 字段恒为抓取日，出货时间必须用 timeStamp 还原；
   记录疑有约 180 天滚动期，明细之和小于 drawCount 时垫数估算只是上界。
+- **抽卡物品图标官方 CDN**（2026-12-27 从名片 H5 bundle `Ne` 常量核对并实测 200，无需鉴权）：
+  `https://webstatic.tajiduo.com/bbs/yh-game-records-web-source`；角色方形头像
+  `/character/tall/<数字id>.PNG`（**大写** `.PNG`，200×200）、弧盘图标
+  `/character/fork/<fork_xxx>.png`（**小写** `.png`，256×256）。导出器 `core.json` 里
+  `category=character` 全是纯数字 ID、`category=fork` 全是 `fork_` 前缀（时装/滑翔翼/骰子
+  为 `Fashion_*`/`Dice*` 等，不命中这两条规则）。官网 CSS `role-tab` 只覆盖部分老角色，
+  环世全鉴（`wiki.mysqil.com`）对新角色/弧盘收录滞后时，用官方 CDN 兜底最稳。
 - **凭据红线沿用**：塔吉多 token/refresh_token/password/phone 全在 `tajiduo_sign`
   配置段（键名命中 manager 敏感清单自动 DPAPI），日志只打 uid/布尔值，凭据值永不进日志。
 
@@ -232,19 +239,27 @@ QML 迁移后凭据获取按钮一度是死的（有按钮无 onClicked），只
   且游戏侧有 ACE 内核驱动。**纯自实现 = 伪造客户端接入**，不做。
 - **红线**：会话密钥、握手私钥同等凭据，永不进日志/落库/进仓库。
   自己重写 gate/v3 属长期维护负担，官方改版必须跟。
-- **落地形态（2026-12-05）**：走「本地旁路抓包」，不实现握手、不解密：
+- **落地形态（2026-12-05，2026-12-27 停用）**：走「本地旁路抓包」，不实现握手、不解密：
   WinDivert 只读 UDP 2001 并把包原样回注（`gacha/azur_promilia_capture.py`
   把 recv+send 绑成原子步骤，任何异常路径都不允许吞包）。**载荷在抓到时就
-  解不了**（34 字节头之后是 AES-GCM 密文），所以现有链路只能拿到「明文
-  protobuf 出现时」的记录；客户端若改回全程加密，采集会退回 0 条并如实报
-  「没抓到抽卡记录」，绝不伪造数据。提权只用于加载驱动，采完即退出。
-- **身份**：落库 uid 只取回包里的 `player_id`，抓包侧不读账号配置、不落
-  任何 token；没有 `player_id` 时拒写而不是编 uid。
+  解不了**（34 字节头之后是 AES-GCM 密文），线上流量从未产出过可入库记录；
+  旧脚本 `idle-stop` 只在 `records > 0` 时生效，每轮白等满 600 秒——2026-12-27
+  起抽卡页撤下提权采集入口，桥接旧槽位立即拒绝，工具收到 KCP 消息 20 秒仍
+  0 条记录即报错收尾；代码保留作协议诊断，绝不伪造数据。
+- **身份**：提权抓包链路的落库 uid 只取回包里的 `player_id`，抓包侧不读账号
+  配置、不落任何 token；现行 OCR/悠悠导入的账号 uid 来自 `yoyo-data` 的
+  `account.uid`（OCR 从已有账号列表取，不读 `player_id`）。
 - **抽卡历史不落地**：本地没有历史记录缓存（`LocalLow\manjuu\AzurPromilia`、
   `Manjuu\GameData`、安装根 `AppData\data` 都查过），只在服务端 + 内存。
-  所以「读本地存档」这条捷径不存在；能走的路只有抓包（解不了密）、
-  托管层只读 hook、OCR 读原生 UI、导入第三方导出文件四类。
-  **推荐 OCR**：UI 本来就明文渲染，项目已有成熟的 OCR/点击/场景识别链路，
-  零协议风险，不受协议改版影响。
+  所以「读本地存档」这条捷径不存在；能走的路只有 OCR 读原生 UI、导入第三方
+ 导出文件（悠悠 `data.json`）、托管层只读 hook（有 ACE 风险，不做）、抓包
+ （已停用，解不了密）四类。**推荐 OCR + 悠悠导入**：UI 本来就明文渲染，项目
+ 已有成熟的 OCR/点击/场景识别链路，零协议风险，不受协议改版影响；首次用
+ OCR 前先导入一次悠悠 data.json 建立账号（带 uid）。
+- **外部悠悠采集器开关（2026-12-27）**：yoyo-gate 闭源、需管理员、含 WinDivert
+  且在握手层改包（核查见 notes/azur-promilia-yoyo-plugin-20261206.md）；本仓**不下载、
+  不分发**，只按用户自备 exe 路径拉起并导入其 `data.json`。开关默认停、每次启动
+  过 UAC、只按本次 PID 停止；不读取/不落盘它的 `frames.jsonl`、`trace.jsonl`
+  （可能含登录明文帧）。
 
 > AI生成

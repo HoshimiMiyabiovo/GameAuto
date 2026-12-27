@@ -75,7 +75,7 @@
 |---|---|---|
 | `gacha/hub.py` | 1439 | 统一抽卡页 payload 装配（6 种游戏分派） |
 | `gacha/sync.py` | 777 | 米哈游/鸣潮/终末地抽卡自动取数 |
-| `gacha/catalog.py` | 629 | 图鉴名称/头像与本地缓存 |
+| `gacha/catalog.py` | 980 | 图鉴名称/头像与本地缓存（含蓝色星原 BWIKI 角色/灵子头像） |
 | `gacha/luck_analysis.py` | 564 | 歪率/大保底链/出货预测纯函数 |
 | `gacha/hoyo_importer.py` | 385 | UIGF / HoYo.Gacha SQLite 导入 |
 | `gacha/hoyo_analysis.py` | 232 | 米哈游抽卡统计 |
@@ -211,6 +211,7 @@
 | `services/credential_store.py` | 168 | DB 凭据门面 |
 | `services/secure_store.py` | 93 | DPAPI 封装 |
 | `services/script_version_check.py` | 407 | 脚本版本检测 |
+| `services/script_activity.py` | 131 | 配置写守卫：GameAuto 任务/本轮脚本进程登记（只锁脚本不锁游戏） |
 | `services/script_tool_installer.py` | 368 | 脚本下载安装 |
 | `services/launch_task_catalog.py` | 54 | 独立虚拟任务目录 |
 | `services/disk_usage.py` | 282 | 磁盘占用扫描 |

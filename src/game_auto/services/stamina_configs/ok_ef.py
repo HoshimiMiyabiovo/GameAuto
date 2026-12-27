@@ -51,7 +51,8 @@ class OkEfConfigAdapter(JsonConfigAdapter):
     display_name = "终末地 / ok-ef"
     app_key = "ArknightsEndfield"
     primary_file = "battle"
-    extra_process_names = ("ok-ef.exe", "Endfield.exe")
+    script_process_names = ("ok-ef.exe",)
+    game_process_names = ("Endfield.exe",)
 
     def _resolve_files(self) -> Dict[str, Path]:
         root = script_root(self.app_config, self.app_key)

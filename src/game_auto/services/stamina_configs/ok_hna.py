@@ -30,7 +30,9 @@ class OkHnaConfigAdapter(JsonConfigAdapter):
     display_name = "因缘精灵 / ok-hna"
     app_key = "NexusAnima"
     primary_file = "daily"
-    extra_process_names = ("NexusAnima.exe",)
+    # ok-hna 脚本本体跑在 python 里，认不出进程名：靠 GameAuto 任务登记锁
+    script_process_names = ()
+    game_process_names = ("NexusAnima.exe",)
 
     def _resolve_files(self) -> Dict[str, Path]:
         app = app_section(self.app_config, self.app_key)

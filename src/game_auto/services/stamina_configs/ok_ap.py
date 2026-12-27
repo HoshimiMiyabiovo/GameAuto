@@ -43,7 +43,8 @@ class OkApConfigAdapter(JsonConfigAdapter):
     display_name = "蓝色星原 / ok-ap"
     app_key = "AzurPromilia"
     primary_file = "commission"
-    extra_process_names = ("ok-ap.exe", "AzurPromilia.exe")
+    script_process_names = ("ok-ap.exe",)
+    game_process_names = ("AzurPromilia.exe",)
 
     def _resolve_files(self) -> Dict[str, Path]:
         root = script_root(self.app_config, self.app_key)

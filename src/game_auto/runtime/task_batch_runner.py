@@ -41,6 +41,7 @@ TaskBatchHooks（bridge 注入的进度回调）、TaskBatchResult（report 行 
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import subprocess
 import time
@@ -666,6 +667,35 @@ _WAR_ECHO_TASK_SOURCE = (
 _MATERIAL_DISPATCH_TASK_SOURCE = (
     Path(__file__).resolve().parents[3] / "tools" / "ok_ef_tasks" / "material_dispatch_buy_all_task.py"
 )
+# ok-ef 插件包 id：与 tools/ok_ef_tasks/build_plugin.py 打出的 manifest.json 的 file_name
+# 必须一致，也是 ok-script 解包目录 working/ok_import/<id>/ 的名字。
+OK_EF_PLUGIN_ID = "gameauto_endfield"
+
+
+def _ok_ef_plugin_folder(root: Path, plugin_id: str = OK_EF_PLUGIN_ID) -> Optional[Path]:
+    """ok-ef 已装同 id 插件时返回插件目录，没装返回 None。
+
+    ok-script 把 GitHub Release 装下来的插件解到 `working/ok_import/<file_name>/`
+    （`manifest.json` 在包根，`scan_import_folders()` 按这一层扫），同目录
+    `.ok-plugin-source.json` 记 {repository, tag, asset_name} 供插件自动更新比对版本。
+
+    为什么调度层要知道这件事（2026-12-27 方案 C）：装了插件后任务由插件 manifest.tasks
+    提供，若再往 `ok_tasks/` 写裸 py，同一类名会被加载两份（插件一次 + 自定义扫描一次）。
+    """
+    folder = Path(root) / "data" / "apps" / "ok-ef" / "working" / "ok_import" / plugin_id
+    manifest = folder / "manifest.json"
+    if not manifest.is_file():
+        return None
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    declared = str(data.get("file_name") or "").strip()
+    if declared and declared != plugin_id:
+        return None
+    return folder
 
 
 def _ok_ef_install_root(app_key: str) -> Path:
@@ -699,16 +729,29 @@ def _sync_ok_ef_custom_task(
 
     返回目标路径；源文件/安装目录缺失或写入失败返回 None（只告警，不抛异常）。
     内容相同不重写（避免无谓落盘）；先写 .tmp 再 replace，避免半截文件被 ok-ef 加载。
+
+    装了同 id 插件（方案 C，2026-12-27）时**不写裸 py**，返回插件目录：任务已由
+    `ok_import/<id>/manifest.json` 的 tasks 提供，再写一份会让同类名被加载两次。
     """
-    source_path = Path(source) if source is not None else default_source
-    if not source_path.is_file():
-        if logger is not None:
-            logger.warning("[%s] 仓库内自定义任务不存在: %s", label, source_path)
-        return None
     root = Path(install_root) if install_root is not None else _ok_ef_install_root(app_key)
     if not str(root) or str(root) == ".":
         if logger is not None:
             logger.warning("[%s] 无法从配置推导 ok-ef 安装目录", label)
+        return None
+    plugin = _ok_ef_plugin_folder(root)
+    if plugin is not None:
+        if logger is not None:
+            logger.info(
+                "[%s] ok-ef 已装插件 %s（%s），跳过写裸 py，避免同名任务双份加载",
+                label,
+                OK_EF_PLUGIN_ID,
+                plugin,
+            )
+        return plugin
+    source_path = Path(source) if source is not None else default_source
+    if not source_path.is_file():
+        if logger is not None:
+            logger.warning("[%s] 仓库内自定义任务不存在: %s", label, source_path)
         return None
     target = root / "data" / "apps" / "ok-ef" / "working" / "ok_tasks" / target_name
     try:

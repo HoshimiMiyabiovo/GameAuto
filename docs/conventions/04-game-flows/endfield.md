@@ -38,8 +38,16 @@
   4. 点开卡片没出现确认购买按钮 → 关弹窗重扫，复核该卡售罄证据：有证据记跳过继续买
      同名下一档；读不到证据记「未能确认可购」也跳过继续试别的卡，但**地区收口时
      仍判 FAIL**（可能调度券不足，不把没买成当买完）；单地区跳过上限 60；
-     `wait_pop_up` 超时 → 直接判本地区失败，继续下一个地区。
-  5. 只有两个地区都无剩余目标且无未确认可购卡才 SUCCESS。
+  5. 点「确认购买」后等成功弹窗分两段（2026-12-27 卡死复盘）：首段只等 2.5s——实测
+     成交时弹窗最快 0.2s、最慢 1.9s 就出来，取证时机要留在点击后 2.5s，才捞得到只活
+     2~3 秒的 toast；落空且**确认按钮仍在**就间隔 1s 原地**重点一次**再等 12s；按钮
+     已消失则不盲点（防落到商店列表误开别的卡）。两次都不成交才记 outcome
+     `not_purchased`：立即 `screenshot("untraded_<商品名>")` + 整屏 OCR 把游戏原话写进
+     日志，然后**跳过这张继续买下一张**，地区收口时与「未能确认可购」一起计入 FAIL
+     让下批重试。实况：19:11 蓄石秘剂、19:12 附术铁瓶都是点了既不弹成功窗、也不关
+     购买弹窗、调度券一分没扣（前一瞬同坐标连成 5 笔），旧逻辑按一张卡判死整区，武陵
+     剩 7 项 / 四号谷地剩 15 项直接没尝试；
+  6. 只有两个地区都无剩余目标、无未确认可购卡、无未成交卡才 SUCCESS。
 - 默认清单 = 2026-12-26 截图 28 项：武陵（武陵刻写券、正本补元汤剂、锦素炒饭、
   潘师傅蛋羹、陈皮拌笋、蓄石秘剂、洗灾秘剂、回响秘剂、武陵精锻助剂、
   新锐武陵探物器、新锐武陵罗盘、武陵塔晶探针）；四号谷地（谷地刻写券、附术铁瓶、
@@ -98,6 +106,45 @@
   与成功弹窗判定、售罄后卡片是否如期移入「已售罄」，以及 28 项目标买空后的日志
   MaterialDispatchBuyAllTask:MaterialDispatchResult:SUCCESS。
 
+
+### ok-ef 自定义任务的插件化分发（2026-12-27，方案 C）
+
+终末地面向 ok-ef 的自定义任务（物资调度全买 / 战争回响三档 / 可选月咒轴战斗）除了
+「仓库 → `working/ok_tasks/` 裸 py 同步」，还打成一个 **ok-script 插件包**发到
+GitHub Release：ok-ef 插件页填仓库地址即可安装，之后由 ok-ef 自己按 tag 比对版本、
+提示更新（`ok/core/plugins.py` + `PluginTab` 定时自动检查；staged 更新重启生效）。
+
+- **包 id 与清单**：`file_name = gameauto_endfield`（= ok-script 的解包目录
+  `working/ok_import/<id>/` 名字，也是 `task_batch_runner.OK_EF_PLUGIN_ID` 常量）；
+  `manifest.json` 另带 `script_name`、`version`、`tasks: [[模块名, 类名], ...]`。
+  类名是调度层 `-t <类名>` 契约（`MaterialDispatchBuyAllTask` / `WarEchoBothTask`），改名会断。
+- **打包**：`python tools/ok_ef_tasks/build_plugin.py --version 1.0.0`（`--check-only` 只校验、
+  `--output-dir` 指定产物目录、`--with-moon-axis` 才把月咒轴打进包）；产物
+  `gameauto_endfield-<version>.zip`，脚本按 ok-script 规则校验 manifest 并回读自检。
+- **版本号口径**：必须能被 `ok/util/version.py::compare_versions` 解析——
+  `1.0.0` / `v1.0.0` / `2026.12.27` 可以，`2026-12-27` 不行（连字符会被当 pre/post 分隔符），
+  否则 ok-ef 判不出新旧、自动更新永远不触发。
+- **发版走 GitHub Actions（方案 D，2026-12-27）**：`.github/workflows/okef-plugin-release.yml`
+  在 `push: tags: v*`（或 `workflow_dispatch` 填 version）时自动出包 + 建 API Release 并挂
+  `dist/*.zip`，用仓库自带 `GITHUB_TOKEN`（`permissions: contents: write`）——**本机零凭据、
+  不需要装 gh**（本机实测 `gh` 不在 PATH、`C:\Program Files\GitHub CLI` 也不存在）。流程里
+  「Build plugin package」先跑打包脚本自检（非法版本直接 exit 1，卡住不发版），
+  「Verify package contents」再回读 zip 核 manifest 与任务文件，最后 `softprops/action-gh-release@v2`
+  发布（rc/beta/alpha 自动标 prerelease，因为 ok-ef 的更新检查优先挑非 prerelease 资产），
+  并用 `actions/upload-artifact` 留档。发版只需 `git tag v1.0.0 && git push origin v1.0.0`。
+  资产名以 `.zip`/`.okscript` 结尾；**仓库必须公开**——`plugins.download_plugin()` 只校验
+  `https`+`github.com`、`github_release_assets()` 也是匿名 GET，私有仓库一律 401/404。
+- **方案 C 双轨（防双份加载）**：`task_batch_runner._ok_ef_plugin_folder()` 检测
+  `working/ok_import/gameauto_endfield/manifest.json`（`file_name` 要对得上）；装了插件时
+  `_sync_ok_ef_custom_task` **不写裸 py**、直接返回插件目录（调用方按「已就绪」处理、不告警），
+  否则同一类名会被加载两份（插件 `tasks` 一次 + `ok_tasks/` 扫描一次）。没装插件则照旧同步，
+  所以「装了 / 没装」两种机器都能跑。
+- **月咒轴战斗（moon_axis_task.py）**：B 站 BV1oPJm6CEhu「YZ-月咒 祀x汤汤x诀x梨诺 懒人轴」
+  逐句翻译的 `TriggerTask` 战斗轴（充能轴×3 + 爆发轴×1，角色名驱动不认站位，需游戏内把诀
+  切智形态并禁用内置「自动战斗」）。**目前只在本机 `ok_tasks/`、不在版本库**，所以默认不进
+  插件包；要发先把它收进 `tools/ok_ef_tasks/`，再加 `--with-moon-axis`。
+- **回归**：`tests/suite_ok_ef_plugin_package_20261227.py`（manifest 规则 / 打包回读 /
+  类名契约 / 版本口径 / 方案 C 检测与跳过写裸 py）。
 
 ### 终末地战争回响三档：按赛季轮换周门控（2026-12-12 接入，2026-12-15 扩残酷 3 星，2026-12-19 改按周对齐）
 
