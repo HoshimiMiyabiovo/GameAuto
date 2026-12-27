@@ -50,6 +50,7 @@ _install_sandbox_temp()
 
 from game_auto.runtime import automation_controller as ac  # noqa: E402
 from game_auto.runtime import task_batch_runner as tbr  # noqa: E402
+from game_auto.runtime.controller import monitor as monitor_mod  # noqa: E402
 from game_auto.services import bettergi_daily_parser as bp  # noqa: E402
 from game_auto.services import whimbox_daily_parser as wp  # noqa: E402
 from game_auto.services import zzz_daily_parser as zp  # noqa: E402
@@ -255,6 +256,50 @@ def test_short_duration_rule_keeps_all_success():
                 "tasks": []}) is False)
 
 
+def test_periodic_direct_bypasses_daily_report_gate():
+    print("[2c] 调度层专用单任务（ok-ef -t <Task> -e）不走日常报告门控，也不吃最短时长")
+    gate = monitor_mod.daily_report_gate_applies
+    prof = _profile()
+    check("普通日常脚本仍走日常报告门控", gate(prof, {"name": "DailyDefault"}) is True)
+    check("无 daily_parser 的脚本不走门控", gate(_profile(""), {}) is False)
+    check("调度层专用单任务（_periodic_direct）不走门控（有 daily_parser 也不走）",
+          gate(prof, {"_periodic_direct": True}) is False)
+    check("profile 为 None 且非单任务 → 不走门控", gate(None, {}) is False)
+
+    # _select_launch_config 只对 periodic_launch_options 选中的方案打标
+    synthetic = {
+        "launcher_options": [{"name": "DailyDefault", "type": "script", "launcher": "X:/fake/ok-ef.exe",
+                              "launcher_params": ["-t", "1", "-e"], "script_process_name": "ok-ef.exe"}],
+        "periodic_launch_options": [{"name": "WarEchoDirect", "type": "script", "launcher": "X:/fake/ok-ef.exe",
+                                     "launcher_params": ["-t", "WarEchoBothTask", "-e"]}],
+    }
+    lc_daily, _, _ = ac.AutomationController._select_launch_config(synthetic, None)
+    lc_direct, _, _ = ac.AutomationController._select_launch_config(synthetic, "WarEchoDirect")
+    check("日常方案不打 _periodic_direct", not lc_daily.get("_periodic_direct"))
+    check("调度层方案打 _periodic_direct", lc_direct.get("_periodic_direct") is True)
+    lc_plain, _, _ = ac.AutomationController._select_launch_config({"type": "normal"}, None)
+    check("无 launcher_options 的旧配置原样返回不带标记", "_periodic_direct" not in lc_plain)
+
+    # 结算：单任务短时长（112s < MIN_RUN_TIME）脚本自己关游戏收工 → 交给结果标记复核，不按过短判死
+    settle = ac.AutomationController._settle_task_result
+    ok, status, duration = settle(
+        _StubController(), "ArknightsEndfield", {}, "明日方舟：终末地", "战争回响三档",
+        True, 112, "game_exited", periodic_direct=True)
+    check("单任务短时长已收工 → 不判过短（成功交复核层）", ok is True, (ok, status))
+    check("单任务文案写清结果由脚本标记复核", "单任务" in status and "结果标记复核" in status, status)
+    check("单任务文案不写成纯成功", status != "成功", status)
+    ok2, status2, _ = settle(
+        _StubController(), "ArknightsEndfield", {}, "明日方舟：终末地", "日常（ok-ef 一条龙）",
+        True, 112, "game_exited")
+    check("普通脚本短时长未确认仍判过短（原口径不变）", ok2 is False and "过短" in status2, (ok2, status2))
+    ok3, _, _ = settle(
+        _StubController(), "ArknightsEndfield", {}, "明日方舟：终末地", "物资调度全买",
+        False, 30, "timeout", periodic_direct=True)
+    check("单任务超时（monitor_result=False）仍判失败", ok3 is False, ok3)
+    check("monitor 用统一门控函数",
+          "daily_report_gate_applies" in inspect.getsource(ac.AutomationController._monitor_game))
+
+
 # ── 3. 层 3 结算：有报告即收工，未完成项只进文案 ──────────────────────────
 
 
@@ -426,6 +471,7 @@ def test_wiring():
 if __name__ == "__main__":
     test_parser_report_time()
     test_gate_freshness_only()
+    test_periodic_direct_bypasses_daily_report_gate()
     test_short_duration_rule_keeps_all_success()
     test_settle_report_path()
     test_completion_state_is_layer2()

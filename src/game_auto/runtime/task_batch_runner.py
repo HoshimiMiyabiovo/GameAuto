@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..games import iter_profiles
-from . import endfield_war_echo, external_handoff, periodic_status
+from . import endfield_material_dispatch, endfield_war_echo, external_handoff, periodic_status
 from .automation_controller import GAME_UPDATING_SKIP
 from .skip_signals import is_updating_skip
 from .background_template_runner import (
@@ -631,20 +631,40 @@ _INTERVAL_FLOW_BY_APP: Dict[str, Tuple[str, str, int, str]] = {
     "ArknightsEndfield": ("EF_WAR_ECHO", "终末地战争回响三档", 7, "WarEchoDirect"),
 }
 
-# 走「赛季轮换周」门控的流程（其余仍纯 N 天）。GUI 周期文案显示「每周」，
-# 真正的判定看 endfield_war_echo.evaluate_gate；这里只决定走哪条门控。
-_WEEK_GATED_INTERVAL_FLOWS = frozenset({"EF_WAR_ECHO"})
+# 同一游戏可挂多条 N 天/周门控流程（仿「附加月度/附加版本周期」的既有做法）。
+# 终末地物资调度全买：清空溢出调度券前 48 小时（周一 04:00 前的周末）跑一次，
+# 向上游 ok-ef 的 `MaterialDispatchBuyAllTask` 下单；门控在
+# runtime/endfield_material_dispatch.evaluate_gate，成功后写周标记 + 间隔标记。
+_EXTRA_INTERVAL_FLOWS: Dict[str, List[Tuple[str, str, int, str]]] = {
+    "ArknightsEndfield": [
+        ("EF_MATERIAL_DISPATCH", "终末地物资调度全买", 7, "MaterialDispatchDirect"),
+    ],
+}
+
+# 走「按周对齐」门控的流程（其余仍纯 N 天）。GUI 周期文案显示「每周」：
+# EF_WAR_ECHO 看赛季轮换周（endfield_war_echo.evaluate_gate），
+# EF_MATERIAL_DISPATCH 看清空前 48 小时窗口（endfield_material_dispatch.evaluate_gate）。
+_WEEK_GATED_INTERVAL_FLOWS = frozenset({"EF_WAR_ECHO", "EF_MATERIAL_DISPATCH"})
 
 
 # 本批次已检查过周期流程的游戏（批次开始时清空，收尾补漏不再重复触发）。
 _INTERVAL_CHECKED: set = set()
 
-_WAR_ECHO_RESULT_RE = re.compile(r"WarEchoBothTask:WarEchoResult:(SUCCESS|FAIL)")
+_WAR_ECHO_RESULT_PREFIX = "WarEchoBothTask:WarEchoResult:"
+_MATERIAL_DISPATCH_RESULT_PREFIX = "MaterialDispatchBuyAllTask:MaterialDispatchResult:"
+_WAR_ECHO_RESULT_RE = re.compile(re.escape(_WAR_ECHO_RESULT_PREFIX) + r"(SUCCESS|FAIL)")
+_RESULT_PREFIX_BY_FLOW = {
+    "EF_WAR_ECHO": _WAR_ECHO_RESULT_PREFIX,
+    "EF_MATERIAL_DISPATCH": _MATERIAL_DISPATCH_RESULT_PREFIX,
+}
 _LOG_LINE_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 # 仓库内规范版本：ok-ef 工作目录里的 ok_tasks 虽然升级免疫，但过去只存在本机、
 # 不进版本库；改为仓库存一份，调度前自动同步到 ok-ef 工作目录（2026-12-15）。
 _WAR_ECHO_TASK_SOURCE = (
     Path(__file__).resolve().parents[3] / "tools" / "ok_ef_tasks" / "war_echo_both_task.py"
+)
+_MATERIAL_DISPATCH_TASK_SOURCE = (
+    Path(__file__).resolve().parents[3] / "tools" / "ok_ef_tasks" / "material_dispatch_buy_all_task.py"
 )
 
 
@@ -665,25 +685,32 @@ def _ok_ef_install_root(app_key: str) -> Path:
         return Path(launcher).parent
 
 
-def _ensure_ok_ef_war_echo_task(
-    app_key: str, logger=None, *, source: Optional[Path] = None, install_root: Optional[Path] = None
+def _sync_ok_ef_custom_task(
+    app_key: str,
+    logger,
+    *,
+    source: Optional[Path],
+    default_source: Path,
+    target_name: str,
+    label: str,
+    install_root: Optional[Path] = None,
 ) -> Optional[Path]:
-    """把仓库内 war_echo_both_task.py 同步到 ok-ef 的 working/ok_tasks/。
+    """把仓库内自定义 ok-ef 任务同步到 `working/ok_tasks/`（通用实现）。
 
     返回目标路径；源文件/安装目录缺失或写入失败返回 None（只告警，不抛异常）。
     内容相同不重写（避免无谓落盘）；先写 .tmp 再 replace，避免半截文件被 ok-ef 加载。
     """
-    source_path = Path(source) if source is not None else _WAR_ECHO_TASK_SOURCE
+    source_path = Path(source) if source is not None else default_source
     if not source_path.is_file():
         if logger is not None:
-            logger.warning("[战争回响] 仓库内自定义任务不存在: %s", source_path)
+            logger.warning("[%s] 仓库内自定义任务不存在: %s", label, source_path)
         return None
     root = Path(install_root) if install_root is not None else _ok_ef_install_root(app_key)
     if not str(root) or str(root) == ".":
         if logger is not None:
-            logger.warning("[战争回响] 无法从配置推导 ok-ef 安装目录")
+            logger.warning("[%s] 无法从配置推导 ok-ef 安装目录", label)
         return None
-    target = root / "data" / "apps" / "ok-ef" / "working" / "ok_tasks" / "war_echo_both_task.py"
+    target = root / "data" / "apps" / "ok-ef" / "working" / "ok_tasks" / target_name
     try:
         data = source_path.read_bytes()
         if target.is_file() and target.read_bytes() == data:
@@ -695,11 +722,41 @@ def _ensure_ok_ef_war_echo_task(
         ensure_owner_full_control(target)
     except OSError as exc:
         if logger is not None:
-            logger.warning("[战争回响] 同步自定义 ok-ef 任务失败: %s", exc)
+            logger.warning("[%s] 同步自定义 ok-ef 任务失败: %s", label, exc)
         return None
     if logger is not None:
-        logger.info("[战争回响] 已同步自定义 ok-ef 任务: %s", target)
+        logger.info("[%s] 已同步自定义 ok-ef 任务: %s", label, target)
     return target
+
+
+def _ensure_ok_ef_war_echo_task(
+    app_key: str, logger=None, *, source: Optional[Path] = None, install_root: Optional[Path] = None
+) -> Optional[Path]:
+    """把仓库内 war_echo_both_task.py 同步到 ok-ef 的 working/ok_tasks/。"""
+    return _sync_ok_ef_custom_task(
+        app_key,
+        logger,
+        source=source,
+        default_source=_WAR_ECHO_TASK_SOURCE,
+        target_name="war_echo_both_task.py",
+        label="战争回响",
+        install_root=install_root,
+    )
+
+
+def _ensure_ok_ef_material_dispatch_task(
+    app_key: str, logger=None, *, source: Optional[Path] = None, install_root: Optional[Path] = None
+) -> Optional[Path]:
+    """把仓库内 material_dispatch_buy_all_task.py 同步到 ok-ef 的 working/ok_tasks/。"""
+    return _sync_ok_ef_custom_task(
+        app_key,
+        logger,
+        source=source,
+        default_source=_MATERIAL_DISPATCH_TASK_SOURCE,
+        target_name="material_dispatch_buy_all_task.py",
+        label="物资调度",
+        install_root=install_root,
+    )
 
 
 def _ok_ef_log_dir_for(app_key: str) -> str:
@@ -719,11 +776,12 @@ def _ok_ef_log_dir_for(app_key: str) -> str:
     return ""
 
 
-def _read_war_echo_result_since(log_dir: str, since_ts: float) -> Optional[str]:
-    """读 ok-ef 日志中 since_ts 之后最后一条 WarEchoResult 标记（SUCCESS/FAIL/None）。
+def _read_ok_ef_result_since(log_dir: str, since_ts: float, marker_prefix: str) -> Optional[str]:
+    """读 ok-ef 日志中 since_ts 之后最后一条结果标记（SUCCESS/FAIL/None）。
 
     ok-ef 的 -e 单次任务无论成功失败都会以 0 退出并打印 Successfully Executed Task，
     所以必须以任务自己落的结果标记为准；时间过滤防止旧运行的 SUCCESS 冒充本次。
+    marker_prefix 形如 `WarEchoBothTask:WarEchoResult:`。
     """
     if not log_dir:
         return None
@@ -733,6 +791,7 @@ def _read_war_echo_result_since(log_dir: str, since_ts: float) -> Optional[str]:
         return None
     if not log_dir_path.is_dir():
         return None
+    marker_re = re.compile(re.escape(marker_prefix) + r"(SUCCESS|FAIL)")
     result: Optional[str] = None
     files = []
     for path in log_dir_path.glob("ok-script*.log"):
@@ -747,7 +806,7 @@ def _read_war_echo_result_since(log_dir: str, since_ts: float) -> Optional[str]:
         except OSError:
             continue
         for line in lines:
-            match = _WAR_ECHO_RESULT_RE.search(line)
+            match = marker_re.search(line)
             if not match:
                 continue
             ts_match = _LOG_LINE_TS_RE.match(line)
@@ -762,24 +821,35 @@ def _read_war_echo_result_since(log_dir: str, since_ts: float) -> Optional[str]:
     return result
 
 
+def _read_war_echo_result_since(log_dir: str, since_ts: float) -> Optional[str]:
+    """读战争回响结果标记（保留旧入口名，套件与既有调用点兼容）。"""
+    return _read_ok_ef_result_since(log_dir, since_ts, _WAR_ECHO_RESULT_PREFIX)
+
+
 def _verify_interval_flow_result(
     app_key: str, flow_key: str, since_ts: float, logger
 ) -> Optional[str]:
     """周期流程结果复核：返回失败原因字符串则改判失败，None 表示通过。
 
-    目前只覆盖终末地战争回响（EF_WAR_ECHO）：必须读到本次运行的 SUCCESS 标记
-    （任务结算后自检目标档位星级全亮才会打）。没有标记或 FAIL 都按失败处理，
-    不写本周/间隔标记、下批重试。
+    覆盖终末地两条自定义 ok-ef 任务：EF_WAR_ECHO（战争回响三档）与
+    EF_MATERIAL_DISPATCH（物资调度全买）。必须读到本次运行的 SUCCESS 标记；
+    没有标记或 FAIL 都按失败处理，不写本周/间隔标记、下批重试。
     """
-    if flow_key != "EF_WAR_ECHO":
+    marker_prefix = _RESULT_PREFIX_BY_FLOW.get(flow_key)
+    if not marker_prefix:
         return None
-    marker = _read_war_echo_result_since(_ok_ef_log_dir_for(app_key), since_ts)
+    log_dir = _ok_ef_log_dir_for(app_key)
+    marker = _read_ok_ef_result_since(log_dir, since_ts, marker_prefix)
     if marker == "SUCCESS":
         return None
     if marker == "FAIL":
-        return "战争回响任务报告失败（目标档位星级未全亮）"
-    logger.warning("[%s] 未读到战争回响结果标记（log_dir=%s）", app_key, _ok_ef_log_dir_for(app_key) or "<空>")
-    return "未读到战争回响结果标记（无法确认星级）"
+        if flow_key == "EF_WAR_ECHO":
+            return "战争回响任务报告失败（目标档位星级未全亮）"
+        return "物资调度全买任务报告失败（仍有未买完的目标道具）"
+    logger.warning("[%s] 未读到周期流程结果标记（log_dir=%s）", app_key, log_dir or "<空>")
+    if flow_key == "EF_WAR_ECHO":
+        return "未读到战争回响结果标记（无法确认星级）"
+    return "未读到物资调度结果标记（无法确认已全买）"
 
 
 def iter_periodic_flows() -> List[Dict[str, str]]:
@@ -822,20 +892,44 @@ def iter_periodic_flows() -> List[Dict[str, str]]:
             "flow_key": flow_key, "label": label, "cycle": cycle,
             "game": get_app_display_name(app_key),
         })
+    for app_key, extras in _EXTRA_INTERVAL_FLOWS.items():
+        game = get_app_display_name(app_key)
+        for flow_key, label, days, _choice in extras:
+            cycle = "每周" if flow_key in _WEEK_GATED_INTERVAL_FLOWS else f"每{days}天"
+            rows.append({
+                "flow_key": flow_key, "label": label, "cycle": cycle,
+                "game": game,
+            })
     return rows
 
 
 def _interval_flow_due_now(
     controller, app_key: str, flow_key: str, interval_days: int
-) -> Tuple[bool, Optional[Dict[str, Any]]]:
+) -> Tuple[bool, Optional[Any]]:
     """这一刻要不要跑该周期流程（返回 (是否到期, 当周状态)）。
 
-    按赛季轮换周对齐的流程先问 endfield_war_echo.evaluate_gate：拿到周数据就按
-    「当周是否满星 / 本周是否已打过 / 离换批还剩多久」说话；拿不到周数据（没配
-    token、网络失败、无缓存、缓存里的周已结束）返回 None，回落 N 天口径。
+    按周对齐的流程先问各自门控：
+    - EF_WAR_ECHO → endfield_war_echo.evaluate_gate（当周是否满星 / 本周是否已打过 /
+      离换批还剩多久）；拿不到周数据返回 None，回落 N 天口径；
+    - EF_MATERIAL_DISPATCH → endfield_material_dispatch.evaluate_gate（清空溢出调度券
+      前的 48 小时周末窗口 + 本期是否已买完）；门控自身异常也回落 N 天。
     两条路都不会整轮漏，只是精度不同，所以门控自身异常也只降级不抛出。
     """
-    if flow_key in _WEEK_GATED_INTERVAL_FLOWS:
+    if flow_key == "EF_MATERIAL_DISPATCH":
+        try:
+            gate = endfield_material_dispatch.evaluate_gate(flow_key, app_key)
+        except Exception as exc:  # noqa: BLE001 - 门控异常按 N 天兜底，不阻断当天批次
+            controller.logger.warning("[%s] 周末采购门控判定异常，回落 N 天口径: %s", flow_key, exc)
+            gate = None
+        if gate is not None:
+            due, reason, identity = gate
+            if due:
+                controller.logger.info("[%s] 本轮待跑：%s", flow_key, reason)
+            else:
+                controller.logger.info("[%s] 本轮不跑：%s", flow_key, reason)
+            return due, identity
+        controller.logger.info("[%s] 未拿到周末采购门控结论，回落每 %s 天口径", flow_key, interval_days)
+    elif flow_key in _WEEK_GATED_INTERVAL_FLOWS:
         try:
             gate = endfield_war_echo.evaluate_gate(flow_key, app_key)
         except Exception as exc:  # noqa: BLE001 - 门控异常按 N 天兜底，不阻断当天批次
@@ -848,19 +942,33 @@ def _interval_flow_due_now(
             else:
                 controller.logger.info("[%s] 本轮不跑：%s", flow_key, reason)
             return due, week_state
+        controller.logger.info("[%s] 未拿到周门控结论，回落每 %s 天口径", flow_key, interval_days)
     return is_interval_flow_due(flow_key, interval_days), None
 
 
+def _interval_entries_for(app_key: str) -> List[Tuple[str, str, int, str]]:
+    """该游戏的全部 N 天/周门控流程：主映射在前，附加映射按声明顺序在后。"""
+    entries = []
+    main = _INTERVAL_FLOW_BY_APP.get(app_key)
+    if main is not None:
+        entries.append(main)
+    entries.extend(_EXTRA_INTERVAL_FLOWS.get(app_key, []))
+    return entries
+
+
 def _run_pending_interval_flow(
-    controller, app_key: str
+    controller, app_key: str, entry: Optional[Tuple[str, str, int, str]] = None
 ) -> Optional[Tuple[str, bool]]:
     """该游戏的周期流程到期时补跑一次，返回 (报告行, 是否成功)。
 
+    entry 缺省时取主映射（单测/旧调用兼容）；附加流程由 _append_interval_report
+    显式传入自己的 entry。
     未到期、无映射、用户请求停止、维护窗口内都返回 None（零窗口操作）。
     """
     if controller.stop_current_task:
         return None
-    entry = _INTERVAL_FLOW_BY_APP.get(app_key)
+    if entry is None:
+        entry = _INTERVAL_FLOW_BY_APP.get(app_key)
     if entry is None:
         return None
     flow_key, label, interval_days, script_choice = entry
@@ -889,7 +997,12 @@ def _run_pending_interval_flow(
     controller.logger.info(
         "[%s] 周期已到，随日常自动补跑一次（启动方案 %s）", label, script_choice
     )
-    if flow_key == "EF_WAR_ECHO" and _ensure_ok_ef_war_echo_task(app_key, controller.logger) is None:
+    sync_task = None
+    if flow_key == "EF_WAR_ECHO":
+        sync_task = _ensure_ok_ef_war_echo_task
+    elif flow_key == "EF_MATERIAL_DISPATCH":
+        sync_task = _ensure_ok_ef_material_dispatch_task
+    if sync_task is not None and sync_task(app_key, controller.logger) is None:
         controller.logger.warning("[%s] 未能同步 ok-ef 自定义任务，按 ok-ef 目录现有任务文件执行", label)
     started_at = time.time()
     try:
@@ -904,25 +1017,44 @@ def _run_pending_interval_flow(
             return (f"{label:20} ❌ {verify_msg}（下次运行重试）", False)
         mark_interval_flow_done(flow_key)
         if week_state is not None:
-            # 周标记是"本周已打过"的唯一依据：换批后身份变化，自然重新参与调度。
+            # 周标记是"本期已做过"的唯一依据：换期/换批后身份变化，自然重新参与调度。
             try:
-                endfield_war_echo.mark_week_done(
-                    flow_key, endfield_war_echo.week_identity(week_state)
-                )
+                if flow_key == "EF_WAR_ECHO":
+                    endfield_war_echo.mark_week_done(
+                        flow_key, endfield_war_echo.week_identity(week_state)
+                    )
+                elif flow_key == "EF_MATERIAL_DISPATCH":
+                    endfield_material_dispatch.mark_week_done(flow_key, str(week_state))
             except Exception as exc:  # noqa: BLE001 - 标记写失败只影响下周去重
                 controller.logger.warning("[%s] 写本周标记失败: %s", label, exc)
         return (f"{label:20} ✅ {msg}", True)
+    # execute_task 走脚本报错止损（ok-ef 日志监控命中 FAIL 标记提前结束）时只回
+    # 「脚本报错」；这里再读一次本次结果标记，把周期报告说清是任务自己判 FAIL
+    # （2026-12-27 #1073：不能让失败只剩笼统的「脚本报错」/归错成 game_exited_unconfirmed）。
+    marker_prefix = _RESULT_PREFIX_BY_FLOW.get(flow_key)
+    if marker_prefix:
+        marker = _read_ok_ef_result_since(
+            _ok_ef_log_dir_for(app_key), started_at, marker_prefix
+        )
+        if marker == "FAIL":
+            reason = (
+                "战争回响任务报告失败（目标档位星级未全亮）"
+                if flow_key == "EF_WAR_ECHO"
+                else "物资调度全买任务报告失败（仍有未买完的目标道具）"
+            )
+            return (f"{label:20} ❌ {reason}（下次运行重试）", False)
     return (f"{label:20} ❌ {msg}（下次运行重试）", False)
 
 
 def _append_interval_report(
     controller, app_key: str, report: List[str], warnings: List[str]
 ) -> None:
-    """跑 N 天周期流程并把结果写进批次报告/警告（两条出口共用）。"""
+    """跑该游戏全部到期的 N 天/周门控流程并写进批次报告/警告（两条出口共用）。"""
     _INTERVAL_CHECKED.add(app_key)
-    one = _run_pending_interval_flow(controller, app_key)
-    if one is not None:
-        _emit_monthly_line(controller, one, report, warnings)
+    for entry in _interval_entries_for(app_key):
+        one = _run_pending_interval_flow(controller, app_key, entry)
+        if one is not None:
+            _emit_monthly_line(controller, one, report, warnings)
 
 
 def _sweep_pending_interval_flows(
@@ -972,6 +1104,13 @@ def _periodic_specs() -> List[periodic_status.PeriodicSpec]:
                 flow_key, label, periodic_status.CYCLE_INTERVAL, interval_days=days
             )
         )
+    for _app_key, extras in _EXTRA_INTERVAL_FLOWS.items():
+        for flow_key, label, days, _choice in extras:
+            specs.append(
+                periodic_status.PeriodicSpec(
+                    flow_key, label, periodic_status.CYCLE_INTERVAL, interval_days=days
+                )
+            )
     # 同一 flow_key 可能既在主映射又在附加映射里（历史遗留），去重保序
     seen = set()
     unique: List[periodic_status.PeriodicSpec] = []

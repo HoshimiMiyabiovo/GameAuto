@@ -17,7 +17,7 @@
 | 白荆回廊 | [baijing.md](04-game-flows/baijing.md) | 日常视觉流程、启动器定位、任务列表防护、拟合回归 |
 | 异环（NTE） | [yihuan.md](04-game-flows/yihuan.md) | 标题页进入、恶名狩猎、月商店/周店口径 |
 | 抽卡记录采集与「歪/中」判定 | [gacha.md](04-game-flows/gacha.md) | 蓝原三数据源 + 跨游戏判定口径 |
-| 终末地 | [endfield.md](04-game-flows/endfield.md) | 战争回响三档 N 天周期流程 |
+| 终末地 | [endfield.md](04-game-flows/endfield.md) | 战争回响三档周门控、物资调度全买（清空溢出调度券前窗口） |
 | 蓝色星原：旅谣 | [azur.md](04-game-flows/azur.md) | 启动链与日常流程 |
 | 星布谷地（Petit Planet） | [petit-planet.md](04-game-flows/petit-planet.md) | 启动链与日常流程 |
 | 因缘精灵（Nexus Anima） | [nexus-anima.md](04-game-flows/nexus-anima.md) | ok-hna module_mode 全链路、两层启动器（HYP.exe）、日报明细、管理员/前台约束 |

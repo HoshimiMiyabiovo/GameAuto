@@ -135,7 +135,12 @@ def main():
             return _FakeResp(self._pages.get(key, {"retcode": 0, "data": {}}))
 
     fake = _FakeTajiduoClient({None: page0, "1790000000000": page1})
-    nte_rows = ga.fetch_nte(fake, today)
+    # 日历海报源是独立的生产数据源（由 suite_nte_calendar_source_20261227 覆盖），
+    # 这里只验公告流解析，打桩为空避免读到本机 data/cache 或触发联网/OCR。
+    from game_auto.services import nte_calendar
+
+    with mock.patch.object(nte_calendar, "calendar_rows", lambda *_a, **_kw: []):
+        nte_rows = ga.fetch_nte(fake, today)
 
     def _row_of(rows, pid_title_prefix):
         return [r for r in rows if r["title"].startswith(pid_title_prefix)]
@@ -170,7 +175,8 @@ def main():
 
     # 空 data 容错：无 data 字段时返回空列表不炸
     empty = _FakeTajiduoClient({None: {"retcode": 0, "msg": "ok"}})
-    check("空响应容错返回空", ga.fetch_nte(empty, today) == [])
+    with mock.patch.object(nte_calendar, "calendar_rows", lambda *_a, **_kw: []):
+        check("空响应容错返回空", ga.fetch_nte(empty, today) == [])
 
     # ── 1c) 鸣潮 fetch_wuwa（库洛 CMS 罐头 + OCR 桩；articleId 全假值）──
     print("[1c] 鸣潮 fetch_wuwa（库洛 CMS 罐头）")

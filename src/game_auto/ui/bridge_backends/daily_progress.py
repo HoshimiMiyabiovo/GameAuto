@@ -183,6 +183,11 @@ def _save_preferences_backend(bridge, prefs: List[Dict]):
             enabled = bool(pref.get("enabled", False))
             script_choice = pref.get("script_choice", "")
             db.save_app_launch_preference(app_key, enabled, script_choice, False)
+        # 同步刷新内存中的 _app_list_json 与 QML appListChanged，避免保存后
+        # 预览列表、Hero 预测及「仅跑未完成」继续读取旧勾选状态。
+        bridge._load_app_list_backend()
+        if hasattr(bridge, "loadOverviewSnapshot"):
+            bridge.loadOverviewSnapshot()
         bridge.emit_event("toast", message="启动偏好已保存", color="#2f7d4a")
         logger.info("[Bridge] 已保存 %d 项启动偏好", len(prefs))
     except Exception as exc:

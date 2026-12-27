@@ -267,6 +267,29 @@ def _is_reward_popup_frame(results: Sequence[Dict]) -> bool:
         texts, nshm_youli.BLANK_CLOSE_TEXTS)
 
 
+def _is_show_item_frame(results: Sequence[Dict]) -> bool:
+    """「出示物品」交付界面（2026-12-27 #1077）——判据与 nshm_youli 同源。
+
+    标题「出示物品」+ 整串「出示」按钮双证据；文本走本模块 `_texts`（吃得到桩）。
+    """
+    from . import nshm_youli
+
+    if not nshm_youli._hit(_texts(results), nshm_youli.SHOW_ITEM_TITLE_TEXTS):
+        return False
+    return nshm_youli._show_item_button(results) is not None
+
+
+def _click_show_item(logger, hwnd, results=None) -> bool:
+    """归位状态机遇到「出示物品」：点 OCR 框中心的「出示」按钮（ESC 关不掉它）。"""
+    from . import nshm_youli
+
+    frame = results if results is not None else _ocr(logger, hwnd)
+    btn = nshm_youli._show_item_button(frame)
+    if btn is None or not btn.get("center"):
+        return False
+    return _click_point(logger, btn["center"])
+
+
 def _click_blank_popup(logger, hwnd) -> bool:
     """归位状态机关领奖浮层：点空白（ESC 关不掉它——2026-12-22 #987 两下 ESC 画面不变）。"""
     from . import nshm_youli
@@ -294,6 +317,8 @@ def _recovery_ports() -> Dict[str, Callable]:
         "texts": _texts,
         "is_popup": _is_reward_popup_frame,
         "click_blank": _click_blank_popup,
+        "is_show_item": _is_show_item_frame,
+        "click_show_item": _click_show_item,
     }
 
 

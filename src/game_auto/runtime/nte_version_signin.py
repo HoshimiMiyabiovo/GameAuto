@@ -57,6 +57,16 @@ CLAIMED_TEXT = "已领取"
 CLOSE_TEXTS = ("x", "×")
 # 窄口径浮层标记（刻意不含裸「获得」：主世界任务文案可能带「获得」）
 REWARD_MARKERS = ("获得物品", "点击空白区域关闭")
+# 2026-12-26 实机 #1052：登录后弹出的小月卡全屏领奖浮层，会吞掉 F4 按键。
+# 判定要求独占 CTA「点击领取今日奖励」，或「晶开采凭证」+ 卡片页脚英文双证据
+# （兼顾淡入帧只认到「晶开采凭证 / ANOMALY HUNTERS GUILD」的情况；刻意不用
+# 「剩余天数」，避免与商城月卡购买页混淆）。
+MONTHLY_CARD_CTA_TEXT = "点击领取今日奖励"
+MONTHLY_CARD_TITLE_MARKERS = ("异晶开采凭证", "晶开采凭证")
+MONTHLY_CARD_GUILD_TEXT = "anomalyhuntersguild"
+MONTHLY_CARD_FALLBACK_FRAC = (0.50, 0.90)
+MONTHLY_CARD_DISMISS_TRIES = 3
+BLOCKING_POPUP_STATES = ("reward", "monthly_card")
 
 MIN_CONF = 0.5
 CARD_MIN_CONF = 0.6
@@ -80,6 +90,7 @@ HUD_F4_ICON_UP_FRAC = 0.032
 # ── 节奏 / 重试上限 ────────────────────────────────────────────────────────
 POLL_SEC = 0.5
 OPEN_ATTEMPTS = 3
+MAX_POPUP_DISMISSALS = OPEN_ATTEMPTS + 2
 OPEN_WAIT_SEC = 8.0
 TAB_ATTEMPTS = 2
 TAB_WAIT_SEC = 8.0
@@ -195,10 +206,10 @@ def _classify_frame(
     *,
     tab_text: str = DEFAULT_TAB_TEXT,
 ) -> str:
-    """当前帧所属页面：reward / signin / event / ""（都不像）。
+    """当前帧所属页面：reward / monthly_card / signin / event / ""（都不像）。
 
-    顺序即排除顺序：「获得物品」浮层盖在活动页上时背景被模糊，先判浮层；
-    再判具体的七日签到内容区（标题 + 右侧专属标记 + ≥1 张卡状态）；
+    顺序即排除顺序：「获得物品」与月卡领奖浮层盖在主世界/活动页上时背景被模糊，
+    先判浮层；再判具体的七日签到内容区（标题 + 右侧专属标记 + ≥1 张卡状态）；
     最后判通用活动页（标题 + 左栏「限时」）。
     """
     _, _, width, height = rect
@@ -208,6 +219,11 @@ def _classify_frame(
     texts = [r.text for r in rows]
     if any(any(m in t for m in REWARD_MARKERS) for t in texts):
         return "reward"
+    if any(MONTHLY_CARD_CTA_TEXT in t for t in texts) or (
+        any(any(m in t for m in MONTHLY_CARD_TITLE_MARKERS) for t in texts)
+        and any(MONTHLY_CARD_GUILD_TEXT in t for t in texts)
+    ):
+        return "monthly_card"
 
     has_event_title = any(
         r.text == EVENT_TITLE and r.lx <= width * TITLE_MAX_X_FRAC and r.ly <= height * TITLE_MAX_Y_FRAC
@@ -313,7 +329,91 @@ def _find_close_button(results: Sequence[Dict], rect) -> Tuple[int, int]:
 
 # ── 步骤 ────────────────────────────────────────────────────────────────────
 
-def _open_event_page(
+def _find_monthly_card_cta(results: Sequence[Dict], rect) -> Optional[Tuple[int, int]]:
+    """在月卡领奖浮层里定位「点击领取今日奖励」文字中心。"""
+    hits = [r for r in _rows(results, rect) if MONTHLY_CARD_CTA_TEXT in r.text]
+    if not hits:
+        return None
+    best = max(hits, key=lambda r: r.conf)
+    return (best.x, best.y)
+
+
+def _dismiss_monthly_card_popup(
+    logger: logging.Logger,
+    hwnd: int,
+    label: str,
+    stop_check: Optional[Callable[[], bool]] = None,
+    *,
+    initial_results: Optional[Sequence[Dict]] = None,
+    initial_rect=None,
+) -> bool:
+    """点击并关闭异环「异晶开采凭证」月卡每日领奖浮层。
+
+    2026-12-26 实机 #1052：登录后该模态浮层盖满全屏并吞掉 F4；点「点击领取
+    今日奖励」后可能直接关闭，也可能再弹「获得物品」浮层（交给外层继续处理）。
+    """
+    cur_results = list(initial_results) if initial_results is not None else None
+    cur_rect = initial_rect
+    for attempt in range(1, MONTHLY_CARD_DISMISS_TRIES + 1):
+        if _stopped(stop_check):
+            return False
+        if cur_results is None or not cur_rect:
+            cur_rect = _rect_of(hwnd)
+            if not cur_rect:
+                return False
+            cur_results = _ocr(logger, hwnd)
+        if _classify_frame(cur_results, cur_rect) != "monthly_card":
+            return True
+
+        cta = _find_monthly_card_cta(cur_results, cur_rect)
+        if cta is None and attempt == 1:
+            # 淡入帧可能尚未渲染底部提示文字，先等一拍再扫，避免盲点过渡帧
+            if not _sleep(0.6, stop_check):
+                return False
+            cur_results = None
+            continue
+        if cta is None:
+            left, top, width, height = cur_rect
+            cta = (
+                int(left + width * MONTHLY_CARD_FALLBACK_FRAC[0]),
+                int(top + height * MONTHLY_CARD_FALLBACK_FRAC[1]),
+            )
+        if not _click_point(logger, hwnd, cta, f"「{MONTHLY_CARD_CTA_TEXT}」", label):
+            return False
+        if not _sleep(1.0, stop_check):
+            return False
+        cur_results = None
+
+    rect = _rect_of(hwnd)
+    if not rect:
+        return False
+    return _classify_frame(_ocr(logger, hwnd), rect) != "monthly_card"
+
+
+def _dismiss_blocking_popup(
+    logger: logging.Logger,
+    hwnd: int,
+    label: str,
+    state: str,
+    results: Optional[Sequence[Dict]],
+    rect,
+    stop_check: Optional[Callable[[], bool]],
+) -> Tuple[bool, str]:
+    """统一关闭阻挡页面的浮层（获得物品 / 月卡每日领奖）。"""
+    if state == "monthly_card":
+        logger.info("[%s] 发现月卡领奖浮层，点击领取今日奖励", label)
+        ok = _dismiss_monthly_card_popup(
+            logger, hwnd, label, stop_check, initial_results=results, initial_rect=rect
+        )
+        if _stopped(stop_check):
+            return False, "用户停止"
+        return (True, "") if ok else (False, "月卡领奖浮层无法关闭")
+    if _dismiss_reward_popup(logger, hwnd, label) is False:
+        return False, "「获得物品」浮层无法关闭"
+    return True, ""
+
+
+def _open_event_page(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
     label: str,
@@ -331,13 +431,19 @@ def _open_event_page(
             return False, "游戏窗口不可用，无法打开活动页", None, None, None
         if state in ("event", "signin"):
             return True, "", state, results, rect
-        if state == "reward":
-            if popup_dismissed >= OPEN_ATTEMPTS:
+        if state in BLOCKING_POPUP_STATES:
+            if popup_dismissed >= MAX_POPUP_DISMISSALS:
                 return False, "登录奖励浮层重复出现无法进入活动页", None, None, None
             popup_dismissed += 1
-            logger.info("[%s] 打开活动前发现「获得物品」浮层，先关闭", label)
-            if _dismiss_reward_popup(logger, hwnd, label) is False:
-                return False, "登录奖励浮层无法关闭，无法打开活动页", None, None, None
+            if state == "reward":
+                logger.info("[%s] 打开活动前发现「获得物品」浮层，先关闭", label)
+            ok, err = _dismiss_blocking_popup(logger, hwnd, label, state, results, rect, stop_check)
+            if not ok:
+                fail_msg = (
+                    err if state == "monthly_card" or err == "用户停止"
+                    else "登录奖励浮层无法关闭，无法打开活动页"
+                )
+                return False, fail_msg, None, None, None
             if not _sleep(0.8, stop_check):
                 return False, "用户停止", None, None, None
             continue
@@ -361,9 +467,14 @@ def _open_event_page(
             state, rect, results = _frame_state(logger, hwnd, tab_text=tab_text)
             if state in ("event", "signin"):
                 return True, "", state, results, rect
-            if state == "reward":
-                if _dismiss_reward_popup(logger, hwnd, label) is False:
-                    return False, "「获得物品」浮层无法关闭", None, None, None
+            if state in BLOCKING_POPUP_STATES:
+                ok, err = _dismiss_blocking_popup(logger, hwnd, label, state, results, rect, stop_check)
+                if not ok:
+                    return False, err, None, None, None
+                if popup_dismissed < MAX_POPUP_DISMISSALS:
+                    popup_dismissed += 1
+                    # 弹窗吞掉了本次 F4，不占用重试次数（仍受 MAX_POPUP_DISMISSALS 封顶）
+                    attempt = max(0, attempt - 1)
                 break
             if time.time() >= end:
                 break
@@ -391,9 +502,10 @@ def _select_signin_tab(  # noqa: C901
             return False, "游戏窗口不可用", None, None
         if state == "signin":
             return True, "", cur_results, cur_rect
-        if state == "reward":
-            if _dismiss_reward_popup(logger, hwnd, label) is False:
-                return False, "「获得物品」浮层无法关闭", None, None
+        if state in BLOCKING_POPUP_STATES:
+            ok, err = _dismiss_blocking_popup(logger, hwnd, label, state, cur_results, cur_rect, stop_check)
+            if not ok:
+                return False, err, None, None
             cur_results = None
             continue
 
@@ -426,9 +538,10 @@ def _select_signin_tab(  # noqa: C901
             state, cur_rect, cur_results = _frame_state(logger, hwnd, tab_text=tab_text)
             if state == "signin":
                 return True, "", cur_results, cur_rect
-            if state == "reward":
-                if _dismiss_reward_popup(logger, hwnd, label) is False:
-                    return False, "「获得物品」浮层无法关闭", None, None
+            if state in BLOCKING_POPUP_STATES:
+                ok, err = _dismiss_blocking_popup(logger, hwnd, label, state, cur_results, cur_rect, stop_check)
+                if not ok:
+                    return False, err, None, None
                 break
             if time.time() >= end:
                 break
@@ -465,9 +578,12 @@ def _settle_after_claim(
         if not rect:
             return PAGE_LOST, None, None
         last_state = state
-        if state == "reward":
+        if state in BLOCKING_POPUP_STATES:
             changed_since = None
-            if _dismiss_reward_popup(logger, hwnd, label) is False:
+            ok, _err = _dismiss_blocking_popup(logger, hwnd, label, state, results, rect, stop_check)
+            if _stopped(stop_check):
+                return STOPPED, None, None
+            if not ok:
                 return POPUP_STUCK, results, rect
         elif state == "signin":
             cards = _card_buttons(results, rect)
@@ -502,10 +618,10 @@ def _close_event_page(
         if _stopped(stop_check):
             return
         state, rect, results = _frame_state(logger, hwnd, tab_text=tab_text)
-        if not rect or state not in ("event", "signin", "reward"):
+        if not rect or state not in ("event", "signin", *BLOCKING_POPUP_STATES):
             return
-        if state == "reward":
-            _dismiss_reward_popup(logger, hwnd, label)
+        if state in BLOCKING_POPUP_STATES:
+            _dismiss_blocking_popup(logger, hwnd, label, state, results, rect, stop_check)
         elif attempt == 1:
             close_xy = _find_close_button(results, rect)
             _click_point(logger, hwnd, close_xy, "活动页关闭「X」", label)
@@ -517,7 +633,7 @@ def _close_event_page(
             if not _sleep(POLL_SEC, stop_check):
                 return
             state, rect, _results = _frame_state(logger, hwnd, tab_text=tab_text)
-            if not rect or state not in ("event", "signin", "reward"):
+            if not rect or state not in ("event", "signin", *BLOCKING_POPUP_STATES):
                 return
 
 
@@ -544,9 +660,10 @@ def _claim_all(
         state, cur_rect, cur_results = _frame_state(logger, hwnd, cur_results, tab_text=tab_text)
         if not cur_rect:
             return False, "游戏窗口不可用"
-        if state == "reward":
-            if _dismiss_reward_popup(logger, hwnd, label) is False:
-                return False, "「获得物品」浮层无法关闭"
+        if state in BLOCKING_POPUP_STATES:
+            ok, err = _dismiss_blocking_popup(logger, hwnd, label, state, cur_results, cur_rect, stop_check)
+            if not ok:
+                return False, err
             cur_results = None
             continue
         if state != "signin":

@@ -161,6 +161,8 @@ def _run_checks(er, ga, dp_backend, tmpdir):
     with mock.patch.object(ga, "GAME_ACTIVITIES_CACHE", cache_path), \
          mock.patch.object(ga, "GAME_ACTIVITIES_STATE_FILE", state_path):
         cache_path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        # 本段验证忽略与已阅状态机（含社区帖），显式关闭默认的社区帖屏蔽
+        ga.set_reminder_preferences(exclude_community=False, now=now)
 
         # 忽略第 2 项（崩铁预约）
         ga.ignore_activity(k_b, doc=doc, now=now)
@@ -282,8 +284,9 @@ def _run_checks(er, ga, dp_backend, tmpdir):
         live_doc["activities"][3]["end"] = (real_now + timedelta(days=5)).strftime(fmt)
         live_doc["activities"][4]["end"] = (real_now - timedelta(hours=1)).strftime(fmt)
         cache_path.write_text(json.dumps(live_doc, ensure_ascii=False), encoding="utf-8")
-        # 按 live_doc 的新 key 忽略第 2 项
+        # 按 live_doc 的新 key 忽略第 2 项（显式关闭默认社区帖屏蔽以核对共 2 项）
         state_path.unlink(missing_ok=True)
+        ga.set_reminder_preferences(exclude_community=False, now=real_now)
         live_kb = ga.activity_key(live_doc["activities"][1])
         ga.ignore_activity(live_kb, doc=live_doc, now=real_now)
         ok_send, err_send = dp_backend._send_daily_email_report(_FakeBridge(), ["✅ ok"], [])
@@ -348,8 +351,11 @@ def _run_checks(er, ga, dp_backend, tmpdir):
     qInstallMessageHandler(_msg_handler)
     app = QApplication.instance() or QApplication(sys.argv)
 
-    # 重置 state 并用 live_doc 测试完整 UI 联动
-    state_path.unlink(missing_ok=True)
+    # 初始化 state 为 exclude_community=False，以便下面验证 3 -> 2 的开关切换
+    state_path.write_text(
+        json.dumps({"remind_days": 3, "exclude_community": False, "exclude_noise": True}, ensure_ascii=False),
+        encoding="utf-8",
+    )
     live_doc["activities"][0]["end"] = (datetime.now() + timedelta(hours=10)).strftime(fmt)
     live_doc["activities"][1]["end"] = (datetime.now() + timedelta(hours=30)).strftime(fmt)
     live_doc["activities"][2]["end"] = (datetime.now() + timedelta(hours=40)).strftime(fmt)

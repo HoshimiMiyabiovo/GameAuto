@@ -23,8 +23,10 @@ Item {
     property bool emailAfterFinish: false
     property bool forceRerun: false
     property bool reorderMode: false
-    property bool showDisabledTasks: false
     property bool singleRunMenuOpen: false
+    property bool _pendingMoveReload: false
+    property var savedDefaults: ({})
+    property int pendingDraftChanges: 0
     property double _lastOverviewLoadTs: 0
 
     // ── 邮件弹窗状态 ──
@@ -53,12 +55,11 @@ Item {
         return out
     }
 
-    readonly property var disabledApps: {
-        var out = []
+    function appDataFor(appKey) {
         for (var i = 0; i < root.appList.length; i++) {
-            if (root.appList[i] && !root.appList[i].enabled) out.push(root.appList[i])
+            if (root.appList[i] && root.appList[i].app_key === appKey) return root.appList[i]
         }
-        return out
+        return { app_key: appKey, enabled: false }
     }
 
     readonly property var runPrediction: {
@@ -199,17 +200,38 @@ Item {
         bridge.selectionSummary = count > 0 ? ("已选择 " + count + " 个任务") : "还没有选择任务"
     }
 
-    function rebuildTaskModel(apps) {
+    function rebuildTaskModel(apps, preserveEdits) {
+        var saved = {}
+        for (var s = 0; s < apps.length; s++) {
+            var sa = apps[s]
+            if (!sa || !sa.app_key) continue
+            saved[sa.app_key] = {
+                enabled: !!sa.enabled,
+                script_choice: sa.script_choice || ""
+            }
+        }
+        root.savedDefaults = saved
+        var draftMap = {}
+        if (preserveEdits) {
+            for (var d = 0; d < taskListModel.count; d++) {
+                var oldItem = taskListModel.get(d)
+                draftMap[oldItem.app_key] = {
+                    enabled: !!oldItem.enabled,
+                    script_choice: oldItem.script_choice || ""
+                }
+            }
+        }
         taskListModel.clear()
         schedTaskModel.clear()
         for (var i = 0; i < apps.length; i++) {
             var app = apps[i]
+            var draft = draftMap[app.app_key]
             schedTaskModel.append({ label: app.display_name || app.app_key })
             taskListModel.append({
                 app_key: app.app_key,
                 taskName: app.display_name,
-                enabled: !!app.enabled,
-                script_choice: app.script_choice || "",
+                enabled: draft ? draft.enabled : !!app.enabled,
+                script_choice: draft ? draft.script_choice : (app.script_choice || ""),
                 launcherLabelsJson: JSON.stringify(app.launcher_labels || []),
                 launcherValuesJson: JSON.stringify(app.launcher_values || []),
                 description: app.description || "",
@@ -220,7 +242,28 @@ Item {
         if (schedTaskModel.count > 0 && schedTaskSelect.currentIndex < 0) {
             schedTaskSelect.currentIndex = 0
         }
+        if (preserveEdits) root.syncAppListFromModel()
+        root._recomputeDraftDirty()
         root.updateSelectionSummary()
+    }
+
+    function syncAppListFromModel() {
+        var byKey = {}
+        for (var i = 0; i < root.appList.length; i++) {
+            var src = root.appList[i]
+            if (src && src.app_key) byKey[src.app_key] = src
+        }
+        var nextList = []
+        for (var j = 0; j < taskListModel.count; j++) {
+            var row = taskListModel.get(j)
+            var base = byKey[row.app_key]
+            var merged = base ? Object.assign({}, base) : { app_key: row.app_key, display_name: row.taskName }
+            merged.enabled = !!row.enabled
+            merged.script_choice = row.script_choice || ""
+            merged.order = j + 1
+            nextList.push(merged)
+        }
+        root.appList = nextList
     }
 
     function collectSelectedApps() {
@@ -243,23 +286,65 @@ Item {
         return JSON.stringify(prefs)
     }
 
-    function toggleAppEnabled(appKey, nextEnabled) {
-        var nextList = []
-        for (var i = 0; i < root.appList.length; i++) {
-            var a = Object.assign({}, root.appList[i])
-            if (a.app_key === appKey) a.enabled = !!nextEnabled
-            nextList.push(a)
+    function _recomputeDraftDirty() {
+        var count = 0
+        for (var i = 0; i < taskListModel.count; i++) {
+            var row = taskListModel.get(i)
+            var base = root.savedDefaults[row.app_key]
+            if (!base) continue
+            if (!!row.enabled !== !!base.enabled
+                    || String(row.script_choice || "") !== String(base.script_choice || "")) {
+                count++
+            }
         }
-        root.appList = nextList
+        root.pendingDraftChanges = count
+    }
+
+    function toggleAppEnabled(appKey, nextEnabled) {
+        var val = !!nextEnabled
         for (var j = 0; j < taskListModel.count; j++) {
             if (taskListModel.get(j).app_key === appKey) {
-                taskListModel.setProperty(j, "enabled", !!nextEnabled)
+                taskListModel.setProperty(j, "enabled", val)
                 break
             }
         }
+        var nextList = []
+        for (var i = 0; i < root.appList.length; i++) {
+            var a = Object.assign({}, root.appList[i])
+            if (a.app_key === appKey) a.enabled = val
+            nextList.push(a)
+        }
+        root.appList = nextList
         root.updateSelectionSummary()
+        root._recomputeDraftDirty()
+    }
+
+    function setAllAppsEnabled(nextEnabled) {
+        var val = !!nextEnabled
+        for (var i = 0; i < taskListModel.count; i++) {
+            taskListModel.setProperty(i, "enabled", val)
+        }
+        root.syncAppListFromModel()
+        root.updateSelectionSummary()
+        root._recomputeDraftDirty()
+    }
+
+    function saveDefaultSelection() {
+        root.syncAppListFromModel()
         bridge.saveLaunchPreferences(root.collectPreferences())
-        root.refreshOverview(true)
+    }
+
+    function restoreDefaultSelection() {
+        for (var i = 0; i < taskListModel.count; i++) {
+            var row = taskListModel.get(i)
+            var base = root.savedDefaults[row.app_key]
+            if (!base) continue
+            taskListModel.setProperty(i, "enabled", !!base.enabled)
+            taskListModel.setProperty(i, "script_choice", base.script_choice || "")
+        }
+        root.syncAppListFromModel()
+        root.updateSelectionSummary()
+        root._recomputeDraftDirty()
     }
 
     function moveTask(index, dir) {
@@ -271,6 +356,7 @@ Item {
             taskListModel.setProperty(k, "orderNum", k + 1)
             keys.push(taskListModel.get(k).app_key)
         }
+        root._pendingMoveReload = true
         bridge.reorderApps(JSON.stringify(keys))
     }
 
@@ -361,8 +447,11 @@ Item {
     Connections {
         target: bridge
         function onAppListChanged(jsonStr) {
+            var hadDraft = root.pendingDraftChanges > 0
+            var preserve = (root.reorderMode && root._pendingMoveReload) || hadDraft
+            root._pendingMoveReload = false
             try { root.appList = JSON.parse(jsonStr || "[]") } catch (e) { root.appList = [] }
-            root.rebuildTaskModel(root.appList)
+            root.rebuildTaskModel(root.appList, preserve)
         }
         function onOverviewSnapshotChanged(jsonStr) {
             try { root.overviewData = JSON.parse(jsonStr || "{}") } catch (e) { root.overviewData = ({}) }
@@ -644,7 +733,7 @@ Item {
                                 Layout.fillWidth: true
                                 text: {
                                     if (root.enabledApps.length === 0) {
-                                        return "当前尚未启用任何任务，请在下方勾选或点击「调整顺序」。"
+                                        return "当前尚未勾选任何任务，请在下方勾选本次要运行的任务。"
                                     }
                                     var p = root.runPrediction
                                     var msg = "本次完整运行预计执行 " + p.willRun + " 项"
@@ -1012,16 +1101,27 @@ Item {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 1
-                                HusText {
-                                    text: "完整运行将执行"
-                                    font.pixelSize: root.fsPx(15)
-                                    font.bold: true
-                                    color: Theme.text
+                                RowLayout {
+                                    spacing: 8
+                                    HusText {
+                                        text: "完整运行将执行"
+                                        font.pixelSize: root.fsPx(15)
+                                        font.bold: true
+                                        color: Theme.text
+                                    }
+                                    HusText {
+                                        visible: taskListModel.count > 0
+                                        text: "已选 " + root.enabledApps.length + " / " + taskListModel.count
+                                        font.pixelSize: root.fsPx(12)
+                                        color: Theme.textTertiary
+                                    }
                                 }
                                 HusText {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
                                     text: root.reorderMode
-                                        ? "拖拽/上下按钮调整顺序，勾选启停任务，修改后记得保存。"
-                                        : "按当前设置预览完整运行队列，点击行可直接跳到对应配置。"
+                                        ? "调整执行顺序或切换启动方式，完成后点「完成调整」保存。"
+                                        : "直接勾选本次要运行的任务（仅本次生效，不改默认勾选）；要改默认请点「保存为默认勾选」。点击行进入对应配置。"
                                     font.pixelSize: root.fsPx(12)
                                     color: Theme.textSecondary
                                 }
@@ -1038,10 +1138,11 @@ Item {
 
                             HusButton {
                                 objectName: "toggleReorderModeBtn"
-                                text: root.reorderMode ? "完成调整" : "调整顺序"
+                                text: root.reorderMode ? "完成调整" : "排序与启动方式"
                                 type: root.reorderMode ? HusButton.Type_Primary : HusButton.Type_Outlined
                                 onClicked: {
                                     if (root.reorderMode) {
+                                        root.syncAppListFromModel()
                                         bridge.saveLaunchPreferences(root.collectPreferences())
                                     }
                                     root.reorderMode = !root.reorderMode
@@ -1049,32 +1150,61 @@ Item {
                             }
                         }
 
-                        // 排序模式工具条
+                        // 快捷勾选工具条（主列表与编辑态共用，方便临时挑几项运行）
                         RowLayout {
-                            visible: root.reorderMode
                             Layout.fillWidth: true
                             spacing: 8
                             HusButton {
                                 text: "全选"
                                 type: HusButton.Type_Outlined
-                                onClicked: {
-                                    for (var i = 0; i < taskListModel.count; i++) taskListModel.setProperty(i, "enabled", true)
-                                    root.updateSelectionSummary()
-                                }
+                                enabled: !bridge.isRunning && taskListModel.count > 0
+                                onClicked: root.setAllAppsEnabled(true)
                             }
                             HusButton {
                                 text: "清空"
                                 type: HusButton.Type_Outlined
-                                onClicked: {
-                                    for (var i = 0; i < taskListModel.count; i++) taskListModel.setProperty(i, "enabled", false)
-                                    root.updateSelectionSummary()
-                                }
+                                enabled: !bridge.isRunning && taskListModel.count > 0
+                                onClicked: root.setAllAppsEnabled(false)
                             }
-                            Item { Layout.fillWidth: true }
+                            HusText {
+                                objectName: "selectionDraftHint"
+                                visible: root.pendingDraftChanges > 0
+                                Layout.fillWidth: true
+                                text: root.reorderMode
+                                    ? ("有 " + root.pendingDraftChanges + " 项未保存改动，点「完成调整」保存")
+                                    : ("已临时修改 " + root.pendingDraftChanges + " 项（仅本次运行生效，未保存为默认）")
+                                font.pixelSize: root.fsPx(12)
+                                color: Theme.warning
+                                elide: Text.ElideRight
+                            }
+                            Item {
+                                visible: root.pendingDraftChanges === 0
+                                Layout.fillWidth: true
+                            }
                             HusButton {
+                                objectName: "restoreDefaultSelectionBtn"
+                                visible: !root.reorderMode && root.pendingDraftChanges > 0
+                                text: "还原默认"
+                                type: HusButton.Type_Text
+                                enabled: !bridge.isRunning
+                                onClicked: root.restoreDefaultSelection()
+                            }
+                            HusButton {
+                                objectName: "saveDefaultSelectionBtn"
+                                visible: !root.reorderMode && root.pendingDraftChanges > 0
+                                text: "保存为默认勾选"
+                                type: HusButton.Type_Primary
+                                enabled: !bridge.isRunning
+                                onClicked: root.saveDefaultSelection()
+                            }
+                            HusButton {
+                                visible: root.reorderMode
                                 text: "保存勾选与启动方式"
                                 type: HusButton.Type_Text
-                                onClicked: bridge.saveLaunchPreferences(root.collectPreferences())
+                                onClicked: {
+                                    root.syncAppListFromModel()
+                                    bridge.saveLaunchPreferences(root.collectPreferences())
+                                }
                             }
                         }
 
@@ -1084,27 +1214,29 @@ Item {
                             color: Theme.hairline
                         }
 
-                        // ── 预览模式：已启用列表 + 底部折叠未启用 ──
+                        // ── 预览模式：按顺序展示全部任务，原位勾选、取消不折叠 ──
                         ColumnLayout {
                             visible: !root.reorderMode
                             Layout.fillWidth: true
                             spacing: 2
 
                             HusEmpty {
-                                visible: root.enabledApps.length === 0
+                                visible: taskListModel.count === 0
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 110
-                                description: "尚未启用任何任务，点击右上角「调整顺序」或展开下方列表开启"
+                                description: "暂无可用任务，请点击「刷新」重试"
                             }
 
                             Repeater {
-                                model: root.enabledApps
+                                model: taskListModel
 
                                 delegate: Rectangle {
                                     id: previewRow
-                                    required property var modelData
-                                    required property int index
-                                    readonly property var pill: root.appPillInfo(modelData)
+                                    readonly property bool isChecked: !!model.enabled
+                                    readonly property var appObj: root.appDataFor(model.app_key)
+                                    readonly property var pill: previewRow.isChecked
+                                        ? root.appPillInfo(previewRow.appObj)
+                                        : { text: "未勾选", tone: "muted" }
 
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 54
@@ -1115,36 +1247,61 @@ Item {
                                         anchors.bottom: parent.bottom
                                         anchors.left: parent.left
                                         anchors.right: parent.right
-                                        anchors.leftMargin: 46
+                                        anchors.leftMargin: 76
                                         height: 1
                                         color: Theme.hairline
-                                        visible: previewRow.index < root.enabledApps.length - 1
+                                        visible: index < taskListModel.count - 1
+                                    }
+
+                                    // 跳页 MouseArea 放在 RowLayout 下方，避免吞掉左侧勾选框点击
+                                    MouseArea {
+                                        id: pHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (model.app_key === "WoolFlow") {
+                                                bridge.switchView("wool")
+                                            } else if (Application.window && typeof Application.window.openStaminaConfigFor === "function") {
+                                                Application.window.openStaminaConfigFor(model.app_key, 0)
+                                            } else {
+                                                bridge.switchView("stamina_config")
+                                            }
+                                        }
                                     }
 
                                     RowLayout {
                                         anchors.fill: parent
                                         anchors.leftMargin: 8
                                         anchors.rightMargin: 8
-                                        spacing: 11
+                                        spacing: 10
+
+                                        HusCheckBox {
+                                            objectName: "previewCheck_" + model.app_key
+                                            checked: previewRow.isChecked
+                                            enabled: !bridge.isRunning
+                                            onClicked: root.toggleAppEnabled(model.app_key, checked)
+                                        }
 
                                         Rectangle {
                                             Layout.preferredWidth: 32
                                             Layout.preferredHeight: 32
                                             radius: 8
-                                            color: Theme.bgSelected
+                                            color: previewRow.isChecked ? Theme.bgSelected : Theme.bgSubtle
+                                            opacity: previewRow.isChecked ? 1.0 : 0.55
 
                                             HusText {
                                                 anchors.centerIn: parent
-                                                visible: !(previewRow.modelData.icon_path)
-                                                text: String(previewRow.modelData.display_name || "?").charAt(0)
+                                                visible: !(model.iconPath)
+                                                text: String(model.taskName || "?").charAt(0)
                                                 font.pixelSize: 13
                                                 font.bold: true
-                                                color: Theme.accentStrong
+                                                color: previewRow.isChecked ? Theme.accentStrong : Theme.textTertiary
                                             }
                                             Image {
                                                 anchors.fill: parent
-                                                visible: !!(previewRow.modelData.icon_path)
-                                                source: previewRow.modelData.icon_path || ""
+                                                visible: !!(model.iconPath)
+                                                source: model.iconPath || ""
                                                 fillMode: Image.PreserveAspectCrop
                                                 asynchronous: true
                                                 cache: true
@@ -1156,17 +1313,18 @@ Item {
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 1
+                                            opacity: previewRow.isChecked ? 1.0 : 0.55
                                             HusText {
                                                 Layout.fillWidth: true
-                                                text: previewRow.modelData.display_name || previewRow.modelData.app_key
+                                                text: model.taskName || model.app_key
                                                 font.pixelSize: root.fsPx(13)
                                                 font.bold: true
-                                                color: Theme.text
+                                                color: previewRow.isChecked ? Theme.text : Theme.textSecondary
                                                 elide: Text.ElideRight
                                             }
                                             HusText {
                                                 Layout.fillWidth: true
-                                                text: root.appSubtitle(previewRow.modelData)
+                                                text: root.appSubtitle(previewRow.appObj)
                                                 font.pixelSize: root.fsPx(11)
                                                 color: Theme.textSecondary
                                                 elide: Text.ElideRight
@@ -1182,103 +1340,6 @@ Item {
                                             iconSource: HusIcon.RightOutlined
                                             iconSize: 12
                                             color: Theme.textTertiary
-                                        }
-                                    }
-
-                                    MouseArea {
-                                        id: pHover
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            if (previewRow.modelData.app_key === "WoolFlow") {
-                                                bridge.switchView("wool")
-                                            } else if (Application.window && typeof Application.window.openStaminaConfigFor === "function") {
-                                                Application.window.openStaminaConfigFor(previewRow.modelData.app_key, 0)
-                                            } else {
-                                                bridge.switchView("stamina_config")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 折叠未启用任务按钮
-                            Rectangle {
-                                objectName: "toggleDisabledTasksBtn"
-                                visible: root.disabledApps.length > 0
-                                Layout.fillWidth: true
-                                Layout.topMargin: 6
-                                Layout.preferredHeight: 34
-                                radius: 8
-                                color: disBtnHover.containsMouse ? Theme.bgSubtle : "transparent"
-
-                                RowLayout {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: 8
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 6
-                                    HusText {
-                                        text: (root.showDisabledTasks ? "收起未启用的 " : "显示未启用的 ") + root.disabledApps.length + " 项"
-                                        font.pixelSize: root.fsPx(12)
-                                        font.bold: true
-                                        color: Theme.textSecondary
-                                    }
-                                    HusIconText {
-                                        iconSource: root.showDisabledTasks ? HusIcon.UpOutlined : HusIcon.DownOutlined
-                                        iconSize: 11
-                                        color: Theme.textTertiary
-                                    }
-                                }
-
-                                MouseArea {
-                                    id: disBtnHover
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.showDisabledTasks = !root.showDisabledTasks
-                                }
-                            }
-
-                            // 展开的未启用项
-                            ColumnLayout {
-                                visible: root.showDisabledTasks && root.disabledApps.length > 0
-                                Layout.fillWidth: true
-                                spacing: 4
-
-                                Repeater {
-                                    model: root.disabledApps
-
-                                    delegate: Rectangle {
-                                        required property var modelData
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 44
-                                        radius: 8
-                                        color: Theme.bgSubtle
-
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 10
-                                            anchors.rightMargin: 10
-                                            spacing: 10
-
-                                            HusText {
-                                                Layout.fillWidth: true
-                                                text: modelData.display_name || modelData.app_key
-                                                font.pixelSize: root.fsPx(12)
-                                                color: Theme.textSecondary
-                                                elide: Text.ElideRight
-                                            }
-                                            StatusPill {
-                                                text: "未开启"
-                                                tone: "muted"
-                                                compact: true
-                                            }
-                                            HusSwitch {
-                                                checked: false
-                                                enabled: !bridge.isRunning
-                                                onClicked: root.toggleAppEnabled(modelData.app_key, true)
-                                            }
                                         }
                                     }
                                 }
@@ -1348,6 +1409,7 @@ Item {
                                         onClicked: {
                                             taskListModel.setProperty(index, "enabled", checked)
                                             root.updateSelectionSummary()
+                                            root._recomputeDraftDirty()
                                         }
                                     }
                                     HusText {
@@ -1377,6 +1439,7 @@ Item {
                                             var vals = JSON.parse(editRow.launcherValuesJson)
                                             if (currentIndex >= 0 && currentIndex < vals.length) {
                                                 taskListModel.setProperty(index, "script_choice", vals[currentIndex])
+                                                root._recomputeDraftDirty()
                                             }
                                         }
                                     }

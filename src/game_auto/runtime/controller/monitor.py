@@ -30,6 +30,23 @@ AZUR_ACTIVITY_PROBE_ENABLED = True
 GAME_EXIT_REPORT_GRACE_SEC = 20
 
 
+def daily_report_gate_applies(profile, launch_config: Optional[dict]) -> bool:
+    """游戏退出时要不要拿「本次新写的日常报告」当收工凭据（2026-12-27）。
+
+    调度层专用单任务方案（`_select_launch_config` 从 periodic_launch_options 选中时
+    打标 `_periodic_direct`，如终末地 WarEchoDirect / MaterialDispatchDirect）跑的是
+    ok-ef `-t <Task> -e` 单任务：ok-ef 不写日常报告，唯一的收工凭据是脚本日志里
+    的 SUCCESS/FAIL 结果标记，由 task_batch_runner._verify_interval_flow_result 复核。
+    这里不跳过的话，脚本正常收工也会因「无本次报告」被误判成 game_exited_unconfirmed
+    （12-24 战争回响实际 SUCCESS 被判失败、12-27 物资调度 FAIL 归错档）。
+
+    其余走日常报告门控的仍是第三方一条龙脚本：要看 daily_parser 是否存在。
+    """
+    if launch_config and launch_config.get("_periodic_direct"):
+        return False
+    return profile is not None and bool(getattr(profile, "daily_parser", ""))
+
+
 
 class MonitorMixin:
     """轮询 TaskRun 监控器、脚本报错监控与游戏退出报告门控。"""
@@ -248,6 +265,11 @@ class MonitorMixin:
                 '[脚本日志监控] 开始监控 %s 报错日志: %s (关键字: %s)', watcher.name, watcher.log_dir, '、'.join(watcher.error_keywords)
             )
 
+        if launch_config.get("_periodic_direct"):
+            self.logger.info(
+                '[%s] 调度层专用单任务：不走日常报告门控，结果由脚本结果标记复核', game_display
+            )
+
         # 蓝色星原：收菜「上限已满」确认弹窗由守卫点掉（ok-ap 自己不认这个框，
         # 空等 20s 就会整轮中止）。其它游戏 no-op。
         self._start_ap_popup_guard(app_name, game_snapshot)
@@ -383,7 +405,7 @@ class MonitorMixin:
                 # 写本次报告，这一条足以挡住假成功；而边角任务天天失败（异环影院
                 # 约会/异象家具、暖暖美鸭梨挖掘），拿"全部任务成功"当门控会把每次
                 # 正常收工都判成失败并白烧一轮重试（当天 6 条全被打红）。
-                gate_applies = profile is not None and bool(getattr(profile, "daily_parser", ""))
+                gate_applies = daily_report_gate_applies(profile, launch_config)
                 report = (
                     self._game_exit_report_fresh(app_name, profile, start_time)
                     if gate_applies else None

@@ -400,6 +400,7 @@ class AutomationController(
         monitor_result: bool,
         duration: int,
         end_reason: str,
+        periodic_direct: bool = False,
     ) -> Tuple[bool, str, int]:
         """把监控阶段的结果判定成 execute_task 的最终三元组，并打「任务结束」横幅。
 
@@ -413,6 +414,12 @@ class AutomationController(
                  本方法不重新实现；
           层 3 明细 —— 有本次报告时一律按收工处理（success=True），未完成项
                  只写进 message 与明细行，不把流程结论写成 failed。
+
+        `periodic_direct=True`（2026-12-27）是调度层专用 ok-ef 单任务
+        （WarEchoDirect / MaterialDispatchDirect）：不产日常报告，收工凭据是脚本日志
+        的 SUCCESS/FAIL 结果标记（调度层 `_verify_interval_flow_result` 复核），
+        所以这里不要求日常报告、也不拿 MIN_RUN_TIME 卡它——只要求脚本自己正常
+        关游戏退出（game_exited）；标记 FAIL/缺失由复核层如实判失败。
         """
         # 模块模式下结果来自 runner 的 task 返回值，不再依赖日志标记和
         # MIN_RUN_TIME；DailyTask 2-4 分钟完成是正常现象。
@@ -448,7 +455,7 @@ class AutomationController(
         report = self._take_game_exit_report()
         unfinished = _unfinished_task_names(report)
         script_daily_done = False
-        if end_reason == "game_exited" and duration < MIN_RUN_TIME:
+        if end_reason == "game_exited" and duration < MIN_RUN_TIME and not periodic_direct:
             script_daily_done = bool(report) or self._script_daily_completed_since(
                 app_name, time.time() - duration
             )
@@ -478,6 +485,10 @@ class AutomationController(
             status = "游戏退出但脚本未确认日常完成"
         elif not monitor_result:
             status = "超时"
+        elif periodic_direct and end_reason == "game_exited":
+            # 调度层专用单任务：ok-ef 自己关游戏收工即算交付，SUCCESS/FAIL 由
+            # 结果标记复核层判；文案不写「成功」免得与紧接着的复核失败矛盾。
+            status = "已收工（调度层单任务，结果由脚本结果标记复核）"
         elif end_reason == "game_exited" and report is not None:
             # 层 3：游戏正常退出 + 有本次报告 = 脚本已收工，成就不再看明细。
             # 未完成项只进 message 与明细行，不把 process 结论写成 failed
@@ -504,7 +515,7 @@ class AutomationController(
         )
         success = (
             monitor_result
-            and (duration >= MIN_RUN_TIME or script_daily_done)
+            and (periodic_direct or duration >= MIN_RUN_TIME or script_daily_done)
             and not self._task_abort_requested()
         )
         return success, status, duration
@@ -762,7 +773,8 @@ class AutomationController(
                 )
 
             ok, status, duration = self._settle_task_result(
-                app_name, config, game_display, script_display, monitor_result, duration, end_reason
+                app_name, config, game_display, script_display, monitor_result, duration, end_reason,
+                periodic_direct=bool(launch_config.get("_periodic_direct")),
             )
             return _outcome(ok, status, duration)
 

@@ -40,7 +40,8 @@ REGISTRY = {
     ("baijing_scene.py", "_on_memory_detail_page"): "强化烙痕模板优先；OCR 限定按钮区域",
     ("qoder_claim.py", "_claim_button_visible"): "模板匹配（非 OCR 文本）",
     # 窗口诊断里的 EnumWindows 回调（统计可见窗口数），不是页面判定
-    ("foreground_flow_runner.py", "_count_visible"): "诊断用回调：只数可见窗口个数供提示文案用，不参与任何页面/状态判定",
+    # （2026-12-27 窗口探测从 foreground_flow_runner 抽到 flow_process 后登记点随迁）
+    ("flow_process.py", "_count_visible"): "诊断用回调：只数可见窗口个数供提示文案用，不参与任何页面/状态判定",
     # 以下不是页面判定：登记是为了让「新增函数必须声明」的守卫能区分动作函数
     ("baijing_task_handlers.py", "_do_friend_medal_on_page"): "动作函数（非页面判定）",
     # 2026-12-10：_ensure_visible 的实现收敛到 runtime/window_ops.py，各脚本只留
@@ -103,6 +104,8 @@ REGISTRY = {
     ("nshm_youli.py", "_is_youli_page"): "『游历』字样 AND 专属标记 ≥2（行囊设置/奖励领取/游历收益/风雅宋/离线交互），并先排除青崖书（该页推荐卡上同样写着「游历」且同屏有「领取」）",
     ("nshm_youli.py", "_is_town_page"): "专属标记 ≥2（总览/拜访好友/可招募/小镇生产效率/居民心事/集珍），并先排除游历页；词表刻意不含「小镇」（游历页左下也有同名页签）",
     ("nshm_youli.py", "_is_module_page"): "模块入口判据：游历页或小镇页任一命中即「已在模块内」（两页靠左下双页签互切，同一模块）；本身不单独当页面证据用，只用来决定「要不要先点卡片进模块」。2026-12-22 #984 起入口另有一条与页面无关的证据：左下双页签条（`_on_module_tabs`：区域限定 (0,0.70)-(0.30,1) + 竖排两字几何 + 短文本闸，两簇都命中）——页内按钮会随场景加载/浮层遮挡消失，页签条不会；它同样只当入口闸，不当页面证据（14 张实机帧矩阵见 tests/suite_nshm_module_tabs_20261222.py）",
+    ("nshm_youli.py", "_is_show_item_page"): "双证据：标题「出示物品」AND 按钮整串「出示」（2 字，排除「出示物品」标题与「赔偿2000交子给樊掌柜」说明行）；2026-12-27 实机失败帧 #1075~#1079（data/artifacts/flow_failures/20261227_173615_NSHM_DAILY_游历后回看板_ocr.jpg），矩阵见 tests/suite_nshm_show_item_20261227.py",
+    ("nshm_youli.py", "_is_consign_page"): "寄售/交易页专属标记 ≥2（寄售汇率/我的寄售/纹玉寄售/纹玉购买/汇率设置/寄售记录/当前最低汇率；刻意不收裸「寄售」二字）；2026-12-27 #1075 实机帧 6 条命中，用于「停在寄售/交易页按 ESC 回退（上限 CONSIGN_ESC_LIMIT=3）」的兜底判据，见 tests/suite_nshm_youli_option_guard_20261227.py",
     # 2026-12-16 逆水寒手游 日课看板（runtime/nshm_daily.py）：朋友圈子任务要判页，
     # 但「朋友圈」三个字长在青崖书推荐卡上，**不能**当判据（单词裸判会把看板认成
     # 朋友圈页）；改认朋友圈页独有的页签/排序词，≥2 条才判。
@@ -156,8 +159,16 @@ REGISTRY = {
     ("nte_hunter_exchange.py", "_is_confirm_hint_page"): "二次确认弹窗：标题「提示」AND 正文「是否花费」AND「确认」三标记；货架页/购买弹窗都没有「是否花费」",
     # 2026-12-24 异环「F4 活动 → 环期赠礼」版本七日签到（runtime/nte_version_signin.py）：
     # 实帧 OCR 快照矩阵见 tests/suite_nte_version_signin_20261224.py。
-    ("nte_version_signin.py", "_is_event_page"): "左上角标题「活动」AND 左栏「限时」双证据（或已命中更具体的签到子页），并先排除「获得物品/点击空白区域关闭」浮层",
-    ("nte_version_signin.py", "_is_signin_page"): "左上角标题「活动」AND 右侧内容区「签到领取奖励/环期赠礼」AND 右侧卡片区 ≥1 个「可领取/已领取」三证据，并先排除「获得物品/点击空白区域关闭」浮层",
+    ("nte_version_signin.py", "_is_event_page"): (
+        "左上角标题「活动」AND 左栏「限时」双证据（或已命中更具体的签到子页），"
+        "并先排除「获得物品/点击空白区域关闭」浮层与月卡领奖浮层"
+        "（「点击领取今日奖励」或「晶开采凭证」+ 页脚英文）"
+    ),
+    ("nte_version_signin.py", "_is_signin_page"): (
+        "左上角标题「活动」AND 右侧内容区「签到领取奖励/环期赠礼」"
+        "AND 右侧卡片区 ≥1 个「可领取/已领取」三证据，"
+        "并先排除「获得物品/点击空白区域关闭」浮层与月卡领奖浮层"
+    ),
     # 2026-12-24 崩铁「F1 旅情事记 → 巡星之礼」版本七日签到（runtime/hsr_version_signin.py）：
     # 实帧 OCR 快照矩阵见 tests/suite_hsr_version_signin_20261224.py。
     ("hsr_version_signin.py", "_is_main_world"): "模板匹配专属主界面图标 `崩铁-主界面.png`（非 OCR 关键词），实帧主世界 max=0.9983、巡星之礼/商店页 ≤0.46",

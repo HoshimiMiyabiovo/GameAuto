@@ -102,6 +102,25 @@ REWARD_POPUP = [
     ("活动", 0.7, 147, 59), ("环期赠礼", 0.6, 1703, 200),
 ]
 
+# 2026-12-26 实机 #1052 月卡领奖浮层 OCR 快照（已剔除 UID）
+MONTHLY_CARD_POPUP = [
+    ("异晶开采凭证", 1.0, 956, 140), ("剩余天数：53天", 1.0, 957, 195),
+    ("CETAIN", 0.86, 952, 710), ("ANOMALY HUNTERS GUILD", 0.99, 961, 928),
+    ("点击领取今日奖励", 1.0, 961, 972),
+    # 模糊背景残留活动标题也必须被优先判为 monthly_card
+    ("活动", 0.6, 147, 59),
+]
+
+MONTHLY_CARD_FADE_IN = [
+    ("晶开采凭证", 1.0, 986, 140), ("CPERMIT", 0.96, 1058, 302),
+    ("ANOMALY HUNTERS GUILD", 0.99, 960, 928),
+]
+
+SHOP_MONTHLY_CARD_PAGE = [
+    ("商城", 1.0, 148, 58), ("异晶开采凭证", 1.0, 956, 140),
+    ("剩余天数：53天", 1.0, 957, 195), ("购买", 1.0, 1500, 900),
+]
+
 SHOP_HOME = [
     ("商城", 1.0, 148, 58), ("X", 0.983, 1832, 62),
     ("热销推荐", 1.0, 173, 217), ("集市兑换", 0.998, 175, 610),
@@ -153,12 +172,19 @@ def test_frame_matrix():
     check("环期赠礼页 → signin", vs._classify_frame(_res(EVENT_SIGNIN_4_3), RECT) == "signin")
     check("其他活动页签 → event（不误判 signin）", vs._classify_frame(_res(EVENT_OTHER_TAB), RECT) == "event")
     check("获得物品浮层 → reward（压过背景活动标题）", vs._classify_frame(_res(REWARD_POPUP), RECT) == "reward")
+    check("月卡领奖浮层 → monthly_card（压过背景活动标题）",
+          vs._classify_frame(_res(MONTHLY_CARD_POPUP), RECT) == "monthly_card")
+    check("月卡淡入帧 → monthly_card",
+          vs._classify_frame(_res(MONTHLY_CARD_FADE_IN), RECT) == "monthly_card")
+    check("商城月卡购买页（无 CTA / 无页脚英文）→ 不误判 monthly_card",
+          vs._classify_frame(_res(SHOP_MONTHLY_CARD_PAGE), RECT) == "")
     check("商城首页 → 空", vs._classify_frame(_res(SHOP_HOME), RECT) == "")
     with mock.patch.object(vs, "_rect_of", return_value=RECT):
         check("_is_event_page 在签到页为 True", vs._is_event_page(LOG, 1, _res(EVENT_SIGNIN_4_3)) is True)
         check("_is_event_page 在其他活动页为 True", vs._is_event_page(LOG, 1, _res(EVENT_OTHER_TAB)) is True)
         check("_is_signin_page 在其他活动页为 False", vs._is_signin_page(LOG, 1, _res(EVENT_OTHER_TAB)) is False)
         check("_is_signin_page 在浮层页为 False", vs._is_signin_page(LOG, 1, _res(REWARD_POPUP)) is False)
+        check("_is_event_page 在月卡浮层为 False", vs._is_event_page(LOG, 1, _res(MONTHLY_CARD_POPUP)) is False)
         check("_is_event_page 在主世界为 False", vs._is_event_page(LOG, 1, _res(MAIN_WORLD)) is False)
 
 
@@ -284,6 +310,68 @@ def test_open_fallbacks():
     check("兜底打开并确认已领满 7/7", ok is True and "7/7" in msg, msg)
     check("顺序：先关浮层 → 按键 F4 → 点 HUD F4 图标",
           state["actions"][:3] == ["dismiss", "f4_key", "click:右上角 F4 图标"], state["actions"])
+
+    # 5b. 2026-12-26 #1052 实机复现：按 F4 等待期间弹出月卡领奖浮层（淡入帧→完整帧）→
+    # 点「点击领取今日奖励」→ 再出「获得物品」浮层 → 关闭 → 不占用 F4 次数并重开活动页
+    state2 = {"phase": "main", "f4_count": 0, "actions": [], "fade_once": True}
+
+    def fake_ocr2(_logger, _hwnd):
+        if state2["phase"] == "monthly_card":
+            if state2["fade_once"]:
+                state2["fade_once"] = False
+                return _res(MONTHLY_CARD_FADE_IN)
+            return _res(MONTHLY_CARD_POPUP)
+        if state2["phase"] == "reward":
+            return _res(REWARD_POPUP)
+        if state2["phase"] == "main":
+            return _res(MAIN_WORLD)
+        return _make_signin_frame(7, 0)
+
+    def fake_f4_2(_hwnd):
+        state2["f4_count"] += 1
+        state2["actions"].append(f"f4_{state2['f4_count']}")
+        if state2["f4_count"] == 1:
+            state2["phase"] = "monthly_card"
+        else:
+            state2["phase"] = "signin"
+
+    def fake_click2(_logger, _hwnd, point, what, _label=vs.DEFAULT_LABEL):
+        state2["actions"].append(f"click:{what}@{point}")
+        if what == f"「{vs.MONTHLY_CARD_CTA_TEXT}」":
+            state2["phase"] = "reward"
+        elif what == "活动页关闭「X」":
+            state2["phase"] = "main"
+        return True
+
+    def fake_dismiss2(_logger, _hwnd, _label):
+        state2["actions"].append("dismiss_reward")
+        state2["phase"] = "main"
+        return True
+
+    with mock.patch.object(vs, "_rect_of", return_value=RECT), \
+            mock.patch.object(vs, "_ocr", side_effect=fake_ocr2), \
+            mock.patch.object(vs, "_press_f4", side_effect=fake_f4_2), \
+            mock.patch.object(vs, "_click_point", side_effect=fake_click2), \
+            mock.patch.object(vs, "_dismiss_reward_popup", side_effect=fake_dismiss2), \
+            mock.patch.object(vs, "capture_shop_evidence"), \
+            mock.patch.object(vs, "_sleep", side_effect=fake_sleep), \
+            mock.patch.object(vs.time, "time", side_effect=fake_time):
+        ok, msg = vs.claim_version_signin(LOG, 1234, {}, scales=None, confidences=None)
+
+    check("月卡浮层（淡入→完整→获得物品）关闭后成功进签到页", ok is True and "7/7" in msg, (ok, msg, state2["actions"]))
+    check("点的是「点击领取今日奖励」OCR 坐标 (961, 972)",
+          f"click:「{vs.MONTHLY_CARD_CTA_TEXT}」@(961, 972)" in state2["actions"], state2["actions"])
+    check("随后关闭了「获得物品」浮层", "dismiss_reward" in state2["actions"], state2["actions"])
+    check("月卡关掉后第 2 次重按 F4（未耗尽重试）", state2["f4_count"] == 2, state2["actions"])
+
+    # 5c. 月卡领奖浮层点不动 / 被点击防护拦截 → 诚实失败
+    with mock.patch.object(vs, "_rect_of", return_value=RECT), \
+            mock.patch.object(vs, "_ocr", return_value=_res(MONTHLY_CARD_POPUP)), \
+            mock.patch.object(vs, "_click_point", return_value=False), \
+            mock.patch.object(vs, "_sleep", side_effect=fake_sleep), \
+            mock.patch.object(vs.time, "time", side_effect=fake_time):
+        ok, msg = vs.claim_version_signin(LOG, 1234, {})
+    check("月卡浮层点击失败返回 False", ok is False and "月卡" in msg, msg)
 
 
 def test_failures_and_guards():

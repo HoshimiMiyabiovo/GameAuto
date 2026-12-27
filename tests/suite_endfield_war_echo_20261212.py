@@ -278,6 +278,35 @@ def test_week_state_loading():
         check("无 token 不查实时", week is None and "token" in source, source)
 
 
+def test_skland_credentials_reads_root_config():
+    print("== _skland_credentials 读取顶层配置 ==")
+    from game_auto.settings import manager as cfg_manager
+
+    # 模拟真实 app_config.json：skendfield_sign 在顶层，不在 apps.ArknightsEndfield 里
+    fake_root = {
+        "skendfield_sign": {"token": "  fake-skland-tok  ", "server": "cn"},
+        "apps": {"ArknightsEndfield": {"launcher": "fake.exe"}},
+    }
+    with patch.object(cfg_manager, "load", return_value=fake_root) as mock_load:
+        tok, srv = ew._skland_credentials("ArknightsEndfield")
+        check("读取顶层 skendfield_sign.token 并去空白", tok == "fake-skland-tok", repr(tok))
+        check("读取顶层 skendfield_sign.server", srv == "cn", repr(srv))
+        check("走 manager.load(force=True)", mock_load.call_args.kwargs.get("force") is True,
+              str(mock_load.call_args))
+
+    with patch.object(cfg_manager, "load", return_value={"skendfield_sign": {"token": "t"}}):
+        tok, srv = ew._skland_credentials()
+        check("缺 server 默认 cn", (tok, srv) == ("t", "cn"), repr((tok, srv)))
+
+    with patch.object(cfg_manager, "load", return_value={"apps": {"ArknightsEndfield": {}}}):
+        tok, srv = ew._skland_credentials()
+        check("顶层无 skendfield_sign 返回空串", (tok, srv) == ("", "cn"), repr((tok, srv)))
+
+    with patch.object(cfg_manager, "load", side_effect=RuntimeError("boom")):
+        tok, srv = ew._skland_credentials()
+        check("配置读取异常降级空串", (tok, srv) == ("", "cn"), repr((tok, srv)))
+
+
 def test_week_gate_scheduling():
     print("== 调度层按周门控 ==")
     from game_auto.storage.workflow_db import WorkflowDB  # noqa
@@ -381,6 +410,7 @@ def test_interval_scheduling():
                 _patch_maintenance(None), \
             patch.object(tbr, "_verify_interval_flow_result", return_value=None), \
             patch.object(tbr, "_ensure_ok_ef_war_echo_task", return_value=Path(".")), \
+            patch.object(tbr.endfield_material_dispatch, "evaluate_gate", return_value=(False, "测试桩：物资调度本期不跑", None)), \
                 patch.object(ew, "evaluate_gate", return_value=None):
             # 1) 无映射 app → None
             ctrl = FakeController()
@@ -550,7 +580,8 @@ def test_wiring_locks():
     check("映射内容", tbr._INTERVAL_FLOW_BY_APP == {
         "ArknightsEndfield": ("EF_WAR_ECHO", "终末地战争回响三档", 7, "WarEchoDirect"),
     }, str(tbr._INTERVAL_FLOW_BY_APP))
-    check("战争回响走按周门控", tbr._WEEK_GATED_INTERVAL_FLOWS == frozenset({"EF_WAR_ECHO"}),
+    check("战争回响与物资调度走按周门控",
+          frozenset({"EF_WAR_ECHO", "EF_MATERIAL_DISPATCH"}) == tbr._WEEK_GATED_INTERVAL_FLOWS,
           str(tbr._WEEK_GATED_INTERVAL_FLOWS))
     import inspect  # noqa
     src = inspect.getsource(tbr.run_task_batch)
@@ -609,9 +640,12 @@ def test_app_config_launcher_options():
     # 运行时解析等价性
     lc0, st0, sc0 = AutomationController._select_launch_config(cfg, None)
     check("空方案默认取首项（日常）", sc0 == "DailyDefault" and lc0["launcher_params"] == default_params)
+    check("日常方案不打 _periodic_direct 标", not lc0.get("_periodic_direct"))
     check("默认方案继承监控配置", "ok_script_log_monitor" in lc0 and lc0.get("cleanup_cmd_patterns"))
     lc1, st1, sc1 = AutomationController._select_launch_config(cfg, "WarEchoDirect")
     check("WarEchoDirect 解析参数", sc1 == "WarEchoDirect" and lc1["launcher_params"] == ["-t", "WarEchoBothTask", "-e"])
+    check("WarEchoDirect 打 _periodic_direct 标（单任务跳日常报告门控）",
+          lc1.get("_periodic_direct") is True, str(lc1.get("_periodic_direct")))
     check("WarEchoDirect 继承监控配置",
           lc1.get("ok_script_log_monitor") == lc0.get("ok_script_log_monitor")
           and lc1.get("cleanup_cmd_patterns") == lc0.get("cleanup_cmd_patterns")
@@ -650,6 +684,7 @@ def main():
     test_week_gate_matrix()
     test_week_mark_store()
     test_week_state_loading()
+    test_skland_credentials_reads_root_config()
     test_week_gate_scheduling()
     test_interval_scheduling()
     test_result_marker_verification()

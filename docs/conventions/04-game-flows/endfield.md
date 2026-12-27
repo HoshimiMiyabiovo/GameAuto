@@ -4,6 +4,101 @@
 
 ## 现行口径
 
+### 终末地物资调度全买：清空溢出调度券前的周末窗口（2026-12-26 接入）
+
+**用户口径**：终末地主界面 Y 打开地区建设 → 点物资调度 →「稳定需求物资」里截图列出
+的道具全买；武陵那两个字左边有「切换」，切到四号谷地后仍是物资调度，同样全买。
+截图页面头顶显示「距离清空溢出调度券剩余 1 天」，卖场**每周一 04:00** 清空超出
+上限的调度券并刷新每周商品（玩家口径的「每周日清空」，周日是最后一天）。
+
+**执行主体是 ok-ef 自定义任务（升级免疫）**：
+- 仓库规范版本 tools/ok_ef_tasks/material_dispatch_buy_all_task.py，类名
+  MaterialDispatchBuyAllTask（任务名「物资调度全买」），继承上游 Common
+  （ensure_main / to_model_area / plus_max / wait_pop_up），不继承
+  RegionalBuildTask 的据点兑换/买卖货配置。类名是调度层 -t 契约，改名会断。
+- 调度层到期执行前自动同步到 data/apps/ok-ef/working/ok_tasks/（同战争回响，
+  内容相同不重写）；periodic_launch_options 加 MaterialDispatchDirect
+  （ok-ef.exe -t MaterialDispatchBuyAllTask -e），不进 GUI「启动方式」下拉。
+- 任务流程：ensure_main → 依次 **武陵 → 四号谷地**，to_model_area(area, 「物资调度」)
+  （地区不对时自动点「切换」+ 确认，对应截图 8/9）→ 点「稳定需求物资」页签 →
+  列表滚回顶 → 循环 OCR 当前视口卡片区：
+  1. 命中「购物白名单」的商品名（默认按字面量；支持正则；正则全落空时用
+     归一化 + 编辑距离 1 的模糊兜底）→ 点商品名打开购买弹窗；
+  2. 在固定框 (0.825,0.793)-(0.851,0.843) 等 skip_dialog_confirm 模板
+     （与上游 buy() 同框）→ plus_max() 点满数量 → 点确认 → wait_pop_up()
+     等购买成功弹窗 → 等 UI 稳定 → 重扫；
+  3. 同名多档折扣卡（如武陵刻写券 ×2、武陵精锻助剂 ×6）会**逐张买空**；商品
+     卖空后游戏把卡片**原地置灰标「售罄 / 库存 0」**（名字仍在卡片区、仍命中白名单），
+     同列卡片上方 [name_y-0.28H, name_y-0.06H] 读到「售罄」/「库存 0」证据的卡直接
+     不进候选（`card_sold_out_evidence`，2026-12-27 #1073；按 14:59 实帧 onnxocr 坐标
+     校准：名 y≈525..553、售罄戳 y≈397..435、库存 y≈300..331、行距 320px 不串行）；
+     看到三字「已售罄」分区标题（OCR 容错 1 距；**只认带「已」的三字，卡片「售罄」戳
+     不认**，防把卖空卡当分区标题导致假成功），或其上方已无目标，即停止本地区；
+     视口底部滚不动（连续两次扫描指纹相同）也按到底处理；
+  4. 点开卡片没出现确认购买按钮 → 关弹窗重扫，复核该卡售罄证据：有证据记跳过继续买
+     同名下一档；读不到证据记「未能确认可购」也跳过继续试别的卡，但**地区收口时
+     仍判 FAIL**（可能调度券不足，不把没买成当买完）；单地区跳过上限 60；
+     `wait_pop_up` 超时 → 直接判本地区失败，继续下一个地区。
+  5. 只有两个地区都无剩余目标且无未确认可购卡才 SUCCESS。
+- 默认清单 = 2026-12-26 截图 28 项：武陵（武陵刻写券、正本补元汤剂、锦素炒饭、
+  潘师傅蛋羹、陈皮拌笋、蓄石秘剂、洗灾秘剂、回响秘剂、武陵精锻助剂、
+  新锐武陵探物器、新锐武陵罗盘、武陵塔晶探针）；四号谷地（谷地刻写券、附术铁瓶、
+  雅各布的遗产、手撕虫肉、星融果冻、雾火之花、软骨饼干、新锐谷地探物器、
+  新锐谷地罗盘、髓质相机、星门锁、冲浪大赛门票、耶尔什微风、浪潮海石、
+  塞梦珂披巾、前沿瞭望）。**武陵「人文物产」不在截图里，默认不买**；要加进任务
+  配置「购物白名单」（逗号分隔或列表，正则匹配；留空回退默认清单）。
+- 截图存档：data/artifacts/ref_endfield_main_20261226.png、ref_endfield_wuling_region_20261226.png、
+  ref_endfield_wuling_shop_20261226.png、ref_endfield_wuling_vouchers_crop_20261226.png、
+  ref_endfield_wuling_industrial_crop_20261226.png、ref_endfield_buy_modal_20261226.png、
+  ref_endfield_buy_success_20261226.png、ref_endfield_switch_region_modal_20261226.png、
+  ref_endfield_switch_region_select_20261226.png、ref_endfield_valley4_region_20261226.png、
+  ref_endfield_valley4_shop_20261226.png、ref_endfield_valley4_vouchers_crop_20261226.png、
+  ref_endfield_valley4_industrial_humanity_crop_20261226.png。
+
+**GameAuto 调度层（按清空周对齐，不是纯 N 天）**：
+- 新模块 runtime/endfield_material_dispatch.py：next_reset_at(now) = 下一次
+  周一 04:00（恰好 04:00 算下一期）；**采购窗口 = 清空前 48 小时**，即周六 04:00 →
+  周一 04:00（用户周六 17:00 截图时距清空 34.5 小时，已在窗口内，下一批即可跑）。
+  window_gate(now, done_identity) → (due, reason)；week_identity(now) = 本期
+  清空日（周一日期）；成功后写 material_dispatch_week:EF_MATERIAL_DISPATCH =
+  该日期，同一期再判跳过，跨期自动失效；失败/复核不过不写，下批重试。
+- 调度接线：task_batch_runner._EXTRA_INTERVAL_FLOWS 给
+  ArknightsEndfield 追加 ("EF_MATERIAL_DISPATCH", "终末地物资调度全买", 7,
+  "MaterialDispatchDirect")；_INTERVAL_FLOW_BY_APP 主映射（战争回响）不变。
+  _interval_entries_for 聚合主+附加，_append_interval_report 逐条执行；
+  _interval_flow_due_now 对 EF_MATERIAL_DISPATCH 调
+  endfield_material_dispatch.evaluate_gate，门控异常/返回 None 才回落 7 天口径。
+  成功后同时写 interval_flow:EF_MATERIAL_DISPATCH 日期标记（周期巡检用）与本期标记。
+- 结果复核：任务落 MaterialDispatchBuyAllTask:MaterialDispatchResult:SUCCESS/FAIL；
+  _verify_interval_flow_result 只认本次运行时间之后的 SUCCESS，FAIL 或未读到标记
+  都改判失败、不写任何标记（ok-ef 单次任务失败仍以 0 退出，不能只看进程退出）。
+- 调度层专用单任务收口口径（2026-12-27，#1073 复盘）：WarEchoDirect /
+  MaterialDispatchDirect 都是 ok-ef `-t <Task> -e` 单任务，不写日常报告，唯一收工
+  凭据是结果标记。`_select_launch_config` 对 `periodic_launch_options` 选中的方案打
+  `_periodic_direct=True`；`controller/monitor.py::daily_report_gate_applies` 据此
+  跳过 `daily_parser` 日常报告门控（不再因「游戏退出 20s 无新报告」判
+  `game_exited_unconfirmed`）；`_settle_task_result(periodic_direct=True)` 不按
+  `MIN_RUN_TIME` 判过短、文案写「已收工（调度层单任务，结果由脚本结果标记复核）」，
+  成败仍由 `_verify_interval_flow_result` 认 SUCCESS/FAIL。此前 12-24 战争回响实际
+  SUCCESS 被同样误判失败、12-27 物资调度 FAIL 被归成「游戏退出但脚本未确认日常完成」。
+- FAIL 标记提前识别：`games/endfield.py` 默认 `error_markers` + 本机 app_config
+  `ok_script_log_monitor.error_keywords` 均含 `MaterialDispatchBuyAllTask:MaterialDispatchResult:FAIL`
+  （与 `WarEchoBothTask:WarEchoResult:FAIL` 同款），命中即按 `script_error` 提前止损并
+  取证；`_run_pending_interval_flow` 对失败运行再读一次本次结果标记，有 FAIL 时周期报告
+  写成具体的「物资调度全买任务报告失败（仍有未买完的目标道具）」，不只写「脚本报错」。
+- GUI：iter_periodic_flows() 自动收录（周期文案「每周」），「一条龙配置 → 随日常
+  自动执行」卡片出现「终末地物资调度全买」开关；本机 periodic_flow_switches 已置
+  EF_MATERIAL_DISPATCH: true。iter_periodic_flows 由 14 → 15 条。
+- 回归：新增 tests/suite_endfield_material_dispatch_20261226.py（门控纯函数矩阵 /
+  标记 / 调度执行+复核+禁用 / 结果标记 / 任务契约（默认清单 28 项、地区顺序、结果标记、
+  已售罄等）/ 同步 / 注册表 / 启动方案），登记 CI；同步更新
+  tests/suite_endfield_war_echo_20261212.py（附加流程与按周门控断言）、
+  tests/suite_periodic_flow_switches_20261212.py（14→15 条及周期标签）。
+  **未实机验证**——首次实跑按截图核对商品名 OCR、购买弹窗 skip_dialog_confirm
+  与成功弹窗判定、售罄后卡片是否如期移入「已售罄」，以及 28 项目标买空后的日志
+  MaterialDispatchBuyAllTask:MaterialDispatchResult:SUCCESS。
+
+
 ### 终末地战争回响三档：按赛季轮换周门控（2026-12-12 接入，2026-12-15 扩残酷 3 星，2026-12-19 改按周对齐）
 
 「战争回响」是赛季制轮换挑战：**每 7 天轮换一批**，每期固定三关，每关普通
@@ -77,7 +172,10 @@
   默认 `error_markers` 同步）。
 - **WarEchoDirect 属于调度层专用方案 `periodic_launch_options`，不在
   `launcher_options` 里**（2026-12-13 摘出）：GUI「启动方式」下拉只读
-  `launcher_options`，摘出后终末地那一行只剩日常一项。此前下拉里能选到它，
+  `launcher_options`，摘出后终末地那一行只剩日常一项。2026-12-27 起周期流程点名的
+  调度层单任务打 `_periodic_direct` 标，**不再走日常报告门控 / 最短时长判定**
+  （收工凭据 = 本次 SUCCESS/FAIL 结果标记，见物资调度全买节「调度层专用单任务收口口径」）。
+  此前下拉里能选到它，
   选中即**顶替当天日常一条龙**（那一行只跑战争回响），结果还按常规任务链
   `record_script_run` 落库，而 `_is_game_script_done_today` 只按 game_key 判
   `script_` 任务是否全 success，可能把没跑过的当天日常记成「今日已完成」；

@@ -32,6 +32,31 @@ from ...services.game_activities import (
 )
 from .common import logger
 
+# 异环活动日历的海报 OCR 优先用 runtime 的 PP-OCRv6（CUDA）。services 层不能反向
+# import runtime（分层守卫），由这里——活动刷新的唯一调用方——把 runtime 引擎提供者
+# 注入给 services.nte_calendar：先复用流程判定已建的单例，没有再自建 v6。
+from ...services import nte_calendar as _nte_calendar
+
+
+def _provide_nte_calendar_v6_engine(engine_logger):
+    engine = None
+    try:
+        from ...runtime import ocr_click_tester
+
+        getter = getattr(ocr_click_tester, "_get_onnxocr_engine", None)
+        if callable(getter):
+            engine = getter(engine_logger)
+    except Exception:  # noqa: BLE001 - 复用单例失败就自建，v6 引擎加载失败最终退 CPU
+        engine = None
+    if engine is not None:
+        return engine
+    from ...runtime.onnxocr_precision import build_onnxocr_engine
+
+    return build_onnxocr_engine("v6", logger=engine_logger)
+
+
+_nte_calendar.register_v6_provider(_provide_nte_calendar_v6_engine)
+
 # 自动刷新延迟：启动 20s 后跑（错开首屏渲染与网络预检）
 AUTO_REFRESH_DELAY_MS = 20_000
 
@@ -191,6 +216,29 @@ class ActivitiesViewMixin:
         set_reminder_preferences(exclude_community=bool(exclude))
         self._sync_activity_views(sync_prompted=True)
         logger.info("[Bridge] 社区征集帖过滤开关=%s", bool(exclude))
+
+    @Slot(bool)
+    def setActivityExcludeNoise(self, exclude: bool):
+        """设置是否过滤礼包上架/米游币兑换/展示视频等非活动噪音帖。"""
+        set_reminder_preferences(exclude_noise=bool(exclude))
+        self._sync_activity_views(sync_prompted=True)
+        logger.info("[Bridge] 非活动噪音帖过滤开关=%s", bool(exclude))
+
+    @Slot(str)
+    def ignoreActivityGroup(self, keys_json: str):
+        """将同一篇公告下的多个阶段一次性标为已处理（JSON 数组字符串）。"""
+        try:
+            raw_keys = json.loads(keys_json or "[]")
+        except json.JSONDecodeError:
+            raw_keys = []
+        keys = [str(k).strip() for k in raw_keys if str(k).strip()]
+        if not keys:
+            return
+        doc = load_cache() or {}
+        for k in keys:
+            ignore_activity(k, doc=doc)
+        self._sync_activity_views(doc=doc, sync_prompted=True)
+        logger.info("[Bridge] 已批量忽略活动组 %d 个阶段", len(keys))
 
     @Slot(str)
     def openActivityUrl(self, url: str):

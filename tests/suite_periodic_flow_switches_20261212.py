@@ -4,9 +4,10 @@
 锁定：
 1. is_periodic_flow_enabled 三级回落：app_config.periodic_flow_switches 显式
    配置优先 → flow_configs.enabled（外部脚本接管语义）→ default；
-2. iter_periodic_flows 注册表完整（14 条，字段与周期标签正确；2026-12-20 异环
+2. iter_periodic_flows 注册表完整（15 条，字段与周期标签正确；2026-12-20 异环
    猎人交易所 NTE_VERSION_SHOP 入表后由 11→12，2026-12-24 异环版本七日签到
-   NTE_VERSION_SIGNIN 入表后由 12→13，崩铁版本七日签到 HSR_VERSION_SIGNIN 入表后由 13→14）；
+   NTE_VERSION_SIGNIN 入表后由 12→13，崩铁版本七日签到 HSR_VERSION_SIGNIN 入表后由 13→14，
+   2026-12-26 终末地物资调度全买 EF_MATERIAL_DISPATCH 入表后由 14→15）；
 3. 四层调度（月度/每周/版本/N 天）的开关短路：关掉直接 None，不报 ❌；
 4. bridge getPeriodicFlows / savePeriodicSwitches 的 roundtrip 与合并语义；
 5. QML 离屏实例化：AutomationView 渲染出 12 行开关，点击触发保存。
@@ -100,7 +101,7 @@ def test_iter_periodic_flows():
     print("== iter_periodic_flows 注册表 ==")
     rows = tbr.iter_periodic_flows()
     keys = [r["flow_key"] for r in rows]
-    check("共 14 条", len(rows) == 14, str(keys))
+    check("共 15 条", len(rows) == 15, str(keys))
     check("主月度 5 条", all(k in keys for k in (
         "HSR_MONTHLY", "ZZZ_MONTHLY", "GENSHIN_MONTHLY", "NTE_MONTHLY", "AZUR_MONTHLY")))
     check("附加月度 2 条", all(k in keys for k in (
@@ -109,18 +110,19 @@ def test_iter_periodic_flows():
     check("版本周期 5 条", all(k in keys for k in (
         "HSR_VERSION_SHOP", "HSR_VERSION_SIGNIN", "WUWA_VERSION_SHOP",
         "NTE_VERSION_SHOP", "NTE_VERSION_SIGNIN")))
-    check("N 天周期 1 条", "EF_WAR_ECHO" in keys)
+    check("N 天/周门控 2 条", all(k in keys for k in ("EF_WAR_ECHO", "EF_MATERIAL_DISPATCH")))
     cycle_by_key = {r["flow_key"]: r["cycle"] for r in rows}
     # 战争回响 2026-12-19 起按赛季轮换周对齐（每周换一批三关），文案随之改「每周」
     check("周期标签", cycle_by_key["EF_WAR_ECHO"] == "每周"
+          and cycle_by_key["EF_MATERIAL_DISPATCH"] == "每周"
           and cycle_by_key["ZZZ_NOTORIOUS_HUNT"] == "每周"
           and cycle_by_key["HSR_VERSION_SHOP"] == "版本"
           and cycle_by_key["HSR_MONTHLY"] == "每月", str(cycle_by_key))
     check("字段齐且游戏名非空",
           all(r.get("label") and r.get("game") for r in rows),
           str([r for r in rows if not r.get("game")]))
-    check("顺序稳定（主月度集合在前，末条=战争回响）",
-          keys[-1] == "EF_WAR_ECHO" and set(keys[:5]) == {
+    check("顺序稳定（主月度集合在前，末两条=战争回响→物资调度）",
+          keys[-2:] == ["EF_WAR_ECHO", "EF_MATERIAL_DISPATCH"] and set(keys[:5]) == {
               "HSR_MONTHLY", "ZZZ_MONTHLY", "GENSHIN_MONTHLY",
               "NTE_MONTHLY", "AZUR_MONTHLY"}, str(keys[:2] + keys[-2:]))
 
@@ -209,7 +211,7 @@ def test_bridge_slots():
     with patch.object(cfg_manager, "load", lambda force=False: fake_cfg):
         import json as _json
         rows = _json.loads(mixin.getPeriodicFlows())
-        check("getPeriodicFlows 返回 14 条", len(rows) == 14, str(len(rows)))
+        check("getPeriodicFlows 返回 15 条", len(rows) == 15, str(len(rows)))
         enabled_map = {r["flow_key"]: r["enabled"] for r in rows}
         check("显式 false 生效", enabled_map.get("HSR_MONTHLY") is False)
         check("未配置默认启用", enabled_map.get("EF_WAR_ECHO") is True)
@@ -298,7 +300,7 @@ def test_qml_offscreen():
         app.processEvents()
 
     rendered = root.property("renderedCount")
-    check("14 行开关渲染（renderedCount）", rendered == 14, str(rendered))
+    check("15 行开关渲染（renderedCount）", rendered == 15, str(rendered))
 
     # 连接 switchesChanged 信号，用公开函数 setSwitch 程序化切换
     payloads = []
@@ -317,7 +319,7 @@ def test_qml_offscreen():
         payload = json.loads(payloads[-1])
         echo = {r["flow_key"]: r["enabled"] for r in payload}
         check("payload 含全部 flow_key 且为布尔",
-              len(payload) == 14 and all(isinstance(v, bool) for v in echo.values()), str(echo))
+              len(payload) == 15 and all(isinstance(v, bool) for v in echo.values()), str(echo))
         check("切换后的状态反映在 payload", echo.get("EF_WAR_ECHO") is False, str(echo.get("EF_WAR_ECHO")))
         check("未切换项保持原状态", echo.get("HSR_MONTHLY") is True, str(echo.get("HSR_MONTHLY")))
     view.close()

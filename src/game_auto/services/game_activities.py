@@ -7,6 +7,8 @@
         ├─ 无限暖暖：官网 /api/news 列表 → SSR 详情页正文 → 正则提取
         ├─ 终末地：鹰角 bulletin 列表 → brief 摘要提取（详情正文不可得，能提多少算多少）
         ├─ 异环：塔吉多社区官方账号流（免登录，正文全文内嵌）→ 正则提取
+        │   ＋ 版本活动日历海报（services/nte_calendar.py：OCR 海报 → 精确区间，
+        │     补公告流漏掉的无公告活动）
         └─ 鸣潮：库洛官网 CMS（内容说明/活动开启）→ 文字正则提取，
            文字命不中的长图走 RapidOCR（CPU）兜底（services/announcement_ocr.py）
     → 聚合（只保留截止时间在今天及以后的条目）→ data/cache/game_activities.json
@@ -42,7 +44,9 @@
   正文只有一张长图 → RapidOCR（CPU）兜底，详见 fetch_wuwa 注释。
 """
 
+import contextlib
 import hashlib
+import html as html_lib
 import json
 import logging
 import math
@@ -63,7 +67,6 @@ from ..settings.paths import (
 )
 from .announcement_ocr import ocr_image_text
 from .file_ownership import ensure_owner_full_control
-import contextlib
 
 logger = logging.getLogger("GameAutomation.GameActivities")
 
@@ -286,28 +289,110 @@ def _parse_time_pairs(text: str, today: datetime) -> List[Dict[str, Any]]:  # no
 
 
 def _strip_html(s: str) -> str:
-    """米游社/暖暖公告富文本转纯文本（<br> 保留为换行便于阅读）。"""
-    s = re.sub(r"<br\s*/?>", "\n", s)
+    """米游社/暖暖公告富文本转纯文本（<br>/段落保留为换行便于阅读与断句）。"""
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"</?(?:p|div|li|h[1-6]|tr)[^>]*>", "\n", s, flags=re.I)
     s = re.sub(r"<[^>]+>", " ", s)
-    s = re.sub(r"&nbsp;?", " ", s)
-    s = re.sub(r"&[a-z]+;", " ", s)
-    return s
+    s = html_lib.unescape(s)
+    s = s.replace("\xa0", " ")
+    s = re.sub(r"[ \t\r\f\v]+", " ", s)
+    s = re.sub(r"\n{2,}", "\n", s)
+    return s.strip()
+
+
+# 摘录断句边界：标题符号/换行/中文句末标点
+_SECTION_MARK_RE = re.compile(r"[▌〓■◆✦▸]")
+_SENTENCE_END_CHARS = frozenset("。！？；")
+_EXCERPT_BEFORE_MAX = 140
+_EXCERPT_AFTER_MAX = 200
+_EXCERPT_TOTAL_MAX = 320
+
+
+def _clean_excerpt_text(raw: str) -> str:
+    """清洗缓存/原始摘录里的 HTML 实体与冗余空白，保留自然换行。"""
+    if not raw:
+        return ""
+    s = html_lib.unescape(str(raw)).replace("\xa0", " ")
+    s = re.sub(r"[ \t\r\f\v]+", " ", s)
+    lines = [ln.strip() for ln in s.split("\n")]
+    return "\n".join(ln for ln in lines if ln).strip()
+
+
+def _excerpt_left_bound(text: str, pos: int) -> int:
+    """向左寻找最近的小节标记或句末边界，避免把上一阶段串进来。"""
+    left_floor = max(0, pos - _EXCERPT_BEFORE_MAX)
+    if left_floor <= 0:
+        return 0
+    prefix = text[left_floor:pos]
+    sec_matches = list(_SECTION_MARK_RE.finditer(prefix))
+    if sec_matches:
+        return left_floor + sec_matches[-1].start()
+    for idx in range(len(prefix) - 1, -1, -1):
+        if prefix[idx] == "\n" or prefix[idx] in _SENTENCE_END_CHARS:
+            cand = left_floor + idx + 1
+            if cand <= pos - 6:
+                return cand
+    return left_floor
+
+
+def _excerpt_right_bound(text: str, time_end: int) -> int:
+    """向右停在下一个小节标记前或句末标点处，避免半个词截断。"""
+    n = len(text)
+    right_ceil = min(n, time_end + _EXCERPT_AFTER_MAX)
+    if right_ceil >= n:
+        return n
+    suffix = text[time_end:right_ceil]
+    m_sec = _SECTION_MARK_RE.search(suffix)
+    if m_sec and m_sec.start() > 4:
+        return time_end + m_sec.start()
+    for idx, ch in enumerate(suffix):
+        if ch in _SENTENCE_END_CHARS:
+            return time_end + idx + 1
+    nl = suffix.find("\n")
+    if nl >= 4:
+        return time_end + nl
+    for idx in range(len(suffix) - 1, -1, -1):
+        if suffix[idx] in " ，,、）)】":
+            return time_end + idx + (0 if suffix[idx] in " ，,、" else 1)
+    return right_ceil
+
+
+def _extract_excerpt(text: str, pos: int, raw_len: int) -> str:
+    """按句末/段落/小节标记干净截取时间区间上下文（避免半个词截断）。"""
+    n = len(text)
+    if n == 0:
+        return ""
+    time_end = min(n, pos + raw_len)
+    start = _excerpt_left_bound(text, pos)
+    end = _excerpt_right_bound(text, time_end)
+    excerpt = _clean_excerpt_text(text[start:end])
+    if len(excerpt) > _EXCERPT_TOTAL_MAX:
+        trimmed = excerpt[:_EXCERPT_TOTAL_MAX]
+        best_cut = -1
+        for idx in range(len(trimmed) - 1, _EXCERPT_TOTAL_MAX // 2, -1):
+            if trimmed[idx] in "。！？；\n ，,、）)】":
+                best_cut = idx + (0 if trimmed[idx] in " \n，,、" else 1)
+                break
+        excerpt = (trimmed[:best_cut] if best_cut > 0 else trimmed).rstrip() + "…"
+    excerpt = excerpt.lstrip("，,、：:·•> ")
+    if end < n and excerpt and excerpt[-1] not in "。！？；）)】…":
+        excerpt += "…"
+    return excerpt
 
 
 def _extract_future(text: str, today: datetime) -> List[Dict[str, Any]]:
-    """提取截止在今天及以后的时间区间，去重并附上下文（供人工核对活动名）。"""
+    """提取截止在今天及以后的时间区间，去重并附干净断句上下文。"""
     seen: Dict[str, Dict[str, Any]] = {}
     for item in _parse_time_pairs(text, today):
         seen.setdefault(item["raw"], item)
     out = []
     for item in seen.values():
         if item["end"] >= today:
-            sp = max(0, item["pos"] - 70)
-            ctx = re.sub(r"\s+", " ", text[sp:item["pos"] + len(item["raw"]) + 10])
+            ctx = _extract_excerpt(text, item["pos"], len(item["raw"]))
             out.append({
                 "start": item["start"].strftime("%Y-%m-%d %H:%M") if item["start"] else "",
                 "end": item["end"].strftime("%Y-%m-%d %H:%M"),
-                "context": ctx[:130],
+                "context": ctx,
             })
     return out
 
@@ -656,6 +741,19 @@ def fetch_nte(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
                 "url": "https://www.tajiduo.com/",
                 **iv,
             })
+
+    # 补充：版本活动日历（官方海报 OCR）。日历里超过一半的活动没有独立公告，
+    # 只靠上面这条公告流会漏（2026-12-27 实测：公告 5 条 vs 日历 12 条）。
+    # 日历失败不影响公告条目，也不改变本源的成败口径。
+    try:
+        from . import nte_calendar
+
+        cal_rows = nte_calendar.drop_covered_by(nte_calendar.calendar_rows(today), rows)
+        if cal_rows:
+            logger.info("[Activities] 异环活动日历补充 %d 条（已排除公告覆盖项）", len(cal_rows))
+        rows.extend(cal_rows)
+    except Exception as exc:  # noqa: BLE001 - 日历是增量增强，不能拖垮公告抓取
+        logger.warning("[Activities] 异环活动日历不可用，跳过: %s", exc)
     return rows
 
 
@@ -916,6 +1014,184 @@ URGENT_HOURS = 24.0
 _COMMUNITY_TITLE_RE = re.compile(
     r"【有奖活动】|征集|话题活动|话题讨论|有奖话题|创作激励"
 )
+# 明显非游戏内玩法/活动的商业/宣发噪音帖
+_NOISE_TITLE_RE = re.compile(
+    r"礼包.*上架|限时上架|商城上新|商品上新|周边上新|米游币兑换中心"
+    r"|展示视频|角色展示|音擎展示|演示视频|动画短片|角色\s*PV|前瞻特别节目"
+)
+SOURCE_LABELS: Dict[str, str] = {
+    "miyoushe": "米游社官方公告",
+    "nikki_official": "无限暖暖官网",
+    "endfield_official": "终末地官网",
+    "tajiduo_official": "塔吉多官方社区",
+    "tajiduo_calendar": "塔吉多活动日历",
+    "wuwa_cms": "鸣潮官网",
+    "wuwa_cms_ocr": "鸣潮官网（长图识别）",
+}
+_GENERIC_GROUP_URLS = frozenset({"https://www.tajiduo.com/", "https://www.tajiduo.com"})
+_STAGE_SKIP_WORDS = frozenset({
+    "更新及补偿说明", "参与条件", "活动时间", "活动奖励", "活动内容", "活动期间",
+    "预约时间", "公布时间", "游玩时间", "更新时", "物理", "火", "冰", "雷", "风", "量子", "虚数",
+})
+_STAGE_PROSE_PREFIXES = ("拥有", "接受", "获得", "通过", "完成", "参与", "可获", "即可", "点击")
+
+
+def source_label(source: Any) -> str:
+    """将内部来源标识映射为面向用户的中文标签。"""
+    key = str(source or "").strip()
+    if not key:
+        return "官方公告"
+    return SOURCE_LABELS.get(key, key)
+
+
+def _find_end_pos_in_text(text: str, end_str: str) -> int:
+    """在摘录文本里定位当前阶段截止日期出现的位置（兼容斜杠/中文/带0不带0）。"""
+    if not text or not end_str or len(end_str) < 10:
+        return -1
+    y, mo, da = end_str[0:4], int(end_str[5:7]), int(end_str[8:10])
+    pats = [
+        rf"{y}[/\.\-年]0?{mo}[/\.\-月]0?{da}",
+        rf"0?{mo}月0?{da}日",
+    ]
+    for p in pats:
+        m = re.search(p, text)
+        if m:
+            return m.start()
+    return -1
+
+
+def extract_stage_label(context: str, fallback: str = "", end_str: str = "") -> str:
+    """从阶段上下文中提取简短可读的阶段/子活动名称（优先贴近截止日期前的标题）。"""
+    txt = _clean_excerpt_text(context)
+    if not txt:
+        return fallback
+    end_pos = _find_end_pos_in_text(txt, end_str)
+    scoped = txt[:end_pos + 16] if end_pos > 0 else txt
+
+    # 1) 优先看紧贴截止时间前 40 字的明确阶段词（处理「整体活动时间 / 紊乱爆发期」并存）
+    stage_kw_re = (
+        r"(预约阶段|名单公布|游玩阶段|畅行券权益|「畅行券」权益说明"
+        r"|投稿征集阶段|作品投稿期|紊乱爆发期|整体活动时间|开奖时间|领取时间)"
+    )
+    near_left = txt[max(0, end_pos - 48):end_pos + 4] if end_pos > 0 else scoped
+    named = re.findall(stage_kw_re, near_left) or re.findall(stage_kw_re, scoped)
+    if named:
+        return named[-1].replace("「畅行券」权益说明", "畅行券权益")
+
+    # 2) 优先识别「末日幻影•兵锋仙客 / 虚构叙事•… / 混沌回忆•…」类玩法名
+    mode_hits = re.findall(
+        r"(?:末日幻影|虚构叙事|混沌回忆)\s*[·•]\s*[\u4e00-\u9fa5A-Za-z0-9]{1,10}",
+        scoped,
+    )
+    if mode_hits:
+        return mode_hits[-1].strip()
+
+    # 3) 其次看 ■ / ▌ / [活动名] / • 标题（高置信度小节标记）
+    high_conf_pats = (
+        re.compile(r"▌\s*([^\s●•\n]{2,18})"),
+        re.compile(r"■\s*([^\s●•\n]{2,18})"),
+        re.compile(r"\[([^\]]{2,16})\](?:七日签到|休闲|限时|版本)?活动"),
+        re.compile(r"•\s*([\u4e00-\u9fa5「」：:·•！!]{2,16})"),
+    )
+    for pat in high_conf_pats:
+        hits = []
+        for m in pat.finditer(scoped):
+            lbl = m.group(1).strip(" ：:●•▌■【】[]")
+            if lbl and lbl not in _STAGE_SKIP_WORDS and not lbl.startswith(_STAGE_PROSE_PREFIXES):
+                hits.append(lbl)
+        if hits:
+            return hits[-1]
+
+    return fallback
+
+
+def is_noise_activity(item: Dict[str, Any]) -> bool:
+    """是否属于礼包上架 / 米游币兑换 / 展示视频等非玩法噪音帖。"""
+    title = str((item or {}).get("title") or "")
+    return bool(_NOISE_TITLE_RE.search(title))
+
+
+def _activity_group_key(item: Dict[str, Any]) -> tuple:
+    """同公告聚合键：按游戏 + 标题（有独立文章链接时优先按游戏 + 链接 + 标题）。"""
+    game = str((item or {}).get("game") or "").strip()
+    title = str((item or {}).get("title") or "").strip()
+    url = str((item or {}).get("url") or "").strip()
+    if url and url not in _GENERIC_GROUP_URLS:
+        return (game, url, title)
+    return (game, "", title)
+
+
+def group_activities(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """将同一篇公告拆出的多个时间段合并为一条，阶段列表挂在 stages 字段。
+
+    规则：
+    - 组内按 (end, start) 升序排列，去掉完全相同的 (start, end) 重复阶段；
+    - 顶层 key/start/end/context/stage_label 取首个未忽略阶段（全忽略时取首个）；
+    - is_ignored 仅当组内所有阶段均已忽略时为 True，便于忽略阶段 1 后自动推进阶段 2。
+    """
+    buckets: Dict[tuple, List[Dict[str, Any]]] = {}
+    order: List[tuple] = []
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        gk = _activity_group_key(raw)
+        if gk not in buckets:
+            buckets[gk] = []
+            order.append(gk)
+        buckets[gk].append(raw)
+
+    grouped: List[Dict[str, Any]] = []
+    for gk in order:
+        raw_list = buckets[gk]
+        dedup: Dict[tuple, Dict[str, Any]] = {}
+        for row in raw_list:
+            pair = (str(row.get("start") or ""), str(row.get("end") or ""))
+            if pair not in dedup or (row.get("is_ignored") is False and dedup[pair].get("is_ignored")):
+                dedup[pair] = row
+        sorted_rows = sorted(
+            dedup.values(),
+            key=lambda r: (str(r.get("end") or "9999"), str(r.get("start") or "9999")),
+        )
+        stages: List[Dict[str, Any]] = []
+        used_labels: Dict[str, int] = {}
+        for idx, row in enumerate(sorted_rows, 1):
+            base_lbl = str(row.get("stage_label") or "").strip() or extract_stage_label(
+                str(row.get("context") or ""),
+                fallback=f"阶段 {idx}" if len(sorted_rows) > 1 else "",
+                end_str=str(row.get("end") or ""),
+            )
+            if base_lbl:
+                cnt = used_labels.get(base_lbl, 0) + 1
+                used_labels[base_lbl] = cnt
+                lbl = f"{base_lbl} ({cnt})" if cnt > 1 else base_lbl
+            else:
+                lbl = ""
+            stages.append({
+                "key": str(row.get("key") or activity_key(row)),
+                "start": str(row.get("start") or ""),
+                "end": str(row.get("end") or ""),
+                "context": _clean_excerpt_text(str(row.get("context") or "")),
+                "stage_label": lbl,
+                "is_ignored": bool(row.get("is_ignored", False)),
+            })
+        active_stages = [s for s in stages if not s["is_ignored"]]
+        primary = active_stages[0] if active_stages else stages[0]
+        base = dict(sorted_rows[0])
+        base["key"] = primary["key"]
+        base["start"] = primary["start"]
+        base["end"] = primary["end"]
+        base["context"] = primary["context"]
+        base["stage_label"] = primary["stage_label"]
+        base["source_label"] = str(base.get("source_label") or source_label(base.get("source")))
+        base["is_ignored"] = not bool(active_stages)
+        base["stages"] = stages
+        base["stage_count"] = len(stages)
+        base["active_stage_count"] = len(active_stages)
+        base["all_keys"] = [s["key"] for s in stages]
+        grouped.append(base)
+
+    grouped.sort(key=lambda a: (str(a.get("end") or "9999"), str(a.get("start") or "9999")))
+    return grouped
 
 
 def _atomic_write_json(path, payload: Dict[str, Any], label: str) -> bool:
@@ -1015,7 +1291,8 @@ def _clamp_remind_days(days: Any) -> int:
 def _default_reminder_state() -> Dict[str, Any]:
     return {
         "remind_days": DEFAULT_REMIND_DAYS,
-        "exclude_community": False,
+        "exclude_community": True,
+        "exclude_noise": True,
         "ignored": {},
         "snoozed_date": "",
         "snoozed_keys": [],
@@ -1029,7 +1306,8 @@ def _normalize_reminder_state(raw: Any, now: Optional[datetime] = None) -> Dict[
     if not isinstance(raw, dict):
         return base
     base["remind_days"] = _clamp_remind_days(raw.get("remind_days"))
-    base["exclude_community"] = bool(raw.get("exclude_community", False))
+    base["exclude_community"] = bool(raw.get("exclude_community", True))
+    base["exclude_noise"] = bool(raw.get("exclude_noise", True))
     base["snoozed_date"] = str(raw.get("snoozed_date") or "")[:10]
     base["snoozed_keys"] = [str(k) for k in (raw.get("snoozed_keys") or []) if str(k)]
     base["snoozed_urgent_keys"] = [
@@ -1086,15 +1364,18 @@ def save_reminder_state(state: Dict[str, Any], now: Optional[datetime] = None) -
 def set_reminder_preferences(
     remind_days: Optional[int] = None,
     exclude_community: Optional[bool] = None,
+    exclude_noise: Optional[bool] = None,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """更新提醒天数或社区帖过滤开关。"""
+    """更新提醒天数、社区帖或商业噪音过滤开关。"""
     with _STATE_LOCK:
         st = load_reminder_state(now=now)
         if remind_days is not None:
             st["remind_days"] = _clamp_remind_days(remind_days)
         if exclude_community is not None:
             st["exclude_community"] = bool(exclude_community)
+        if exclude_noise is not None:
+            st["exclude_noise"] = bool(exclude_noise)
         return save_reminder_state(st, now=now)
 
 
@@ -1173,11 +1454,13 @@ def build_activity_reminder_payload(
     st = _normalize_reminder_state(state, now=now) if state is not None else load_reminder_state(now=now)
     remind_days = st["remind_days"]
     exclude_community = st["exclude_community"]
+    exclude_noise = st["exclude_noise"]
     ignored = st["ignored"]
     horizon = now + timedelta(days=remind_days)
 
-    items: List[Dict[str, Any]] = []
+    raw_candidates: List[Dict[str, Any]] = []
     community_hidden_count = 0
+    noise_hidden_count = 0
     for a in (doc or {}).get("activities") or []:
         try:
             end = datetime.strptime(str(a.get("end") or ""), "%Y-%m-%d %H:%M")
@@ -1192,20 +1475,40 @@ def build_activity_reminder_payload(
         if exclude_community and community:
             community_hidden_count += 1
             continue
+        noise = is_noise_activity(a)
+        if exclude_noise and noise:
+            noise_hidden_count += 1
+            continue
+        raw_candidates.append({
+            **a,
+            "key": key,
+            "is_community": community,
+            "is_noise": noise,
+            "is_ignored": False,
+        })
+
+    # 同公告多阶段只提醒最早临期那一阶段，避免同一篇帖子在角标/弹窗里刷屏
+    grouped_candidates = group_activities(raw_candidates)
+    items: List[Dict[str, Any]] = []
+    for g in grouped_candidates:
+        end = datetime.strptime(str(g.get("end") or ""), "%Y-%m-%d %H:%M")
         hours_left = (end - now).total_seconds() / 3600.0
         tier = "urgent" if hours_left <= URGENT_HOURS else "soon"
         items.append({
-            "key": key,
-            "game": str(a.get("game") or ""),
-            "title": str(a.get("title") or ""),
-            "start": str(a.get("start") or ""),
-            "end": str(a.get("end") or ""),
-            "url": str(a.get("url") or ""),
-            "context": str(a.get("context") or ""),
+            "key": g["key"],
+            "game": str(g.get("game") or ""),
+            "title": str(g.get("title") or ""),
+            "start": str(g.get("start") or ""),
+            "end": str(g.get("end") or ""),
+            "url": str(g.get("url") or ""),
+            "context": str(g.get("context") or ""),
+            "source_label": str(g.get("source_label") or source_label(g.get("source"))),
+            "stage_label": str(g.get("stage_label") or ""),
+            "stage_count": int(g.get("stage_count") or 1),
             "tier": tier,
             "hours_left": round(hours_left, 1),
             "remaining_text": _format_remaining_label(hours_left),
-            "is_community": community,
+            "is_community": bool(g.get("is_community")),
         })
 
     items.sort(key=lambda it: (it["end"], it["game"], it["title"]))
@@ -1238,6 +1541,7 @@ def build_activity_reminder_payload(
     return {
         "remind_days": remind_days,
         "exclude_community": exclude_community,
+        "exclude_noise": exclude_noise,
         "total_alert_count": len(items),
         "urgent_count": urgent_count,
         "soon_count": soon_count,
@@ -1246,6 +1550,7 @@ def build_activity_reminder_payload(
         "popup_sig": popup_sig,
         "ignored_count": len(ignored),
         "community_hidden_count": community_hidden_count,
+        "noise_hidden_count": noise_hidden_count,
         "fetched_at": str((doc or {}).get("fetched_at") or ""),
         "summary_text": summary_text,
         "items": items,
@@ -1273,25 +1578,30 @@ def enrich_activities_doc(
     state: Optional[Dict[str, Any]] = None,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """为 QML 视图补充活动 key、社区标记、忽略标记与提醒配置，不改动磁盘缓存。"""
+    """为 QML 视图补充活动 key、中文来源、阶段聚合、过滤标记与提醒配置，不改动磁盘缓存。"""
     now = now or datetime.now()
     st = _normalize_reminder_state(state, now=now) if state is not None else load_reminder_state(now=now)
     base_doc = dict(doc or {})
     ignored = st["ignored"]
-    enriched_acts: List[Dict[str, Any]] = []
+    enriched_raw: List[Dict[str, Any]] = []
     for a in base_doc.get("activities") or []:
         if not isinstance(a, dict):
             continue
         item = dict(a)
         key = activity_key(item)
         item["key"] = key
+        item["context"] = _clean_excerpt_text(str(item.get("context") or ""))
+        item["source_label"] = source_label(item.get("source"))
         item["is_community"] = is_community_activity(item)
+        item["is_noise"] = is_noise_activity(item)
         item["is_ignored"] = key in ignored
-        enriched_acts.append(item)
-    base_doc["activities"] = enriched_acts
+        enriched_raw.append(item)
+    base_doc["raw_activity_count"] = len(enriched_raw)
+    base_doc["activities"] = group_activities(enriched_raw)
     base_doc["reminder_config"] = {
         "remind_days": st["remind_days"],
         "exclude_community": st["exclude_community"],
+        "exclude_noise": st["exclude_noise"],
     }
     base_doc["ignored_items"] = sorted(
         [{"key": k, **v} for k, v in ignored.items()],

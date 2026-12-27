@@ -211,6 +211,203 @@ def test_overview_mixin():
           str(fake.started))
 
 
+def test_save_preferences_sync():
+    print("[1b] _save_preferences_backend 保存后同步刷新")
+    from game_auto.ui.bridge_backends.daily_progress import _save_preferences_backend
+    saved_prefs = []
+    refreshed = []
+
+    class _FakeSaveDB:
+        def save_app_launch_preference(self, app_key, enabled, script_choice, is_default):
+            saved_prefs.append((app_key, enabled, script_choice))
+
+    class _FakeSaveBridge:
+        def _get_preference_db(self):
+            return _FakeSaveDB()
+
+        def _load_app_list_backend(self):
+            refreshed.append("app_list")
+
+        def loadOverviewSnapshot(self):
+            refreshed.append("overview")
+
+        def emit_event(self, kind, **payload):
+            refreshed.append(kind)
+
+    _save_preferences_backend(
+        _FakeSaveBridge(),
+        [{"app_key": "GenshinImpact", "enabled": False, "script_choice": ""}],
+    )
+    check("_save_preferences_backend 保存后同步刷新 app_list 与 overview",
+          saved_prefs == [("GenshinImpact", False, "")]
+          and "app_list" in refreshed and "overview" in refreshed and "toast" in refreshed,
+          f"saved={saved_prefs} refreshed={refreshed}")
+
+
+def _verify_automation_selection_qml(engine, bridge, reorder_btn, _wait_visual, _pump):
+    """验证总览页预览开关、编辑按钮文案与 syncAppListFromModel 回写。"""
+    from PySide6.QtQml import QQmlEngine, QQmlExpression
+
+    av_root = _wait_visual("automationOverviewRoot")
+    if av_root is None:
+        check("automationOverviewRoot 就绪", False)
+        return
+    # 等异步 loadAppList 完成并完成绑定求值，避免与假数据注入竞态
+    end = time.time() + 4.0
+    while time.time() < end:
+        _pump(0.05)
+        if bridge.appListJson not in ("", "[]") and str(reorder_btn.property("text")):
+            break
+    btn_text = str(reorder_btn.property("text")) if reorder_btn is not None else ""
+    check("编辑按钮文案明确提示排序与启动方式", btn_text == "排序与启动方式", repr(btn_text))
+
+    fake_apps = [
+        {"app_key": "GenshinImpact", "display_name": "原神", "enabled": True, "script_choice": "", "order": 1},
+        {"app_key": "HonkaiStarRail", "display_name": "崩铁", "enabled": True, "script_choice": "", "order": 2},
+        {"app_key": "ZenlessZoneZero", "display_name": "绝区零", "enabled": False, "script_choice": "", "order": 3},
+    ]
+    bridge.appListChanged.emit(json.dumps(fake_apps, ensure_ascii=False))
+    _pump(0.15)
+    cb_gs = _wait_visual("previewCheck_GenshinImpact", timeout=2.0)
+    cb_zzz = _wait_visual("previewCheck_ZenlessZoneZero", timeout=2.0)
+    check("预览模式全部任务原位渲染勾选框",
+          cb_gs is not None and bool(cb_gs.property("checked")) is True
+          and cb_zzz is not None and bool(cb_zzz.property("checked")) is False)
+
+    av_ctx = QQmlEngine.contextForObject(av_root) or engine.rootContext()
+    with mock.patch.object(bridge, "saveLaunchPreferences") as save_mock, \
+         mock.patch.object(bridge, "loadOverviewSnapshot"):
+        QQmlExpression(av_ctx, av_root, "toggleAppEnabled('GenshinImpact', false)").evaluate()
+        _pump(0.1)
+        cb_gs_after = _wait_visual("previewCheck_GenshinImpact", timeout=1.0)
+        enabled_after = av_root.property("enabledApps")
+        if hasattr(enabled_after, "toVariant"):
+            enabled_after = enabled_after.toVariant()
+        pending = int(av_root.property("pendingDraftChanges") or 0)
+        hint = _wait_visual("selectionDraftHint", timeout=1.0)
+        save_btn = _wait_visual("saveDefaultSelectionBtn", timeout=1.0)
+        restore_btn = _wait_visual("restoreDefaultSelectionBtn", timeout=1.0)
+        check("取消勾选后原位保留未勾选行且 enabledApps 同步减少",
+              cb_gs_after is not None and bool(cb_gs_after.property("checked")) is False
+              and isinstance(enabled_after, list) and [a["app_key"] for a in enabled_after] == ["HonkaiStarRail"],
+              f"cb={cb_gs_after is not None} enabled={enabled_after}")
+        check("预览页取消勾选只改本次草稿，不触发保存偏好",
+              save_mock.call_count == 0 and pending == 1,
+              f"save_calls={save_mock.call_count} pending={pending}")
+        check("草稿态显示临时修改提示与保存/还原按钮",
+              hint is not None and bool(hint.property("visible"))
+              and save_btn is not None and bool(save_btn.property("visible"))
+              and restore_btn is not None and bool(restore_btn.property("visible")),
+              f"hint={hint is not None} save={save_btn is not None} restore={restore_btn is not None}")
+
+        QQmlExpression(av_ctx, av_root, "setAllAppsEnabled(false)").evaluate()
+        _pump(0.1)
+        pending_all_off = int(av_root.property("pendingDraftChanges") or 0)
+        check("「清空」只改本次草稿，不触发保存偏好",
+              save_mock.call_count == 0 and pending_all_off == 2,
+              f"save_calls={save_mock.call_count} pending={pending_all_off}")
+
+        QQmlExpression(av_ctx, av_root, "restoreDefaultSelection()").evaluate()
+        _pump(0.1)
+        pending_restored = int(av_root.property("pendingDraftChanges") or 0)
+        enabled_restored = av_root.property("enabledApps")
+        if hasattr(enabled_restored, "toVariant"):
+            enabled_restored = enabled_restored.toVariant()
+        check("「还原默认」恢复已保存勾选并清零草稿",
+              pending_restored == 0 and save_mock.call_count == 0
+              and isinstance(enabled_restored, list)
+              and [a["app_key"] for a in enabled_restored] == ["GenshinImpact", "HonkaiStarRail"],
+              f"pending={pending_restored} save_calls={save_mock.call_count} enabled={enabled_restored}")
+
+        QQmlExpression(av_ctx, av_root, "toggleAppEnabled('GenshinImpact', false)").evaluate()
+        _pump(0.05)
+        QQmlExpression(av_ctx, av_root, "saveDefaultSelection()").evaluate()
+        _pump(0.1)
+        saved_prefs = json.loads(save_mock.call_args[0][0]) if save_mock.call_count == 1 else []
+        check("只有点「保存为默认勾选」才调用 saveLaunchPreferences 且带上草稿状态",
+              save_mock.call_count == 1
+              and [(p.get("app_key"), bool(p.get("enabled"))) for p in saved_prefs]
+              == [("GenshinImpact", False), ("HonkaiStarRail", True), ("ZenlessZoneZero", False)],
+              f"save_calls={save_mock.call_count} prefs={saved_prefs}")
+
+        av_root.setProperty("reorderMode", True)
+        _pump(0.05)
+        expr2 = QQmlExpression(
+            av_ctx, av_root,
+            "(function(){ taskListModel.setProperty(2, 'enabled', true); syncAppListFromModel(); })()"
+        )
+        expr2.evaluate()
+        if expr2.hasError():
+            print("  EXPR ERR:", expr2.error().toString())
+        _pump(0.1)
+        enabled_after2 = av_root.property("enabledApps")
+        if hasattr(enabled_after2, "toVariant"):
+            enabled_after2 = enabled_after2.toVariant()
+        check("编辑模式 syncAppListFromModel 同步新勾选到 enabledApps",
+              isinstance(enabled_after2, list)
+              and [a["app_key"] for a in enabled_after2] == ["HonkaiStarRail", "ZenlessZoneZero"],
+              str(enabled_after2))
+    av_root.setProperty("reorderMode", False)
+    _pump(0.05)
+
+
+def _verify_command_palette_qml(root, _wait_visual, _pump):
+    """验证侧栏 Ctrl+K 搜索触发条与命令面板检索。"""
+    search_trigger = _wait_visual("sidebarSearchTrigger")
+    palette = _wait_visual("commandPalette")
+    check("侧栏 Ctrl+K 搜索触发条与命令面板存在", search_trigger is not None and palette is not None)
+    if palette is None:
+        return
+    root.setProperty("commandPaletteOpen", True)
+    _pump(0.1)
+    check("打开命令面板后可见", bool(palette.property("visible")) is True)
+    palette.setProperty("query", "qiandao")
+    _pump(0.1)
+    entries = palette.property("filteredEntries")
+    if hasattr(entries, "toVariant"):
+        entries = entries.toVariant()
+    check("命令面板搜索 qiandao 命中签到操作",
+          bool(entries) and any("签到" in str(e.get("title", "")) for e in entries),
+          str(entries))
+    root.setProperty("commandPaletteOpen", False)
+    _pump(0.05)
+
+
+def _verify_subview_switches_qml(app, root, bridge, _wait_visual, _pump):
+    """验证 RunConsoleView 与 StaminaConfigView 切换及跨页深链。"""
+    bridge.switchView("run_console")
+    end_rc = time.time() + 6.0
+    while time.time() < end_rc:
+        app.processEvents()
+        if bool(root.property("runConsoleEverLoaded")):
+            break
+        time.sleep(0.01)
+    rc_root = _wait_visual("runConsoleRoot")
+    rc_filter = _wait_visual("runConsoleLogFilter")
+    check("RunConsoleView 切换加载成功",
+          rc_root is not None and rc_filter is not None and bool(root.property("runConsoleEverLoaded")) is True,
+          f"root={rc_root is not None} filter={rc_filter is not None} ever={root.property('runConsoleEverLoaded')}")
+
+    bridge.switchView("stamina_config")
+    end_sc = time.time() + 6.0
+    while time.time() < end_sc:
+        app.processEvents()
+        if bool(root.property("staminaConfigEverLoaded")):
+            break
+        time.sleep(0.01)
+    sc_root = _wait_visual("staminaConfigRoot")
+    sc_search = _wait_visual("staminaSearchInput")
+    check("StaminaConfigView 主从筛选框就绪", sc_root is not None and sc_search is not None)
+    root.openStaminaConfigFor("", 1)
+    _pump(0.25)
+    check("openStaminaConfigFor('', 1) 切到周期流程页签",
+          sc_root is not None and int(sc_root.property("pageTab")) == 1,
+          f"pageTab={sc_root.property('pageTab') if sc_root is not None else None} pending={root.property('pendingStaminaTab')}")
+    if sc_root is not None:
+        sc_root.setProperty("pageTab", 0)
+        _pump(0.1)
+
+
 def test_qml_redesign():
     print("[2] QML 离屏全链路验证（分层侧栏 / Ctrl+K / 总览 / 控制台 / 主从配置 / 活动详情）")
     from PySide6.QtCore import QObject, QUrl, QtMsgType, qInstallMessageHandler
@@ -283,23 +480,7 @@ def test_qml_redesign():
         return _find_visual(root, name)
 
     # 1. 侧栏搜索框与 Ctrl+K 命令面板
-    search_trigger = _wait_visual("sidebarSearchTrigger")
-    palette = _wait_visual("commandPalette")
-    check("侧栏 Ctrl+K 搜索触发条与命令面板存在", search_trigger is not None and palette is not None)
-    if palette is not None:
-        root.setProperty("commandPaletteOpen", True)
-        _pump(0.1)
-        check("打开命令面板后可见", bool(palette.property("visible")) is True)
-        palette.setProperty("query", "qiandao")
-        _pump(0.1)
-        entries = palette.property("filteredEntries")
-        if hasattr(entries, "toVariant"):
-            entries = entries.toVariant()
-        check("命令面板搜索 qiandao 命中签到操作",
-              bool(entries) and any("签到" in str(e.get("title", "")) for e in entries),
-              str(entries))
-        root.setProperty("commandPaletteOpen", False)
-        _pump(0.05)
+    _verify_command_palette_qml(root, _wait_visual, _pump)
 
     # 2. 总览仪表盘
     hero = _wait_visual("overviewHeroCard")
@@ -310,43 +491,20 @@ def test_qml_redesign():
     reorder_btn = _wait_visual("toggleReorderModeBtn")
     check("总览仪表盘核心卡片就绪",
           all(x is not None for x in (hero, preview, last_run, quick, checks, reorder_btn)))
+    _verify_automation_selection_qml(engine, bridge, reorder_btn, _wait_visual, _pump)
 
-    # 3. 独立运行控制台视图
-    bridge.switchView("run_console")
-    end_rc = time.time() + 6.0
-    while time.time() < end_rc:
-        app.processEvents()
-        if bool(root.property("runConsoleEverLoaded")):
-            break
-        time.sleep(0.01)
-    rc_root = _wait_visual("runConsoleRoot")
-    rc_filter = _wait_visual("runConsoleLogFilter")
-    check("RunConsoleView 切换加载成功",
-          rc_root is not None and rc_filter is not None and bool(root.property("runConsoleEverLoaded")) is True,
-          f"root={rc_root is not None} filter={rc_filter is not None} ever={root.property('runConsoleEverLoaded')}")
+    # 3-4. 独立运行控制台视图 & 主从分栏「一条龙配置」页
+    _verify_subview_switches_qml(app, root, bridge, _wait_visual, _pump)
 
-    # 4. 主从分栏「一条龙配置」页
-    bridge.switchView("stamina_config")
-    end_sc = time.time() + 6.0
-    while time.time() < end_sc:
-        app.processEvents()
-        if bool(root.property("staminaConfigEverLoaded")):
-            break
-        time.sleep(0.01)
-    sc_root = _wait_visual("staminaConfigRoot")
-    sc_search = _wait_visual("staminaSearchInput")
-    check("StaminaConfigView 主从筛选框就绪", sc_root is not None and sc_search is not None)
-    # 跨页深链测试
-    root.openStaminaConfigFor("", 1)
-    _pump(0.25)
-    check("openStaminaConfigFor('', 1) 切到周期流程页签",
-          sc_root is not None and int(sc_root.property("pageTab")) == 1,
-          f"pageTab={sc_root.property('pageTab') if sc_root is not None else None} pending={root.property('pendingStaminaTab')}")
-    if sc_root is not None:
-        sc_root.setProperty("pageTab", 0)
-        _pump(0.1)
+    _verify_activities_detail_qml(bridge, _wait_visual, _pump)
 
-    # 5. 专项与活动页（灌入假活动数据验证 Master-Detail）
+    check("QML 运行期零错误/警告", qml_errors == [], str(qml_errors[:5]))
+    engine.deleteLater()
+    del engine
+
+
+def _verify_activities_detail_qml(bridge, _wait_visual, _pump):
+    """专项与活动页 Master-Detail 离屏验证。"""
     now_s = datetime.now()
     fmt = "%Y-%m-%d %H:%M"
     fake_doc = {
@@ -384,30 +542,28 @@ def test_qml_redesign():
     bridge.switchView("activities")
     act_root = _wait_visual("activitiesRoot")
     check("ActivitiesView 加载成功", act_root is not None)
-    if act_root is not None:
-        # 等待异步 loadGameActivities() 完成回灌，再灌入测试文档避免被真实缓存覆盖
-        _pump(0.4)
-        act_root.setProperty("doc", fake_doc)
-        _pump(0.15)
-        detail_panel = _wait_visual("activityDetailPanel")
-        check("ActivitiesView 详情面板可见",
-              detail_panel is not None and bool(detail_panel.property("visible")) is True)
-        act_root.setProperty("selectedActivityIndex", 1)
-        _pump(0.1)
-        sel = act_root.property("selectedActivity")
-        if hasattr(sel, "toVariant"):
-            sel = sel.toVariant()
-        check("切换活动索引后详情指向测试活动乙",
-              isinstance(sel, dict) and sel.get("title") == "测试活动乙",
-              str(sel))
-
-    check("QML 运行期零错误/警告", qml_errors == [], str(qml_errors[:5]))
-    engine.deleteLater()
-    del engine
+    if act_root is None:
+        return
+    # 等待异步 loadGameActivities() 完成回灌，再灌入测试文档避免被真实缓存覆盖
+    _pump(0.4)
+    act_root.setProperty("doc", fake_doc)
+    _pump(0.15)
+    detail_panel = _wait_visual("activityDetailPanel")
+    check("ActivitiesView 详情面板可见",
+          detail_panel is not None and bool(detail_panel.property("visible")) is True)
+    act_root.setProperty("selectedActivityIndex", 1)
+    _pump(0.1)
+    sel = act_root.property("selectedActivity")
+    if hasattr(sel, "toVariant"):
+        sel = sel.toVariant()
+    check("切换活动索引后详情指向测试活动乙",
+          isinstance(sel, dict) and sel.get("title") == "测试活动乙",
+          str(sel))
 
 
 def main():
     test_overview_mixin()
+    test_save_preferences_sync()
     test_qml_redesign()
     print("-" * 60)
     if FAILURES:

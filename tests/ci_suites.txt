@@ -98,6 +98,8 @@ suite_nikki_shop_scancode_20261105.py
 suite_nikki_tab_fingerprint_20261106.py
 suite_nikki_update_prompt_20261121.py
 suite_nikki_verify_pending_20261113.py
+suite_nte_calendar_calendar_20261227.py
+suite_nte_calendar_source_20261227.py
 suite_nte_dayvalue_20261024.py
 suite_nte_ensure_main_20261029.py
 suite_nte_enter_game_20261104.py
@@ -318,3 +320,7 @@ suite_nshm_explore_20261226.py
 suite_external_handoff_oksp_20261226.py
 suite_activity_reminder_force_20261226.py
 suite_single_run_20261226.py
+suite_endfield_material_dispatch_20261226.py
+suite_nshm_activity_popup_20261227.py
+suite_nshm_show_item_20261227.py
+suite_nshm_youli_option_guard_20261227.py

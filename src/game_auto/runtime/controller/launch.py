@@ -416,7 +416,10 @@ class LaunchMixin:
           script_choice 为空时默认取第一项——生效值随返回值带回，后面的快照登记与
           _monitor_game 认的是它，调用方必须接住。
         - launcher_options 里找不到时再查 periodic_launch_options：调度层专用方案
-          （如终末地战争回响）不进 GUI「启动方式」下拉，只能由周期流程点名。
+          （如终末地战争回响 / 物资调度全买）不进 GUI「启动方式」下拉，只能由周期流程点名。
+          这类方案跑的是 ok-ef `-t <Task> -e` 单任务，不产日常报告、只落
+          `...Result:SUCCESS/FAIL` 结果标记，所以合成配置打 `_periodic_direct=True`：
+          `_monitor_game` 据此跳过日常报告门控（2026-12-27），结果由调度层按标记复核。
         - 两处都对不上：返回 (None, "", script_choice)，由调用方记日志并收口。
         """
         script_type = config.get("type", "normal")
@@ -425,16 +428,20 @@ class LaunchMixin:
         if not script_choice:
             script_choice = config["launcher_options"][0]["name"]
         script_config = next((opt for opt in config["launcher_options"] if opt["name"] == script_choice), None)
+        from_periodic = False
         if not script_config:
             script_config = next(
                 (opt for opt in config.get("periodic_launch_options") or []
                  if isinstance(opt, dict) and opt.get("name") == script_choice),
                 None,
             )
+            from_periodic = script_config is not None
         if not script_config:
             return None, "", script_choice
         launch_config = {**config, "launcher": script_config["launcher"], "launcher_params": script_config["launcher_params"]}
         if "script_process_name" in script_config:
             launch_config["script_process_name"] = script_config["script_process_name"]
+        if from_periodic:
+            launch_config["_periodic_direct"] = True
         return launch_config, script_config["type"], script_choice
 

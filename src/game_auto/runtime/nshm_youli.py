@@ -100,6 +100,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 import time
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -204,8 +205,88 @@ TAB_LABEL_MAX_LEN = 3
 TOWN_CLAIM_REGION_FRAC = (0.60, 0.02, 1.0, 0.35)
 # 对话选项列的 x 下限：只用于「画面已停住」之后的候选查找。
 OPTION_X_MIN_FRAC = 0.55
+# ── 对话选项候选过滤（2026-12-27 #1075 事故）────────────────────────────────
+# 事故：`_find_option` 的兜底通道是「x ≥ OPTION_X_MIN_FRAC 的最上面一条 OCR 文本」，
+# 排除表只有页面词、没有数值/资源栏过滤 → 剧情交付页右上角铜钱余额「378.9万」
+# @ (1773,55) 被当成选项 4 点下去，点开「纹玉寄售」面板（#1075），随后盲点 120 次。
+# 规则：① 顶部资源栏（y < 选项区下限）一律不认；② 纯数值/货币格式不是选项；
+#       ③ 选项优先认「右下角按钮区短按钮 / 短按钮白名单」，option_texts 只作补充；
+#       ④ 都没有才退回旧的右栏兜底（同样先过 ①②）。
+OPTION_Y_MIN_FRAC = 0.12
+# 归一化后（去空白/小写）匹配纯数字/货币：378.9万 / 1.7亿 / 2000/2000 / 39 / 4。
+_OPTION_NUMERIC_RE = re.compile(
+    r"^[+\-＋－]?[0-9０-９]+(?:[.,，。/／:：][0-9０-９]+)*[万亿wWkK]?$"
+)
+# 右下角按钮区（1920x1080 实机帧：「出示」@ (1620,962) → 比例 (0.844,0.891)）。
+OPTION_BUTTON_REGION_FRAC = (0.55, 0.70, 1.0, 1.0)
+# 按钮区里只认短按钮文案（「出示」2 字）；说明句「赔偿2000交子给樊掌柜」11 字不算。
+OPTION_BUTTON_MAX_LEN = 6
+# 短按钮白名单（整串精确匹配，不搞子串）——剧情交互里的确认/提交类按钮。
+OPTION_BUTTON_WHITELIST = (
+    "出示", "提交", "上交", "交付", "给予", "确定", "确认", "继续", "前往",
+)
+# 选项点下去之后页面漂到别的界面（#1075：寄售页 47~53 个文本区域，正常剧情帧 5~9 个）：
+# 命中任一 UI 专属词，或 OCR 区域数 ≥ 30 → 非剧情页，不许原地盲点。
+#   ① 寄售/交易页：先按 ESC 回退（用户 2026-12-27 口径「停在寄售/交易页就按 ESC 回退」；
+#      实机 #1077 第一下 ESC 就能关掉寄售面板露出「出示物品」），最多 `CONSIGN_ESC_LIMIT` 次；
+#   ② 其它非剧情页（中性 30+ 区域页面等）：立即判失败并拿当帧取证。
+FOREIGN_PAGE_MARKERS = (
+    "寄售汇率", "我的寄售", "纹玉寄售", "纹玉购买", "汇率设置", "寄售记录",
+    "当前最低汇率",
+)
+FOREIGN_PAGE_MIN_REGIONS = 30
+# 寄售/交易页判据：上列专属词命中 ≥ `CONSIGN_PAGE_MIN_MARKERS` 条（实机帧命中 5 条：
+# 寄售汇率/我的寄售/纹玉寄售/纹玉购买/汇率设置/寄售记录/当前最低汇率）。
+CONSIGN_PAGE_MARKERS = FOREIGN_PAGE_MARKERS
+CONSIGN_PAGE_MIN_MARKERS = 2
+# 停在寄售/交易页最多按几次 ESC 回退；仍退不出去才熔断判失败（不无限连按 ESC）。
+CONSIGN_ESC_LIMIT = 3
 # 点空白的落点（避开中央结算卡与右侧选项列）。
 DEFAULT_BLANK_POINT_FRAC = (0.08, 0.50)
+
+# ── 活动宣传弹窗（「新活动速递」；2026-12-27 实机事故）──────────────────────
+# 事故：新活动「最美的相逢·2027 国风虚拟演唱会」——点「游历」卡进模块后弹「新活动
+# 速递」宣传窗（奖励预览 / 立即参与 / 下次更新前不再弹出 + 右上菱形 ✕），把游历
+# 地图中央整个盖住 → 任务标记彩色模板匹配不到，报「彩色模板未命中」；弹窗没关，
+# 同一帧连带把 100 进度 / 周活跃奖励 / 探域寻珍 / 收尾读板全带红（14:28、14:44 两次）。
+# 口径：`games/nshm.py` 的「活动弹窗不代点」是**不点「立即参与」**（会跳活动页），
+# 不是放任它挡路。现在按特征字识别后只做两件事：勾「下次更新前不再弹出」+ 点 ✕；
+# 关掉必须 OCR 复核特征字消失才算成功，关不掉如实报红并取证。
+# 几何实测（20261227_142859_NSHM_DAILY_打开任务.jpg，1920x1080 帧）：
+#   ✕ 菱形关闭钮 框 1692~1746 x 146~199，中心 (1719,172) → 窗内比例 (0.8958,0.1593)
+#   勾选框 框 1426~1460 x 935~969，中心 (1443,952) → 窗内比例 (0.7516,0.8815)；
+#   勾选框紧挨文字左侧：「下次更新前不再弹出」文字框左缘 x=1472，中心距左缘 29px。
+ACTIVITY_POPUP_TITLE_TEXTS = ("新活动速递", "活动速递")
+ACTIVITY_POPUP_MARKER_TEXTS = ("奖励预览", "立即参与", "下次更新前不再弹出")
+ACTIVITY_POPUP_CHECKBOX_TEXT = "下次更新前不再弹出"
+ACTIVITY_POPUP_CLOSE_FRAC = (0.8958, 0.1593)
+ACTIVITY_POPUP_CHECKBOX_FRAC = (0.7516, 0.8815)
+ACTIVITY_POPUP_CHECKBOX_OFFSET_PX = 29
+# 圆角勾选框中心到文字中心的水平距离（1920 宽基准；OCR 没给 box 时的兜底）
+ACTIVITY_POPUP_CHECKBOX_OFFSET_FROM_CENTER_PX = 174
+# 一次关闭最多点几次 ✕：每点一次等冷却后 OCR 复核一次，仍读到特征字才补点
+ACTIVITY_POPUP_DISMISS_LIMIT = 3
+# 单次 _wait_page 里最多尝试关闭几次活动弹窗（helper 内部已含 3 次 ✕ 重试）
+ACTIVITY_POPUP_WAIT_ATTEMPTS = 1
+
+# ── 剧情「出示物品」交付界面（2026-12-27 实机 #1075~#1079）──────────────────
+# 事故：日课游历事件点完「乖乖赔钱」后游戏弹出这一屏——左上标题「出示物品」、右下
+# 道具 2000/2000 + 「赔偿2000交子给樊掌柜」+ 金色「出示」按钮。它**既不吃屏幕
+# 中央连点**（剧情推进一直点不动）、**也不吃 ESC**（#1077 两下 ESC 画面不变）：
+#   ① `_advance_dialogue` 停住后按右侧栏找选项，把右上角货币 HUD「378.9万」误当
+#      选项点掉 → 打开「纹玉寄售」面板 → 中心连点 120 次熔断（#1075/#1076）；
+#   ② 之后 `_recover_to_main_world` ESC 2 次：第一下关掉寄售面板露出本屏，第二下
+#      无效 → 「ESC 2 次画面未变化」，战令前置检查（#1078）与回赞（#1079）被同一
+#      屏连坐，整条逆水寒链路全挂。
+# 唯一正确动作：点「出示」按钮把道具交出去，剧情继续走。判据 = 标题「出示物品」
+# AND 按钮整串「出示」双证据（实机失败帧 onnxocr v6：标题 conf 1.00、按钮 conf 1.00，
+# 同帧另有「2000/2000」「赔偿2000交子给樊掌柜」「1.7亿」「378.9万」）。
+SHOW_ITEM_TITLE_TEXTS = ("出示物品",)
+SHOW_ITEM_BUTTON_TEXT = "出示"
+# 按钮只认短的整串「出示」：左上标题「出示物品」与说明行都更长，不会误配成按钮
+SHOW_ITEM_BUTTON_MAX_LEN = 4
+# 一次流程里最多点几次「出示」（防卡在同一屏反复点）：正常一屏交付点一次就过
+SHOW_ITEM_CLICK_LIMIT = 3
 
 # ── 阈值与预算 ──────────────────────────────────────────────────────────────
 MIN_CONF = 0.5
@@ -312,6 +393,55 @@ def _is_reward_popup(results: Sequence[Dict]) -> bool:
     """
     texts = _texts(results)
     return _hit(texts, REWARD_POPUP_TEXTS) or _hit(texts, BLANK_CLOSE_TEXTS)
+
+
+def _is_activity_popup(results: Sequence[Dict]) -> bool:
+    """这一帧是不是「新活动速递」这类活动宣传弹窗（2026-12-27 实机事故：盖住游历页）。
+
+    判据：标题「新活动速递 / 活动速递」任一命中，或内容词「奖励预览 / 立即参与 /
+    下次更新前不再弹出」≥2（防 OCR 只漏读剩一个词时把别的页面误判成弹窗）。
+    实机失败帧（1920x1080，onnxocr v6）四个词全部稳定读出、conf 0.998~1.0。
+    只用于「识别后关掉它 / 日志取证」，不参与页面判定——弹窗后面仍是游历页。
+    """
+    texts = _texts(results)
+    if _hit(texts, ACTIVITY_POPUP_TITLE_TEXTS):
+        return True
+    return _count_markers(texts, ACTIVITY_POPUP_MARKER_TEXTS) >= 2
+
+
+def _activity_popup_cleared(results: Sequence[Dict]) -> bool:
+    """关闭复核：弹窗特征词任何一个都读不到了才算关掉（比 `_is_activity_popup` 更严）。"""
+    texts = _texts(results)
+    if _hit(texts, ACTIVITY_POPUP_TITLE_TEXTS):
+        return False
+    return _count_markers(texts, ACTIVITY_POPUP_MARKER_TEXTS) == 0
+
+
+def _is_show_item_page(results: Sequence[Dict]) -> bool:
+    """剧情「出示物品」交付界面：标题「出示物品」AND 按钮整串「出示」双证据。
+
+    2026-12-27 实机 #1075~#1079：游历事件选完「乖乖赔钱」后弹出这一屏（要交 2000
+    交子给樊掌柜）。中央连点推不动、ESC 也退不出去，旧实现停住后去右侧栏找选项，
+    把右上角货币 HUD「378.9万」当选项点开了「纹玉寄售」面板，连点 120 次熔断；归位
+    状态机两下 ESC 落到这一屏同样判不出，战令/回赞跟着全挂（见 SHOW_ITEM_* 注释）。
+    只在「标题 + 独立两字按钮」同时在屏时才认：游历页/青崖书/主世界/对话正文都没有
+    这组证据；按钮不认标题串（「出示物品」整串 != 「出示」）。
+    """
+    if not _hit(_texts(results), SHOW_ITEM_TITLE_TEXTS):
+        return False
+    return _show_item_button(results) is not None
+
+
+def _is_consign_page(results: Sequence[Dict]) -> bool:
+    """寄售/交易页（「我的寄售 / 纹玉寄售 / 寄售汇率 / 汇率设置…」）：专属标记 ≥2。
+
+    2026-12-27 #1075：游历剧情里右上角余额被误当选项点掉，打开了「纹玉寄售」面板。
+    该页是活动/交易类界面，既不是剧情帧也不能当剧情帧推进；按用户口径停在寄售/
+    交易页先按 ESC 回退（实机 #1077 第一下 ESC 就关掉它露出底下的「出示物品」），
+    退不掉才熔断判失败。词表与 `FOREIGN_PAGE_MARKERS` 同源，**不**收裸「寄售」二字
+    （「寄售设置」「寄售数量」等太多，且按钮「寄售」单字也会出现在别处）。
+    """
+    return _count_markers(_texts(results), CONSIGN_PAGE_MARKERS) >= CONSIGN_PAGE_MIN_MARKERS
 
 
 def _click_blank_popup(logger, hwnd) -> bool:
@@ -461,6 +591,43 @@ def _find_point(
     return best
 
 
+def _show_item_button(results: Sequence[Dict]) -> Optional[Dict]:
+    """「出示物品」交付界面的「出示」按钮（返回 OCR 项；标题「出示物品」不算按钮）。
+
+    按钮文案就是两个字「出示」：归一化后**整串相等**（且不超过 `SHOW_ITEM_BUTTON_MAX_LEN`）
+    才认——左上标题「出示物品」与说明行「赔偿2000交子给樊掌柜」都更长，不会误配。
+    点击落点直接用这个 OCR 项自己的 `center`（不猜比例坐标）。
+    """
+    target = _norm(SHOW_ITEM_BUTTON_TEXT)
+    best: Optional[Dict] = None
+    best_conf = -1.0
+    for r in results or []:
+        try:
+            conf = float(r.get("confidence") or 0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < MIN_CONF:
+            continue
+        t = _norm(str(r.get("text") or ""))
+        if not t or t != target or len(t) > SHOW_ITEM_BUTTON_MAX_LEN:
+            continue
+        if not r.get("center"):
+            continue
+        if conf > best_conf:
+            best, best_conf = r, conf
+    return best
+
+
+def _click_show_item(logger: logging.Logger, hwnd: int,
+                     results: Optional[Sequence[Dict]] = None) -> bool:
+    """点「出示物品」界面的「出示」按钮（OCR 中心；找不到按钮返回 False）。"""
+    frame = results if results is not None else _ocr(logger, hwnd)
+    btn = _show_item_button(frame)
+    if btn is None or not btn.get("center"):
+        return False
+    return _click_screen(logger, btn["center"])
+
+
 def _task_card_go_item(results: Sequence[Dict]) -> Optional[Dict]:
     """任务卡上的「前往」按钮（返回 OCR 项）。
 
@@ -493,6 +660,39 @@ def _task_card_go_item(results: Sequence[Dict]) -> Optional[Dict]:
     return best
 
 
+def _is_option_numeric_text(text: str) -> bool:
+    """纯数值/货币格式（378.9万 / 1.7亿 / 2000/2000 / 39）不是对话选项。
+
+    2026-12-27 #1075：剧情页右上角铜钱余额「378.9万」被旧兜底当成选项点掉，
+    直接点开了「纹玉寄售」面板。选项文本里不会只有一串钱数。
+    """
+    t = _norm(text)
+    return bool(t) and bool(_OPTION_NUMERIC_RE.match(t))
+
+
+def _is_foreign_page_after_option(results: Sequence[Dict]) -> Optional[str]:
+    """点过选项后这一帧是否漂到了非剧情页（返回原因；正常返回 None）。
+
+    判据两条：① 命中交易/商城类 UI 专属词 `FOREIGN_PAGE_MARKERS`；
+    ② OCR 文本区域数 ≥ `FOREIGN_PAGE_MIN_REGIONS`（正常剧情帧 5~9 个，
+    #1075 寄售面板 47~53 个）。游历页/结算浮层由调用方先行放行，不进这里。
+    """
+    texts = _texts(results)
+    hits = [w for w in FOREIGN_PAGE_MARKERS if any(_norm(w) in t for t in texts)]
+    if hits:
+        return "命中非剧情界面词「" + "、".join(hits) + "」"
+    try:
+        n = len(results or [])
+    except TypeError:
+        n = 0
+    if n >= FOREIGN_PAGE_MIN_REGIONS:
+        return (
+            f"OCR 文本区域 {n} 个（≥{FOREIGN_PAGE_MIN_REGIONS}，"
+            "正常剧情帧只有 5~9 个）"
+        )
+    return None
+
+
 def _find_option(
     results: Sequence[Dict],
     rect=None,
@@ -500,10 +700,15 @@ def _find_option(
 ) -> Optional[Dict]:
     """在右侧列找「对话选项」候选（动作推进卡住时才调用）。
 
-    判定顺序：显式配置的 `option_texts` 优先（`extra_words`）；没有配置时退化成
-    「x 比例 ≥ `OPTION_X_MIN_FRAC` 的最上面一条有字 OCR」。后者只在画面已经停住
-    （连点两次不变化）后调用，正常对话推进期间不会触发——避免把正文当选项点。
-    排除词：主世界 HUD、页面标题与页签，防止把常驻 UI 当选项。
+    判定顺序（2026-12-27 #1075 事故后收紧）：
+      0. 先过滤：置信度 < MIN_CONF、排除词（主世界 HUD/青崖书/游历页词）、
+         **纯数值/货币文本**、**顶部资源栏（y < OPTION_Y_MIN_FRAC）**；
+      1. 短按钮白名单（整串精确匹配，x ≥ OPTION_X_MIN_FRAC）——如「出示」；
+      2. 右下角按钮区（`OPTION_BUTTON_REGION_FRAC`）里的短文本（≤ OPTION_BUTTON_MAX_LEN）
+         ——如「出示」2 字；说明句「赔偿2000交子给樊掌柜」11 字不算；
+      3. 显式配置的 `option_texts`（只作补充：非按钮类普通选项匹配它）；
+      4. 兜底：右栏（x ≥ OPTION_X_MIN_FRAC）最上面一条（同样先过 0 的过滤）。
+    1/2/3/4 各自取 (y 最小, conf 最高) 的那条；前者命中就不再往下找。
     """
     if rect is None:
         return None
@@ -518,8 +723,9 @@ def _find_option(
         )
     )
     explicit = tuple(_norm(w) for w in extra_words if _norm(w))
-    best: Optional[Dict] = None
-    best_xy = None
+    whitelist = tuple(_norm(w) for w in OPTION_BUTTON_WHITELIST)
+    bx0, by0, bx1, by1 = OPTION_BUTTON_REGION_FRAC
+    tiers: List[List[Tuple[Dict, Tuple[float, float], float]]] = [[], [], [], []]
     for r in results or []:
         try:
             conf = float(r.get("confidence") or 0)
@@ -530,18 +736,30 @@ def _find_option(
         t = _norm(str(r.get("text") or ""))
         if not t or any(e and e in t for e in exclude):
             continue
+        if _is_option_numeric_text(t):
+            continue
         center = r.get("center")
         pt = _local_frac(center, rect) if center else None
-        if pt is None:
+        if pt is None or pt[1] < OPTION_Y_MIN_FRAC:
             continue
-        if explicit:
-            if not any(w in t for w in explicit):
-                continue
-        elif pt[0] < OPTION_X_MIN_FRAC:
+        item = (r, pt, conf)
+        if t in whitelist and pt[0] >= OPTION_X_MIN_FRAC:
+            tiers[0].append(item)
+        if (bx0 <= pt[0] <= bx1 and by0 <= pt[1] <= by1
+                and len(t) <= OPTION_BUTTON_MAX_LEN):
+            tiers[1].append(item)
+        if explicit and any(w in t for w in explicit):
+            tiers[2].append(item)
+        if pt[0] >= OPTION_X_MIN_FRAC:
+            tiers[3].append(item)
+    for idx, hits in enumerate(tiers):
+        if idx == 3 and explicit:
+            # 配置了 option_texts 就只认它（白名单/右下按钮仍优先），不退回通用右栏兜底
             continue
-        if best is None or (pt[1], -conf) < best_xy:
-            best, best_xy = r, (pt[1], -conf)
-    return best
+        if hits:
+            best = min(hits, key=lambda it: (it[1][1], -it[2]))
+            return best[0]
+    return None
 
 
 def _record_failure(logger: logging.Logger, hwnd, stage: str, detail: str,
@@ -730,7 +948,10 @@ def _is_module_open(results: Sequence[Dict], rect) -> bool:
 
 # 页面名（日志/取证文案用）。顺序即判定优先级，见 `classify_page`。
 PAGE_LABELS = {
+    "activity_popup": "活动弹窗",
     "reward_popup": "领奖浮层",
+    "consign": "寄售/交易页",
+    "show_item": "出示物品界面",
     "qingyashu": "青崖书",
     "town": "小镇页",
     "youli": "游历页",
@@ -746,12 +967,18 @@ def classify_page(results: Sequence[Dict]) -> str:
     只是**把已登记判据串起来**给日志/取证用（白荆 `_match_scene_rule` 同款），
     不新增页面证据、不参与任何动作决策：判定函数本身仍逐个登记在
     tests/suite_page_judgement_policy.py。顺序 = 从最"窄"到最"宽"：
-    浮层 → 青崖书 → 小镇 → 游历 → 菜单 → 主世界，前两者靠标题/浮层词，后三者
-    靠各页专属标记。
+    活动弹窗 → 浮层 → 寄售/交易页 → 出示物品 → 青崖书 → 小镇 → 游历 → 菜单 →
+    主世界，前几者靠标题/浮层词，后几者靠各页专属标记。
     """
     texts = _texts(results)
+    if _is_activity_popup(results):
+        return "activity_popup"
     if _hit(texts, REWARD_POPUP_TEXTS) or _hit(texts, BLANK_CLOSE_TEXTS):
         return "reward_popup"
+    if _is_consign_page(results):
+        return "consign"
+    if _is_show_item_page(results):
+        return "show_item"
     if _is_qingyashu_page(results):
         return "qingyashu"
     if _is_town_page(results):
@@ -775,6 +1002,7 @@ def page_label(results: Sequence[Dict]) -> str:
 def _wait_page(
     logger, hwnd, predicate, stop_check, timeout_sec, what: str = "",
     dismiss_reward_popups: bool = False,
+    dismiss_activity_popups: bool = True,
 ) -> Tuple[bool, List[Dict]]:
     """轮询到 predicate 命中；返回 (是否命中, 最后一帧 OCR)。
 
@@ -787,12 +1015,22 @@ def _wait_page(
     再弹一层领奖浮层，旧实现只认 predicate 不认浮层 → 干等 20s 判「没回到游历页」，
     浮层还留在屏上把后面的回看板 / 战令 / 回赞一起卡死（#987/#988/#989）。浮层
     ESC 关不掉，点空白才是关法；仍受同一个 deadline 约束，不会把等待无限拉长。
+
+    `dismiss_activity_popups=True`（2026-12-27 新活动速递事故）：等页途中撞见活动
+    宣传弹窗（盖住游历页中央），先按 `_dismiss_activity_popup` 关掉再重新判页；
+    单次等待最多尝试 `ACTIVITY_POPUP_WAIT_ATTEMPTS` 次，关不掉就继续等/走超时，
+    不在这里抛结论——失败收口和取证由调用方（`run_youli_daily`）负责。
+
+    等页途中停在寄售/交易页（2026-12-27 #1075 兜底）：`_is_consign_page` 命中就先
+    按 ESC 回退（上限 `CONSIGN_ESC_LIMIT` 次）再接着等，退不掉交给轮询超时。
     """
     deadline = time.time() + max(1.0, float(timeout_sec))
     last: List[Dict] = []
     frames = 0
     seen: Dict[str, int] = {}
     tail: List[List[str]] = []
+    activity_attempts = 0
+    consign_escs = 0
     while time.time() < deadline:
         if _stopped(stop_check):
             return False, last
@@ -808,6 +1046,27 @@ def _wait_page(
             tail.pop(0)
         if predicate(last):
             return True, last
+        # 等页面途中停在寄售/交易页（2026-12-27 #1075 兜底）：先按 ESC 回退再接着等。
+        # 实机 #1077 第一下 ESC 就关掉寄售面板露出底下的界面；次数受 CONSIGN_ESC_LIMIT
+        # 限制，超了交回轮询超时/调用方收口，不在这里无限连按 ESC。
+        if _is_consign_page(last) and consign_escs < CONSIGN_ESC_LIMIT:
+            consign_escs += 1
+            _press_escape(logger)
+            logger.info(
+                "%s 等页面途中停在寄售/交易页：按 ESC 回退（第 %d/%d 次）",
+                LOG_TAG, consign_escs, CONSIGN_ESC_LIMIT,
+            )
+            if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+                return False, last
+            continue
+        if (dismiss_activity_popups
+                and activity_attempts < ACTIVITY_POPUP_WAIT_ATTEMPTS
+                and _is_activity_popup(last)):
+            activity_attempts += 1
+            ok_act, _detail_act, last = _dismiss_activity_popup(
+                logger, hwnd, stop_check, results=last)
+            if ok_act:
+                continue
         if dismiss_reward_popups and _is_reward_popup(last):
             rect = _rect(hwnd)
             if rect:
@@ -844,8 +1103,9 @@ def _recover_to_main_world(  # noqa: C901
     """ESC 归位到主世界——起点校正与收尾共用的一套「认页再按」状态机。
 
     返回 `(ok, 说明, 最后一帧 OCR)`；`ok=False` 时说明即失败原因（「用户停止」由
-    调用方直接收口）。页面四分类：`main`（主世界）/ `menu`（系统菜单）/ `subpage`
-    （`accept_subpages` 时放行的日课/游历页）/ `other`。
+    调用方直接收口）。页面分类：`main`（主世界）/ `menu`（系统菜单）/ `subpage`
+    （`accept_subpages` 时放行的日课/游历页）/ `show_item`（出示物品交付界面）/
+    `popup`（领奖浮层）/ `other`。
 
     为什么不能「判不出就按 ESC」（2026-12-20 实机 #948/#949/#950，一条龙三条流程
     栽在同一屏）：人早就在主世界，只是 HUD 文字逐帧闪烁、那一帧没读出来 → 判「不是
@@ -865,6 +1125,11 @@ def _recover_to_main_world(  # noqa: C901
        ——先点空白关掉，再按真实画面重新判页；最多连关 `POPUP_DISMISS_LIMIT` 层，
        关不掉仍走 ③ 的熔断。浮层压在主世界 HUD 上（仍读得到 HUD）的帧不归这类，
        照旧按主世界认。
+    ⑤ **「出示物品」交付界面也不吃 ESC**（2026-12-27 #1077~#1079）：剧情交付要
+       交道具（标题「出示物品」+ 按钮「出示」），两下 ESC 画面不变，旧实现直接
+       「画面未变化」停手，战令/回赞被同一屏连坐。现在遇到它就点「出示」（OCR
+       中心定位）后重新判页，最多 `SHOW_ITEM_CLICK_LIMIT` 次；点完仍停在这屏才
+       如实失败（文案点名「出示物品」+ 点了几次）。
 
     `ports` 让别的模块（`nshm_like_back`）把自己的 `_ocr/_press_escape/_sleep/...`
     接进来——那边套件打桩的是它自己的模块级入口与 `_youli()` 假命名空间，状态机
@@ -882,6 +1147,8 @@ def _recover_to_main_world(  # noqa: C901
     texts = get("texts") or _texts
     is_popup = get("is_popup") or _is_reward_popup
     click_blank = get("click_blank") or _click_blank_popup
+    is_show_item = get("is_show_item") or _is_show_item_page
+    click_show_item = get("click_show_item") or _click_show_item
 
     def kind_of(res: Sequence[Dict]) -> str:
         # 菜单优先于主世界证据：菜单压在主世界 HUD 上，等级行照样读得到
@@ -891,6 +1158,10 @@ def _recover_to_main_world(  # noqa: C901
             return "main"
         if is_subpage is not None and is_subpage(res):
             return "subpage"
+        # 「出示物品」交付界面（2026-12-27 #1077）：先认它再认浮层——它有一整套活动
+        # 界面框架，不是「恭喜获得/点击空白」那类领奖浮层。
+        if is_show_item(res):
+            return "show_item"
         # 领奖浮层排在主世界/子页之后：残留层压在 HUD 上的帧仍按主世界认（回赞的
         # 「layer」就是这形态）；只有「既不是主世界也不是子页、只读得到恭喜获得 /
         # 点击空白*」的帧才交给 clear_popup 点空白关掉。
@@ -916,6 +1187,7 @@ def _recover_to_main_world(  # noqa: C901
         return ocr(logger, hwnd), None
 
     popups_left = POPUP_DISMISS_LIMIT
+    show_items_left = SHOW_ITEM_CLICK_LIMIT
 
     def clear_popup(res: List[Dict]) -> Tuple[List[Dict], Optional[Tuple[bool, str, List[Dict]]]]:
         """领奖浮层挡路 → 点空白关掉再扫一帧；返回 (新帧, 失败三元组或 None)。
@@ -939,9 +1211,40 @@ def _recover_to_main_world(  # noqa: C901
             res = ocr(logger, hwnd)
         return res, None
 
+    def clear_show_item(res: List[Dict]) -> Tuple[List[Dict], Optional[Tuple[bool, str, List[Dict]]]]:
+        """「出示物品」交付界面挡在归位路上（2026-12-27 #1077）：点「出示」把剧情走完。
+
+        这屏 ESC 退不出去（#1077 两下 ESC 画面不变，战令/回赞跟着全挂），唯一动作是
+        点「出示」按钮（OCR 中心定位）。点完重新 OCR：剧情可能回到对话，也可能直接
+        回主世界/子页，由调用方按新帧重新判页。最多点 `SHOW_ITEM_CLICK_LIMIT` 次，
+        点完仍停在这屏就交回调用方如实失败（不无限点）。
+        """
+        nonlocal show_items_left
+        while kind_of(res) == "show_item" and show_items_left > 0:
+            stuck = halted(res)
+            if stuck is not None:
+                return res, stuck
+            if not click_show_item(logger, hwnd, res):
+                return res, None
+            show_items_left -= 1
+            logger.info(
+                "%s 「出示物品」界面挡在归位路上：点「出示」后重新判页（剩 %d 次）",
+                LOG_TAG, show_items_left)
+            if not sleep(_ACTION_COOLDOWN_SEC, stop_check):
+                return res, (False, "用户停止", res)
+            res = ocr(logger, hwnd)
+        return res, None
+
+    def settle(res: List[Dict]) -> Tuple[List[Dict], Optional[Tuple[bool, str, List[Dict]]]]:
+        """剥掉挡在归位路上的可操作界面（ESC 关不掉的那类）：浮层点空白，出示物品点「出示」。"""
+        res, stuck = clear_popup(res)
+        if stuck is not None:
+            return res, stuck
+        return clear_show_item(res)
+
     subpage_detail = "已在日课/游历界面"
     results = list(first_results) if first_results is not None else ocr(logger, hwnd)
-    results, stuck = clear_popup(results)
+    results, stuck = settle(results)
     if stuck is not None:
         return stuck
     kind = kind_of(results)
@@ -952,12 +1255,12 @@ def _recover_to_main_world(  # noqa: C901
 
     # ① 首帧判不出：连扫几帧再决定按不按 ESC（菜单是稳定页面，扫到即停）
     for _ in range(MAIN_SAMPLE_FRAMES - 1):
-        if kind in ("menu", "popup"):
+        if kind in ("menu", "popup", "show_item"):
             break
         results, stuck = resample(results)
         if stuck is not None:
             return stuck
-        results, stuck = clear_popup(results)
+        results, stuck = settle(results)
         if stuck is not None:
             return stuck
         kind = kind_of(results)
@@ -975,12 +1278,17 @@ def _recover_to_main_world(  # noqa: C901
         stuck = halted(results)
         if stuck is not None:
             return stuck
+        if kind_of(results) == "show_item":
+            # settle 已经把「出示」点到上限仍停在这屏 → 不再拿 ESC 硬耗，如实失败
+            return False, (
+                f"「出示物品」界面点了 {SHOW_ITEM_CLICK_LIMIT} 次「出示」仍未回到{what}"
+            ), results
         press_escape(logger)
         presses += 1
         if not sleep(_ACTION_COOLDOWN_SEC, stop_check):
             return False, "用户停止", results
         results = ocr(logger, hwnd)
-        results, stuck = clear_popup(results)
+        results, stuck = settle(results)
         if stuck is not None:
             return stuck
         kind = kind_of(results)
@@ -988,6 +1296,9 @@ def _recover_to_main_world(  # noqa: C901
             return True, f"ESC {presses} 次回到{what}", results
         if accept_subpages and kind == "subpage":
             return True, subpage_detail, results
+        if kind == "show_item":
+            # ESC 之后落到交付界面：settle 已点过「出示」，等下一轮先判是否还停在这屏
+            continue
         if kind == "menu" and not closing_menu:
             # ESC 开出了系统菜单 ⇒ 刚才那屏就是主世界顶层：再按一下把它关掉
             logger.info("%s ESC 开出了系统菜单（它只压在主世界上）：再按一下关掉", LOG_TAG)
@@ -1454,7 +1765,69 @@ def _open_task_card(logger, hwnd, step, scales, confidences, stop_check, rect,
     return False, f"任务标记定位失败（{TASK_ATTEMPT_HINT}{'；'.join(tried)}）", []
 
 
-def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[bool, str, List[Dict]]:
+def _step_show_item_in_dialogue(
+    logger: logging.Logger, results: Sequence[Dict], show_item_clicks: int,
+    clicks: int, option_clicks: int,
+    stop_check: Optional[Callable[[], bool]], interval: float,
+) -> Tuple[bool, str]:
+    """「出示物品」交付界面的一步：点 OCR 框中心的「出示」，等一拍再继续推进。
+
+    返回 `(能继续, 说明)`：True = 已点一次「出示」且未停止（调用方重置停顿计数继续
+    循环）；False = 已到 `SHOW_ITEM_CLICK_LIMIT` 次 / 读不到按钮 / 用户停止（说明即
+    失败文案）。这屏中央连点与 ESC 都推不动，也不能交给 `_find_option`（右侧栏会把
+    右上角货币 HUD 当选项点掉，见 2026-12-27 #1075）。
+    """
+    if show_item_clicks >= SHOW_ITEM_CLICK_LIMIT:
+        return False, (
+            f"「出示物品」界面已点 {show_item_clicks} 次「出示」仍未离开"
+            f"（连点 {clicks} 次、选项 {option_clicks} 次）"
+        )
+    btn = _show_item_button(results)
+    if btn is None or not btn.get("center"):
+        return False, (
+            "「出示物品」界面读不到「出示」按钮（版面变了？）"
+            f"（连点 {clicks} 次、选项 {option_clicks} 次）"
+        )
+    clicked = _click_screen(logger, btn["center"])
+    logger.info(
+        "%s 「出示物品」界面：点「出示」@ (%d, %d)（第 %d 次），继续推进%s",
+        LOG_TAG, int(btn["center"][0]), int(btn["center"][1]), show_item_clicks + 1,
+        "" if clicked else "（点击返回失败）")
+    if not _sleep(interval, stop_check):
+        return False, "用户停止"
+    return True, ""
+
+
+def _consign_escape_in_dialogue(
+    logger, results: Sequence[Dict], consign_escs: int, last_option_text: str,
+    stop_check: Optional[Callable[[], bool]], interval: float,
+) -> Tuple[bool, str]:
+    """停在寄售/交易页的一步：按 ESC 回退或到上限熔断（2026-12-27 #1075）。
+
+    返回 `(能继续, 说明)`：True = 已按一次 ESC 且未停止（调用方清零停顿计数、继续循环）；
+    False = ESC 次数已达 `CONSIGN_ESC_LIMIT` 仍停在寄售页 / 用户停止（说明即失败文案）。
+    失败文案保留「非剧情页」「点过的选项文案」与寄售界面词，供 `_record_failure` 取证。
+    """
+    if consign_escs >= CONSIGN_ESC_LIMIT:
+        foreign = _is_foreign_page_after_option(results)
+        prefix = f"点击选项「{last_option_text}」后" if last_option_text else ""
+        return False, (
+            f"{prefix}页面漂到非剧情页（停在寄售/交易页，"
+            f"按 ESC {consign_escs} 次仍未退出（回退上限 {CONSIGN_ESC_LIMIT} 次）；"
+            f"{foreign or '命中寄售页特征词'}；当前页面：{page_label(results)}），"
+            "立即熔断不盲目连点"
+        )
+    _press_escape(logger)
+    logger.info(
+        "%s 停在寄售/交易页（OCR 命中寄售专属词）：按 ESC 回退（第 %d/%d 次）",
+        LOG_TAG, consign_escs + 1, CONSIGN_ESC_LIMIT,
+    )
+    if not _sleep(interval, stop_check):
+        return False, "用户停止"
+    return True, ""
+
+
+def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[bool, str, List[Dict]]:  # noqa: C901
     """屏幕中心连点推进事件剧情：**选项点完继续推**，直到结算提示或退回游历页。
 
     2026-12-20 实跑纠正：旧实现在「画面停顿 + 找到第一个选项」时就 `return True`
@@ -1488,6 +1861,9 @@ def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[b
     stall = 0
     clicks = 0
     option_clicks = 0
+    show_item_clicks = 0
+    consign_escs = 0
+    last_option_text = ""
     results: List[Dict] = []
     last_texts: Optional[List[str]] = None
     while clicks < max_clicks:
@@ -1505,11 +1881,46 @@ def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[b
                 "%s 出现「点击空白」提示（连点 %d 次、选项 %d 次后），点空白关闭",
                 LOG_TAG, clicks, option_clicks)
             return True, f"结算提示已关闭（连点 {clicks} 次、选项 {option_clicks} 次）", results
+        # 「出示物品」交付界面（2026-12-27 #1075）：中央连点推不动、ESC 也退不出去，
+        # 只有点右下「出示」按钮才能把道具交出去继续剧情（用 OCR 框中心，不猜比例）。
+        # 必须在「停住 → 找选项」之前拦下来：否则右侧栏会把右上角货币 HUD 当选项点掉。
+        if _is_show_item_page(results):
+            go_on, why = _step_show_item_in_dialogue(
+                logger, results, show_item_clicks, clicks, option_clicks,
+                stop_check, interval)
+            if not go_on:
+                return False, why, results
+            show_item_clicks += 1
+            last_texts = None
+            stall = 0
+            continue
         # 点过选项之后画面退回游历页 = 事件界面已经退出（剧情走完了）
         if option_clicks and _is_youli_page(results):
             logger.info(
                 "%s 剧情结束已回游历页（连点 %d 次、选项 %d 次）", LOG_TAG, clicks, option_clicks)
             return True, f"已回游历页（连点 {clicks} 次、选项 {option_clicks} 次）", results
+        # 停在寄售/交易页（2026-12-27 #1075：点右上角余额进了「纹玉寄售」面板）：
+        # 按用户口径先按 ESC 回退（实机 #1077 第一下 ESC 就关掉它露出底下的「出示物品」），
+        # 退回剧情/出示物品就继续走；按 CONSIGN_ESC_LIMIT 次仍退不出去才熔断判失败并
+        # 拿当帧取证——不许把寄售页当剧情原地盲点到 120 次。
+        if _is_consign_page(results):
+            go_on, why = _consign_escape_in_dialogue(
+                logger, results, consign_escs, last_option_text, stop_check, interval)
+            if not go_on:
+                return False, why, results
+            consign_escs += 1
+            last_texts = None
+            stall = 0
+            continue
+        # 点过选项后页面漂到别的非剧情页（中性 30+ 区域页面等）：既不是剧情帧也不是
+        # 游历/结算，立即判失败并拿当帧取证，不许原地盲点。
+        if option_clicks:
+            foreign = _is_foreign_page_after_option(results)
+            if foreign:
+                return False, (
+                    f"点击选项「{last_option_text}」后页面漂到非剧情页（{foreign}；"
+                    f"当前页面：{page_label(results)}），立即熔断不盲目连点"
+                ), results
         stalled = last_texts is not None and texts == last_texts
         stall = stall + 1 if stalled else 0
         if stall >= 1:
@@ -1521,6 +1932,7 @@ def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[b
                     ), results
                 _click_screen(logger, option["center"])
                 option_clicks += 1
+                last_option_text = str(option.get("text") or "")
                 logger.info(
                     "%s 剧情选项 %d：点「%s」，继续推进",
                     LOG_TAG, option_clicks, option.get("text"))
@@ -1562,6 +1974,99 @@ def _dismiss_popups(logger, hwnd, stop_check, rounds: int = 2) -> List[Dict]:
         logger.info("%s 关闭领奖浮层", LOG_TAG)
         _sleep(_ACTION_COOLDOWN_SEC, stop_check)
     return results
+
+
+def _activity_checkbox_point(item: Dict, rect) -> Optional[Tuple[float, float]]:
+    """「下次更新前不再弹出」勾选框中心：文字框左缘往左 29px（1920 宽基准）。
+
+    `item` 是 `_find_point` 命中的 OCR 项：`center` 是屏幕绝对坐标，`box` 是窗口
+    局部坐标（`_ocr_scan` 契约）。有 box 按左缘减偏移；没 box 按文字中心减 174px
+    同比例落位；两者都没有回落实测比例 `ACTIVITY_POPUP_CHECKBOX_FRAC`。
+    """
+    left, top, w, h = rect
+    try:
+        cx, cy = item.get("center")
+    except (TypeError, ValueError, AttributeError):
+        cx = cy = None
+    box = item.get("box") if isinstance(item, dict) else None
+    if box and len(box) >= 4 and cx is not None and cy is not None:
+        scale = (float(w) / 1920.0) if w else 1.0
+        return (left + float(box[0]) - ACTIVITY_POPUP_CHECKBOX_OFFSET_PX * scale, float(cy))
+    if cx is not None and cy is not None and w:
+        return (float(cx) - ACTIVITY_POPUP_CHECKBOX_OFFSET_FROM_CENTER_PX * float(w) / 1920.0,
+                float(cy))
+    return _frac_center(rect, ACTIVITY_POPUP_CHECKBOX_FRAC)
+
+
+def _dismiss_activity_popup(
+    logger, hwnd, stop_check, results: Optional[Sequence[Dict]] = None,
+) -> Tuple[bool, str, List[Dict]]:
+    """关掉活动宣传弹窗（新活动速递）：勾「下次更新前不再弹出」→ 点右上角 ✕ → OCR 复核。
+
+    返回 `(ok, detail, results)`：
+      - 没有弹窗 → `(True, "", results)`（调用方无需打日志）；
+      - 关掉了 → `(True, "活动弹窗已关闭（…）", 新帧)`；
+      - 关不掉 → `(False, 如实原因, 当帧)`，由调用方 `_record_failure` 取证。
+    **任何情况下都不点「立即参与」**（会跳活动页——`games/nshm.py` 老口径的真意）。
+
+    2026-12-27 事故：该弹窗盖住游历页中央，任务标记彩色模板匹配不到、报「彩色模板
+    未命中」，同一帧又把 100 进度 / 周活跃奖励 / 探域寻珍 / 收尾读板一起带红。
+    关闭动作只有两处：勾选框（优先用 OCR 文字框定位，读不到才按实测比例兜底）与
+    右上菱形 ✕（实测比例，更新公告会换图但弹窗框架位置稳定）；每次点 ✕ 后 OCR 复核
+    「新活动速递/奖励预览/立即参与/下次更新前不再弹出」全部消失才算关掉。
+    """
+    frame: List[Dict] = list(results) if results is not None else _ocr(logger, hwnd)
+    if not _is_activity_popup(frame):
+        return True, "", frame
+    rect = _rect(hwnd)
+    if not rect:
+        return False, "活动弹窗未关掉：窗口区域取不到（最小化/句柄失效）", frame
+
+    # ① 勾「下次更新前不再弹出」：勾上后下次再进游历不再弹（不勾只是关掉本次）
+    cb = _find_point(frame, (ACTIVITY_POPUP_CHECKBOX_TEXT,), rect)
+    if cb is not None:
+        pt = _activity_checkbox_point(cb, rect)
+        if pt is not None:
+            logger.info("%s 活动弹窗：勾「%s」@ (%d, %d)",
+                        LOG_TAG, ACTIVITY_POPUP_CHECKBOX_TEXT, int(pt[0]), int(pt[1]))
+            _click_screen(logger, pt)
+        else:
+            _click_frac(logger, rect, ACTIVITY_POPUP_CHECKBOX_FRAC)
+        checkbox_note = "已勾「下次更新前不再弹出」"
+    else:
+        # 文字没读出来也按实测比例点勾选框：点偏了最多落在弹窗空白处，不会点到「立即参与」
+        _click_frac(logger, rect, ACTIVITY_POPUP_CHECKBOX_FRAC)
+        logger.info("%s 活动弹窗：未读到「%s」，按实测比例点勾选框 @ 比例 %s",
+                    LOG_TAG, ACTIVITY_POPUP_CHECKBOX_TEXT, ACTIVITY_POPUP_CHECKBOX_FRAC)
+        checkbox_note = "未读到勾选文案，按实测比例点勾选框"
+    if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+        return False, "用户停止", frame
+
+    # 勾选后复核一次：万一勾选框点击已把弹窗收掉，就不用再盲点 ✕
+    frame = _ocr(logger, hwnd)
+    if _activity_popup_cleared(frame):
+        detail = f"活动弹窗已关闭（新活动速递；{checkbox_note}后消失；OCR 复核特征字已消失）"
+        logger.info("%s %s", LOG_TAG, detail)
+        return True, detail, frame
+
+    # ② 点右上角菱形 ✕：每点一次等冷却后 OCR 复核，仍读到特征字才补点
+    for attempt in range(1, ACTIVITY_POPUP_DISMISS_LIMIT + 1):
+        if _stopped(stop_check):
+            return False, "用户停止", frame
+        logger.info("%s 活动弹窗：点右上角 ✕（第 %d/%d 次）@ 比例 %s",
+                    LOG_TAG, attempt, ACTIVITY_POPUP_DISMISS_LIMIT, ACTIVITY_POPUP_CLOSE_FRAC)
+        _click_frac(logger, rect, ACTIVITY_POPUP_CLOSE_FRAC)
+        if not _sleep(_ACTION_COOLDOWN_SEC, stop_check):
+            return False, "用户停止", frame
+        frame = _ocr(logger, hwnd)
+        if _activity_popup_cleared(frame):
+            detail = f"活动弹窗已关闭（新活动速递；{checkbox_note}；OCR 复核特征字已消失）"
+            logger.info("%s %s", LOG_TAG, detail)
+            return True, detail, frame
+    return False, (
+        f"活动弹窗未关掉：点了 {ACTIVITY_POPUP_DISMISS_LIMIT} 次右上角 ✕ 后仍读到"
+        f"「新活动速递」类特征字（不点「立即参与」；当帧：{page_label(frame)}）"
+    ), frame
 
 
 def _claim_youli_rewards(logger, hwnd, step, stop_check, rect) -> Tuple[bool, str, List[Dict]]:
@@ -1858,6 +2363,14 @@ def run_youli_visit(
         return False, detail, TASK_SKIPPED
     logger.info("%s %s", LOG_TAG, detail)
 
+    # 活动宣传弹窗（新活动速递）会盖住游历地图中央：先关掉再找任务标记，关不掉如实报红
+    ok, detail, results = _dismiss_activity_popup(logger, hwnd, stop_check)
+    if not ok:
+        _record_failure(logger, hwnd, "关闭活动弹窗", detail, results)
+        return False, detail, TASK_SKIPPED
+    if detail:
+        logger.info("%s %s", LOG_TAG, detail)
+
     status, detail = run_youli_task(
         logger, hwnd, step, scales, confidences, stop_check, deadline)
     if status == TASK_FAILED:
@@ -1891,6 +2404,13 @@ def claim_town_once(logger, hwnd, step, stop_check) -> Tuple[bool, str]:
     frame = _ocr(logger, hwnd)
     if not _is_module_open(frame, rect):
         return False, f"当前不在游历/小镇页（模块没打开；当帧：{page_label(frame)}）"
+    # 活动宣传弹窗同样会盖在模块页上（点「小镇」卡进模块也会弹）：先关掉再切页签
+    ok, detail, results = _dismiss_activity_popup(logger, hwnd, stop_check, results=frame)
+    if not ok:
+        _record_failure(logger, hwnd, "关闭活动弹窗", detail, results)
+        return False, detail
+    if detail:
+        logger.info("%s %s", LOG_TAG, detail)
     ok, detail, results = _switch_to_town(logger, hwnd, step, stop_check, rect)
     if not ok:
         _record_failure(logger, hwnd, "切小镇", detail, results)
@@ -1983,6 +2503,16 @@ def run_youli_daily(
         _record_failure(logger, hwnd, "进入游历", detail, results)
         return False, detail
     logger.info("%s %s", LOG_TAG, detail)
+
+    # 新活动速递宣传弹窗会盖住游历页中央（`_is_module_open` 只看背景页签仍判"已进入"）：
+    # 先勾「下次更新前不再弹出」+ 点 ✕ 并 OCR 复核；关不掉如实报红取证，绝不点「立即参与」。
+    ok, detail, results = _dismiss_activity_popup(
+        logger, hwnd, stop_check, results=results)
+    if not ok:
+        _record_failure(logger, hwnd, "关闭活动弹窗", detail, results)
+        return False, detail
+    if detail:
+        logger.info("%s %s", LOG_TAG, detail)
 
     # 只看游历：小镇有自己的卡与路径（看板「小镇」卡走 claim_town_once），
     # 不能因为游历这张卡在就顺手去切换小镇页白跑一趟（2026-12-16 用户校正）。

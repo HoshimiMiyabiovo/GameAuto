@@ -4,9 +4,9 @@ import QtQuick.Layouts
 import HuskarUI.Basic
 import "../components"
 
-// 活动提醒页：展示各游戏官方公告里进行中/未来的活动与截止倒计时。
-// 数据由 bridge.loadGameActivities() 回灌缓存 + refreshGameActivities() 后台智能补抓
-// （跳过近期已成功源，米游社限速 1.75s/请求），刷新按钮按 activitiesRefreshing 防重入。
+// 活动提醒页（固定视口主从分栏版）：
+// - 顶部压缩为两行：标题/搜索/设置/抓取 + 紧急度与游戏筛选合并条（数据源状态并入游戏胶囊图标与 tooltip）
+// - 下方固定视口高度、左右独立滚动：左栏 ListView 虚拟滚动，右栏详情与阶段时间线常驻可视区
 Item {
     id: root
     objectName: "activitiesRoot"
@@ -15,17 +15,49 @@ Item {
 
     property var doc: ({})
     property bool loaded: false
+    property bool settingsOpen: false
     // 筛选：all / urgent / soon / normal / ignored；按游戏与关键词正交叠加
     property string urgencyFilter: "all"
     property string gameFilter: "all"
     property string searchQuery: ""
     property int selectedActivityIndex: 0
+    property int selectedStageIndex: 0
 
     readonly property var selectedActivity: {
         var list = root.filteredActivities
         if (!list || list.length === 0) return null
         var idx = Math.max(0, Math.min(root.selectedActivityIndex, list.length - 1))
         return list[idx]
+    }
+
+    readonly property var selectedStages: {
+        var act = root.selectedActivity
+        if (!act) return []
+        if (act.stages && act.stages.length > 0) return act.stages
+        return [{
+            key: act.key || "",
+            start: act.start || "",
+            end: act.end || "",
+            context: act.context || "",
+            stage_label: act.stage_label || "",
+            is_ignored: !!act.is_ignored
+        }]
+    }
+
+    readonly property var activeStage: {
+        var list = root.selectedStages
+        if (!list || list.length === 0) return null
+        var idx = Math.max(0, Math.min(root.selectedStageIndex, list.length - 1))
+        return list[idx]
+    }
+
+    onSelectedActivityChanged: {
+        var list = root.selectedStages || []
+        var nextIdx = 0
+        for (var i = 0; i < list.length; i++) {
+            if (!list[i].is_ignored) { nextIdx = i; break }
+        }
+        root.selectedStageIndex = nextIdx
     }
 
     onFilteredActivitiesChanged: {
@@ -41,7 +73,8 @@ Item {
 
     readonly property var reminderConfig: root.doc.reminder_config || ({})
     readonly property int remindDays: Math.max(1, Number(reminderConfig.remind_days || 3))
-    readonly property bool excludeCommunity: !!reminderConfig.exclude_community
+    readonly property bool excludeCommunity: reminderConfig.exclude_community !== undefined ? !!reminderConfig.exclude_community : true
+    readonly property bool excludeNoise: reminderConfig.exclude_noise !== undefined ? !!reminderConfig.exclude_noise : true
     readonly property var rawActivities: root.doc.activities || []
     readonly property var ignoredItems: root.doc.ignored_items || []
 
@@ -55,6 +88,16 @@ Item {
         return n
     }
 
+    readonly property int noiseHiddenCount: {
+        if (!root.excludeNoise) return 0
+        var n = 0
+        for (var i = 0; i < root.rawActivities.length; i++) {
+            var a = root.rawActivities[i]
+            if (!a.is_ignored && !a.is_community && a.is_noise) n++
+        }
+        return n
+    }
+
     readonly property var allActivities: {
         var list = root.rawActivities
         var out = []
@@ -62,35 +105,27 @@ Item {
             var a = list[i]
             if (a.is_ignored) continue
             if (root.excludeCommunity && a.is_community) continue
+            if (root.excludeNoise && a.is_noise) continue
             out.push(a)
         }
         return out
     }
 
-    // 跨年安全解析 "2026-12-14 03:59"（后端保证 ISO 风格，补 T 走 JS Date）
+    // 跨年安全解析 "2026-12-14 03:59"
     function parseEnd(s) {
         try { return new Date(String(s).replace(" ", "T") + ":00") } catch (e) { return null }
     }
 
-    // 剩余天数文案：截至今日 24h 内用小时/天级紧急文案（临近阈值跟随 remindDays）
     function remainingLabel(endStr) {
         var end = parseEnd(endStr)
         if (!end || isNaN(end.getTime())) return { text: "?", level: 0 }
         var diffMs = end.getTime() - Date.now()
         if (diffMs <= 0) return { text: "已截止", level: 0 }
         var hours = diffMs / 3600000
-        if (hours <= 24) return { text: hours < 1 ? "1 小时内截止" : Math.round(hours) + " 小时后截止", level: 3 }
+        if (hours <= 24) return { text: hours < 1 ? "1 小时内" : Math.round(hours) + " 小时后", level: 3 }
         var days = Math.ceil(hours / 24)
         if (days <= root.remindDays) return { text: days + " 天后截止", level: 2 }
         return { text: "剩 " + days + " 天", level: 1 }
-    }
-
-    function tagState(level) {
-        // HusTag 只有 5 个枚举（无 State_Info）：紧急红 Error、临近橙 Warning、宽裕绿 Success
-        if (level === 3) return HusTag.State_Error
-        if (level === 2) return HusTag.State_Warning
-        if (level === 0) return HusTag.State_Default
-        return HusTag.State_Success
     }
 
     function levelAccent(level) {
@@ -98,6 +133,27 @@ Item {
         if (level === 2) return Theme.warning
         if (level === 0) return Theme.textTertiary
         return Theme.accent
+    }
+
+    function levelTone(level) {
+        if (level === 3) return "danger"
+        if (level === 2) return "warning"
+        if (level === 1) return "success"
+        return "muted"
+    }
+
+    function friendlySource(act) {
+        if (!act) return "官方公告"
+        if (act.source_label) return String(act.source_label)
+        var s = String(act.source || "")
+        if (s === "miyoushe") return "米游社官方公告"
+        if (s === "nikki_official") return "无限暖暖官网"
+        if (s === "endfield_official") return "终末地官网"
+        if (s === "tajiduo_official") return "塔吉多官方社区"
+        if (s === "tajiduo_calendar") return "塔吉多活动日历"
+        if (s === "wuwa_cms") return "鸣潮官网"
+        if (s === "wuwa_cms_ocr") return "鸣潮官网（长图识别）"
+        return s || "官方公告"
     }
 
     function toggleGameFilter(name) {
@@ -143,7 +199,15 @@ Item {
             String(item.title || "") + "\n" +
             String(item.context || "")
         ).toLowerCase()
-        return haystack.indexOf(q) >= 0
+        if (haystack.indexOf(q) >= 0) return true
+        var stages = item.stages || []
+        for (var i = 0; i < stages.length; i++) {
+            var s = stages[i]
+            if ((String(s.stage_label || "") + " " + String(s.context || "")).toLowerCase().indexOf(q) >= 0) {
+                return true
+            }
+        }
+        return false
     }
 
     function matchesUrgency(item, filterKey) {
@@ -153,6 +217,23 @@ Item {
         if (filterKey === "soon") return lv === 2
         if (filterKey === "normal") return lv === 1
         return true
+    }
+
+    readonly property var sourceStatusMap: {
+        var s = root.doc.sources || {}
+        var tMap = root.doc.game_fetched_at || {}
+        var fallback = root.doc.fetched_at || ""
+        var out = {}
+        for (var k in s) {
+            var st = String(s[k] || "")
+            var ts = tMap[k] || (st === "ok" ? fallback : "")
+            out[k] = {
+                status: st,
+                ok: st === "ok",
+                fetchedAt: String(ts || "")
+            }
+        }
+        return out
     }
 
     readonly property var ignoredCardItems: {
@@ -167,8 +248,10 @@ Item {
                 start: "",
                 end: item.end || "",
                 url: "",
-                context: item.ignored_at ? ("已于 " + item.ignored_at.replace("T", " ") + " 忽略") : "",
+                source_label: "已忽略记录",
+                context: item.ignored_at ? ("已于 " + item.ignored_at.replace("T", " ") + " 标为已处理") : "",
                 is_community: false,
+                is_noise: false,
                 _ignoredCard: true
             })
         }
@@ -227,7 +310,6 @@ Item {
         }
     }
 
-    // 分面统计：紧急度胶囊按「当前游戏 + 关键词」计数
     readonly property var urgencySummary: {
         var list = root.allActivities
         var total = 0, urgent = 0, soon = 0, normal = 0
@@ -258,7 +340,6 @@ Item {
         }
     }
 
-    // 分面统计：游戏胶囊按「当前紧急度 + 关键词」计数
     readonly property var gameFilterData: {
         var src = root.urgencyFilter === "ignored" ? root.ignoredCardItems : root.allActivities
         var counts = {}
@@ -280,32 +361,6 @@ Item {
         return { total: total, items: items }
     }
 
-    readonly property var sourceList: {
-        var s = root.doc.sources || {}
-        var tMap = root.doc.game_fetched_at || {}
-        var fallback = root.doc.fetched_at || ""
-        var ordered = []
-        var seen = {}
-        for (var idx = 0; idx < root.knownGameOrder.length; idx++) {
-            var kg = root.knownGameOrder[idx]
-            if (s[kg] !== undefined) {
-                ordered.push(kg)
-                seen[kg] = true
-            }
-        }
-        for (var k in s) {
-            if (!seen[k]) ordered.push(k)
-        }
-        var out = []
-        for (var i = 0; i < ordered.length; i++) {
-            var name = ordered[i]
-            var st = String(s[name])
-            var ts = tMap[name] || (st === "ok" ? fallback : "")
-            out.push({ name: name, status: st, fetchedAt: String(ts || "") })
-        }
-        return out
-    }
-
     readonly property string cooldownUntilLabel: {
         var raw = String(root.doc.miyousho_cooldown_until || "")
         if (!raw) return ""
@@ -313,6 +368,15 @@ Item {
         if (isNaN(dt.getTime()) || dt.getTime() <= Date.now()) return ""
         var hhmm = raw.length >= 16 ? raw.slice(11, 16) : raw
         return "米游社冷却至 " + hhmm
+    }
+
+    readonly property int failedSourceCount: {
+        var map = root.sourceStatusMap
+        var n = 0
+        for (var k in map) {
+            if (!map[k].ok) n++
+        }
+        return n
     }
 
     readonly property var filteredActivities: {
@@ -329,7 +393,8 @@ Item {
         return out
     }
 
-    readonly property int cols: root.width >= 1040 ? 2 : 1
+    readonly property int leftPaneWidth: Math.min(370, Math.max(290, Math.round(root.width * 0.33)))
+    readonly property int totalHiddenCount: root.communityHiddenCount + root.noiseHiddenCount
 
     component FilterPill: Rectangle {
         id: fp
@@ -338,48 +403,66 @@ Item {
         property color dotColor: "transparent"
         property bool active: false
         property bool dimWhenZero: false
+        property bool hasSourceStatus: false
+        property bool sourceOk: true
+        property string sourceObjectName: ""
+        property string tooltipText: ""
         signal selected()
 
-        implicitWidth: fpRow.implicitWidth + 20
-        implicitHeight: 28
-        radius: 14
-        opacity: (fp.dimWhenZero && fp.count === 0 && !fp.active) ? 0.65 : 1.0
+        implicitWidth: fpRow.implicitWidth + 16
+        implicitHeight: 26
+        radius: 13
+        opacity: (fp.dimWhenZero && fp.count === 0 && !fp.active) ? 0.68 : 1.0
         color: active ? Theme.bgSelected : (fpArea.containsMouse ? Theme.bgHover : Theme.bgSurface)
-        border.color: active ? Theme.accent : (fpArea.containsMouse ? Theme.borderStrong : Theme.border)
+        border.color: active ? Theme.accent
+                    : (fp.hasSourceStatus && !fp.sourceOk ? Theme.dangerSoftBorder
+                    : (fpArea.containsMouse ? Theme.borderStrong : Theme.border))
         border.width: 1
 
         Row {
             id: fpRow
             anchors.centerIn: parent
-            spacing: 6
+            spacing: 5
+
+            HusIconText {
+                objectName: fp.sourceObjectName
+                visible: fp.hasSourceStatus
+                anchors.verticalCenter: parent.verticalCenter
+                iconSource: fp.sourceOk ? HusIcon.CheckCircleOutlined : HusIcon.CloseCircleOutlined
+                iconSize: 11
+                color: fp.sourceOk ? Theme.success : Theme.danger
+            }
 
             Rectangle {
-                visible: fp.dotColor !== "transparent" && fp.count > 0
+                visible: !fp.hasSourceStatus && fp.dotColor !== "transparent" && fp.count > 0
                 width: 6
                 height: 6
                 radius: 3
                 anchors.verticalCenter: parent.verticalCenter
                 color: fp.dotColor
             }
+
             HusText {
                 anchors.verticalCenter: parent.verticalCenter
                 text: fp.label
-                font.pixelSize: root.fsPx(12)
+                font.pixelSize: Math.max(11, root.fsPx(11))
                 font.bold: fp.active
-                color: fp.active ? Theme.accentStrong : Theme.text
+                color: fp.active ? Theme.accentStrong
+                     : (fp.hasSourceStatus && !fp.sourceOk ? Theme.danger : Theme.text)
             }
+
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
-                implicitWidth: Math.max(18, cntText.implicitWidth + 10)
-                implicitHeight: 18
-                radius: 9
+                implicitWidth: Math.max(16, cntText.implicitWidth + 8)
+                implicitHeight: 16
+                radius: 8
                 color: fp.active ? "#d1fae5" : Theme.bgSubtle
 
                 HusText {
                     id: cntText
                     anchors.centerIn: parent
                     text: String(fp.count)
-                    font.pixelSize: Math.max(10, root.fsPx(10))
+                    font.pixelSize: 10
                     font.bold: true
                     color: fp.active ? Theme.accentStrong : Theme.textSecondary
                 }
@@ -393,6 +476,10 @@ Item {
             cursorShape: Qt.PointingHandCursor
             onClicked: fp.selected()
         }
+
+        ToolTip.visible: fpArea.containsMouse && fp.tooltipText !== ""
+        ToolTip.delay: 300
+        ToolTip.text: fp.tooltipText
     }
 
     Component.onCompleted: {
@@ -416,257 +503,140 @@ Item {
         }
     }
 
-    ScrollView {
+    ColumnLayout {
         anchors.fill: parent
-        clip: true
-        contentWidth: availableWidth
+        spacing: 10
 
-        ColumnLayout {
-            width: parent.width
-            spacing: 14
+        // ── 顶部紧凑双行工具与筛选栏（去除了重复 KPI 大卡与独立数据源行）──
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: headerCol.implicitHeight + 20
+            radius: 12
+            color: Theme.bgSurface
+            border.color: Theme.border
+            border.width: 1
 
-            // ── 顶部：标题 + 说明 + 刷新 + 来源状态 + 提醒规则 ──
-            HusCard {
-                Layout.fillWidth: true
-                padding: 18
+            ColumnLayout {
+                id: headerCol
+                anchors.fill: parent
+                anchors.margins: 10
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                spacing: 8
 
-                contentItem: ColumnLayout {
-                    spacing: 12
+                // 第 1 行：标题 + 抓取状态 + 搜索 + 设置开关 + 操作按钮
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    Rectangle {
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        radius: 8
+                        color: Theme.bgSelected
+                        border.color: "#bbf7d0"
+                        border.width: 1
+
+                        HusIconText {
+                            anchors.centerIn: parent
+                            iconSource: HusIcon.BellOutlined
+                            iconSize: 15
+                            color: Theme.accent
+                        }
+                    }
 
                     RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 12
-
-                        Rectangle {
-                            Layout.preferredWidth: 38
-                            Layout.preferredHeight: 38
-                            Layout.alignment: Qt.AlignVCenter
-                            radius: 10
-                            color: Theme.bgSelected
-                            border.color: "#bbf7d0"
-                            border.width: 1
-
-                            HusIconText {
-                                anchors.centerIn: parent
-                                iconSource: HusIcon.BellOutlined
-                                iconSize: 19
-                                color: Theme.accent
-                            }
+                        spacing: 8
+                        HusText {
+                            text: "活动提醒"
+                            font.pixelSize: root.fsPx(16)
+                            font.bold: true
+                            color: Theme.text
                         }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-
-                            RowLayout {
-                                spacing: 8
-                                HusText {
-                                    text: "活动提醒"
-                                    font.pixelSize: root.fsPx(20)
-                                    font.bold: true
-                                    color: Theme.text
-                                }
-                                HusTag {
-                                    visible: root.summary.urgent > 0
-                                    text: root.summary.urgent + " 项紧急"
-                                    tagState: HusTag.State_Error
-                                }
-                                HusTag {
-                                    visible: root.summary.soon > 0
-                                    text: root.summary.soon + " 项临近"
-                                    tagState: HusTag.State_Warning
-                                }
-                            }
-                            HusText {
-                                text: "自动抓取米游社（原神/星铁/绝区零）、无限暖暖、终末地、异环、鸣潮官方公告中的活动截止时间，临期活动启动即强提醒。"
-                                font.pixelSize: root.fsPx(12)
-                                color: Theme.textSecondary
-                                wrapMode: Text.Wrap
-                                Layout.fillWidth: true
-                            }
-                        }
-
                         HusText {
                             visible: !bridge.activitiesRefreshing && root.cooldownUntilLabel !== ""
                             text: root.cooldownUntilLabel
-                            font.pixelSize: root.fsPx(11)
+                            font.pixelSize: 11
                             color: Theme.warning
                         }
-
                         HusText {
-                            visible: !bridge.activitiesRefreshing
+                            visible: !bridge.activitiesRefreshing && root.cooldownUntilLabel === ""
                             text: {
                                 var f = root.doc.fetched_at || ""
-                                if (!f) return root.sourceList.length > 0 ? "尚未抓取" : ""
-                                return "更新于 " + f.replace("T", " ")
+                                if (!f) return Object.keys(root.sourceStatusMap).length > 0 ? "尚未抓取" : ""
+                                return "更新于 " + f.slice(5, 16).replace("T", " ")
                             }
-                            font.pixelSize: root.fsPx(11)
+                            font.pixelSize: 11
                             color: Theme.textTertiary
                         }
-
-                        HusButton {
-                            visible: (root.summary.urgent + root.summary.soon) > 0
-                            text: "弹窗查看"
-                            type: HusButton.Type_Outlined
-                            onClicked: bridge.openActivityReminderModal()
-                        }
-
-                        HusButton {
-                            text: bridge.activitiesRefreshing ? "抓取中..."
-                                 : (bridge.activitiesLastRequest !== "" ? "重新抓取" : "立即抓取")
-                            type: HusButton.Type_Primary
-                            enabled: !bridge.activitiesRefreshing
-                            onClicked: bridge.refreshGameActivities()
+                        StatusPill {
+                            visible: !bridge.activitiesRefreshing && root.failedSourceCount > 0
+                            text: root.failedSourceCount + " 源待重试"
+                            tone: "danger"
+                            compact: true
+                            fontSize: 10
                         }
                     }
 
-                    // 摘要 KPI 条
+                    Item { Layout.fillWidth: true }
+
+                    HusInput {
+                        id: searchInput
+                        objectName: "activitySearchInput"
+                        focus: false
+                        Layout.preferredWidth: Math.min(230, Math.max(150, Math.round(root.width * 0.2)))
+                        Layout.preferredHeight: 30
+                        iconSource: HusIcon.SearchOutlined
+                        clearEnabled: true
+                        placeholderText: "搜索游戏 / 活动 / 阶段"
+                        font.pixelSize: Math.max(11, root.fsPx(12))
+                        onTextChanged: root.searchQuery = text
+                    }
+
+                    HusButton {
+                        id: settingsBtn
+                        objectName: "activitySettingsButton"
+                        text: root.totalHiddenCount > 0 ? ("提醒设置 · 已滤 " + root.totalHiddenCount) : "提醒设置"
+                        type: root.settingsOpen ? HusButton.Type_Primary : HusButton.Type_Outlined
+                        onClicked: root.settingsOpen = !root.settingsOpen
+                    }
+
+                    HusButton {
+                        visible: (root.summary.urgent + root.summary.soon) > 0
+                        text: "弹窗查看"
+                        type: HusButton.Type_Outlined
+                        onClicked: bridge.openActivityReminderModal()
+                    }
+
+                    HusButton {
+                        text: bridge.activitiesRefreshing ? "抓取中..."
+                             : (bridge.activitiesLastRequest !== "" ? "重新抓取" : "立即抓取")
+                        type: HusButton.Type_Primary
+                        enabled: !bridge.activitiesRefreshing
+                        onClicked: bridge.refreshGameActivities()
+                    }
+                }
+
+                // 可折叠的提醒设置面板（Popover 形态内嵌，避免 Popup 惰性创建导致控件不可查）
+                Rectangle {
+                    id: settingsPopover
+                    objectName: "activitySettingsPopover"
+                    visible: root.settingsOpen
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: settingsRow.implicitHeight + 16
+                    radius: 8
+                    color: Theme.bgSubtle
+                    border.color: Theme.border
+                    border.width: 1
+
                     RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-                        visible: root.allActivities.length > 0 || root.rawActivities.length > 0
-
-                        Repeater {
-                            model: [
-                                { label: "进行中", value: root.summary.total, accent: Theme.accent },
-                                { label: "24 小时内截止", value: root.summary.urgent, accent: Theme.danger },
-                                { label: root.remindDays + " 天内截止", value: root.summary.soon, accent: Theme.warning },
-                                { label: "时间宽裕", value: root.summary.normal, accent: Theme.success }
-                            ]
-
-                            delegate: Rectangle {
-                                required property var modelData
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 54
-                                radius: 10
-                                color: Theme.bgSubtle
-                                border.color: Theme.hairline
-                                border.width: 1
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    spacing: 10
-
-                                    Rectangle {
-                                        width: 3
-                                        height: 26
-                                        radius: 2
-                                        color: modelData.accent
-                                    }
-                                    HusText {
-                                        text: modelData.label
-                                        font.pixelSize: root.fsPx(12)
-                                        color: Theme.textSecondary
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                    }
-                                    HusText {
-                                        text: String(modelData.value)
-                                        font.pixelSize: root.fsPx(18)
-                                        font.bold: true
-                                        color: modelData.value > 0 && modelData.accent === Theme.danger
-                                               ? Theme.danger
-                                               : (modelData.value > 0 && modelData.accent === Theme.warning
-                                                  ? Theme.warning : Theme.text)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 来源抓取状态胶囊（用矢量图标替代 ✓/✗ 防缺字）
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: sourceFlow.implicitHeight + 14
-                        radius: 8
-                        color: Theme.bgSubtle
-                        border.color: Theme.hairline
-                        border.width: 1
-                        visible: root.sourceList.length > 0
-
-                        Flow {
-                            id: sourceFlow
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            spacing: 6
-
-                            HusText {
-                                text: "数据源"
-                                font.pixelSize: root.fsPx(11)
-                                font.bold: true
-                                color: Theme.textSecondary
-                                height: 22
-                                verticalAlignment: Text.AlignVCenter
-                            }
-
-                            Repeater {
-                                model: root.sourceList
-
-                                delegate: Rectangle {
-                                    id: srcPill
-                                    required property var modelData
-                                    objectName: "sourcePill_" + modelData.name
-                                    readonly property bool ok: modelData.status === "ok"
-                                    readonly property bool selected: root.gameFilter === modelData.name
-                                    width: srcRow.implicitWidth + 14
-                                    height: 22
-                                    radius: 11
-                                    color: selected
-                                           ? (ok ? "#d1fae5" : "#fee2e2")
-                                           : (ok ? Theme.successSoft : Theme.dangerSoft)
-                                    border.color: selected
-                                                  ? (ok ? Theme.accent : Theme.danger)
-                                                  : (srcHover.containsMouse
-                                                     ? (ok ? Theme.accent : Theme.danger)
-                                                     : (ok ? "#bbf7d0" : "#fecaca"))
-                                    border.width: selected ? 1.5 : 1
-
-                                    MouseArea {
-                                        id: srcHover
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.toggleGameFilter(srcPill.modelData.name)
-                                    }
-                                    ToolTip.visible: srcHover.containsMouse
-                                    ToolTip.delay: 300
-                                    ToolTip.text: (srcPill.ok
-                                        ? (srcPill.modelData.name + "：成功" + (srcPill.modelData.fetchedAt ? "（" + srcPill.modelData.fetchedAt.replace("T", " ") + "）" : ""))
-                                        : (srcPill.modelData.name + "：" + srcPill.modelData.status))
-                                        + "\n" + (srcPill.selected ? "已按该游戏筛选，再次点击查看全部" : "点击按该游戏筛选活动")
-
-                                    Row {
-                                        id: srcRow
-                                        anchors.centerIn: parent
-                                        spacing: 4
-                                        HusIconText {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            iconSource: ok ? HusIcon.CheckCircleOutlined : HusIcon.CloseCircleOutlined
-                                            iconSize: 11
-                                            color: ok ? Theme.success : Theme.danger
-                                        }
-                                        HusText {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: modelData.name
-                                            font.pixelSize: root.fsPx(11)
-                                            font.bold: srcPill.selected
-                                            color: ok ? Theme.accentStrong : Theme.danger
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // ── 强提醒设置栏（天数阈值 + 社区征集过滤）──
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 14
+                        id: settingsRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 16
 
                         RowLayout {
                             spacing: 6
@@ -678,8 +648,8 @@ Item {
                             HusSelect {
                                 id: remindDaysSelect
                                 objectName: "remindDaysSelect"
-                                Layout.preferredWidth: 108
-                                Layout.preferredHeight: 30
+                                Layout.preferredWidth: 100
+                                Layout.preferredHeight: 28
                                 clearEnabled: false
                                 textRole: "label"
                                 model: ListModel {
@@ -705,213 +675,202 @@ Item {
 
                         HusCheckBox {
                             objectName: "excludeCommunityCheck"
-                            text: "屏蔽社区征集/话题帖（【有奖活动】等）"
+                            text: "屏蔽社区征集/话题帖" + (root.communityHiddenCount > 0 ? ("（" + root.communityHiddenCount + "）") : "")
                             checked: root.excludeCommunity
                             onClicked: bridge.setActivityExcludeCommunity(checked)
                         }
 
-                        HusText {
-                            visible: root.communityHiddenCount > 0
-                            text: "已隐藏 " + root.communityHiddenCount + " 条社区帖"
-                            font.pixelSize: root.fsPx(11)
-                            color: Theme.textTertiary
+                        HusCheckBox {
+                            objectName: "excludeNoiseCheck"
+                            text: "过滤礼包/兑换/视频帖" + (root.noiseHiddenCount > 0 ? ("（" + root.noiseHiddenCount + "）") : "")
+                            checked: root.excludeNoise
+                            onClicked: bridge.setActivityExcludeNoise(checked)
                         }
 
                         Item { Layout.fillWidth: true }
+
+                        HusText {
+                            visible: root.width >= 1060
+                            text: "同公告多阶段已聚合；过滤项同步作用于弹窗与角标"
+                            font.pixelSize: 11
+                            color: Theme.textTertiary
+                        }
                     }
                 }
-            }
 
-            // ── 紧急度 + 按游戏筛选 + 关键词搜索栏 ──
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                visible: root.rawActivities.length > 0 || root.ignoredItems.length > 0
-
-                RowLayout {
+                // 第 2 行：紧急度筛选 + 分隔线 + 按游戏筛选（含数据源状态图标与 tooltip）
+                Flow {
+                    id: combinedFilterFlow
                     Layout.fillWidth: true
-                    spacing: 8
+                    spacing: 6
+                    visible: root.rawActivities.length > 0 || root.ignoredItems.length > 0 || root.availableGames.length > 0
 
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        FilterPill {
-                            objectName: "urgencyPill_all"
-                            label: "全部"
-                            count: root.urgencySummary.total
-                            active: root.urgencyFilter === "all"
-                            onSelected: root.urgencyFilter = "all"
-                        }
-                        FilterPill {
-                            objectName: "urgencyPill_urgent"
-                            label: "24h 内截止"
-                            count: root.urgencySummary.urgent
-                            dotColor: Theme.danger
-                            active: root.urgencyFilter === "urgent"
-                            onSelected: root.urgencyFilter = "urgent"
-                        }
-                        FilterPill {
-                            objectName: "urgencyPill_soon"
-                            label: root.remindDays + " 天内截止"
-                            count: root.urgencySummary.soon
-                            dotColor: Theme.warning
-                            active: root.urgencyFilter === "soon"
-                            onSelected: root.urgencyFilter = "soon"
-                        }
-                        FilterPill {
-                            objectName: "urgencyPill_normal"
-                            label: "宽裕"
-                            count: root.urgencySummary.normal
-                            dotColor: Theme.success
-                            active: root.urgencyFilter === "normal"
-                            onSelected: root.urgencyFilter = "normal"
-                        }
-                        FilterPill {
-                            objectName: "urgencyPill_ignored"
-                            visible: root.summary.ignored > 0 || root.urgencyFilter === "ignored"
-                            label: "已忽略"
-                            count: root.urgencySummary.ignored
-                            dotColor: Theme.textTertiary
-                            active: root.urgencyFilter === "ignored"
-                            onSelected: root.urgencyFilter = "ignored"
-                        }
+                    FilterPill {
+                        objectName: "urgencyPill_all"
+                        label: "全部"
+                        count: root.urgencySummary.total
+                        active: root.urgencyFilter === "all"
+                        onSelected: root.urgencyFilter = "all"
+                    }
+                    FilterPill {
+                        objectName: "urgencyPill_urgent"
+                        label: "24h"
+                        count: root.urgencySummary.urgent
+                        dotColor: Theme.danger
+                        active: root.urgencyFilter === "urgent"
+                        onSelected: root.urgencyFilter = "urgent"
+                    }
+                    FilterPill {
+                        objectName: "urgencyPill_soon"
+                        label: root.remindDays + " 天内"
+                        count: root.urgencySummary.soon
+                        dotColor: Theme.warning
+                        active: root.urgencyFilter === "soon"
+                        onSelected: root.urgencyFilter = "soon"
+                    }
+                    FilterPill {
+                        objectName: "urgencyPill_normal"
+                        label: "宽裕"
+                        count: root.urgencySummary.normal
+                        dotColor: Theme.success
+                        active: root.urgencyFilter === "normal"
+                        onSelected: root.urgencyFilter = "normal"
+                    }
+                    FilterPill {
+                        objectName: "urgencyPill_ignored"
+                        visible: root.summary.ignored > 0 || root.urgencyFilter === "ignored"
+                        label: "已处理"
+                        count: root.urgencySummary.ignored
+                        dotColor: Theme.textTertiary
+                        active: root.urgencyFilter === "ignored"
+                        onSelected: root.urgencyFilter = "ignored"
                     }
 
-                    HusInput {
-                        id: searchInput
-                        objectName: "activitySearchInput"
-                        focus: false
-                        Layout.preferredWidth: Math.min(250, Math.max(160, Math.round(root.width * 0.24)))
-                        Layout.preferredHeight: 30
-                        iconSource: HusIcon.SearchOutlined
-                        clearEnabled: true
-                        placeholderText: "按游戏或活动关键词查找"
-                        font.pixelSize: root.fsPx(12)
-                        onTextChanged: root.searchQuery = text
+                    Rectangle {
+                        width: 1
+                        height: 18
+                        color: Theme.border
+                        visible: root.gameFilterData.items.length > 1
+                    }
+
+                    Flow {
+                        id: gameFilterFlow
+                        objectName: "gameFilterFlow"
+                        spacing: 6
+                        visible: root.gameFilterData.items.length > 1
+
+                        FilterPill {
+                            objectName: "gameFilterPill_all"
+                            label: "全部游戏"
+                            count: root.gameFilterData.total
+                            active: root.gameFilter === "all"
+                            onSelected: root.toggleGameFilter("all")
+                        }
+
+                        Repeater {
+                            model: root.gameFilterData.items
+
+                            delegate: FilterPill {
+                                id: gpItem
+                                required property var modelData
+                                readonly property var srcInfo: root.sourceStatusMap[modelData.name] || null
+                                objectName: "gameFilterPill_" + modelData.name
+                                sourceObjectName: "sourcePill_" + modelData.name
+                                label: modelData.name
+                                count: modelData.count
+                                dimWhenZero: true
+                                hasSourceStatus: srcInfo !== null
+                                sourceOk: srcInfo ? !!srcInfo.ok : true
+                                active: root.gameFilter === modelData.name
+                                tooltipText: {
+                                    var lines = []
+                                    if (srcInfo) {
+                                        lines.push(srcInfo.ok
+                                            ? (modelData.name + "：抓取正常" + (srcInfo.fetchedAt ? "（" + srcInfo.fetchedAt.replace("T", " ") + "）" : ""))
+                                            : (modelData.name + "：" + srcInfo.status))
+                                    }
+                                    lines.push(active ? "再次点击显示全部游戏" : "点击按该游戏筛选")
+                                    return lines.join("\n")
+                                }
+                                onSelected: root.toggleGameFilter(modelData.name)
+                            }
+                        }
                     }
 
                     HusButton {
-                        visible: root.urgencyFilter === "ignored" && root.ignoredItems.length > 0
-                        text: "全部恢复"
-                        type: HusButton.Type_Outlined
-                        onClicked: bridge.clearIgnoredActivities()
+                        visible: root.hasActiveFilter
+                        text: "重置"
+                        type: HusButton.Type_Text
+                        onClicked: root.resetFilters()
                     }
                 }
+            }
+        }
 
-                Flow {
-                    id: gameFilterFlow
-                    objectName: "gameFilterFlow"
+        // ── 抓取中轻提示条 ──
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 42
+            radius: 10
+            visible: bridge.activitiesRefreshing
+            color: Theme.infoSoft
+            border.color: Theme.infoSoftBorder
+            border.width: 1
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                spacing: 10
+
+                HusIconText {
+                    iconSource: HusIcon.SyncOutlined
+                    iconSize: 15
+                    color: Theme.info
+                }
+                HusText {
                     Layout.fillWidth: true
-                    spacing: 7
-                    visible: root.gameFilterData.items.length > 1
-
-                    HusText {
-                        text: "按游戏"
-                        font.pixelSize: root.fsPx(12)
-                        font.bold: true
-                        color: Theme.textSecondary
-                        height: 28
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    FilterPill {
-                        objectName: "gameFilterPill_all"
-                        label: "全部游戏"
-                        count: root.gameFilterData.total
-                        active: root.gameFilter === "all"
-                        onSelected: root.toggleGameFilter("all")
-                    }
-
-                    Repeater {
-                        model: root.gameFilterData.items
-
-                        delegate: FilterPill {
-                            required property var modelData
-                            objectName: "gameFilterPill_" + modelData.name
-                            label: modelData.name
-                            count: modelData.count
-                            dimWhenZero: true
-                            active: root.gameFilter === modelData.name
-                            onSelected: root.toggleGameFilter(modelData.name)
-                        }
-                    }
+                    text: "正在后台抓取各游戏公告（受米游社限速保护 1.75s/请求，智能跳过近期已成功源）…"
+                    font.pixelSize: root.fsPx(12)
+                    color: Theme.info
+                    elide: Text.ElideRight
                 }
             }
+        }
 
-            // ── 抓取中占位 ──
-            HusCard {
-                Layout.fillWidth: true
-                visible: bridge.activitiesRefreshing
-                padding: 20
+        // ── 固定视口高度、左右独立滚动的主从分栏 ──
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 12
+            visible: root.filteredActivities.length > 0
 
-                contentItem: RowLayout {
-                    spacing: 12
+            // 左栏：独立滚动 ListView
+            Rectangle {
+                Layout.preferredWidth: root.leftPaneWidth
+                Layout.fillHeight: true
+                radius: 12
+                color: Theme.bgSurface
+                border.color: Theme.border
+                border.width: 1
+                clip: true
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 0
+
+                    // 列表头
                     Rectangle {
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                        radius: 9
-                        color: Theme.infoSoft
-                        border.color: "#bfdbfe"
-                        border.width: 1
-
-                        HusIconText {
-                            anchors.centerIn: parent
-                            iconSource: HusIcon.SyncOutlined
-                            iconSize: 16
-                            color: Theme.info
-                        }
-                    }
-                    ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 2
-                        HusText {
-                            text: "正在抓取各游戏公告…"
-                            font.pixelSize: root.fsPx(14)
-                            font.bold: true
-                            color: Theme.text
-                        }
-                        HusText {
-                            text: "受米游社限速保护（1.75s/请求，智能跳过近期已成功源），完成或失败后会以通知提示。"
-                            font.pixelSize: root.fsPx(12)
-                            color: Theme.textSecondary
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                        }
-                    }
-                }
-            }
-
-            // ── 活动 Master-Detail 主从分栏（借鉴图 3：左侧分组列表 + 右侧详情/须知面板）──
-            GridLayout {
-                Layout.fillWidth: true
-                columns: root.width >= 920 ? 2 : 1
-                columnSpacing: 14
-                rowSpacing: 14
-                visible: root.filteredActivities.length > 0
-
-                // 左栏：紧凑活动列表 + 可折叠「已处理 / 已忽略」
-                Rectangle {
-                    Layout.preferredWidth: root.width >= 920 ? 340 : -1
-                    Layout.fillWidth: root.width < 920
-                    Layout.alignment: Qt.AlignTop
-                    implicitHeight: listCol.implicitHeight + 16
-                    radius: 12
-                    color: Theme.bgSurface
-                    border.color: Theme.border
-                    border.width: 1
-
-                    ColumnLayout {
-                        id: listCol
-                        anchors.fill: parent
-                        anchors.margins: 8
-                        spacing: 4
+                        implicitHeight: 36
+                        color: Theme.bgSubtle
 
                         RowLayout {
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 6
-                            Layout.rightMargin: 6
-                            Layout.bottomMargin: 2
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 10
+                            spacing: 8
+
                             HusText {
                                 Layout.fillWidth: true
                                 text: root.urgencyFilter === "ignored" ? "已处理 / 已忽略" : "进行中活动"
@@ -924,146 +883,224 @@ Item {
                                 font.pixelSize: 11
                                 color: Theme.textTertiary
                             }
+                            HusButton {
+                                visible: root.urgencyFilter === "ignored" && root.ignoredItems.length > 0
+                                text: "全部恢复"
+                                type: HusButton.Type_Text
+                                onClicked: bridge.clearIgnoredActivities()
+                            }
+                        }
+                    }
+
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.hairline }
+
+                    ListView {
+                        id: activityListView
+                        objectName: "activityListView"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        spacing: 3
+                        topMargin: 6
+                        bottomMargin: 6
+                        leftMargin: 6
+                        rightMargin: 6
+                        model: root.filteredActivities
+
+                        ScrollBar.vertical: ScrollBar {
+                            policy: ScrollBar.AsNeeded
                         }
 
-                        Repeater {
-                            model: root.filteredActivities
+                        delegate: Rectangle {
+                            id: actListItem
+                            required property var modelData
+                            required property int index
+                            readonly property bool isIgnored: !!modelData._ignoredCard
+                            readonly property var rem: isIgnored ? { text: "已处理", level: 0 } : root.remainingLabel(modelData.end)
+                            readonly property color accent: root.levelAccent(rem.level)
+                            readonly property bool isSelected: actListItem.index === root.selectedActivityIndex
+                            readonly property int stageCount: Number(modelData.stage_count || 1)
 
-                            delegate: Rectangle {
-                                id: actListItem
-                                required property var modelData
-                                required property int index
-                                readonly property bool isIgnored: !!modelData._ignoredCard
-                                readonly property var rem: isIgnored ? { text: "已忽略", level: 0 } : root.remainingLabel(modelData.end)
-                                readonly property color accent: root.levelAccent(rem.level)
-                                readonly property bool isSelected: actListItem.index === root.selectedActivityIndex
+                            width: activityListView.width - 12
+                            implicitHeight: rowItemCol.implicitHeight + 14
+                            radius: 8
+                            color: isSelected ? Theme.bgSelected : (itemHover.containsMouse ? Theme.bgHover : "transparent")
+                            border.color: isSelected ? Theme.accentSoftBorder : "transparent"
+                            border.width: 1
 
-                                Layout.fillWidth: true
-                                implicitHeight: rowItemCol.implicitHeight + 16
-                                radius: 9
-                                color: isSelected ? Theme.bgSelected : (itemHover.containsMouse ? Theme.bgHover : "transparent")
-                                border.color: isSelected ? Theme.accentSoftBorder : "transparent"
-                                border.width: 1
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 3
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.topMargin: 9
+                                anchors.bottomMargin: 9
+                                width: 3
+                                radius: 2
+                                color: actListItem.accent
+                            }
 
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: 3
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    anchors.topMargin: 10
-                                    anchors.bottomMargin: 10
-                                    width: 3
-                                    radius: 2
-                                    color: actListItem.accent
+                            ColumnLayout {
+                                id: rowItemCol
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 8
+                                anchors.topMargin: 7
+                                anchors.bottomMargin: 7
+                                spacing: 4
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        text: actListItem.modelData.title || ""
+                                        font.pixelSize: root.fsPx(12)
+                                        font.bold: actListItem.isSelected
+                                        color: actListItem.isSelected ? Theme.accentStrong : Theme.text
+                                        elide: Text.ElideRight
+                                    }
+
+                                    StatusPill {
+                                        text: actListItem.rem.text
+                                        tone: root.levelTone(actListItem.rem.level)
+                                        compact: true
+                                        fontSize: 10
+                                    }
                                 }
 
-                                ColumnLayout {
-                                    id: rowItemCol
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 13
-                                    anchors.rightMargin: 10
-                                    anchors.topMargin: 8
-                                    anchors.bottomMargin: 8
-                                    spacing: 4
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
 
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 6
-                                        HusText {
-                                            Layout.fillWidth: true
-                                            text: actListItem.modelData.title || ""
-                                            font.pixelSize: root.fsPx(12)
-                                            font.bold: actListItem.isSelected
-                                            color: actListItem.isSelected ? Theme.accentStrong : Theme.text
-                                            elide: Text.ElideRight
-                                        }
-                                        StatusPill {
-                                            text: actListItem.rem.text
-                                            tone: actListItem.rem.level === 3 ? "danger"
-                                                  : (actListItem.rem.level === 2 ? "warning"
-                                                  : (actListItem.rem.level === 1 ? "success" : "muted"))
-                                            compact: true
-                                            fontSize: 10
-                                        }
-                                    }
                                     HusText {
                                         Layout.fillWidth: true
                                         text: (actListItem.modelData.game || "游戏")
                                               + (actListItem.modelData.is_community ? " · 社区" : "")
-                                              + (actListItem.modelData.end ? (" · " + actListItem.modelData.end.slice(5)) : "")
+                                              + (actListItem.modelData.is_noise ? " · 宣发/礼包" : "")
+                                              + (actListItem.modelData.end ? (" · " + String(actListItem.modelData.end).slice(5)) : "")
                                         font.pixelSize: 11
                                         color: Theme.textTertiary
                                         elide: Text.ElideRight
                                     }
-                                }
 
-                                MouseArea {
-                                    id: itemHover
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.selectedActivityIndex = actListItem.index
+                                    Rectangle {
+                                        visible: actListItem.stageCount > 1
+                                        implicitWidth: stBadgeTxt.implicitWidth + 8
+                                        implicitHeight: 16
+                                        radius: 4
+                                        color: actListItem.isSelected ? "#d1fae5" : Theme.bgSubtle
+                                        border.color: actListItem.isSelected ? Theme.accentSoftBorder : Theme.border
+                                        border.width: 1
+
+                                        HusText {
+                                            id: stBadgeTxt
+                                            anchors.centerIn: parent
+                                            text: actListItem.stageCount + " 阶段"
+                                            font.pixelSize: 10
+                                            color: actListItem.isSelected ? Theme.accentStrong : Theme.textSecondary
+                                        }
+                                    }
                                 }
                             }
-                        }
 
-                        // 底部折叠已处理/已忽略入口
-                        Rectangle {
-                            visible: root.urgencyFilter !== "ignored" && root.ignoredItems.length > 0
-                            Layout.fillWidth: true
-                            Layout.topMargin: 6
-                            implicitHeight: 34
-                            radius: 8
-                            color: ignLinkHover.containsMouse ? Theme.bgSubtle : "transparent"
-                            border.color: Theme.hairline
-                            border.width: 1
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                HusText {
-                                    Layout.fillWidth: true
-                                    text: "已处理 / 已忽略"
-                                    font.pixelSize: 12
-                                    color: Theme.textSecondary
-                                }
-                                HusText {
-                                    text: root.ignoredItems.length + " 项 >"
-                                    font.pixelSize: 11
-                                    color: Theme.textTertiary
-                                }
-                            }
                             MouseArea {
-                                id: ignLinkHover
+                                id: itemHover
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.urgencyFilter = "ignored"
+                                onClicked: root.selectedActivityIndex = actListItem.index
                             }
                         }
                     }
-                }
 
-                // 右栏：详情与运行/处理须知面板
-                ColumnLayout {
-                    id: activityDetailPanel
-                    objectName: "activityDetailPanel"
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignTop
-                    spacing: 12
-                    visible: root.selectedActivity !== null
-
-                    readonly property var act: root.selectedActivity || ({})
-                    readonly property bool isIgnored: !!act._ignoredCard
-                    readonly property var rem: isIgnored ? { text: "已忽略", level: 0 } : root.remainingLabel(act.end)
-
-                    // 详情头部卡
-                    HusCard {
+                    // 固定底栏：快速切换已处理列表
+                    Rectangle {
+                        visible: root.urgencyFilter !== "ignored" && root.ignoredItems.length > 0
                         Layout.fillWidth: true
-                        padding: 18
+                        implicitHeight: 36
+                        color: ignLinkHover.containsMouse ? Theme.bgHover : Theme.bgSubtle
 
-                        contentItem: ColumnLayout {
+                        Rectangle {
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            height: 1
+                            color: Theme.hairline
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+
+                            HusText {
+                                Layout.fillWidth: true
+                                text: "已处理 / 已忽略"
+                                font.pixelSize: 12
+                                color: Theme.textSecondary
+                            }
+                            HusText {
+                                text: root.ignoredItems.length + " 项 ›"
+                                font.pixelSize: 11
+                                color: Theme.textTertiary
+                            }
+                        }
+
+                        MouseArea {
+                            id: ignLinkHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.urgencyFilter = "ignored"
+                        }
+                    }
+                }
+            }
+
+            // 右栏：常驻视口、独立滚动的活动详情 + 阶段时间线
+            Rectangle {
+                id: activityDetailPanel
+                objectName: "activityDetailPanel"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: 12
+                color: Theme.bgSurface
+                border.color: Theme.border
+                border.width: 1
+                clip: true
+                visible: root.selectedActivity !== null
+
+                readonly property var act: root.selectedActivity || ({})
+                readonly property var stg: root.activeStage || ({})
+                readonly property bool isIgnored: !!act._ignoredCard || !!stg.is_ignored
+                readonly property bool multiStage: root.selectedStages.length > 1
+                readonly property string effEnd: stg.end || act.end || ""
+                readonly property string effStart: stg.start || act.start || ""
+                readonly property string effKey: stg.key || act.key || ""
+                readonly property string effContext: stg.context || act.context || ""
+                readonly property var rem: isIgnored ? { text: "已处理", level: 0 } : root.remainingLabel(effEnd)
+
+                ScrollView {
+                    anchors.fill: parent
+                    clip: true
+                    contentWidth: availableWidth
+
+                    ColumnLayout {
+                        width: parent.width
+                        spacing: 14
+                        anchors.left: undefined
+                        anchors.right: undefined
+
+                        Item { Layout.preferredHeight: 4 }
+
+                        // 详情头部 + 操作栏
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 20
+                            Layout.rightMargin: 20
                             spacing: 12
 
                             RowLayout {
@@ -1071,22 +1108,22 @@ Item {
                                 spacing: 12
 
                                 Rectangle {
-                                    Layout.preferredWidth: 44
-                                    Layout.preferredHeight: 44
+                                    Layout.preferredWidth: 42
+                                    Layout.preferredHeight: 42
                                     Layout.alignment: Qt.AlignTop
-                                    radius: 11
+                                    radius: 10
                                     color: activityDetailPanel.rem.level === 3 ? Theme.dangerSoft
-                                           : (activityDetailPanel.rem.level === 2 ? Theme.warningSoft : Theme.bgSelected)
+                                         : (activityDetailPanel.rem.level === 2 ? Theme.warningSoft : Theme.bgSelected)
                                     border.color: activityDetailPanel.rem.level === 3 ? Theme.dangerSoftBorder
-                                                  : (activityDetailPanel.rem.level === 2 ? Theme.warningSoftBorder : Theme.accentSoftBorder)
+                                                : (activityDetailPanel.rem.level === 2 ? Theme.warningSoftBorder : Theme.accentSoftBorder)
                                     border.width: 1
 
                                     HusIconText {
                                         anchors.centerIn: parent
                                         iconSource: HusIcon.FlagOutlined
-                                        iconSize: 20
+                                        iconSize: 19
                                         color: activityDetailPanel.rem.level === 3 ? Theme.danger
-                                               : (activityDetailPanel.rem.level === 2 ? Theme.warning : Theme.accentStrong)
+                                             : (activityDetailPanel.rem.level === 2 ? Theme.warning : Theme.accentStrong)
                                     }
                                 }
 
@@ -1112,21 +1149,28 @@ Item {
                                             tone: "info"
                                         }
                                         StatusPill {
-                                            visible: !activityDetailPanel.isIgnored && !!activityDetailPanel.act.end
-                                            text: "限时 · " + String(activityDetailPanel.act.end || "").slice(5) + " 截止"
-                                            tone: activityDetailPanel.rem.level === 3 ? "danger"
-                                                  : (activityDetailPanel.rem.level === 2 ? "warning" : "accent")
+                                            visible: !!(activityDetailPanel.stg.stage_label)
+                                            text: String(activityDetailPanel.stg.stage_label || "")
+                                            tone: "accent"
+                                        }
+                                        StatusPill {
+                                            visible: !activityDetailPanel.isIgnored && !!activityDetailPanel.effEnd
+                                            text: "截止 " + String(activityDetailPanel.effEnd).slice(5)
+                                            tone: root.levelTone(activityDetailPanel.rem.level)
                                             showDot: true
                                         }
                                         StatusPill {
                                             text: activityDetailPanel.rem.text
-                                            tone: activityDetailPanel.rem.level === 3 ? "danger"
-                                                  : (activityDetailPanel.rem.level === 2 ? "warning"
-                                                  : (activityDetailPanel.rem.level === 1 ? "success" : "muted"))
+                                            tone: root.levelTone(activityDetailPanel.rem.level)
                                         }
                                         StatusPill {
                                             visible: !!activityDetailPanel.act.is_community
                                             text: "社区帖"
+                                            tone: "muted"
+                                        }
+                                        StatusPill {
+                                            visible: !!activityDetailPanel.act.is_noise
+                                            text: "宣发/礼包"
                                             tone: "muted"
                                         }
                                     }
@@ -1135,19 +1179,33 @@ Item {
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 10
+                                spacing: 8
 
                                 HusButton {
-                                    visible: !activityDetailPanel.isIgnored && !!(activityDetailPanel.act.key)
-                                    text: "标为已处理"
+                                    visible: !activityDetailPanel.isIgnored && !!activityDetailPanel.effKey
+                                    text: activityDetailPanel.multiStage ? "标为已处理（当前阶段）" : "标为已处理"
                                     type: HusButton.Type_Primary
-                                    onClicked: bridge.ignoreActivity(activityDetailPanel.act.key)
+                                    onClicked: bridge.ignoreActivity(activityDetailPanel.effKey)
                                 }
                                 HusButton {
-                                    visible: activityDetailPanel.isIgnored && !!(activityDetailPanel.act.key)
+                                    visible: activityDetailPanel.multiStage && !activityDetailPanel.act._ignoredCard
+                                    text: "忽略整篇（" + root.selectedStages.length + " 阶段）"
+                                    type: HusButton.Type_Outlined
+                                    onClicked: {
+                                        var keys = []
+                                        for (var i = 0; i < root.selectedStages.length; i++) {
+                                            if (root.selectedStages[i].key && !root.selectedStages[i].is_ignored) {
+                                                keys.push(root.selectedStages[i].key)
+                                            }
+                                        }
+                                        bridge.ignoreActivityGroup(JSON.stringify(keys))
+                                    }
+                                }
+                                HusButton {
+                                    visible: activityDetailPanel.isIgnored && !!activityDetailPanel.effKey
                                     text: "恢复提醒"
                                     type: HusButton.Type_Primary
-                                    onClicked: bridge.unignoreActivity(activityDetailPanel.act.key)
+                                    onClicked: bridge.unignoreActivity(activityDetailPanel.effKey)
                                 }
                                 HusButton {
                                     visible: !!(activityDetailPanel.act.url)
@@ -1164,159 +1222,302 @@ Item {
                                 }
                             }
                         }
-                    }
 
-                    // 软蓝「活动信息与提醒须知」双列清单（借鉴图 3）
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: infoBoxCol.implicitHeight + 28
-                        radius: 12
-                        color: Theme.infoSoft
-                        border.color: Theme.infoSoftBorder
-                        border.width: 1
-
-                        ColumnLayout {
-                            id: infoBoxCol
-                            anchors.fill: parent
-                            anchors.margins: 14
-                            spacing: 10
-
-                            RowLayout {
-                                spacing: 6
-                                HusIconText {
-                                    iconSource: HusIcon.InfoCircleOutlined
-                                    iconSize: 15
-                                    color: Theme.info
-                                }
-                                HusText {
-                                    text: "活动信息与提醒须知"
-                                    font.pixelSize: root.fsPx(13)
-                                    font.bold: true
-                                    color: Theme.info
-                                }
-                            }
+                        // 关键时间与来源速览条（只放当前条目事实，不堆静态说明书）
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 20
+                            Layout.rightMargin: 20
+                            implicitHeight: metaGrid.implicitHeight + 20
+                            radius: 10
+                            color: Theme.bgSubtle
+                            border.color: Theme.hairline
+                            border.width: 1
 
                             GridLayout {
-                                Layout.fillWidth: true
-                                columns: root.width >= 760 ? 2 : 1
-                                columnSpacing: 18
-                                rowSpacing: 6
+                                id: metaGrid
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 14
+                                columns: root.width >= 1060 ? 4 : 2
+                                columnSpacing: 16
+                                rowSpacing: 8
 
-                                HusText {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    text: "• 开始时间：" + (activityDetailPanel.act.start || "版本更新后 / 详见公告")
-                                    font.pixelSize: root.fsPx(12)
-                                    color: Theme.text
-                                    wrapMode: Text.Wrap
+                                    spacing: 2
+                                    HusText { text: "开始时间"; font.pixelSize: 11; color: Theme.textTertiary }
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        text: activityDetailPanel.effStart || "详见公告正文"
+                                        font.pixelSize: root.fsPx(12)
+                                        font.bold: true
+                                        color: Theme.text
+                                        elide: Text.ElideRight
+                                    }
                                 }
-                                HusText {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    text: "• 截止时间：" + (activityDetailPanel.act.end || "未知")
-                                    font.pixelSize: root.fsPx(12)
-                                    color: Theme.text
-                                    wrapMode: Text.Wrap
+                                    spacing: 2
+                                    HusText { text: "截止时间"; font.pixelSize: 11; color: Theme.textTertiary }
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        text: activityDetailPanel.effEnd || "未知"
+                                        font.pixelSize: root.fsPx(12)
+                                        font.bold: true
+                                        color: activityDetailPanel.rem.level === 3 ? Theme.danger : Theme.text
+                                        elide: Text.ElideRight
+                                    }
                                 }
-                                HusText {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    text: "• 当前倒计时：" + activityDetailPanel.rem.text
-                                    font.pixelSize: root.fsPx(12)
-                                    color: activityDetailPanel.rem.level === 3 ? Theme.danger : Theme.text
-                                    wrapMode: Text.Wrap
+                                    spacing: 2
+                                    HusText { text: "当前倒计时"; font.pixelSize: 11; color: Theme.textTertiary }
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        text: activityDetailPanel.rem.text
+                                        font.pixelSize: root.fsPx(12)
+                                        font.bold: true
+                                        color: root.levelAccent(activityDetailPanel.rem.level)
+                                        elide: Text.ElideRight
+                                    }
                                 }
-                                HusText {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    text: "• 强提醒窗口：" + root.remindDays + " 天内自动提示（24h 内紧急升级）"
-                                    font.pixelSize: root.fsPx(12)
-                                    color: Theme.text
-                                    wrapMode: Text.Wrap
-                                }
-                                HusText {
-                                    Layout.fillWidth: true
-                                    text: "• 来源：" + (activityDetailPanel.act.source || "官方公告")
-                                    font.pixelSize: root.fsPx(12)
-                                    color: Theme.text
-                                    wrapMode: Text.Wrap
-                                }
-                                HusText {
-                                    Layout.fillWidth: true
-                                    text: "• 处理后将从角标与启动强弹窗中移除，过期 3 天后自动清理"
-                                    font.pixelSize: root.fsPx(12)
-                                    color: Theme.text
-                                    wrapMode: Text.Wrap
+                                    spacing: 2
+                                    HusText { text: "公告来源"; font.pixelSize: 11; color: Theme.textTertiary }
+                                    HusText {
+                                        Layout.fillWidth: true
+                                        text: root.friendlySource(activityDetailPanel.act)
+                                        font.pixelSize: root.fsPx(12)
+                                        font.bold: true
+                                        color: Theme.text
+                                        elide: Text.ElideRight
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    // 公告摘录白卡
-                    HusCard {
-                        Layout.fillWidth: true
-                        padding: 16
-                        visible: !!(activityDetailPanel.act.context)
+                        // 多阶段时间线 / 子阶段切换（仅当同公告包含 ≥2 个时间段时显示）
+                        ColumnLayout {
+                            id: stageTimelineSection
+                            objectName: "activityStageTimeline"
+                            visible: activityDetailPanel.multiStage
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 20
+                            Layout.rightMargin: 20
+                            spacing: 8
 
-                        contentItem: ColumnLayout {
-                            spacing: 6
-                            HusText {
-                                text: "公告摘录"
-                                font.pixelSize: root.fsPx(13)
-                                font.bold: true
-                                color: Theme.text
-                            }
-                            HusText {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                text: activityDetailPanel.act.context || ""
-                                font.pixelSize: root.fsPx(12)
-                                color: Theme.textSecondary
-                                wrapMode: Text.Wrap
+                                HusText {
+                                    text: "公告阶段时间线（共 " + root.selectedStages.length + " 段，点击切换查看）"
+                                    font.pixelSize: root.fsPx(13)
+                                    font.bold: true
+                                    color: Theme.text
+                                }
+                                Item { Layout.fillWidth: true }
                             }
+
+                            Repeater {
+                                model: root.selectedStages
+
+                                delegate: Rectangle {
+                                    id: stageCard
+                                    required property var modelData
+                                    required property int index
+                                    readonly property bool selected: stageCard.index === root.selectedStageIndex
+                                    readonly property bool stageIgnored: !!modelData.is_ignored
+                                    readonly property var stRem: stageIgnored ? { text: "已处理", level: 0 } : root.remainingLabel(modelData.end)
+
+                                    Layout.fillWidth: true
+                                    implicitHeight: stageRow.implicitHeight + 16
+                                    radius: 9
+                                    opacity: stageIgnored && !selected ? 0.65 : 1.0
+                                    color: selected ? Theme.bgSelected : (stageHover.containsMouse ? Theme.bgHover : Theme.bgSubtle)
+                                    border.color: selected ? Theme.accent : Theme.hairline
+                                    border.width: selected ? 1.5 : 1
+
+                                    RowLayout {
+                                        id: stageRow
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 12
+                                        spacing: 10
+
+                                        // 时间线圆点与序号
+                                        Rectangle {
+                                            Layout.preferredWidth: 22
+                                            Layout.preferredHeight: 22
+                                            radius: 11
+                                            color: stageCard.selected ? Theme.accent : root.levelAccent(stageCard.stRem.level)
+                                            opacity: stageCard.stageIgnored ? 0.45 : 1.0
+
+                                            HusText {
+                                                anchors.centerIn: parent
+                                                text: String(stageCard.index + 1)
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                color: "#ffffff"
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+
+                                            HusText {
+                                                Layout.fillWidth: true
+                                                text: modelData.stage_label || ("阶段 " + (stageCard.index + 1))
+                                                font.pixelSize: root.fsPx(12)
+                                                font.bold: true
+                                                color: stageCard.selected ? Theme.accentStrong : Theme.text
+                                                elide: Text.ElideRight
+                                            }
+                                            HusText {
+                                                Layout.fillWidth: true
+                                                text: (modelData.start ? (modelData.start + " ~ ") : "版本更新后 ~ ")
+                                                      + (modelData.end || "未知")
+                                                font.pixelSize: 11
+                                                color: Theme.textSecondary
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        StatusPill {
+                                            text: stageCard.stRem.text
+                                            tone: root.levelTone(stageCard.stRem.level)
+                                            compact: true
+                                            fontSize: 10
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: stageHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.selectedStageIndex = stageCard.index
+                                    }
+                                }
+                            }
+                        }
+
+                        // 公告摘录卡（放大版，可换行阅读，可随阶段切换）
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 20
+                            Layout.rightMargin: 20
+                            visible: !!(activityDetailPanel.effContext)
+                            implicitHeight: excerptCol.implicitHeight + 28
+                            radius: 10
+                            color: Theme.infoSoft
+                            border.color: Theme.infoSoftBorder
+                            border.width: 1
+
+                            ColumnLayout {
+                                id: excerptCol
+                                anchors.fill: parent
+                                anchors.margins: 14
+                                spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    HusIconText {
+                                        iconSource: HusIcon.FileTextOutlined
+                                        iconSize: 14
+                                        color: Theme.info
+                                    }
+                                    HusText {
+                                        text: activityDetailPanel.multiStage && activityDetailPanel.stg.stage_label
+                                              ? ("公告摘录 · " + activityDetailPanel.stg.stage_label)
+                                              : "公告摘录"
+                                        font.pixelSize: root.fsPx(13)
+                                        font.bold: true
+                                        color: Theme.info
+                                    }
+                                }
+
+                                TextEdit {
+                                    Layout.fillWidth: true
+                                    text: activityDetailPanel.effContext
+                                    readOnly: true
+                                    selectByMouse: true
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: root.fsPx(13)
+                                    color: Theme.text
+                                    selectionColor: "#bbf7d0"
+                                }
+                            }
+                        }
+
+                        // 底部轻提示
+                        HusText {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 20
+                            Layout.rightMargin: 20
+                            Layout.bottomMargin: 18
+                            text: "提醒规则：截止前 " + root.remindDays + " 天内提示（24h 内升级紧急）；已处理条目会从角标和启动弹窗中移除，过期 3 天后自动清理。"
+                            font.pixelSize: 11
+                            color: Theme.textTertiary
+                            wrapMode: Text.Wrap
                         }
                     }
                 }
             }
+        }
 
-            // ── 空态 / 筛选空态 ──
-            HusCard {
-                Layout.fillWidth: true
-                visible: root.filteredActivities.length === 0 && !bridge.activitiesRefreshing
-                padding: 24
+        // ── 空态 / 筛选空态 ──
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            radius: 12
+            color: Theme.bgSurface
+            border.color: Theme.border
+            border.width: 1
+            visible: root.filteredActivities.length === 0 && !bridge.activitiesRefreshing
 
-                contentItem: ColumnLayout {
-                    spacing: 8
-                    HusEmpty {
-                        Layout.alignment: Qt.AlignHCenter
-                        description: {
-                            if (root.rawActivities.length === 0 && root.ignoredItems.length === 0) {
-                                return "暂无进行中的活动数据"
-                            }
-                            var q = root.searchQuery.trim()
-                            if (root.gameFilter !== "all" && q !== "") {
-                                return "「" + root.gameFilter + "」中没有匹配「" + q + "」的活动"
-                            }
-                            if (root.gameFilter !== "all") {
-                                return "「" + root.gameFilter + "」在当前筛选条件下没有活动"
-                            }
-                            if (q !== "") {
-                                return "没有匹配「" + q + "」的活动"
-                            }
-                            return "当前筛选条件下没有活动"
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(460, parent.width - 48)
+                spacing: 10
+
+                HusEmpty {
+                    Layout.alignment: Qt.AlignHCenter
+                    description: {
+                        if (root.rawActivities.length === 0 && root.ignoredItems.length === 0) {
+                            return "暂无进行中的活动数据"
                         }
+                        var q = root.searchQuery.trim()
+                        if (root.gameFilter !== "all" && q !== "") {
+                            return "「" + root.gameFilter + "」中没有匹配「" + q + "」的活动"
+                        }
+                        if (root.gameFilter !== "all") {
+                            return "「" + root.gameFilter + "」在当前筛选条件下没有活动"
+                        }
+                        if (q !== "") {
+                            return "没有匹配「" + q + "」的活动"
+                        }
+                        return "当前筛选条件下没有活动"
                     }
-                    HusText {
-                        visible: root.rawActivities.length === 0 && root.ignoredItems.length === 0
-                        text: "点上方「立即抓取」拉取官方公告（米游社限速，需 2~4 分钟）；部分游戏公告为图片，文字提取拿不到时会留空。"
-                        font.pixelSize: root.fsPx(12)
-                        color: Theme.textTertiary
-                        wrapMode: Text.Wrap
-                        horizontalAlignment: Text.AlignHCenter
-                        Layout.fillWidth: true
-                    }
-                    HusButton {
-                        visible: (root.rawActivities.length > 0 || root.ignoredItems.length > 0) && root.hasActiveFilter
-                        Layout.alignment: Qt.AlignHCenter
-                        text: "显示全部活动"
-                        type: HusButton.Type_Outlined
-                        onClicked: root.resetFilters()
-                    }
+                }
+                HusText {
+                    visible: root.rawActivities.length === 0 && root.ignoredItems.length === 0
+                    text: "点击右上角「立即抓取」拉取官方公告；米游社限速保护下需 2~4 分钟。"
+                    font.pixelSize: root.fsPx(12)
+                    color: Theme.textTertiary
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.fillWidth: true
+                }
+                HusButton {
+                    visible: (root.rawActivities.length > 0 || root.ignoredItems.length > 0) && root.hasActiveFilter
+                    Layout.alignment: Qt.AlignHCenter
+                    text: "显示全部活动"
+                    type: HusButton.Type_Outlined
+                    onClicked: root.resetFilters()
                 }
             }
         }

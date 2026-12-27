@@ -210,11 +210,17 @@ def week_gate(
 
 
 def _skland_credentials(app_key: str = ENDFIELD_APP_KEY) -> Tuple[str, str]:
-    """取森空岛签到 token / server（与每日检查、抽卡同步同源，读不到给空串）。"""
-    from ..settings import get_app_config
+    """取森空岛签到 token / server（与每日检查、抽卡同步同源，读不到给空串）。
 
+    ``skendfield_sign`` 位于 ``app_config.json`` 顶层（不在单游戏子段里），
+    必须走 ``settings.manager.load(force=True)`` 读取；``app_key`` 参数保留
+    兼容既有调用签名。
+    """
+    from ..settings import manager as cfg_manager
+
+    _ = app_key
     try:
-        cfg = get_app_config(app_key) or {}
+        cfg = cfg_manager.load(force=True) or {}
     except Exception as exc:  # noqa: BLE001 - 配置读不到只降级，不阻断批次
         LOGGER.warning("[战争回响] 读取森空岛配置失败: %s", exc)
         return "", "cn"
@@ -350,6 +356,7 @@ def evaluate_gate(
     load = loader or load_week_state
     week, source = load(app_key, now)
     if week is None:
+        LOGGER.warning("[战争回响] 未取到当周状态，将回落 N 天口径: %s", source)
         return None
     done = read_week_mark(flow_key)
     due, reason = week_gate(week, now, done)
