@@ -1,0 +1,123 @@
+--- a/Hsin.py
++++ b/Hsin.py
+@@ -5,7 +5,7 @@
+ 为兼容原生标签，代码中的 r2 / hsin_lib2 指最终的万阙垂天，不是照世相的借相。
+ 
+ 正常路线：锁冥变奏进场 → H1 → 确认 R1 → 交锁冥 → 再变奏直接统御众机
+-→ H2 → 必须补出终结 R → 四段普攻收尾 → 满协奏后 Q 切守。开局已在后半形态时从实况续接。
++→ H2 → 必须补出终结 R → 缺协奏才补普攻（打满即停），满协奏直接 Q 切守。开局已在后半形态时从实况续接。
+ 所有按键只是尝试，形态、演出、协奏与交棒各自确认，不能用固定轴代替结果判断。
+ """
+ 
+@@ -73,14 +73,14 @@
+     R_START_CONFIRM = .40
+     R_ANIMATION_MIN = 3.90
+     R_ANIMATION_TIMEOUT = 7.0
++    # 用户要求：震寰宇清场后下一波怪需要刷新时间；终结 R 前固定留 0.5s，避免万阙垂天打空。
++    H2_R2_GAP = 0.5
+     # R2 后的入口与收尾后的协奏／交棒各有一次3秒观察保护，不是 sleep。
+     # 开始收尾时再按当前普攻预算建立本阶段截止，不能让收尾本身耗尽交棒余量。
+     # 仅真实阶段转换时建立，普通循环／读图／切人失败不续期；正式交棒由协调器接管。
+     POST_R_HANDOFF_GUARD = 3.0
+-    # 收尾目标为完整四段普攻，使用当前2.65s连续输入与.25s末段收尾。
+-    # 沿用心汐守 .25s 连点／.08s 持键，不把四次点击当作四段。
+-    # 2.65s 并非已有录像验证的 R2 后 A4 时长；用户实测后
+-    # 可独立调整，不影响前半补条、统御和技能窗口。代码没有普攻段数识别。
++    # 收尾普攻只是补协奏手段：R2 后已满协奏直接交守；未满才按2.65s预算连点
++    # （约一套 A4）+.25s 收招，途中满协奏即提前结束。代码没有普攻段数识别。
+     POST_R_NORMAL_TIME = 2.65
+     POST_R_NORMAL_TAIL = .25
+     # 终结补能不设放弃上限，但仍使用原生敌人血条判断战斗是否继续。
+@@ -316,7 +316,7 @@
+                 # 放到 _complete 分支内部已经太晚；仅真实 R2 完成能开启此短窗。
+                 if not self._complete:
+                     self._post_r_guard_until = time.time() + self.POST_R_HANDOFF_GUARD
+-                    self.logger.info('心锁守：终结 R 已完成，先执行延长后的收尾普攻，再核满协奏交守；'
++                    self.logger.info('心锁守：终结 R 已完成，协奏已满直接交守，未满再补普攻；'
+                                      f'暂缓长索敌最多 {self.POST_R_HANDOFF_GUARD:.1f}s，不等待窗口结束')
+                 self._complete = self.lib2_cast_this_turn = True
+                 self.h2_guard_until = 0.0
+@@ -433,44 +433,58 @@
+                              '跨工作片保留步骤，只在专用 R2 就绪后施放')
+         return self._attack(interval=.12, hold=.06)
+ 
++    def _finish_post_r_normals(self, pending, reason):
++        """标记收尾普攻阶段结束并刷新交棒观察保护，返回 True 交回满协奏核实。"""
++        pending['done'] = True
++        # 即使 R2 已击杀目标／血条暂未识别，也先给真实满协奏核实与交棒机会。
++        # 不能继续沿用 R2 结束时的三秒截止，否则收尾刚结束就进入同步索敌。
++        self._post_r_guard_until = time.time() + self.POST_R_HANDOFF_GUARD
++        self.logger.info(f'心锁守：{reason}，开始连续核实满协奏交守；'
++                         f'交棒观察保护 {self.POST_R_HANDOFF_GUARD:.1f}s，满即交，不等到期')
++        return True
++
+     def _post_r_normal_step(self):
+-        """实际 R2 完成后执行可续接的延长普攻时序，随后才允许交棒。
++        """R2 后只在缺协奏时补普攻：已满直接交守，连点途中打满也提前收招。
+ 
+         用连续短按维持连段，不能把三个点击当成三段。进度只在本角色确实
+         发出输入后累计，HUD 暂缺时不凭墙钟把整段算完；暂停／切出仍由框架
+-        处理。最后一拍给末段动作收尾。日志只声明时序完成，不虚构段数识别。
++        处理。满协奏判定沿用 _full_con() 连续三帧真实 1.0，0.99 不算满。
+         """
+         pending = getattr(self, '_post_r_normals', None)
+         if pending is None:
+             pending = {'elapsed': 0.0, 'done': False}
+             self._post_r_normals = pending
++        if pending['done']:
++            return True
++        # 先查真实协奏再决定要不要 A：满协奏一下都不打，避免白打一套 A4。
++        # 不单独用 _full_con 空等：初读未满立即落回普攻，连点途中再逐拍检查。
++        if self._raw_con() == 1 and self._full_con():
++            return self._finish_post_r_normals(pending, 'R2 后协奏已满，跳过收尾普攻')
++        if not pending.get('started'):
++            pending['started'] = True
+             # 收尾是主动动作，其观察保护需覆盖完整输入预算及之后的交棒余量。
+             # 只在本次收尾首次启动时锚定，不随每下 A 刷新。
+             self._post_r_guard_until = (time.time() + self.POST_R_NORMAL_TIME
+                                        + self.POST_R_NORMAL_TAIL + self.POST_R_HANDOFF_GUARD)
+-            self.logger.info('心锁守：开始 R2 后收尾普攻，目标完整四段后 Q 切守；'
+-                             f'连续输入 {self.POST_R_NORMAL_TIME:.2f}s，'
+-                             f'末段收尾 {self.POST_R_NORMAL_TAIL:.2f}s（时序待实测校准）')
+-        if pending['done']:
+-            return True
++            self.logger.info('心锁守：R2 后协奏未满，开始收尾普攻补条；'
++                             f'预算连续输入 {self.POST_R_NORMAL_TIME:.2f}s + 末段收尾 '
++                             f'{self.POST_R_NORMAL_TAIL:.2f}s，途中满协奏即提前交守')
+         remaining = self.POST_R_NORMAL_TIME - pending['elapsed']
+         if remaining > .001:
+             interval = min(self.ATTACK_INTERVAL, remaining)
+             if self._attack(interval=interval, hold=min(self.ATTACK_HOLD, interval)):
+                 pending['elapsed'] += interval
++            if self._raw_con() == 1 and self._full_con():
++                return self._finish_post_r_normals(
++                    pending, f'收尾普攻补至满协奏（累计输入 {pending["elapsed"]:.2f}s）')
+             return False
+         if not self._active():
+             return False
+         self.sleep(self.POST_R_NORMAL_TAIL)
+         if not self._active() or not any(char is self for char in self.task.chars):
+             return False
+-        pending['done'] = True
+-        # 即使 R2 已击杀目标／血条暂未识别，也先给真实满协奏核实与交棒机会。
+-        # 不能继续沿用 R2 结束时的三秒截止，否则末段刚打完就进入同步索敌。
+-        self._post_r_guard_until = time.time() + self.POST_R_HANDOFF_GUARD
+-        self.logger.info('心锁守：R2 后收尾普攻时序已执行，开始连续核实满协奏交守；'
+-                         f'交棒观察保护 {self.POST_R_HANDOFF_GUARD:.1f}s，满即交，不等到期')
+-        return True
++        return self._finish_post_r_normals(
++            pending, f'收尾普攻已达 {self.POST_R_NORMAL_TIME:.2f}s 预算')
+ 
+     def _raw_con(self):
+         """读取 0～1 协奏；无效、越界、NaN 都返回 None，不能当作零或满协奏。"""
+@@ -886,7 +900,9 @@
+         """
+         if not self.h2_completed:
+             self._finisher_guard_until = time.time() + self.R_ANIMATION_TIMEOUT
+-            self.logger.info(f'心锁守：{reason}，直接衔接终结 R，取消开大前补协奏')
++            self.logger.info(f'心锁守：{reason}，{self.H2_R2_GAP:.2f}s 后衔接终结 R，取消开大前补协奏')
++            # 震寰宇清场后下一波怪可能还没刷新；留出间隔再放万阙垂天，避免 R2 打空。
++            self.sleep(self.H2_R2_GAP, check_combat=False)
+         self.h2_completed = True
+         self._phase, self._form = 'finisher', 'illumining'
+ 

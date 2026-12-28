@@ -240,7 +240,7 @@ def test_wiring():
     check("TEA_SELECT_DRINK_RATIO 已定义",
           "TEA_SELECT_DRINK_RATIO = (0.827, 0.800)" in src, None)
     check("nudge 里快检选择页后才点「喝茶」",
-          "TEA_SELECT_MARKERS, timeout=2.0, stop_check=stop_check" in src and
+          "_wait_tea_select_page" in src and
           'TEA_SELECT_DRINK_RATIO, "角色选择页右下「喝茶」"' in src, None)
     check("失败口径含「喝茶」", "「邀请/开始茶憩/喝茶」推进入口" in src, None)
 

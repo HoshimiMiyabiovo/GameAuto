@@ -1,16 +1,20 @@
 # -*- coding: utf-8 -*-
 """白荆回廊「联合训练场」活动入口侦察（2026-11-15 实机截图落地入口层）。
 
-调用方：`baijing_flow.run_baijing_full_flow` 第 4.6 步（拟合回归之后）。
+调用方：`baijing_flow.run_baijing_full_flow` 第 4.7 步（角色试玩之后）。
 **phase 1 范围（2026-11-15 拍板「先实装入口层」）**：只读侦察——
 主界面 → 外勤作战中心 → 点「联合训练场」→ 防区页识别（未完成防区数 /
 总进度 / 结算与解锁文案）→ 快照取证 → 退回主界面；**不点击任何防区 /
 队伍槽位**。摆队（约束：**队长不可重复**）与每周结算领取等实机取证
 （摆队页/结算页截图）后再做 phase 2。
 
-玩法口径（2026-11-15）：
-- 活动「联合训练·捷速难逃」2026-12-21 00:00 结束（页面上有「结束」字样）。
-- 3 防区各 3 槽位，摆队后**纯挂机推演**涨进度（无战斗），总进度 0%/180%。
+玩法口径（2026-11-15，赛季轮换后见 2026-12-27 条）：
+- **赛季会轮换，结束日绝不写死**：2026-11-15 赛季「联合训练·捷速难逃」至
+  2026-12-21 00:00；2026-12-27 实机已换成「联合训练·艺术创想」至
+  2027-02-01 00:00（总进度上限也从 /180% 变 /240%，同屏多了一条 70%/120% 副条）。
+  结束日只从防区页 OCR 读出来写日志（`parse_zone_state.event_end`），
+  不做日期门控——活动还在不在，以「外勤 hub 有没有『联合训练场』入口」为准。
+- 3 防区各 3 槽位，摆队后**纯挂机推演**涨进度（无战斗）。
 - **每周结算**：截图里「6小时54分后结算」即距周一 04:00 周重置的剩余时间；
   结算领奖与重新摆队属 phase 2。
 - 防区分期解锁（截图右缘「将于2026年11月18日04:00解…」），OCR 认不到
@@ -30,7 +34,10 @@
 - 入口是六边形图标 + 右侧文字标签；**先点 OCR 命中的标签中心，等不到防区页
   再按比例点图标兜底**（echo boss「点标题 → 没面板再点图标」同款，非盲点：
   每次点击后都有页面验证，两次都进不去才落取证）。
-- 活动过期（EVENT_END 之后）直接 skip，不进外勤页——活动结束入口可能消失。
+- 活动不在时：外勤 hub 没有「联合训练场」入口 → 模板/OCR 双未命中 → skipped
+  零点击（禁盲点铁律）。曾经写过 `EVENT_END` 硬编码日期门控，赛季一换就
+  「活动已结束（2026-12-21），跳过联合训练场」把还在开的赛季跳过（12-27 事故），
+  已移除，别再写回来。
 - 失败不连坐：本分支由调用方 try 包裹，内部失败只落取证与 warning。
 - 坐标口径：全部窗口比例（1080p 基准 /1920 /1080，来源 ref 截图实测），
   点击走 `_click_ratio` / `_pyautogui_click_guarded`，换分辨率不失效。
@@ -72,7 +79,10 @@ LOGGER = logging.getLogger("GameAutomation")
 LOG_TAG = "[白荆回廊·联合训练场]"
 
 FLOW_KEY = "BaiJingJointTraining"
-EVENT_END = "2026-12-21"          # 活动「联合训练·捷速难逃」结束日（页面「结束」字样佐证）
+# 注意：这里**故意没有** EVENT_END 之类的赛季结束日常量。联合训练场按赛季轮换
+# （捷速难逃 2026-12-21 结束 → 艺术创想 2027-02-01 00:00 结束，2026-12-27 实机），
+# 写死日期到点就 skip，会把新赛季照常开着的一天整个跳过。活动在不在只看页面
+# 事实：外勤 hub 有无「联合训练场」入口（无入口 → skipped 零点击）。
 MIN_CONF = 0.5
 
 # ── 外勤作战中心 hub 页 → 联合训练场入口（ref_baijing_joint_center_20261115）──
@@ -87,9 +97,8 @@ P_JOINT_ENTRY_LABEL = (1220 / 1920, 616 / 1080)   # OCR 实测标签中心（兜
 P_JOINT_ENTRY_ICON = (1070 / 1920, 630 / 1080)    # 网格实测六边形中心（兜底 3，2026-11-16 修正）
 
 # ── 防区页（ref_baijing_joint_zones_20261115）──
-ZONE_TITLE_MARKERS = ("联合训练",)                # 标题「联合训练·捷速难逃」OCR 保留「·」
+ZONE_TITLE_MARKERS = ("联合训练",)                # 标题「联合训练·<赛季名>」OCR 保留「·」（赛季名不进判定）
 ZONE_BODY_MARKERS = ("防区未完成", "防区推演进度")  # 防区页独占（hub 页永无）
-ZONE_NAVIGATED_MARKERS = ("捷速难逃", "返回")      # 已进入联合训练相关页但 body 词缺失时的现场特征
 P_ZONE_BACK = (193 / 1920, 52 / 1080)             # 左上「返回」实测 (193,52)
 
 WAIT_FIELD = 8.0        # 主界面 → 外勤 hub（复用 fitting 的 field 判定）
@@ -99,7 +108,10 @@ POLL_INTERVAL_SEC = 0.8  # 2026-11-16：缩短轮询间隔——短命页面（�
 PROGRESS_RE = re.compile(r"(\d{1,3})\s*%\s*/\s*(\d{1,3})\s*%")
 UNLOCK_RE = re.compile(r"将于(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2}:\d{2})")
 COUNTDOWN_RE = re.compile(r"(\d+)\s*小时\s*(\d+)\s*分后结算")
-EVENT_END_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})-\d{1,2}:\d{2}结束")
+# 页面原文「2027-2-1-00:00 结束」（新赛季数字间有留白、时间与「结束」之间有空格）
+EVENT_END_RE = re.compile(
+    r"(\d{4})\s*-\s*(\d{1,2})\s*-\s*(\d{1,2})\s*-\s*\d{1,2}\s*:\s*\d{2}\s*结束"
+)
 
 
 def _texts(items: Sequence[Dict]) -> List[str]:
@@ -204,19 +216,33 @@ def parse_zone_state(items: Sequence[Dict]) -> Dict:
     texts = _texts(items)
     incomplete = sum(1 for t in texts if "防区未完成" in t)
     progress: Optional[Dict[str, int]] = None
-    for t in texts:
-        m = PROGRESS_RE.search(t)
+    # 2026-12-27 新赛季 UI 同屏有两条进度条：「防区推演进度」240%/240%（左）与
+    # 副条 70%/120%（右）。取与「防区推演进度」标签水平最近的那条；标签没读到
+    # 才退回第一处匹配（旧赛季单条时两种取法等价）。
+    cands: List[Tuple[int, "re.Match"]] = []
+    label_x: Optional[int] = None
+    for it in items or []:
+        text = str(it.get("text") or "")
+        if float(it.get("confidence") or 0) < MIN_CONF:
+            continue
+        center = it.get("center") or (0, 0)
+        if "防区推演进度" in text and label_x is None:
+            label_x = center[0]
+            continue
+        m = PROGRESS_RE.search(text)
         if m:
-            progress = {"current": int(m.group(1)), "cap": int(m.group(2))}
-            break
+            cands.append((center[0], m))
+    if cands:
+        if label_x is not None:
+            cands.sort(key=lambda c: abs(c[0] - label_x))
+        m = cands[0][1]
+        progress = {"current": int(m.group(1)), "cap": int(m.group(2))}
     event_end: Optional[str] = None
-    for t in texts:
-        m = EVENT_END_RE.search(t)
-        if m:
-            event_end = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
-            break
-    unlocks = []
     joined = " ".join(texts)
+    m = EVENT_END_RE.search(joined)
+    if m:
+        event_end = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    unlocks = []
     for m in UNLOCK_RE.finditer(joined):
         unlocks.append(f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d} {m.group(4)}")
     return {
@@ -296,12 +322,8 @@ def run_joint_training_recon(logger: logging.Logger, hwnd, stop_check=None) -> D
     if _stopped(stop_check):
         result["detail"] = "用户停止"
         return result
-    # 活动过期直接 skip：入口可能已消失，进外勤页纯属浪费（2026-12-21 结束）
-    today = time.strftime("%Y-%m-%d")
-    if today > EVENT_END:
-        result["detail"] = f"活动已结束（{EVENT_END}），跳过联合训练场侦察"
-        logger.info('%s %s', LOG_TAG, result['detail'])
-        return result
+    # 不做日期门控（赛季轮换、结束日不写死）：活动不在时 hub 页就是没有入口，
+    # 下面 `_locate_joint_entry` 模板+OCR 双未命中 → skipped 零点击。
     hwnd = _ensure_window(logger, hwnd)
     if not hwnd:
         result.update(status="failed", detail="未找到游戏窗口")

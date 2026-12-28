@@ -317,6 +317,16 @@ def test_daily_flow_wiring():
             "run_baijing_free_pull",
             return_value={"status": "already", "pulled": False, "detail": "ok"},
         ),
+        mock.patch.object(
+            bdaily,
+            "claim_daily_mail",
+            return_value={
+                "status": "already",
+                "claimed": False,
+                "detail": "ok",
+                "returned_main": True,
+            },
+        ),
         mock.patch.object(bdaily, "_record_baijing_task", side_effect=fake_record),
         mock.patch.object(bdaily, "_record_step_failure"),
     ):

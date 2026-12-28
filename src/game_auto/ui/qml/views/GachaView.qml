@@ -70,7 +70,13 @@ Item {
     }
 
     function toggleAzurYoyo(on) {
-        if (!bridge.setAzurYoyoEnabled(on)) root.refreshAzurYoyo()
+        if (!bridge.setAzurYoyoEnabled(on)) {
+            root.refreshAzurYoyo()
+            // 没选过程序时点「启动」：除了提示，直接把选程序对话框打开，
+            // 避免开关弹回、用户以为点击无响应。
+            if (on && !root.azurYoyoInstalled && !root.azurYoyoBusy && !root.azurYoyoRunning)
+                azurYoyoExeDialog.open()
+        }
     }
 
     Component.onCompleted: {

@@ -16,7 +16,9 @@
 4. Main.qml 侧栏菜单改名「一条龙配置」；
 5. 白银之城 ok-sp 适配器（2026-12-21 补）：module_mode.runtime_root 路径解析、
    14 个一条龙步骤开关（group=onedragon，缺键按 ok-sp 默认值回显）、历练分类/副本/难度/
-   倍率/场次/预算/预留/队列（group=stamina）、module_mode.close_game 缺省 False。
+   倍率/场次/预算/预留/队列/清空体力（group=stamina）、module_mode.close_game 缺省 False；
+   2026-12-28 起历练字段读写 StaminaTask.json 中文键（难度仍在 OneDragonTask.json），
+   写入时清理 OneDragonTask.json 残留的旧英文训练键。
 
 全部用临时目录合成配置，不碰真实脚本配置/真实 app_config（app_config 写入用假 update_config 截获）。
 跑法：.venv\\Scripts\\python.exe tests\\suite_onedragon_config_page_20261221.py
@@ -62,6 +64,7 @@ from game_auto.services.stamina_configs.ok_nte import OkNteConfigAdapter  # noqa
 from game_auto.services.stamina_configs.ok_sp import (  # noqa: E402
     OkSpConfigAdapter,
     ONEDRAGON_SWITCHES as OKSP_SWITCHES,
+    TRAINING_CATEGORY_OPTIONS as OKSP_TRAINING_CATEGORY_OPTIONS,
 )
 from game_auto.services.stamina_configs.ok_ww import OkWwConfigAdapter  # noqa: E402
 from game_auto.services.stamina_configs.whimbox import WhimboxConfigAdapter  # noqa: E402
@@ -467,16 +470,27 @@ def test_ok_sp(tmp: Path):
         "Run Coffee Workshop": False,
         "Run Vine Gambit": False,
         "启用希尔伯特旅馆": False,
-        "Training Category": "日常筹备",
-        "Training Dungeon": "实战锻炼",
         "Training Difficulty": "auto",
-        "Training Multiplier": "single",
-        "Training Max Runs": 1,
-        "Training Stamina Budget": 0,
-        "Training Reserve Stamina": 0,
-        "Training Queue": "",
-        "Fight In Dungeon": True,
         "Dungeon Timeout": 600,
+    })
+    stamina = _write_json(root / "configs" / "StaminaTask.json", {
+        "历练分类": "培养目标",
+        "培养目标材料范围": "全部材料",
+        "日常筹备副本": "实战锻炼",
+        "潜质探索副本": "燃烧实验",
+        "行装整顿副本": "狼王的狩猎",
+        "手法积累副本": "英雄的道路",
+        "重案回顾副本": "永恒与瞬息",
+        "领奖倍率": "单倍 (30精力)",
+        "清空体力": True,
+        "最大场次": 1,
+        "精力预算": 0,
+        "预留精力": 0,
+        "副本内自动战斗": True,
+        "高级选项": True,
+        "多副本队列": "",
+        "结算直接再来一次": True,
+        "未解锁自动换本": True,
     })
     cfg = {"apps": {"SilverPalace": {"module_mode": {
         "enabled": True, "runtime_root": str(root), "task": "OneDragonTask",
@@ -491,6 +505,9 @@ def test_ok_sp(tmp: Path):
     check("主文件解析为 configs/OneDragonTask.json",
           Path(obj["primary_file"]).name == "OneDragonTask.json"
           and Path(obj["primary_file"]).parent.name == "configs", obj["primary_file"])
+    check("两个配置文件分别解析（OneDragonTask / StaminaTask）",
+          Path(obj["files"]["one_dragon"]).name == "OneDragonTask.json"
+          and Path(obj["files"]["stamina"]).name == "StaminaTask.json", obj["files"])
     expected_od = ["od_" + jk.lower().replace(" ", "_") for jk, _l, _d in OKSP_SWITCHES]
     check("14 个一条龙步骤开关都生成",
           all(k in by_key for k in expected_od),
@@ -503,23 +520,38 @@ def test_ok_sp(tmp: Path):
           and obj["values"]["module_close_game"] is False,
           (by_key["module_close_game"], obj["values"].get("module_close_game")))
     stamina_keys = ("training_category", "training_dungeon", "training_difficulty",
-                    "training_multiplier", "training_max_runs", "training_stamina_budget",
-                    "training_reserve_stamina", "training_queue", "fight_in_dungeon")
+                    "training_multiplier", "training_drain_all", "training_max_runs",
+                    "training_stamina_budget", "training_reserve_stamina", "training_queue",
+                    "fight_in_dungeon")
     check("历练字段都生成且归 stamina 组",
           all(k in by_key and by_key[k]["group"] == "stamina" for k in stamina_keys),
           [k for k in stamina_keys if k not in by_key or by_key[k]["group"] != "stamina"])
-    check("读值正确（开关/历练/组信息）",
+    check("历练字段落点：只难度在 OneDragonTask，其余全在 StaminaTask.json",
+          by_key["training_difficulty"]["file"] == "one_dragon"
+          and all(by_key[k]["file"] == "stamina" for k in stamina_keys if k != "training_difficulty"),
+          {k: by_key[k]["file"] for k in stamina_keys})
+    check("读值正确（OneDragonTask 开关 + StaminaTask 中文键）",
           obj["values"]["od_run_mall_monthly"] is True
           and obj["values"]["od_run_roam_gifts"] is False
+          and obj["values"]["training_category"] == "培养目标"
           and obj["values"]["training_dungeon"] == "实战锻炼"
+          and obj["values"]["training_multiplier"] == "single"
+          and obj["values"]["training_drain_all"] is True
           and obj["values"]["training_max_runs"] == 1
+          and obj["values"]["training_difficulty"] == "auto"
           and len(by_key["training_dungeon"]["options"]) == 21
-          and any("日常筹备 / 实战锻炼" == lbl for lbl in by_key["training_dungeon"]["option_labels"]),
-          (obj["values"].get("od_run_mall_monthly"), obj["values"].get("training_dungeon")))
+          and any(lbl == "日常筹备 / 实战锻炼" for lbl in by_key["training_dungeon"]["option_labels"])
+          and len(by_key["training_category"]["options"]) == 6
+          and "培养目标" in by_key["training_category"]["options"]
+          and by_key["training_dungeon"]["depends_on"] == {
+              "key": "training_category", "values": list(OKSP_TRAINING_CATEGORY_OPTIONS)},
+          (obj["values"].get("od_run_mall_monthly"), obj["values"].get("training_category"),
+           obj["values"].get("training_multiplier"), by_key["training_dungeon"].get("depends_on")))
 
-    # 缺键按 ok-sp 默认值回显
+    # 缺键按 ok-sp 默认值回显（StaminaTask.json 空对象也走默认值）
     sparse = tmp / "oksp_sparse"
     _write_json(sparse / "configs" / "OneDragonTask.json", {"Run Sign In": True})
+    _write_json(sparse / "configs" / "StaminaTask.json", {})
     sparse_adapter = OkSpConfigAdapter(app_config={"apps": {"SilverPalace": {"module_mode": {
         "runtime_root": str(sparse),
     }}}})
@@ -532,32 +564,108 @@ def test_ok_sp(tmp: Path):
           and sparse_obj["values"]["training_category"] == "日常筹备"
           and sparse_obj["values"]["training_dungeon"] == "实战锻炼"
           and sparse_obj["values"]["training_multiplier"] == "single"
+          and sparse_obj["values"]["training_drain_all"] is False
           and sparse_obj["values"]["fight_in_dungeon"] is True,
           sparse_obj["values"])
+    missing_stamina = tmp / "oksp_missing_stamina"
+    _write_json(missing_stamina / "configs" / "OneDragonTask.json", {"Run Sign In": True})
+    try:
+        OkSpConfigAdapter(app_config={"apps": {"SilverPalace": {"module_mode": {
+            "runtime_root": str(missing_stamina)}}}}).read()
+        check("缺 StaminaTask.json 时明确报错", False)
+    except ConfigError as exc:
+        check("缺 StaminaTask.json 时明确报错", "StaminaTask.json" in str(exc), str(exc))
 
     res = adapter.write({
         "od_run_sign_in": True, "od_run_mall_monthly": False,
         "training_category": "潜质探索", "training_dungeon": "燃烧实验",
         "training_difficulty": "3", "training_multiplier": "double",
+        "training_drain_all": False,
         "training_max_runs": 2, "training_stamina_budget": 90,
         "training_reserve_stamina": 30, "training_queue": "实战锻炼x2",
         "fight_in_dungeon": False,
     })
     saved = json.loads(one_dragon.read_text(encoding="utf-8"))
-    check("一条龙开关写入", saved["Run Sign In"] is True and saved["Run Mall Monthly"] is False)
-    check("历练字段写入",
-          saved["Training Category"] == "潜质探索" and saved["Training Dungeon"] == "燃烧实验"
-          and saved["Training Difficulty"] == "3" and saved["Training Multiplier"] == "double"
-          and saved["Training Max Runs"] == 2 and saved["Training Stamina Budget"] == 90
-          and saved["Training Reserve Stamina"] == 30 and saved["Training Queue"] == "实战锻炼x2"
-          and saved["Fight In Dungeon"] is False, saved)
-    check("未触碰的键保持原值", saved["Dungeon Timeout"] == 600 and saved["Run Todo Daily"] is True)
-    check("写文件有备份", len(res.get("backups") or []) == 1, res)
+    saved_stamina = json.loads(stamina.read_text(encoding="utf-8"))
+    check("一条龙开关写入 OneDragonTask.json",
+          saved["Run Sign In"] is True and saved["Run Mall Monthly"] is False)
+    check("历练字段写入 StaminaTask.json 中文键",
+          saved_stamina["历练分类"] == "潜质探索" and saved_stamina["潜质探索副本"] == "燃烧实验"
+          and saved_stamina["领奖倍率"] == "双倍 (60精力)" and saved_stamina["清空体力"] is False
+          and saved_stamina["最大场次"] == 2 and saved_stamina["精力预算"] == 90
+          and saved_stamina["预留精力"] == 30 and saved_stamina["多副本队列"] == "实战锻炼x2"
+          and saved_stamina["副本内自动战斗"] is False, saved_stamina)
+    check("难度仍写 OneDragonTask.json 的 Training Difficulty", saved["Training Difficulty"] == "3")
+    check("历练字段不再写 OneDragonTask.json 旧英文键",
+          not any(k in saved for k in ("Training Category", "Training Dungeon", "Training Multiplier",
+                                       "Training Max Runs", "Training Stamina Budget",
+                                       "Training Reserve Stamina", "Training Queue",
+                                       "Fight In Dungeon")), sorted(saved))
+    check("未触碰的键保持原值（两文件）",
+          saved["Dungeon Timeout"] == 600 and saved["Run Todo Daily"] is True
+          and saved_stamina["日常筹备副本"] == "实战锻炼"
+          and saved_stamina["结算直接再来一次"] is True
+          and saved_stamina["高级选项"] is True
+          and saved_stamina["未解锁自动换本"] is True,
+          (saved.get("Dungeon Timeout"), saved_stamina))
+    check("写文件有备份（StaminaTask + OneDragonTask）",
+          len(res.get("backups") or []) == 2
+          and any("StaminaTask.json" in b for b in res["backups"])
+          and any("OneDragonTask.json" in b for b in res["backups"]), res)
+    reloaded = adapter.read()
+    check("写入后按新分类读回（潜质探索 / 燃烧实验 / double）",
+          reloaded["values"]["training_category"] == "潜质探索"
+          and reloaded["values"]["training_dungeon"] == "燃烧实验"
+          and reloaded["values"]["training_multiplier"] == "double",
+          (reloaded["values"].get("training_category"), reloaded["values"].get("training_dungeon")))
 
-    # 非法值 / 未知字段拒绝，且文件不被改动
-    before = one_dragon.read_text(encoding="utf-8")
+    # 旧 OneDragonTask.json 残留英文训练键会被清理（否则一条龙 host.config 优先会盖掉 StaminaTask）
+    legacy_root = tmp / "oksp_legacy"
+    legacy_od = _write_json(legacy_root / "configs" / "OneDragonTask.json", {
+        "Run Stamina": True,
+        "Training Category": "潜质探索",
+        "Training Dungeon": "燃烧实验",
+        "Training Multiplier": "double",
+        "Claim Reward Multiplier": 2,
+        "Training Drain All": True,
+        "Training Max Runs": 2,
+        "Training Stamina Budget": 90,
+        "Training Reserve Stamina": 30,
+        "Training Queue": "实战锻炼x2",
+        "Fight In Dungeon": True,
+        "Training Difficulty": "auto",
+        "Dungeon Timeout": 600,
+    })
+    legacy_stamina = _write_json(legacy_root / "configs" / "StaminaTask.json", {
+        "历练分类": "日常筹备", "日常筹备副本": "实战锻炼", "领奖倍率": "单倍 (30精力)",
+    })
+    legacy_adapter = OkSpConfigAdapter(app_config={"apps": {"SilverPalace": {"module_mode": {
+        "runtime_root": str(legacy_root),
+    }}}})
+    legacy_adapter.running_reason = lambda: ""
+    legacy_res = legacy_adapter.write({"training_multiplier": "auto"})
+    legacy_saved_od = json.loads(legacy_od.read_text(encoding="utf-8"))
+    legacy_saved_stamina = json.loads(legacy_stamina.read_text(encoding="utf-8"))
+    check("旧 OneDragonTask 英文训练键写入时被清理",
+          not any(k in legacy_saved_od for k in ("Training Category", "Training Dungeon",
+                                                 "Training Multiplier", "Claim Reward Multiplier",
+                                                 "Training Drain All", "Training Max Runs",
+                                                 "Training Stamina Budget",
+                                                 "Training Reserve Stamina", "Training Queue",
+                                                 "Fight In Dungeon")), legacy_saved_od)
+    check("清理只删旧训练键，步骤开关/难度/其余键保留",
+          legacy_saved_od["Run Stamina"] is True and legacy_saved_od["Training Difficulty"] == "auto"
+          and legacy_saved_od["Dungeon Timeout"] == 600, legacy_saved_od)
+    check("旧键清理与 StaminaTask 写入各自有备份",
+          legacy_saved_stamina["领奖倍率"] == "自动 (优先双倍)"
+          and len(legacy_res.get("backups") or []) == 2, (legacy_saved_stamina, legacy_res))
+
+    # 非法值 / 未知字段拒绝，且两文件都不被改动
+    before_od = one_dragon.read_text(encoding="utf-8")
+    before_stamina = stamina.read_text(encoding="utf-8")
     for values, label in (
         ({"training_category": "不存在的分类"}, "下拉外分类被拒绝"),
+        ({"training_category": "潜质探索", "training_dungeon": "实战锻炼"}, "副本与分类不匹配被拒绝"),
         ({"training_difficulty": "7"}, "越界难度被拒绝"),
         ({"training_multiplier": "triple"}, "非法倍率被拒绝"),
         ({"training_max_runs": 9}, "场次越界被拒绝"),
@@ -568,7 +676,8 @@ def test_ok_sp(tmp: Path):
             adapter.write(values)
             check(label, False)
         except ConfigError:
-            check(label, one_dragon.read_text(encoding="utf-8") == before)
+            check(label, one_dragon.read_text(encoding="utf-8") == before_od
+                  and stamina.read_text(encoding="utf-8") == before_stamina)
 
     # module_close_game 走 update_config 锁内写，不产生脚本文件备份
     captured = {}
@@ -587,8 +696,9 @@ def test_ok_sp(tmp: Path):
           captured.get("root", {}).get("apps", {}).get("SilverPalace", {})
           .get("module_mode", {}).get("close_game") is True, captured)
     check("只写 app_config 时不产生文件备份", res2.get("backups") == [], res2)
-    check("一条龙文件未被 close_game 改动",
-          json.loads(one_dragon.read_text(encoding="utf-8"))["Run Todo Daily"] is True)
+    check("一条龙/历练文件未被 close_game 改动",
+          json.loads(one_dragon.read_text(encoding="utf-8"))["Run Todo Daily"] is True
+          and json.loads(stamina.read_text(encoding="utf-8"))["领奖倍率"] == "双倍 (60精力)")
 
     # 缺 runtime_root 明确报错；运行中拒绝写入
     try:
@@ -602,11 +712,14 @@ def test_ok_sp(tmp: Path):
     blocked = OkSpConfigAdapter(app_config=cfg)
     blocked.running_reason = lambda: "SilverPalaceClient-Win64-Shipping.exe 正在运行"
     before = one_dragon.read_text(encoding="utf-8")
+    before_st = stamina.read_text(encoding="utf-8")
     try:
         blocked.write({"od_run_sign_in": False})
         check("运行中拒绝写入", False)
     except ConfigError:
-        check("运行中拒绝写入", one_dragon.read_text(encoding="utf-8") == before)
+        check("运行中拒绝写入",
+              one_dragon.read_text(encoding="utf-8") == before
+              and stamina.read_text(encoding="utf-8") == before_st)
 
 
 # ── [9] QML 离屏：页签、分组标题、周期流程卡接线 ───────────────────────

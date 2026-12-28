@@ -76,6 +76,7 @@ import logging
 import os
 import re
 import time
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 LOGGER = logging.getLogger("GameAutomation")
@@ -115,6 +116,14 @@ STAGE_LABELS = {
 
 # 壳主界面：12-08 起是「闯荡江湖」，旧版本仍是「进入游戏」，两个都认。
 SHELL_ENTRY_TEXTS = ("闯荡江湖", "进入游戏")
+# 登录后开始页的区服行（2026-12-28 14:17 实机帧）：「● 选择服务器  更换」。
+# **这一行不是我们要点的按钮**，它是「客户端还没完成 UniSDK 登录/选服」的信号：
+# 实机证据（NtUniSdk.log）显示这屏正对着 UniSDK 登录框（360x400 @ 780,340），
+# mpay login success 之后还要 CheckEnter→roleEnter 才算进服；这段时间点
+# 「闯荡江湖」全是空点（12-13 两轮 480s 白等、12-28 三连点无响应都是它）。
+# 也不手动去点「选择服务器」开区服列表：选错服 = 进新号（数据不可逆），而
+# 「本账号有角色的那个服」在列表里只有头像标记，OCR 认不出来。
+SERVER_SELECT_TEXTS = ("选择服务器",)
 # 壳「可用运行内存不足」确认框（2026-12-15 实机手控）：点「闯荡江湖」后本机可用内存低
 # （实测提示 2.7GB）时壳会弹「提示 / 您的当前可用运行内存为…是否继续启动游戏？/ 取消 /
 # 继续启动」。只有「继续启动」能推进；旧逻辑只找「闯荡江湖/进入游戏」→ 这一屏找不到
@@ -605,6 +614,177 @@ def loading_progress_alive(now: float, changed_at: float) -> bool:
     return bool(changed_at) and (now - changed_at) < LOADING_PROGRESS_HOLD_SEC
 
 
+# ---------------------------------------------------------------------------
+# UniSDK 登录/选服进度（2026-12-28 新增）
+#
+# 12-28 14:17 实机：本体窗口停在开始页（「● 选择服务器  更换」+「闯荡江湖」），
+# 连点 3 次「闯荡江湖」毫无反应，21 秒后被判失败并杀掉 nshm.exe。逐行比对
+# UniSDK 日志（game/nshm_Data/Plugins/x86_64/NtUniSdk.log）后确认：
+#
+#   成功轮 13:04  ntLogin 13:04:33 → mpay login success 13:04:36 → SDK LOGIN
+#                SUCCESS 13:04:38 → roleEnter(hostid=1113) 13:04:39 → 选角页
+#   失败轮 14:17  ntLogin 14:17:25 → mpay login success 14:17:36 → CheckEnter
+#                14:17:48 → **又一轮 ntLogin**（客户端在等登录/选服走完），而
+#                我们 14:17:49 判失败、14:17:52 杀进程，roleEnter 永远没来
+#
+# 结论：这一屏的「闯荡江湖」点了没用，**必须等 UniSDK 登录/选服走完**（roleEnter
+# 出现）游戏才会自己往下走。SDK 日志是这一段的权威判据，比 OCR 稳。
+# ---------------------------------------------------------------------------
+
+# 日志相对路径（相对 nshm.exe 所在目录，即 <安装根>\game\）。
+SDK_LOG_REL_PARTS = ("nshm_Data", "Plugins", "x86_64", "NtUniSdk.log")
+# 只读尾部：日志是全量累积的（实机近 100MB），不能整文件读。实机约 6KB/s，
+# 1MB ≈ 3 分钟，足够覆盖「客户端起来 → UniSDK 登录请求」这段。
+SDK_LOG_TAIL_BYTES = 1048576
+# 状态缓存 TTL：每帧读盘没必要，2s 一次足够（UniSDK 一轮登录 ~11s）。
+SDK_STATE_TTL_SEC = 2.0
+# UniSDK 登录/选服最长等待（实机一轮 ~11s，CheckEnter 后可能重来一轮）。
+SDK_LOGIN_WAIT_SEC = 150.0
+# 等待期间的心跳日志间隔。
+SDK_LOGIN_LOG_EVERY_SEC = 30.0
+# 「闯荡江湖」点不动后的静默等待：点完最后一次不能立刻判失败（那会把正在
+# 登录的客户端直接杀掉），给 SDK 走完登录/选服的时间。
+SHELL_STUCK_WAIT_SEC = 60.0
+SHELL_STUCK_LOG_EVERY_SEC = 15.0
+# 登录页同款静默等待（登录刚完成时页面还没切过去）。
+LOGIN_STUCK_WAIT_SEC = 60.0
+
+_SDK_TS_RE = re.compile(r"\[(\d{4})/(\d{2})/(\d{2}) (\d{2}):(\d{2}):(\d{2})\]")
+
+
+def sdk_log_context() -> Dict[str, Any]:
+    """定位本次客户端实例的 UniSDK 日志。
+
+    返回 {'path': 日志路径, 'since': 本次客户端启动时间戳}；找不到返回 {}。
+    客户端可能装在任意盘符，所以从**运行中的 nshm.exe 进程**反推安装根，
+    不依赖 app_config 里那条路径。
+    """
+    try:
+        import psutil
+    except Exception as exc:
+        LOGGER.debug("[逆水寒] psutil 不可用，跳过 UniSDK 日志探测: %s", exc)
+        return {}
+    try:
+        for proc in psutil.process_iter(["name", "exe", "create_time"]):
+            info = proc.info
+            if str(info.get("name") or "").lower() != GAME_PROCESS:
+                continue
+            exe = info.get("exe")
+            if not exe:
+                continue
+            path = os.path.join(os.path.dirname(str(exe)), *SDK_LOG_REL_PARTS)
+            if not os.path.isfile(path):
+                return {}
+            since = float(info.get("create_time") or 0.0) - 5.0
+            return {"path": path, "since": since}
+    except Exception as exc:
+        LOGGER.debug("[逆水寒] 定位 UniSDK 日志失败: %s", exc)
+    return {}
+
+
+def parse_sdk_login_state(text: str, since: float) -> Dict[str, Any]:
+    """从 UniSDK 日志文本解析本轮登录进度（纯函数，便于回归）。
+
+    只认 since 之后的事件：日志是全量累积的，上一轮的「mpay login success」
+    不能当本轮的进度，否则会把「还在等登录」误判成「登录已完成」。
+    """
+    state: Dict[str, Any] = {}
+    for line in text.splitlines():
+        match = _SDK_TS_RE.match(line)
+        if not match:
+            continue
+        try:
+            stamp = datetime(*[int(part) for part in match.groups()]).timestamp()
+        except ValueError:
+            continue
+        if since and stamp < since:
+            continue
+        if "mpay login success" in line:
+            state["mpay_success"] = stamp
+        elif "SDK LOGIN SUCCESS" in line:
+            state["sdk_success"] = stamp
+        elif "roleEnter sn" in line:
+            state["role_enter"] = stamp
+            host = re.search(r"hostid\s*=\s*(\d+)", line)
+            role = re.search(r"roleid\s*=\s*(\d+)", line)
+            if host:
+                state["hostid"] = host.group(1)
+            if role:
+                state["roleid"] = role.group(1)
+        elif "Base ntLongin" in line or "ntLogin 1 0" in line:
+            state["login_request"] = stamp
+    return state
+
+
+def read_sdk_login_state(path: str, since: float) -> Dict[str, Any]:
+    """读 UniSDK 日志尾部并解析；文件缺失/读失败返回 {}（调用方退回旧行为）。"""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - SDK_LOG_TAIL_BYTES))
+            data = handle.read()
+    except OSError as exc:
+        LOGGER.debug("[逆水寒] 读 UniSDK 日志失败: %s", exc)
+        return {}
+    return parse_sdk_login_state(data.decode("utf-8", errors="ignore"), since)
+
+
+def current_sdk_login_state(cache: Dict[str, Any], now: float) -> Dict[str, Any]:
+    """本次客户端实例的 UniSDK 登录进度（带 TTL 缓存）。
+
+    cache 由调用方持有（不落模块级全局状态，套件之间不会互相污染）。
+    拿不到日志时返回 {}，调用方据此退回旧行为，不做「登录中就停手」的判定。
+    """
+    ctx = cache.get("ctx")
+    if ctx is None:
+        ctx = sdk_log_context()
+        cache["ctx"] = ctx
+    path = str(ctx.get("path") or "")
+    if not path:
+        return {}
+    if now - float(cache.get("at") or 0.0) < SDK_STATE_TTL_SEC:
+        return dict(cache.get("state") or {})
+    state = read_sdk_login_state(path, float(ctx.get("since") or 0.0))
+    cache["at"] = now
+    cache["state"] = state
+    return dict(state)
+
+
+def sdk_login_pending(state: Dict[str, Any]) -> bool:
+    """UniSDK 登录/选服是否还没走完。
+
+    判据：本次客户端实例发起过登录（ntLogin），但还没有 roleEnter（进服）。
+    实机 12-28 14:17 轮就是卡在这里：mpay login success 之后还要 CheckEnter
+    → 再来一轮 ntLogin → roleEnter，中间任何时候页面都不动。
+    """
+    if not state:
+        return False
+    if not state.get("login_request"):
+        return False
+    return not state.get("role_enter")
+
+
+def sdk_state_summary(state: Dict[str, Any]) -> str:
+    """把登录进度压成一行摘要（失败取证要能一眼看出卡在哪一步）。"""
+    if not state:
+        return "无 UniSDK 日志"
+    labels = (
+        ("login_request", "登录请求"),
+        ("mpay_success", "通行证登录成功"),
+        ("sdk_success", "SDK 登录成功"),
+        ("role_enter", "进入角色"),
+    )
+    parts = []
+    for key, label in labels:
+        stamp = state.get(key)
+        if stamp:
+            parts.append("%s@%s" % (label, time.strftime("%H:%M:%S", time.localtime(stamp))))
+    if state.get("hostid"):
+        parts.append("hostid=%s" % state["hostid"])
+    return " / ".join(parts) or "无 UniSDK 记录"
+
+
 def detect_stage(items: Sequence[Dict[str, Any]]) -> str:
     """按 OCR 文本判当前页面阶段（纯函数，便于回归）。
 
@@ -935,6 +1115,17 @@ def _drive_to_main(  # noqa: C901
     last_items: List[Dict[str, Any]] = []
     logged_stage = ""
     shell_since: Optional[float] = None
+    # 12-28：开始页「点不动」与「UniSDK 登录进行中」两套计时（阶段一变就清零）
+    shell_stuck_since: Optional[float] = None
+    shell_sdk_since: Optional[float] = None
+    shell_stuck_logged_at = 0.0
+    shell_sdk_logged_at = 0.0
+    login_sdk_since: Optional[float] = None
+    login_stuck_since: Optional[float] = None
+    # UniSDK 登录进度的 TTL 缓存（放局部，不落模块级全局，套件间不互相污染）
+    sdk_cache: Dict[str, Any] = {}
+    # 最近一次读到的 UniSDK 登录进度：收口消息要带上它（12-28 失败取证要求）
+    sdk_state: Dict[str, Any] = {}
     # 加载进度：最新读到的百分比 + 最后变化时刻 + 各阶段已见最大进度（防 OCR 抖动）。
     loading_pct: Optional[float] = None
     loading_pct_at = 0.0
@@ -964,6 +1155,12 @@ def _drive_to_main(  # noqa: C901
                     _ocr_excerpt(items, 5),
                 )
             logged_stage = stage
+            # 阶段变了 = 有进展：把「点不动」「等 UniSDK 登录」的计时清零，
+            # 否则从别的页面兜回来会拿着旧起点秒判失败（12-13 公告面板同款坑）。
+            shell_stuck_since = None
+            shell_sdk_since = None
+            login_sdk_since = None
+            login_stuck_since = None
         width, height = window_size(game_hwnd)
         now = time.time()
 
@@ -1067,13 +1264,65 @@ def _drive_to_main(  # noqa: C901
             point = find_entry(
                 items, SHELL_ENTRY_TEXTS, min_y=int(height * ENTRY_REGION_TOP_FRAC)
             )
+            # 12-28「选服分支」：开始页上出现「● 选择服务器  更换」这一行 =
+            # 客户端还没完成 UniSDK 登录/选服（实机 14:17 帧正对着 UniSDK 登录框
+            # 360x400@780,340；mpay login success 之后还要 CheckEnter→roleEnter
+            # 才算进服）。这段时间点「闯荡江湖」全是空点——旧逻辑 21 秒内点满
+            # 3 次就判失败，还把正在登录的客户端杀了（14:17:49 判失败 →
+            # 14:17:52 杀 nshm.exe，roleEnter 永远没来）。UniSDK 日志是这段的
+            # 权威判据：登录没走完就等，别去点乱正在跑的登录流程。
+            server_row = find_entry(
+                items, SERVER_SELECT_TEXTS, min_y=int(height * ENTRY_REGION_TOP_FRAC)
+            )
+            sdk_state = current_sdk_login_state(sdk_cache, now)
+            if sdk_login_pending(sdk_state):
+                if shell_sdk_since is None:
+                    shell_sdk_since = now
+                    logger.info(
+                        "[逆水寒] UniSDK 登录/选服进行中（%s），暂不点开始页入口（%s）",
+                        sdk_state_summary(sdk_state),
+                        "开始页显示「选择服务器」" if server_row else "未读到「选择服务器」",
+                    )
+                elif now - shell_sdk_logged_at >= SDK_LOGIN_LOG_EVERY_SEC:
+                    shell_sdk_logged_at = now
+                    logger.info(
+                        "[逆水寒] 仍在等 UniSDK 登录/选服（%s，已等 %ds）",
+                        sdk_state_summary(sdk_state),
+                        int(now - shell_sdk_since),
+                    )
+                if now - shell_sdk_since >= SDK_LOGIN_WAIT_SEC:
+                    logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
+                    return False, (
+                        f"UniSDK 登录/选服 {int(SDK_LOGIN_WAIT_SEC)}s 未完成"
+                        f"（{sdk_state_summary(sdk_state)}；OCR: {_ocr_full(items, 12)}）"
+                    )
+                _sleep(poll_sec, stop_check)
+                continue
+            shell_sdk_since = None
             if point:
                 shell_since = None
                 if shell_clicks >= ENTRY_CLICK_LIMIT:
+                    # 点不动不能立刻判失败：最后一次点击之后 UniSDK 还要十几秒才
+                    # roleEnter，旧逻辑在这里直接返回失败，外层随即杀掉客户端，
+                    # 等于把「正在登录」判成「进不去」。先静默等一段，页面确实
+                    # 不动（且 SDK 已报 roleEnter）才诚实收口。
+                    if shell_stuck_since is None:
+                        shell_stuck_since = now
+                    if now - shell_stuck_since < SHELL_STUCK_WAIT_SEC:
+                        if now - shell_stuck_logged_at >= SHELL_STUCK_LOG_EVERY_SEC:
+                            shell_stuck_logged_at = now
+                            logger.warning(
+                                "[逆水寒] 开始页入口已点 %d 次仍无反应，再等 %.0fs（UniSDK: %s）",
+                                shell_clicks,
+                                SHELL_STUCK_WAIT_SEC,
+                                sdk_state_summary(sdk_state),
+                            )
+                        _sleep(poll_sec, stop_check)
+                        continue
                     logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
                     return False, (
                         f"开始页「闯荡江湖/进入游戏」已点击 {shell_clicks} 次仍停在开始页"
-                        f"（OCR: {_ocr_full(items, 12)}）"
+                        f"（UniSDK: {sdk_state_summary(sdk_state)}；OCR: {_ocr_full(items, 12)}）"
                     )
                 if now - last_click >= CLICK_RETRY_SEC:
                     if not click_at(logger, game_hwnd, point):
@@ -1141,11 +1390,44 @@ def _drive_to_main(  # noqa: C901
             if login_seen_at is None:
                 login_seen_at = now
                 logger.info("[逆水寒] 已到登录页，准备点「进入游戏」")
-            if login_clicks >= ENTRY_CLICK_LIMIT:
-                return False, (
-                    f"登录页「进入游戏」已点击 {login_clicks} 次仍停留在登录页"
-                    f"（可能需要验证码/公告确认；OCR: {_ocr_excerpt(last_items)}）"
-                )
+            # 12-28：UniSDK 登录框弹出时（实机 360x400 @ 780,340），本体登录框
+            # 的「进入游戏」才是真按钮；autologin 一轮 ~11s，期间页面纹丝不动
+            # 是正常的——旧逻辑「点满 3 次就判失败」会把正在登录的客户端杀掉。
+            sdk_state = current_sdk_login_state(sdk_cache, now)
+            if sdk_login_pending(sdk_state):
+                if login_sdk_since is None:
+                    login_sdk_since = now
+                    logger.info(
+                        "[逆水寒] UniSDK 登录进行中（%s），等待登录/选服完成",
+                        sdk_state_summary(sdk_state),
+                    )
+                elif now - shell_sdk_logged_at >= SDK_LOGIN_LOG_EVERY_SEC:
+                    shell_sdk_logged_at = now
+                    logger.info(
+                        "[逆水寒] 仍在等 UniSDK 登录（%s，已等 %ds）",
+                        sdk_state_summary(sdk_state),
+                        int(now - login_sdk_since),
+                    )
+                if now - login_sdk_since >= SDK_LOGIN_WAIT_SEC:
+                    logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(items))
+                    return False, (
+                        f"UniSDK 登录 {int(SDK_LOGIN_WAIT_SEC)}s 未完成"
+                        f"（{sdk_state_summary(sdk_state)}；OCR: {_ocr_full(items, 12)}）"
+                    )
+            else:
+                login_sdk_since = None
+                if login_clicks >= ENTRY_CLICK_LIMIT:
+                    # 点不动：登录刚完成时页面还没切过去，先静默等一段再收口
+                    if login_stuck_since is None:
+                        login_stuck_since = now
+                    if now - login_stuck_since < LOGIN_STUCK_WAIT_SEC:
+                        _sleep(poll_sec, stop_check)
+                        continue
+                    return False, (
+                        f"登录页「进入游戏」已点击 {login_clicks} 次仍停留在登录页"
+                        f"（可能需要验证码/公告确认；UniSDK: {sdk_state_summary(sdk_state)}；"
+                        f"OCR: {_ocr_excerpt(last_items)}）"
+                    )
             point = find_entry(
                 items,
                 ENTRY_TEXTS,
@@ -1231,7 +1513,7 @@ def _drive_to_main(  # noqa: C901
     logger.error("[逆水寒] 失败帧 OCR 全量: %s", _ocr_full(last_items))
     return False, (
         f"等待主世界超时（当前页面：{STAGE_LABELS.get(last_stage, last_stage)}；"
-        f"OCR: {_ocr_full(last_items, 12)}）"
+        f"UniSDK: {sdk_state_summary(sdk_state)}；OCR: {_ocr_full(last_items, 12)}）"
     )
 
 

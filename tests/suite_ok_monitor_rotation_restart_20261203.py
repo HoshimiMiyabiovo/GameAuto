@@ -16,11 +16,14 @@ GameAuto 侧三处缺陷把本该止损的 3 分钟吞掉了：
      永远只打一行日志。而「报错后停滞」的前提恰恰是脚本和游戏都还活着——
      11:37 判定停滞到 11:40 才被另一条通路收掉，白等 3 分钟。
 
-口径（本次修复后）：
+口径（2026-12-03 修复，2026-12-28 修正停滞收口）：
   • 启动后新出现的日志文件从尾部起读；已在启动快照里的文件保持旧行为
   • 诊断优先给最新一条异常，首条保留供追溯
-  • 报错后停滞 = 该收口：脚本引擎还活着就脚本+游戏一起清（重试要干净起点）；
-    脚本引擎已退出说明任务已结束，只清脚本残留、保留游戏
+  • 报错后停滞 = 该收口：不论包装器/引擎是否已退出，只要完成标记未置位，
+    脚本（含引擎子进程）与游戏一起清——脚本退出≠任务完成，留着游戏只会
+    让主控 _monitor_game 死等游戏退出
+  • 收口请求经 CompletionLogMonitor.poll 交给主控提前强杀分支，不再只靠回调
+    静默杀进程
 
 断言：
   1. 轮转：新出现文件从尾部起读，历史错误不计入
@@ -29,21 +32,26 @@ GameAuto 侧三处缺陷把本该止损的 3 分钟吞掉了：
   4. 异常口径：首条与最新一条都保留，诊断文案优先最新
   5. 异常口径：无新异常时退回首条
   6. 停滞收口：脚本存活时脚本+游戏都被清理
-  7. 停滞收口：脚本已退出时只清脚本残留、不杀游戏
-  8. 完成标记置位时跳过收口
-  9. 真实事故形态回放：12-02 历史错误不进入 12-03 运行
+  7. 停滞收口：脚本已退出时也清掉游戏（主控不能空等残留游戏）
+  8. 停滞收口：包装器已退但引擎仍在时按 cleanup_cmd_patterns 补刀引擎+游戏
+  9. 完成标记置位时跳过收口
+ 10. 停滞请求经 CompletionLogMonitor.poll 暴露给主控（完成标记优先）
+ 11. 界面兜底：游戏已在运行（跳过 OCR）时不算已处理，不重置停滞计时
+ 12. 真实事故形态回放：12-02 历史错误不进入 12-03 运行
 
 跑法：.venv\\Scripts\\python.exe tests\\suite_ok_monitor_rotation_restart_20261203.py
 """
 
 import logging
 import sys
+import threading
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"))
 
 from game_auto.runtime import ok_ww_log_monitor as owm  # noqa: E402
+from game_auto.runtime.task_run import CompletionLogMonitor  # noqa: E402
 
 FAILURES = []
 LOGGER = logging.getLogger("ok_monitor_test")
@@ -213,18 +221,20 @@ def test_error_detail_falls_back_to_first():
     check("单条时直接用该条", m._describe_last_error() == REAL_ERROR_LINE)
 
 
-def _run_restart_capture(*, script_alive: bool, completed: bool):
+def _run_restart_capture(*, script_alive: bool, engine_alive: bool = False, completed: bool):
     """构造工厂里的 _handle_restart_requested 并捕获被杀进程名。"""
     killed = []
     queried = []
 
     class _FakeSupervisor:
         @staticmethod
-        def find_processes(name, exact_name=True):
-            queried.append(name)
-            if name == "ok-ap.exe" and script_alive:
+        def find_processes(name, cmd_pattern=None, exact_name=True):
+            queried.append((name, cmd_pattern))
+            if name == "ok-ap.exe" and cmd_pattern is None and script_alive:
                 return [type("P", (), {"pid": 111, "name": lambda self: name})()]
-            if name == "AzurPromilia.exe" and script_alive:
+            if name == "pythonw.exe" and cmd_pattern == "ok-ap" and engine_alive:
+                return [type("P", (), {"pid": 333, "name": lambda self: name})()]
+            if name == "AzurPromilia.exe" and cmd_pattern is None:
                 return [type("P", (), {"pid": 222, "name": lambda self: name})()]
             return []
 
@@ -239,6 +249,7 @@ def _run_restart_capture(*, script_alive: bool, completed: bool):
         "script_process_name": "ok-ap.exe",
         "game": {"process_name": "AzurPromilia.exe"},
         "cleanup_processes": [],
+        "cleanup_cmd_patterns": [{"name": "pythonw.exe", "cmdline": "ok-ap"}],
         "ok_script_log_monitor": {"log_dir": r"NUL:\nonexistent", "abort_on_error": True},
     }
 
@@ -276,24 +287,86 @@ def test_stall_restart_kills_script_and_game():
     killed, queried = _run_restart_capture(script_alive=True, completed=False)
     check("脚本被清理", 111 in killed, f"killed={killed}")
     check("游戏也被清理（停滞收口要干净起点）", 222 in killed, f"killed={killed}")
-    check("游戏进程被纳入清理范围", "AzurPromilia.exe" in queried, f"queried={queried}")
+    check("游戏进程被纳入清理范围", any(n == "AzurPromilia.exe" for n, _ in queried), f"queried={queried}")
 
 
-def test_stall_restart_skips_game_when_script_gone():
-    print("[7] 停滞收口：脚本已退出时只清残留、不杀游戏")
+def test_stall_restart_kills_game_when_script_gone():
+    print("[7] 停滞收口：脚本已退出时也清掉游戏（主控不能空等残留游戏）")
     killed, _queried = _run_restart_capture(script_alive=False, completed=False)
-    check("脚本已退出时不杀脚本进程", 111 not in killed, f"killed={killed}")
-    check("不杀游戏进程", 222 not in killed, f"killed={killed}")
+    check("脚本不存在时不误杀别的 ok-ap.exe", 111 not in killed, f"killed={killed}")
+    check("游戏仍被清理（2026-12-28：留游戏会让主控死等）", 222 in killed, f"killed={killed}")
+
+
+def test_stall_restart_kills_engine_when_wrapper_gone():
+    print("[8] 停滞收口：包装器已退但引擎仍在时补刀引擎+游戏")
+    killed, queried = _run_restart_capture(script_alive=False, engine_alive=True, completed=False)
+    check("引擎按命令行特征被清理", 333 in killed, f"killed={killed}")
+    check("游戏被清理", 222 in killed, f"killed={killed}")
+    check(
+        "按 cleanup_cmd_patterns 精确查询引擎",
+        ("pythonw.exe", "ok-ap") in queried,
+        f"queried={queried}",
+    )
 
 
 def test_stall_restart_skipped_when_completed():
-    print("[8] 完成标记置位时跳过收口")
-    killed, _queried = _run_restart_capture(script_alive=True, completed=True)
+    print("[9] 完成标记置位时跳过收口")
+    killed, _queried = _run_restart_capture(script_alive=True, engine_alive=True, completed=True)
     check("已完成时不杀任何进程", killed == [], f"killed={killed}")
 
 
+def test_completion_adapter_exposes_stall_request():
+    print("[10] 停滞请求经 CompletionLogMonitor.poll 暴露给主控")
+
+    class _Raw:
+        def __init__(self):
+            self.restart_requested_event = threading.Event()
+            self.completed_event = threading.Event()
+            self.failure_reason = "ok-nte 日志报错后停滞约 182 秒；最新异常：boom"
+
+        def stop(self):
+            pass
+
+    raw = _Raw()
+    adapter = CompletionLogMonitor(raw, settle_timeout=0.0)
+    check("未请求时不打断主控", adapter.poll() is None)
+    raw.restart_requested_event.set()
+    reason = adapter.poll()
+    check("停滞请求带原因返回", reason and "报错后停滞约 182 秒" in reason, f"reason={reason!r}")
+    check("end_reason 归为 ok_script_stall", getattr(adapter, "end_reason", "") == "ok_script_stall")
+    raw.completed_event.set()
+    check("完成标记置位后不再打断（已完成优先）", adapter.poll() is None)
+
+
+def test_nte_fallback_not_handled_when_game_running():
+    print("[11] 界面兜底：游戏已在运行时不算已处理（不重置停滞计时）")
+
+    class _GameRunningSupervisor:
+        @staticmethod
+        def find_processes(name, cmd_pattern=None, exact_name=True):
+            if name == "HTGame.exe":
+                return [type("P", (), {"pid": 1, "name": lambda self: name})()]
+            return []
+
+    config = {
+        "script_name": "ok-nte",
+        "script_process_name": "ok-nte.exe",
+        "game": {"process_name": "HTGame.exe"},
+        "ok_script_log_monitor": {"ui_stall_fallback": {"enabled": True}},
+    }
+    orig = owm.ProcessSupervisor
+    owm.ProcessSupervisor = _GameRunningSupervisor  # type: ignore[assignment]
+    try:
+        handled = owm._run_nte_ocr_click(
+            LOGGER, config, config["ok_script_log_monitor"], reason="测试"
+        )
+    finally:
+        owm.ProcessSupervisor = orig  # type: ignore[assignment]
+    check("游戏已运行时不报「兜底已执行」", handled is False, f"handled={handled!r}")
+
+
 def test_real_incident_replay():
-    print("[9] 真实事故形态回放：12-02 历史错误不进入 12-03 运行")
+    print("[12] 真实事故形态回放：12-02 历史错误不进入 12-03 运行")
     d = _tmp_dir()
     try:
         # 启动瞬间仍在写「昨天」的文件
@@ -343,8 +416,11 @@ def main():
     test_error_detail_prefers_latest()
     test_error_detail_falls_back_to_first()
     test_stall_restart_kills_script_and_game()
-    test_stall_restart_skips_game_when_script_gone()
+    test_stall_restart_kills_game_when_script_gone()
+    test_stall_restart_kills_engine_when_wrapper_gone()
     test_stall_restart_skipped_when_completed()
+    test_completion_adapter_exposes_stall_request()
+    test_nte_fallback_not_handled_when_game_running()
     test_real_incident_replay()
 
     print("-" * 60)

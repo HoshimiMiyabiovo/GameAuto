@@ -16,6 +16,7 @@ common 的 OCR/点击原语。依赖方向 handlers → tasklist/scene/common，
 - 战斗页是 OCR 盲页（#283），「开始战斗」点完按"布阵页已离开"判进战斗。
 """
 import logging
+import re
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -52,6 +53,7 @@ from .baijing_scene import (
     TEA_SUMMARY_MARKERS,
     _exit_via_top_left_back,
     _in_rest_room,
+    _loading_screen_hit,
     _on_memory_detail_page,
 )
 from .baijing_tasklist import (
@@ -168,9 +170,22 @@ TEA_CONFIRM_MARKERS = ("是否前往茶憩",)                  # 前往确认弹
 
 
 # 角色选择页特征。2026-10-25 19:08 实跑稳定命中页底帮助文字
-# 「同调者位阶达到S2后，可以开始提升技能等级。」（conf 0.93），
-# 「位阶」这类短词 OCR 有抖动（同日 17:51 那轮 45s 没命中），补长词兜底。
-TEA_SELECT_MARKERS = ("今日可邀份额", "位阶", "默契值", "同调者位阶")
+# 「同调者位阶达到S2后，可以开始提升技能等级。」（conf 0.93）。
+# 2026-12-28 去掉短词「位阶」（#1092）：加载过场底部小贴士
+# 「使用位阶等级较高的同调者作为漫巡队长，刻印的队长技能等级会更高。」含「位阶」，
+# 进度才 48% 就被误判成角色选择页并盲点首个角色卡。剩余三个词由
+# `_is_tea_select_hit` 叠加载过场/小贴士排除闸，「同调者位阶」只作辅助兜底。
+TEA_SELECT_MARKERS = ("今日可邀份额", "默契值", "同调者位阶")
+
+# 加载过场底部小贴士特征（当日实帧 48% 与 99% 两帧均在，y≈0.94 窗高）：
+# 进度百分比漏识时，靠它与「白荆回廊」logo 组合仍能认出加载页。
+TEA_LOADING_TIP_MARKERS = (
+    "刻印的队长技能等级会更高",
+    "使用位阶等级较高的同调者",
+)
+# 角色选择页帮助句里的完整长片段：裸「同调者位阶」在加载小贴士里也会出现，
+# 兜底只认角色选择页这句的独有尾部，避免撞上每日轮换的其它「位阶」加载小贴士。
+TEA_SELECT_FALLBACK_SNIPPET = "可以开始提升技能等级"
 
 
 # 2026-10-25 19:50 失败截图：点「确定」后有时直接进休息室 3D 场景（不是角色
@@ -985,6 +1000,74 @@ def _invite_hit_usable(hit: Optional[Dict]) -> bool:
     return not any(marker in text for marker in TEA_INVITE_EXCLUDE_TEXTS)
 
 
+def _is_loading_transition_frame(logger: logging.Logger, hwnd, results: List[Dict]) -> bool:
+    """当帧是否仍处于加载过场（供角色选择页等待排除抢跑命中）。"""
+    if not results:
+        return False
+    if _loading_screen_hit(logger, hwnd, results) is not None:
+        return True
+    # logo 漏识兜底：底部加载小贴士 + 右下角进度百分比（12-28 实帧形态）
+    has_percent = any(
+        isinstance(r, dict) and re.search(r"\d{1,3}\s*%", str(r.get("text") or ""))
+        for r in results
+    )
+    if not has_percent:
+        return False
+    return _pick_result(
+        logger, hwnd, results, TEA_LOADING_TIP_MARKERS, min_conf=0.55
+    ) is not None
+
+
+def _is_tea_select_hit(logger: logging.Logger, hwnd, results: List[Dict]) -> bool:
+    """在已取到的当帧 OCR 结果里判「茶憩角色选择页」（排除加载过场与小贴士撞词）。
+
+    双闸（2026-12-28 #1092）：
+    1. 加载过场帧（logo/加载小贴士 + 进度百分比）一律不认；
+    2. 非加载帧须命中「今日可邀份额 / 默契值」独占短标签，或角色选择页底部
+       帮助句「同调者位阶达到S2后，可以开始提升技能等级。」的独有长片段；
+       裸「位阶 / 同调者位阶」不算——「位阶」二字在加载小贴士里也会单出。
+    """
+    if not results or _is_loading_transition_frame(logger, hwnd, results):
+        return False
+    if _pick_result(
+        logger, hwnd, results, ("今日可邀份额", "默契值"), min_conf=0.55
+    ) is not None:
+        return True
+    return _pick_result(
+        logger, hwnd, results, (TEA_SELECT_FALLBACK_SNIPPET,), min_conf=0.55
+    ) is not None
+
+
+def _wait_tea_select_page(
+    logger: logging.Logger, hwnd, timeout: float = TEA_SELECT_TIMEOUT_SEC, stop_check=None
+) -> bool:
+    """轮询等待茶憩角色选择页（最长 ``timeout`` 秒，含游戏加载，不叠加等待预算）。
+
+    保留 ``_wait_page_markers`` 作底层轮询缝（既有套件在该缝打桩）；真跑时每次
+    短等 1s，命中后取当帧 ``_scene_results`` 过加载过场闸：仍在加载则继续等剩余
+    预算，非加载帧（含未识别出文字的过渡帧）直接接受命中，不误伤正常进入。
+    """
+    deadline = time.time() + float(timeout)
+    while time.time() < deadline:
+        if _stopped(stop_check):
+            return False
+        hwnd = _ensure_window(logger, hwnd)
+        if not hwnd:
+            return False
+        remain = max(0.1, deadline - time.time())
+        if not _wait_page_markers(
+            logger, hwnd, TEA_SELECT_MARKERS, timeout=min(1.0, remain), stop_check=stop_check
+        ):
+            if not _sleep(min(0.5, max(0.0, deadline - time.time())), stop_check):
+                return False
+            continue
+        results = _scene_results(logger, hwnd)
+        if not _is_loading_transition_frame(logger, hwnd, results):
+            return True
+        logger.info("[白荆回廊·日常] 命中角色页特征词但当帧仍在加载过场，继续等待")
+        if not _sleep(min(1.0, max(0.0, deadline - time.time())), stop_check):
+            return False
+    return False
 
 
 def _nudge_into_tea_scene(logger: logging.Logger, hwnd, stop_check=None) -> bool:
@@ -1028,9 +1111,7 @@ def _nudge_into_tea_scene(logger: logging.Logger, hwnd, stop_check=None) -> bool
         _pyautogui_click_guarded(*hit["center"])
         logger.info('[白荆回廊·日常] 角色详情页点击 %r @ %s', hit['text'], hit['center'])
         return _sleep(1.5, stop_check)
-    if _wait_page_markers(
-        logger, hwnd, TEA_SELECT_MARKERS, timeout=2.0, stop_check=stop_check
-    ):
+    if _wait_tea_select_page(logger, hwnd, timeout=2.0, stop_check=stop_check):
         # 仍停在角色选择页：点卡只是打勾选中，差的是右下「喝茶」确认（13:20 实锤）
         _click_ratio(logger, hwnd, TEA_SELECT_DRINK_RATIO, "角色选择页右下「喝茶」")
         return _sleep(1.5, stop_check)
@@ -1063,12 +1144,14 @@ def _exit_focus_if_present(logger: logging.Logger, hwnd, stop_check=None) -> boo
 
 
 
-def _retry_tea_entry_after_focus(logger: logging.Logger, hwnd, stop_check=None) -> bool:
-    """退出关注特写后按休息室路径重找一次茶憩入口（退出特写只会回到休息室全景）。
+def _enter_tea_from_rest_room(logger: logging.Logger, hwnd, stop_check=None) -> bool:
+    """从休息室全景走「右下午后茶憩入口 → 角色选择页 → 点首个角色 → nudge」。
 
-    2026-11-06 09:15 链路实锤：休息室 →「午后茶憩」→ 角色卡之后画面进了特写，
-    场景等待/两杯喝茶全部空转。只退特写不重找入口的话，后面照样等不到场景。
+    调用前提：已确认（或刚退出特写回到）休息室全景，不能在加载过场里调用。
+    返回 True 表示已进入场景或已成功触发推进入口；False 表示仍未推进（交调用方处置）。
     """
+    # OCR 优先点卡片上的「午后茶憩」文字：10-29 20:04 固定比例点击后没进茶憩，
+    # 房间布局随角色/镜头变化时比例会偏；识别不到文字再退回固定比例。
     entry_hit = _ocr_best_match(logger, ("午后茶憩",), hwnd, min_conf=0.55)
     if entry_hit:
         _pyautogui_click_guarded(*entry_hit["center"])
@@ -1077,16 +1160,28 @@ def _retry_tea_entry_after_focus(logger: logging.Logger, hwnd, stop_check=None) 
         _click_ratio(logger, hwnd, REST_ROOM_TEA_ENTRY, "休息室「午后茶憩」立牌卡")
     if not _sleep(2.0, stop_check):
         return False
-    if _wait_page_markers(
-        logger, hwnd, TEA_SELECT_MARKERS, timeout=TEA_SELECT_TIMEOUT_SEC, stop_check=stop_check
-    ):
+    role_page = _wait_tea_select_page(
+        logger, hwnd, timeout=TEA_SELECT_TIMEOUT_SEC, stop_check=stop_check
+    )
+    if role_page:
         _click_ratio(logger, hwnd, TEA_FIRST_CHARACTER, "首个角色卡")
         if _nudge_into_tea_scene(logger, hwnd, stop_check=stop_check):
             return True
+    else:
+        logger.warning("[白荆回廊·日常] 休息室点「午后茶憩」后未见角色选择页（可能直接进场景）")
     # 点「午后茶憩」后可能直接进场景（无角色选择页）
     return _wait_page_markers(
         logger, hwnd, TEA_SCENE_MARKERS, timeout=TEA_SCENE_TIMEOUT_SEC, stop_check=stop_check
     )
+
+
+def _retry_tea_entry_after_focus(logger: logging.Logger, hwnd, stop_check=None) -> bool:
+    """退出关注特写后按休息室路径重找一次茶憩入口（退出特写只会回到休息室全景）。
+
+    2026-11-06 09:15 链路实锤：休息室 →「午后茶憩」→ 角色卡之后画面进了特写，
+    场景等待/两杯喝茶全部空转。只退特写不重找入口的话，后面照样等不到场景。
+    """
+    return _enter_tea_from_rest_room(logger, hwnd, stop_check=stop_check)
 
 
 
@@ -1336,8 +1431,8 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
     logger.info(
         '[白荆回廊·日常] 等待茶憩角色选择页（最长 %.0fs，含游戏加载）', TEA_SELECT_TIMEOUT_SEC
     )
-    role_page = _wait_page_markers(
-        logger, hwnd, TEA_SELECT_MARKERS, timeout=TEA_SELECT_TIMEOUT_SEC, stop_check=stop_check
+    role_page = _wait_tea_select_page(
+        logger, hwnd, timeout=TEA_SELECT_TIMEOUT_SEC, stop_check=stop_check
     )
     if role_page:
         _click_ratio(logger, hwnd, TEA_FIRST_CHARACTER, "首个角色卡")
@@ -1347,24 +1442,7 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
         # 2026-10-26 12:50 进一步实锤：休息室里要点右下「午后茶憩」立牌卡；
         # 旧实现点左下第一个角色头像，进入的是「关注」特写镜头，茶憩场景永远等不到。
         logger.info("[白荆回廊·日常] 检测到休息室，点击右下「午后茶憩」入口")
-        # OCR 优先点卡片上的「午后茶憩」文字：10-29 20:04 固定比例点击后没进茶憩，
-        # 房间布局随角色/镜头变化时比例会偏；识别不到文字再退回固定比例。
-        entry_hit = _ocr_best_match(logger, ("午后茶憩",), hwnd, min_conf=0.55)
-        if entry_hit:
-            _pyautogui_click_guarded(*entry_hit["center"])
-            logger.info('[白荆回廊·日常] 点击休息室「午后茶憩」文字 @ %s', entry_hit['center'])
-        else:
-            _click_ratio(logger, hwnd, REST_ROOM_TEA_ENTRY, "休息室「午后茶憩」立牌卡")
-        if not _sleep(2.0, stop_check):
-            return False
-        role_page = _wait_page_markers(
-            logger, hwnd, TEA_SELECT_MARKERS, timeout=TEA_SELECT_TIMEOUT_SEC, stop_check=stop_check
-        )
-        if role_page:
-            _click_ratio(logger, hwnd, TEA_FIRST_CHARACTER, "首个角色卡")
-            nudge_ok = _nudge_into_tea_scene(logger, hwnd, stop_check=stop_check)
-        else:
-            logger.warning("[白荆回廊·日常] 休息室点「午后茶憩」后未见角色选择页（可能直接进场景）")
+        _enter_tea_from_rest_room(logger, hwnd, stop_check=stop_check)
     else:
         logger.warning(
             '[白荆回廊·日常] %.0fs 内未进入角色选择页/休息室', TEA_SELECT_TIMEOUT_SEC
@@ -1381,22 +1459,30 @@ def _handle_tea_break_task(logger: logging.Logger, hwnd, stop_check=None) -> boo
     # 页面停在登记表之外的地方。2026-11-03 实锤——这时按老逻辑点底部
     # (0.50,0.92) 会把页面退回休息室，然后两轮「喝茶」轮询全空。这里再给 10s
     # 兜底，还进不去就落证据收工。
-    # 2026-11-07：特写在场时等不到场景，先退特写并按休息室路径重找一次入口
-    # （2026-11-06 09:15 实锤：特写帧右上「退出关注」(0.80) 没人点，链路干等
-    # 到失败——口径「点那个 X 就关掉了」）。
-    if nudge_ok is False and not _wait_page_markers(
-        logger, hwnd, TEA_SCENE_MARKERS, timeout=10.0, stop_check=stop_check
-    ) and not (
-        _exit_focus_if_present(logger, hwnd, stop_check=stop_check)
-        and _retry_tea_entry_after_focus(logger, hwnd, stop_check=stop_check)
-    ):
-        logger.warning("[白荆回廊·日常] 角色卡点击后仍未进入茶憩场景，跳过盲点推进")
-        _record_step_failure(
-            logger, hwnd, "午后茶憩",
-            "点角色卡后停在未知页，未找到「邀请/开始茶憩/喝茶」推进入口",
+    # 2026-12-28 #1092：nudge 失败时若画面已在休息室全景（加载完直接落休息室，
+    # 或点角色卡/退特写后落回休息室），_exit_focus_if_present 返回 False 会把
+    # 原来的「退特写并重找入口」整段短路，右下「午后茶憩」明摆着也不点。先查
+    # 休息室全景直接点入口；不在休息室全景才走「退特写 → 重找入口」。
+    if nudge_ok is False:
+        recovered_nudge = _wait_page_markers(
+            logger, hwnd, TEA_SCENE_MARKERS, timeout=10.0, stop_check=stop_check
         )
-        _return_to_task_panel(logger, hwnd, stop_check=stop_check)
-        return False
+        if not recovered_nudge and _in_rest_room(logger, hwnd):
+            logger.info("[白荆回廊·日常] nudge 未推进但已在休息室全景，直接重找右下「午后茶憩」入口")
+            recovered_nudge = _enter_tea_from_rest_room(logger, hwnd, stop_check=stop_check)
+        if not recovered_nudge:
+            recovered_nudge = bool(
+                _exit_focus_if_present(logger, hwnd, stop_check=stop_check)
+                and _retry_tea_entry_after_focus(logger, hwnd, stop_check=stop_check)
+            )
+        if not recovered_nudge:
+            logger.warning("[白荆回廊·日常] 角色卡点击后仍未进入茶憩场景，跳过盲点推进")
+            _record_step_failure(
+                logger, hwnd, "午后茶憩",
+                "点角色卡后停在未知页，未找到「邀请/开始茶憩/喝茶」推进入口",
+            )
+            _return_to_task_panel(logger, hwnd, stop_check=stop_check)
+            return False
     scene_seen = _wait_page_markers(
         logger, hwnd, TEA_SCENE_MARKERS, timeout=TEA_SCENE_TIMEOUT_SEC, stop_check=stop_check
     )

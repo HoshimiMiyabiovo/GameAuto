@@ -465,25 +465,24 @@ class AutomationController(
                     '[%s] 脚本日志确认本次日常已完成，运行时间 %ss 不计过短', game_display, duration
                 )
 
-        status = ""
+        # 直接按 end_reason 映射的状态放一张表：独立 elif 链会把复杂度顶过
+        # ruff C901 阈值，新加一个强杀出口就得再挪一次。
+        simple_status = {
+            "launch_timeout": "启动超时",
+            "script_exited": "脚本提前退出",
+            "updating": GAME_UPDATING_SKIP,
+            "script_error": "脚本报错",
+            "ok_script_stall": "脚本报错后停滞（提前强杀）",
+            "bettergi_stall": "BetterGI 卡等待主界面（提前强杀）",
+            # 2026-12-18：第二遍跑只领委托/派遣，领完即按计划收工（不是失败也不是事故）
+            "genshin_retry_claims_done": "重跑只领委托/派遣，已收工（狗粮每天只能捡一次）",
+            # 只在"脚本这次根本没交作业"时出现（人肉关游戏/卡更新弹窗）
+            "game_exited_unconfirmed": "游戏退出但脚本未确认日常完成",
+        }
         if self._task_abort_requested():
             status = "看门狗止损" if self.watchdog_aborted_task else "用户终止"
-        elif end_reason == "launch_timeout":
-            status = "启动超时"
-        elif end_reason == "script_exited":
-            status = "脚本提前退出"
-        elif end_reason == "updating":
-            status = GAME_UPDATING_SKIP
-        elif end_reason == "script_error":
-            status = "脚本报错"
-        elif end_reason == "bettergi_stall":
-            status = "BetterGI 卡等待主界面（提前强杀）"
-        elif end_reason == "genshin_retry_claims_done":
-            # 2026-12-18：第二遍跑只领委托/派遣，领完即按计划收工（不是失败也不是事故）
-            status = "重跑只领委托/派遣，已收工（狗粮每天只能捡一次）"
-        elif end_reason == "game_exited_unconfirmed":
-            # 只在"脚本这次根本没交作业"时出现（人肉关游戏/卡更新弹窗）
-            status = "游戏退出但脚本未确认日常完成"
+        elif end_reason in simple_status:
+            status = simple_status[end_reason]
         elif not monitor_result:
             status = "超时"
         elif periodic_direct and end_reason == "game_exited":

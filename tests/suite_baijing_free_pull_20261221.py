@@ -337,12 +337,18 @@ def test_daily_flow_wiring():
             "run_baijing_free_pull",
             side_effect=lambda *a, **k: order.append("free_pull") or dict(pull_res),
         ),
+        mock.patch.object(
+            bdaily,
+            "claim_daily_mail",
+            side_effect=lambda *a, **k: order.append("mail")
+            or {"status": "already", "claimed": False, "detail": "ok", "returned_main": True},
+        ),
         mock.patch.object(bdaily, "_record_baijing_task", side_effect=fake_record),
         mock.patch.object(bdaily, "_record_step_failure"),
     ):
         ok = bdaily.run_baijing_daily_vision_flow(LOG, 123)
     check("日常流程返回 True", ok is True, ok)
-    check("顺序 gift -> free_pull", order == ["gift", "free_pull"], order)
+    check("顺序 gift -> free_pull -> mail", order == ["gift", "free_pull", "mail"], order)
     check("落库 daily_free_pull 任务", recorded.get("daily_free_pull", {}).get("status") == "success", recorded.get("daily_free_pull"))
     check("daily extra 带 free_pull", (recorded.get("daily", {}).get("extra") or {}).get("free_pull") == pull_res, recorded.get("daily"))
 

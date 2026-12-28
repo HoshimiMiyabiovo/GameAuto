@@ -77,7 +77,9 @@ POLL_INTERVAL_SEC = 0.8
 # 个人日常 2~6 分钟；给足余量防呆
 MAX_SESSION_SEC = 45 * 60
 
-_NUMBER_RE = re.compile(r"^(\d{1,3})$")
+# 分子块偶尔会把斜杠一起粘进来（2026-12-28 实机 OCR：['80/']['日活跃度']['/100']，
+# 旧纯数字判据把 80 当噪音丢掉，只剩页签切换瞬间读到的动画起始 0）。
+_NUMBER_RE = re.compile(r"^(\d{1,3})/?$")
 _RATIO_RE = re.compile(r"(\d{1,3})\s*/\s*(\d{1,3})")
 _SLASH_RE = re.compile(r"/\s*(\d{1,3})")
 
@@ -159,7 +161,7 @@ def parse_activity(items: Sequence[Dict], *, window_height: int = 1080) -> Optio
         if _valid(current, total):
             return ActivityReading(current=current, total=total, raw=joined)
 
-    # 形态二：分母单独一块（"/100"），分子是左边同一行的纯数字块
+    # 形态二：分母单独一块（"/100"），分子是左边同一行的纯数字块（允许尾随 '/'）
     tolerance = max(8.0, float(window_height) * ROW_TOLERANCE_RATIO)
     for blocker in blocks:
         match = _SLASH_RE.search(blocker["text"])

@@ -92,6 +92,62 @@
   已含 `launcher_main.exe`、标题关键词已含「库洛」，窗口能正常认领）。两份配置已同步
   （2026-12-21），待实机验证。
 
+### 心锁守轮椅轴本地补丁（Hsin.py）
+
+- **生效位置**：`apps.WutheringWaves`（module_mode `runtime_root` 或内置 ok-ww
+  `working`）下 `configs/custom_teams/Hsin__ShoreKeeper__Suoming/`。
+  `CustomCharLoader.load_team_char_class`（`CustomCharLoader.py:459`）固定读
+  `Hsin.py`（不看 `team.json` 的 `code_mode`），但导出 zip 与「恢复导入码」读
+  `Hsin.import.py`，`drifted_team_members` 也比对两份——因此本地改动必须
+  **两份字节同步**，避免模式切换丢补丁或触发漂移弹窗。
+- **补丁一（10-31）**：`H2_R2_GAP = 0.5`（`_enter_finisher` 里 R2 前固定留 0.5s，
+  等震寰宇清场后的下一波怪刷新，避免万阙垂天打空）。
+- **补丁二（12-27）**：`_post_r_normal_step()` 不再无条件先打满 2.65s A4 再读协奏——
+  改为**先查协奏**：满协奏（`_full_con()` 连续 3 帧真实 1.0，0.99 不算）直接标记
+  `done` 走 Q 切守，一下 A 不打；未满才连点，且每拍后再查协奏，**途中打满立即
+  收招交守**（不执行剩余输入与 0.25s 收招）。始终不满才按原 2.65s + 0.25s 预算跑完；
+  处决打断逻辑保留（未完成时 `elapsed` 归零，但处决若补满协奏，下一步直接交守）。
+- **恢复方式**：重导工坊 `心锁守轮椅轴日常`（nympheon v1.0.1）后，在原版 `Hsin.py`
+  所在目录执行 `git apply <仓库根>/tools/okww_patches/hsin_post_r_full_con_skip.patch`，
+  再复制一份为 `Hsin.import.py`（补丁同时包含 10-31 的 `H2_R2_GAP=0.5` 与 12-27 的
+  满协奏免白打，已在原版字节上验证 `git apply` 干净应用且结果与线上一致）。
+- **回归**：`tests/suite_okww_hsin_post_r_con_20261227.py`（直接 exec 真实
+  `Hsin.py` + 虚拟时钟，覆盖满协奏零普攻/0.99 误判防护/途中满提前收招/预算跑满幂等/
+  处决清零重打与处决补满免重打/`H2_R2_GAP` 与补丁恢复一致性；本机无 `data/okww`
+  时 SKIP 退出码 0，已登记 CI）。
+
+### 绯洛穗防原地罚站本地补丁（Suisui.py / Lucilla.py）
+
+- **生效位置**：同上，`configs/custom_teams/Hiyuki__Lucilla__Suisui/`（楽山 v1.1.1
+  `Hiyuki_Lucilla_Suisui`）。同样要求 `Suisui.py` 与 `Suisui.import.py`、
+  `Lucilla.py` 与 `Lucilla.import.py` 两份字节同步（防 `drifted_team_members` 判漂移、
+  防导出 zip 带走旧导入码），`team.json` 本地版本标记 `1.1.2-local` 并在说明末尾追加
+  「本地补丁(12-27 防罚站)」段。改前原件备份在 `data/backups/okww_custom_teams_20261227/`。
+- **背景取证（2026-12-27 22:44~22:50 日志）**：① 穗穗启动轴三格 0.1s 满后仅 17ms 就报
+  `liberation not ready at R time, leaving without field` 裸切洛瑟菈（`if not opening:`
+  挡住了 `wait_r_ready`），洛瑟菈拿不到延奏只能以 `target=3` 空手攒；② 洛瑟菈追光一发
+  后 R 在冷却（`R icon lit 0~1 frames`），退格后 E 冷却里 `charge_once` 只 `sleep(0.15)`，
+  原地干站到 7.2s 切走，协奏只有 0.16~0.65，`has_intro=False` 切绯雪连锁断档。
+- **补丁内容**：
+  1. `Suisui.hold_axis`：去掉 `if not opening:`，启动/循环轴统一在 `wait_forte3()` 后跑
+     `wait_r_ready()`（上限 `R_READY_WAIT=2s`，且要求濯雨时剩余 `> R_MISTY_RESERVE=6s`）
+     与 `top_up_con()`（协奏门槛 `CON_BEFORE_R=0.82`，剩余 `> LIB_CAST_RESERVE=3s` 保护）；
+     `has_misty=False`（醒春潮没放出）仍跳过保底等待段，`cast_field()` 本身不受限制。
+  2. `Lucilla.charge_once`：E 冷却时改打 `heavy_pulse(self.E_CD_HEAVY_TIME)`（1.4s，
+     对齐内置 `HOLD_TIME`）替代 `sleep(0.15)`，**不加 `e_count`**（重击只回能量/协奏，
+     不虚构追光印象计数）；`perform_combat` 在 `not self.resonance_available()` 且
+     `self.liberation_available()` 时即使 `e_count < target` 也直接尝试 `perform_liberation()`，
+     失败退一格继续重击充能，仍受 `CHARGE_TIME_OUT=7.2` 与 R 长 CD 早切分支约束。
+- **恢复方式**：重导工坊 `Hiyuki_Lucilla_Suisui`（楽山 v1.1.1）后，在非 git 子目录的
+  目标队目录（或加 `GIT_CEILING_DIRECTORIES`）执行
+  `git -c core.autocrlf=false apply <仓库根>/tools/okww_patches/feiluosui_suisui_anti_stall.patch`
+  与 `feiluosui_lucilla_anti_stall.patch`（带 `-c core.autocrlf=false` 可保证 LF 的
+  `Lucilla.py` 不被全局 autocrlf 转成 CRLF），再把两份 `.py` 各复制覆盖对应 `.import.py`。
+  注意**重导会丢本地补丁**，重导后按上述恢复。
+- **回归**：`tests/suite_okww_feiluosui_no_stall_20261227.py`（exec 真实 `.py` + 虚拟时钟，
+  8 组用例；旧 v1.1.1 负向对照复现 `r_cast_count=0` 裸切与 `heavy_count=0` 空站，已登记 CI）。
+
+
 ### 鸣潮海市兑换（残振珊瑚）随版本买满（2026-12-06）
 
 - **导航**：主世界 ESC → 终端（图标网格）「商城」→ 左侧「海市兑换」→ 顶部「残振珊瑚」。

@@ -38,12 +38,26 @@
 - **③ 报错后停滞就是要收口，不许因「游戏在运行」跳过**。旧 `_handle_restart_requested`
   把「游戏进程在运行」当跳过条件直接 return——而「报错后停滞」的前提恰恰是
   脚本和游戏**都还活着**，这个守卫等于让回调永远只打一行日志（#634：11:37
-  判定停滞到 11:40 才被另一条通路收掉，白等 3 分钟）。新口径：脚本引擎还活着 →
-  脚本+游戏一起清（重试要干净起点）；脚本引擎已退出 → 说明任务已结束，只清脚本
-  残留、**保留游戏**（可能是我方/别的任务在用）；`completed_event` 已置位 → 直接跳过。
-- **回归**：`tests/suite_ok_monitor_rotation_restart_20261203.py`（9 组 22 项：
-  轮转新文件从尾部起读 / 快照内文件续读 / 截断回 0 / 首末异常口径 / 停滞收口三态 /
-  12-03 真实事故形态回放），已登记 `tests/ci_suites.txt`。
+  判定停滞到 11:40 才被另一条通路收掉，白等 3 分钟）。新口径：`completed_event`
+  已置位直接跳过；否则不论包装器/引擎是否已退出，**脚本（含 `cleanup_cmd_patterns`
+  声明的引擎子进程）与游戏一起清**（重试要干净起点）。
+- **③-b 脚本退出不等于任务完成（2026-12-28 修正）**：12-03 留过「脚本已退出 →
+  只清脚本残留、保留游戏」分支；12-28 异环反例：ok-nte 包装器 ok-nte.exe 早退，
+  引擎 pythonw 与 HTGame.exe 都还活着，回调只打一行「不杀游戏」就 return，
+  且事件没有任何消费方，主控 `_monitor_game` 死等游戏退出——47 分钟后游戏自己
+  退了还按「已收工」落库。现在：① 回调不再按脚本进程存活与否分支，统一清
+  `process_names` 与 `cleanup_cmd_patterns`（脚本包装器死了按名找不到引擎）；
+  ② `CompletionLogMonitor.poll()` 消费 `restart_requested_event`（`completed_event`
+  置位时返回 None），主控在 `_monitor_game` 循环的 `poll_monitors()` 走提前强杀
+  分支（end_reason=`ok_script_stall`，状态「脚本报错后停滞（提前强杀）」），
+  统一经 `_kill_related_processes` 清 PID + cleanup_processes +
+  cleanup_cmd_patterns，不再依赖游戏自行退出；③ `_run_nte_ocr_click` 在游戏
+  已运行时跳过 OCR 一律返回 False（未执行兜底不能报「已处理」重置停滞计时，
+  否则白等一个 180s 阈值）。
+- **回归**：`tests/suite_ok_monitor_rotation_restart_20261203.py`（轮转新文件从尾部
+  起读 / 快照内文件续读 / 截断回 0 / 首末异常口径 / 停滞收口：脚本存活、脚本已退、
+  包装器退引擎仍在 / 完成标记跳过 / 停滞请求经 `CompletionLogMonitor.poll` 暴露
+  给主控 / 12-03 真实事故形态回放），已登记 `tests/ci_suites.txt`。
   `suite_script_monitor_20261104` / `suite_bettergi_stall_kill_20261203` /
   `suite_config_lock_robustness_20261109` / `suite_watchdog_task_scope_20261116` 无回归。
 - **未解决**：委托战斗打不过、卡失败页反复重开是 **ok-ap 上游**问题

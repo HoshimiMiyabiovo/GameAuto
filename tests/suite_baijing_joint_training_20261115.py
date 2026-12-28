@@ -1,7 +1,10 @@
 """白荆回廊「联合训练场」入口层回归（2026-11-15）。
 
 背景：新活动「联合训练·捷速难逃」（外勤作战中心 → 联合训练场，2026-12-21
-结束）。11-15 拍板玩法口径：3 防区各 3 槽位摆队后纯挂机推演（无战斗），
+结束）。**2026-12-27 赛季轮换**：实机已换「联合训练·艺术创想」（至 2027-02-01
+00:00，进度上限 /240%，同屏多一条 70%/120% 副条）——旧代码写死
+`EVENT_END="2026-12-21"` 把还在开的赛季跳过，本套件锁「不再有硬编码日期门控」。
+11-15 拍板玩法口径：3 防区各 3 槽位摆队后纯挂机推演（无战斗），
 **每周结算**（周一 04:00 周重置——hub「6小时54分后结算」倒计时即距周重置
 剩余时间）；摆队约束**队长不可重复**；防区分期解锁（11-18 04:00）。phase 1
 只读侦察：进外勤 → 点「联合训练场」→ 防区页识别取证 → 返回，不点防区/槽位。
@@ -11,11 +14,11 @@
 （onnxocr v6，`data/artifacts/_probe_joint_ocr_20261115.py` 生成）。
 
 节清单：
-  [1] 常量守卫（区域合法/实测坐标落区/邻居排除/事件结束日）
+  [1] 常量守卫（区域合法/实测坐标落区/邻居排除/无硬编码赛季结束日）
   [2] 页面判定矩阵（防区页 True；外勤 hub 帧防串 False；单标题不判页）
   [3] 防区状态解析纯函数（未完成数/进度/结束日）+ hub 结算倒计时
   [4] 入口未命中禁点（skipped 零点击）
-  [5] 活动过期 skip（EVENT_END 之后不进外勤页）
+  [5] 无日期门控（旧赛季结束日之后照常进链路）；新赛季防区帧解析
   [6] 成功链路（进页→识别→取证→返回，点击序列精确断言）
   [7] 标签点不进 → 图标比例兜底（echo boss「点标题→没面板再点图标」同款）
   [8] 两次都进不去 → failed + 回主界面
@@ -90,6 +93,26 @@ ZONE_FRAME = [
     {"text": "24919904", "confidence": 1.0, "center": (1659, 1068)},
 ]
 
+# 2026-12-27 23:17 实机截图「联合训练·艺术创想」防区页（转录，关键行）
+NEW_ZONE_FRAME = [
+    {"text": "返回", "confidence": 1.0, "center": (193, 52)},
+    {"text": "联合训练·艺术创想", "confidence": 1.0, "center": (206, 164)},
+    {"text": "2027-2-1-00:00 结束", "confidence": 1.0, "center": (96, 196)},
+    {"text": "防区推演进度", "confidence": 1.0, "center": (109, 245)},
+    {"text": "240%/240%", "confidence": 1.0, "center": (105, 312)},
+    {"text": "70%/120%", "confidence": 1.0, "center": (316, 312)},
+    {"text": "90%", "confidence": 1.0, "center": (636, 353)},
+    {"text": "防区已完成", "confidence": 1.0, "center": (636, 386)},
+    {"text": "90%", "confidence": 1.0, "center": (1160, 483)},
+    {"text": "防区已完成", "confidence": 1.0, "center": (1160, 514)},
+    {"text": "70%", "confidence": 1.0, "center": (1845, 471)},
+    {"text": "高危已开启", "confidence": 1.0, "center": (1845, 514)},
+    {"text": "防区攻克奖励", "confidence": 1.0, "center": (190, 897)},
+    {"text": "1900/2400", "confidence": 1.0, "center": (190, 941)},
+    {"text": "本周结算倒计时:4小时44分", "confidence": 1.0, "center": (560, 1017)},
+    {"text": "24919904", "confidence": 1.0, "center": (1659, 1068)},
+]
+
 JOINT_LABEL_CENTER = (1220, 616)      # hub 页「联合训练场」标签实测
 JOINT_ICON_CENTER = (1070, 630)       # 网格实测六边形图标中心（模板失配时的比例兜底）
 ZONE_BACK_CENTER = (193, 52)
@@ -121,17 +144,15 @@ def _records():
 
 
 def _patch_env(frames_for_ocr=None, zone_waits=None, ensure_main=True, ft=None,
-               entry_hit=True, template_hit=True, active_event=False):
+               entry_hit=True, template_hit=True):
     """一次性打桩：窗口/OCR/模板/点击/快照/主界面恢复。
 
     frames_for_ocr: ocr_window_content side_effect（_wait_zone_page 的轮询帧）
     zone_waits: 若给定，patch bjt._wait_zone_page 的 side_effect（3 元组）
     entry_hit: False 时 OCR 永远未命中（入口未命中禁点用）
     template_hit: False 时模板匹配永远未命中
-    active_event: True 时把 EVENT_END 推到远期（活动还在）。
-        活动真实结束日 2026-12-21 已过，不推远的话「进外勤页」这类用例会被
-        run_joint_training_recon 的过期 skip 提前拦掉，测不到真实链路；
-        过期分支由 test_event_expired 单独锁。
+    不再有 active_event 开关：日期门控（EVENT_END）2026-12-27 已移除，活动
+        在不在只看 hub 有无入口，用例直接走真实链路。
     """
     rec = _records()
     ft = ft or FakeTime()
@@ -195,8 +216,6 @@ def _patch_env(frames_for_ocr=None, zone_waits=None, ensure_main=True, ft=None,
     if zone_waits is not None:
         patches.append(mock.patch.object(bjt, "_wait_zone_page",
                                          side_effect=list(zone_waits)))
-    if active_event:
-        patches.append(mock.patch.object(bjt, "EVENT_END", "2099-12-31"))
     return patches, rec, ft
 
 
@@ -214,7 +233,13 @@ def test_constants():
         fx, fy = center[0] / 1919, center[1] / 1079
         inside = r[0] <= fx <= r[2] and r[1] <= fy <= r[3]
         check(f"检测区域排除邻居 {label}", not inside, f"frac=({fx:.3f},{fy:.3f})")
-    check("EVENT_END 与页面「结束」字样一致", bjt.EVENT_END == "2026-12-21")
+    # 2026-12-27 事故：写死 EVENT_END="2026-12-21"，赛季换成「艺术创想」（至 2027-02-01）
+    # 后照常开着的活动被「活动已结束（2026-12-21）」跳过 → 结束日必须只从页面读。
+    src = (PROJECT / "src/game_auto/runtime/baijing_joint_training.py").read_text(encoding="utf-8")
+    check("不再有硬编码赛季结束日常量 EVENT_END", not hasattr(bjt, "EVENT_END"))
+    check("过期日期门控分支已移除", "today > EVENT_END" not in src and "strftime(\"%Y-%m-%d\")" not in src)
+    check("不再写死赛季名（捷速难逃/艺术创想 都不进判定）",
+          "\"捷速难逃\"" not in src and "\"艺术创想\"" not in src)
     check("防区 body 词不在标题词里（双证据分离）",
           not set(bjt.ZONE_BODY_MARKERS) & set(bjt.ZONE_TITLE_MARKERS))
     check("图标兜底坐标与标签不同（真有第二次尝试）",
@@ -251,6 +276,18 @@ def test_parse():
     no_progress = [r for r in ZONE_FRAME if "%" not in r["text"]]
     check("读不到进度时为 None（侦察不盲猜）",
           bjt.parse_zone_state(no_progress)["progress"] is None)
+    # 2026-12-27 新赛季帧：标题赛季名换了仍要判防区页；进度取标签下那条 240/240（不是副条 70/120）；
+    # 结束日带空格「2027-2-1-00:00 结束」也要读得出；「防区未完成」改「防区已完成」→ 未完成数 0
+    check("新赛季帧（艺术创想）仍判防区页", bjt._is_joint_zone_page(NEW_ZONE_FRAME))
+    st_new = bjt.parse_zone_state(NEW_ZONE_FRAME)
+    check("新赛季进度 = 240/240（取标签下那条，不取副条 70/120）",
+          st_new["progress"] == {"current": 240, "cap": 240}, str(st_new["progress"]))
+    check("新赛季结束日 = 2027-02-01（带空格 OCR 原文也要解析）",
+          st_new["event_end"] == "2027-02-01", str(st_new["event_end"]))
+    check("新赛季未完成防区 = 0（页面写「防区已完成」）",
+          st_new["incomplete_zones"] == 0, str(st_new["incomplete_zones"]))
+    check("新赛季 labels 带赛季全名",
+          "联合训练·艺术创想" in st_new["labels"], str(st_new["labels"]))
     check("hub 结算倒计时解析", bjt.parse_hub_countdown(HUB_FRAME) == "6小时54分后结算")
     check("无倒计时帧返回 None", bjt.parse_hub_countdown(ZONE_FRAME) is None)
 
@@ -258,7 +295,7 @@ def test_parse():
 def test_no_entry_no_click():
     print("[4] 入口未命中禁点（模板 + OCR 双未命中 → 零点击）")
     patches, rec, _ft = _patch_env(frames_for_ocr=None, entry_hit=False,
-                                   template_hit=False, active_event=True)
+                                   template_hit=False)
     with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
     check("未命中 → skipped", res["status"] == "skipped", res["detail"])
@@ -268,15 +305,22 @@ def test_no_entry_no_click():
     check("未 entered", res["entered"] is False)
 
 
-def test_event_expired():
-    print("[5] 活动过期 skip")
+def test_no_date_gate():
+    print("[5] 无日期门控（旧赛季结束日之后照常进链路）")
+    # 12-27 实机当天（旧赛季 2026-12-21 已过、新赛季 2027-02-01 未到）→ 必须照常侦察
     ft = FakeTime()
-    ft.strftime = lambda fmt, *a: "2026-12-22"  # EVENT_END 之后
-    patches, rec, _ft = _patch_env(frames_for_ocr=[], ft=ft)
-    with _multi(patches):
+    ft.strftime = lambda fmt, *a: "2026-12-27"
+    patches, rec, _ft = _patch_env(
+        frames_for_ocr=None,
+        zone_waits=[(True, ZONE_FRAME, "")],
+        ft=ft,
+    )
+    with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
-    check("过期 → skipped", res["status"] == "skipped", res["detail"])
-    check("过期不进外勤（零点击）", not rec["ratio"] and not rec["guarded"])
+    check("旧赛季结束日之后仍 success（不再被日期拦）", res["status"] == "success", res["detail"])
+    check("仍进外勤页（有点击）", bool(rec["ratio"]), str(rec["ratio"]))
+    check("活动不在时的口径 = hub 无入口 → skipped 零点击（由 [4] 锁）",
+          True)
 
 
 def test_success_path():
@@ -284,8 +328,7 @@ def test_success_path():
     patches, rec, _ft = _patch_env(
         frames_for_ocr=None,
         zone_waits=[(True, ZONE_FRAME, "")],
-        active_event=True,
-    )
+            )
     with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
     check("status success", res["status"] == "success", res["detail"])
@@ -310,8 +353,7 @@ def test_icon_fallback():
     patches, rec, _ft = _patch_env(
         frames_for_ocr=None,
         zone_waits=[(False, HUB_FRAME, ""), (False, HUB_FRAME, ""), (True, ZONE_FRAME, "")],
-        active_event=True,
-    )
+            )
     with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
     check("兜底后 success", res["status"] == "success", res["detail"])
@@ -328,8 +370,7 @@ def test_entry_never_opens():
     patches, rec, _ft = _patch_env(
         frames_for_ocr=None,
         zone_waits=[(False, HUB_FRAME, ev), (False, HUB_FRAME, ev), (False, HUB_FRAME, ev)],
-        active_event=True,
-    )
+            )
     with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
     check("status failed", res["status"] == "failed", res["detail"])
@@ -349,8 +390,7 @@ def test_exit_fail():
         frames_for_ocr=None,
         zone_waits=[(True, ZONE_FRAME, "")],
         ensure_main=[True, False],   # 进流程时回得到主界面，退出时回不去
-        active_event=True,
-    )
+            )
     with _multi(patches + [_wait_page_patched(True, "field", HUB_FRAME)]):
         res = bjt.run_joint_training_recon(__import__("logging").getLogger("t"), 1234)
     check("status failed", res["status"] == "failed", res["detail"])
@@ -405,7 +445,7 @@ def _wait_page_patched(ok, page, items):
 def main():
     tests = [
         test_constants, test_page_matrix, test_parse, test_no_entry_no_click,
-        test_event_expired, test_success_path, test_icon_fallback,
+        test_no_date_gate, test_success_path, test_icon_fallback,
         test_entry_never_opens, test_exit_fail, test_wiring,
     ]
     for t in tests:

@@ -225,6 +225,27 @@ OPTION_BUTTON_MAX_LEN = 6
 OPTION_BUTTON_WHITELIST = (
     "出示", "提交", "上交", "交付", "给予", "确定", "确认", "继续", "前往",
 )
+# ── 右侧立绘脚下的角色名牌不是选项（2026-12-28 #1096 事故）──────────────────
+# 事故：杭州·念平安对话停在分支选项「供灯一盏」@ (0.651, 0.440)，右侧立绘脚下的
+# 角色名牌「凤栖梧」@ (0.787, 0.757) 只有 3 个字、正好落进右下按钮区的短文本闸门
+# (x≥0.55, y≥0.70, ≤6 字) → 被当成选项点了 12 次（画面无变化 → 熔断）。
+# 名牌判据：短文本（≤5 字）+ 右半（x≥0.70）+ 紧贴台词行上方一小段。
+# 台词行 = 较长（≥8 字）、水平居中（x 0.25~0.65）、位于下半部（y≥0.55）的句子；
+# 读不到台词行时退到固定带 (0.68, 0.80)。
+NAMEPLATE_X_MIN_FRAC = 0.70
+NAMEPLATE_MAX_LEN = 5
+NAMEPLATE_Y_BAND_FALLBACK = (0.68, 0.80)
+NAMEPLATE_ABOVE_DIALOGUE = (0.16, 0.02)  # 台词行往上 (最多 0.16, 至少 0.02)
+DIALOGUE_LINE_MIN_LEN = 8
+DIALOGUE_LINE_X_RANGE = (0.25, 0.65)
+DIALOGUE_LINE_Y_MIN_FRAC = 0.55
+# 选项点下去画面无变化（判为误识别候选）：OCR 区域数会抖动（噪声单字 7 时有时无），
+# 比较时先滤掉单字噪声再看文本集合重合度；接近 1.0 才算同一画面（真推进至少会换
+# 一句台词）。
+FRAME_SAME_SIG_MIN_LEN = 2
+FRAME_SAME_OVERLAP_RATIO = 0.9
+# 无效候选键的几何粒度（窗口比例 × 50 → 约 38px on 1920 宽，容忍 OCR 框抖动）。
+_OPTION_KEY_GRID = 50
 # 选项点下去之后页面漂到别的界面（#1075：寄售页 47~53 个文本区域，正常剧情帧 5~9 个）：
 # 命中任一 UI 专属词，或 OCR 区域数 ≥ 30 → 非剧情页，不许原地盲点。
 #   ① 寄售/交易页：先按 ESC 回退（用户 2026-12-27 口径「停在寄售/交易页就按 ESC 回退」；
@@ -287,6 +308,16 @@ SHOW_ITEM_BUTTON_TEXT = "出示"
 SHOW_ITEM_BUTTON_MAX_LEN = 4
 # 一次流程里最多点几次「出示」（防卡在同一屏反复点）：正常一屏交付点一次就过
 SHOW_ITEM_CLICK_LIMIT = 3
+
+# ── 点了没生效的选项（2026-12-28 #1096）─────────────────────────────────────
+# 事故：游历事件「杭州 · 念平安」对话页把**立绘旁的名牌「凤栖梧」**(1512,818) 当成
+# 「右下角按钮区的短按钮」点掉 12 次（`_find_option` 第 2 档），真正的选项
+# 「供灯一盏」(1250,475) 一直在右栏第 4 档没被选中——点到名牌画面一字不变，
+# 旧实现又在点完选项后把 `last_texts` 清空，于是每拍都重新挑同一个名牌直到熔断。
+# 规则：点完选项扫到的新帧文本与点击前完全一致 = 这一下没生效 → 等
+# `OPTION_EFFECT_SETTLE_SEC` 再确认一帧，仍一样就把它记进 `ineffective_options`
+# 不再回点，`_find_option` 换下一个候选（没别的候选由 STALL_LIMIT 熔断，不原地点 12 次）。
+OPTION_EFFECT_SETTLE_SEC = 1.0
 
 # ── 阈值与预算 ──────────────────────────────────────────────────────────────
 MIN_CONF = 0.5
@@ -670,6 +701,106 @@ def _is_option_numeric_text(text: str) -> bool:
     return bool(t) and bool(_OPTION_NUMERIC_RE.match(t))
 
 
+def _dialogue_line_y(results: Sequence[Dict], rect) -> Optional[float]:
+    """本帧台词行的 y（窗口比例）；读不到台词行返回 None。
+
+    台词行判据（2026-12-28 #1096 实机帧核对）：较长（≥8 字）、水平居中
+    （x 0.25~0.65）、在画面下半部（y≥0.55）。取最下面的一条长句的 y，
+    用来给右侧角色名牌定位（名牌在台词行上方一小段）。
+    """
+    best_y: Optional[float] = None
+    for r in results or []:
+        try:
+            conf = float(r.get("confidence") or 0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < MIN_CONF:
+            continue
+        t = _norm(str(r.get("text") or ""))
+        if len(t) < DIALOGUE_LINE_MIN_LEN:
+            continue
+        center = r.get("center")
+        if not center:
+            continue
+        pt = _local_frac(center, rect)
+        if pt is None:
+            continue
+        if not (DIALOGUE_LINE_X_RANGE[0] <= pt[0] <= DIALOGUE_LINE_X_RANGE[1]):
+            continue
+        if pt[1] < DIALOGUE_LINE_Y_MIN_FRAC:
+            continue
+        if best_y is None or pt[1] > best_y:
+            best_y = pt[1]
+    return best_y
+
+
+def _is_character_nameplate(text: str, pt, dialog_y: Optional[float]) -> bool:
+    """右半屏短文本是否落在「右侧立绘脚下的角色名牌」几何带里（#1096）。
+
+    名牌不是按钮也不是选项：文本短（≤ NAMEPLATE_MAX_LEN 字）、在右半
+    （x ≥ NAMEPLATE_X_MIN_FRAC）、且位于台词行上方 NAMEPLATE_ABOVE_DIALOGUE
+    那一段里；读不到台词行时用固定带 NAMEPLATE_Y_BAND_FALLBACK。
+    """
+    if pt is None:
+        return False
+    if pt[0] < NAMEPLATE_X_MIN_FRAC:
+        return False
+    t = _norm(str(text or ""))
+    if not t or len(t) > NAMEPLATE_MAX_LEN:
+        return False
+    if dialog_y is not None:
+        lo = dialog_y - NAMEPLATE_ABOVE_DIALOGUE[0]
+        hi = dialog_y - NAMEPLATE_ABOVE_DIALOGUE[1]
+    else:
+        lo, hi = NAMEPLATE_Y_BAND_FALLBACK
+    return lo <= pt[1] <= hi
+
+
+def _option_key(text, pt) -> Tuple[str, int, int]:
+    """选项候选的稳定键：归一化文本 + 窗口比例粗网格（容忍 OCR 框抖动）。"""
+    t = _norm(str(text or ""))
+    if pt is None:
+        return (t, -1, -1)
+    return (
+        t,
+        int(round(float(pt[0]) * _OPTION_KEY_GRID)),
+        int(round(float(pt[1]) * _OPTION_KEY_GRID)),
+    )
+
+
+def _option_key_of(option: Dict, rect) -> Tuple[str, int, int]:
+    """OCR 候选 dict → `_option_key`（center 换算到窗口比例）。"""
+    center = option.get("center")
+    pt = _local_frac(center, rect) if center else None
+    return _option_key(option.get("text"), pt)
+
+
+def _frame_sig(texts: Sequence[str]) -> set:
+    """画面文本指纹：滤掉 OCR 噪声单字，只留 ≥2 字的文本。"""
+    out = set()
+    for t in texts or ():
+        s = str(t or "").strip()
+        if len(s) >= FRAME_SAME_SIG_MIN_LEN:
+            out.add(s)
+    return out
+
+
+def _same_frame_texts(a: Sequence[str], b: Sequence[str]) -> bool:
+    """两帧 OCR 文本是否算「同一画面」（容忍 6/7 个区域抖动、噪声单字）。
+
+    真推进至少会换一句台词，核心文本重合度会掉下来；纯 OCR 噪声抖动时
+    去噪后的集合重合度 = 1.0。
+    """
+    sa, sb = _frame_sig(a), _frame_sig(b)
+    if not sa and not sb:
+        return True
+    if not sa or not sb:
+        return False
+    if sa == sb:
+        return True
+    return len(sa & sb) / max(len(sa), len(sb)) >= FRAME_SAME_OVERLAP_RATIO
+
+
 def _is_foreign_page_after_option(results: Sequence[Dict]) -> Optional[str]:
     """点过选项后这一帧是否漂到了非剧情页（返回原因；正常返回 None）。
 
@@ -697,18 +828,23 @@ def _find_option(
     results: Sequence[Dict],
     rect=None,
     extra_words: Iterable[str] = (),
+    skip_texts: Iterable[str] = (),
 ) -> Optional[Dict]:
     """在右侧列找「对话选项」候选（动作推进卡住时才调用）。
 
     判定顺序（2026-12-27 #1075 事故后收紧）：
       0. 先过滤：置信度 < MIN_CONF、排除词（主世界 HUD/青崖书/游历页词）、
-         **纯数值/货币文本**、**顶部资源栏（y < OPTION_Y_MIN_FRAC）**；
+         **纯数值/货币文本**、**顶部资源栏（y < OPTION_Y_MIN_FRAC）**、
+         **右侧立绘脚下的角色名牌（`_is_character_nameplate`，2026-12-28 #1096）**、
+         **`skip_texts`（点了不生效的候选，2026-12-28 #1096）**；
       1. 短按钮白名单（整串精确匹配，x ≥ OPTION_X_MIN_FRAC）——如「出示」；
       2. 右下角按钮区（`OPTION_BUTTON_REGION_FRAC`）里的短文本（≤ OPTION_BUTTON_MAX_LEN）
          ——如「出示」2 字；说明句「赔偿2000交子给樊掌柜」11 字不算；
       3. 显式配置的 `option_texts`（只作补充：非按钮类普通选项匹配它）；
       4. 兜底：右栏（x ≥ OPTION_X_MIN_FRAC）最上面一条（同样先过 0 的过滤）。
     1/2/3/4 各自取 (y 最小, conf 最高) 的那条；前者命中就不再往下找。
+    `skip_texts` 是 `_advance_dialogue` 记下来的「点了画面没变化」的候选（整串、
+    归一化后比）：万一还有没被名牌几何闸门挡住的假候选，跳过它换下一个。
     """
     if rect is None:
         return None
@@ -723,8 +859,10 @@ def _find_option(
         )
     )
     explicit = tuple(_norm(w) for w in extra_words if _norm(w))
+    skip = tuple(_norm(w) for w in skip_texts if _norm(w))
     whitelist = tuple(_norm(w) for w in OPTION_BUTTON_WHITELIST)
     bx0, by0, bx1, by1 = OPTION_BUTTON_REGION_FRAC
+    dialog_y = _dialogue_line_y(results or [], rect)
     tiers: List[List[Tuple[Dict, Tuple[float, float], float]]] = [[], [], [], []]
     for r in results or []:
         try:
@@ -736,11 +874,16 @@ def _find_option(
         t = _norm(str(r.get("text") or ""))
         if not t or any(e and e in t for e in exclude):
             continue
+        if t in skip:
+            continue
         if _is_option_numeric_text(t):
             continue
         center = r.get("center")
         pt = _local_frac(center, rect) if center else None
         if pt is None or pt[1] < OPTION_Y_MIN_FRAC:
+            continue
+        # 2026-12-28 #1096：右侧立绘脚下的角色名牌（「凤栖梧」）不是按钮也不是选项
+        if _is_character_nameplate(t, pt, dialog_y):
             continue
         item = (r, pt, conf)
         if t in whitelist and pt[0] >= OPTION_X_MIN_FRAC:
@@ -1864,6 +2007,10 @@ def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[b
     show_item_clicks = 0
     consign_escs = 0
     last_option_text = ""
+    # 点了没生效的选项（归一化文案）：记下来不再回点，交给 `_find_option` 换下一个候选
+    ineffective_options: List[str] = []
+    # 上一拍刚点过的选项 → (归一化文案, 点击前那一帧的文本签名)
+    pending_option: Optional[Tuple[str, Tuple[str, ...]]] = None
     results: List[Dict] = []
     last_texts: Optional[List[str]] = None
     while clicks < max_clicks:
@@ -1875,6 +2022,27 @@ def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[b
             ), results
         results = _ocr(logger, hwnd)
         texts = _texts(results)
+        if pending_option is not None:
+            # 2026-12-28 #1096：点完选项再扫一帧，画面文本指纹没变 = 这一下没生效
+            # （点到的是立绘名牌「凤栖梧」这类不是选项的短文本）。OCR 区域数会抖动
+            # （噪声单字 7 时有时无），用 `_same_frame_texts` 去噪后比重合度、不要求
+            # 逐条完全相等；先等一拍落定再确认，仍一样就记进 `ineffective_options`
+            # 不再回点，让 `_find_option` 换下一个候选（没有别的候选时由 STALL_LIMIT
+            # 熔断，不原地点 12 次）。
+            p_text, p_sig = pending_option
+            pending_option = None
+            if _same_frame_texts(texts, p_sig):
+                if not _sleep(OPTION_EFFECT_SETTLE_SEC, stop_check):
+                    return False, "用户停止", results
+                results = _ocr(logger, hwnd)
+                texts = _texts(results)
+                if _same_frame_texts(texts, p_sig):
+                    if p_text not in ineffective_options:
+                        ineffective_options.append(p_text)
+                    last_texts = texts
+                    logger.info(
+                        "%s 点「%s」后画面文本没变 → 该候选不生效，不再回点，换下一个候选",
+                        LOG_TAG, p_text)
         if _hit(texts, BLANK_CLOSE_TEXTS):
             _click_frac(logger, rect, blank_frac)
             logger.info(
@@ -1924,7 +2092,7 @@ def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[b
         stalled = last_texts is not None and texts == last_texts
         stall = stall + 1 if stalled else 0
         if stall >= 1:
-            option = _find_option(results, rect, option_words)
+            option = _find_option(results, rect, option_words, ineffective_options)
             if option is not None:
                 if option_clicks >= MAX_OPTION_CLICKS:
                     return False, (
@@ -1933,6 +2101,7 @@ def _advance_dialogue(logger, hwnd, step, stop_check, rect, deadline) -> Tuple[b
                 _click_screen(logger, option["center"])
                 option_clicks += 1
                 last_option_text = str(option.get("text") or "")
+                pending_option = (_norm(last_option_text), tuple(texts))
                 logger.info(
                     "%s 剧情选项 %d：点「%s」，继续推进",
                     LOG_TAG, option_clicks, option.get("text"))

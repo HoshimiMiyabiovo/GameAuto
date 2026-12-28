@@ -1,0 +1,56 @@
+--- a/Lucilla.py
++++ b/Lucilla.py
+@@ -49,6 +49,9 @@
+     ZY_FINISH_CAP = 4.0       # 最多按住这么久; 到点松手(第 3 段时松手也出断舍离)
+     ZY_DUANSHE_WAIT = 1.0     # 松手后再等断舍离这么久(第 3 段松手当场出, 判它要 HUD_OFF_HOLD 0.5s)
+     CHARGE_TIME_OUT = 7.2
++    # E 冷却期间改打蓄力重击的按住时长: 对齐内置 Lucilla.HOLD_TIME(1.4s, 内置实测蓄力重击可攒回路/印象),
++    # 不再 sleep(0.15) 原地干站到 7.2s
++    E_CD_HEAVY_TIME = 1.4
+     LIBERATION_CD_SKIP = 1.5
+     ECHO_WINDOW = (0.6, 4.0)
+     EXTRA_BUDGET = 4.0
+@@ -108,11 +111,13 @@
+                 self.transform_after_cast(self.lib_cast_at, 'R taps with E')
+                 self.switch_next_char(free_intro=self.fill_con())
+                 return True
+-            if self.e_count >= target:
++            if self.e_count >= target or (not self.resonance_available() and self.liberation_available()):
++                # 后半段条件兜 E 冷却打重击把印象打满(R 亮)的情况: e_count 记账可能还停在半格/退格后,
++                # 不等计数直接试 R; 放不出去有 check_r_fired 严格把关, 退一格接着打, 不会干站
+                 if self.perform_liberation():
+                     self.switch_next_char(free_intro=self.fill_con())
+                     return True
+-                # 大招没放出说明有一发 E 被吞了, 退一格重攒
++                # 大招没放出说明印象还差一截或有一发 E 被吞了, 退一格重攒(E 冷却中会走重击补)
+                 self.e_count = max(0, self.e_count - 1)
+             elif self.time_elapsed_accounting_for_freeze(start) >= 2 and not hold_field \
+                     and not self.liberation_available() \
+@@ -128,9 +133,11 @@
+         return False
+ 
+     def charge_once(self, fire_r=False):
+-        """长按一发 E。fire_r: 这发追光会让印象到 150, 松手后点 R, 放出去就记 lib_cast_at。"""
++        """E 亮长按一发 E(fire_r: 这发追光会让印象到 150, 松手后点 R); E 冷却打蓄力重击攒印象/协奏。"""
+         if not self.resonance_available():
+-            self.sleep(0.15)
++            self.logger.info(f'Lucilla E on cd, heavy attack to charge impression (e_count {self.e_count:g})')
++            self.heavy_pulse(self.E_CD_HEAVY_TIME)
++            self.task.next_frame()
+             return
+         self.hud_before_e = self.task.in_team()[0]
+         held = self.hold_resonance(self.RES_HOLD_TIME, tap_r=fire_r and self.TAP_R_DURING_HOLD)
+@@ -397,10 +404,11 @@
+         self.logger.warning(f'Lucilla {name} timed out')
+         return False
+ 
+-    def heavy_pulse(self):
++    def heavy_pulse(self, duration=None):
++        """按住左键 duration 秒再松开(默认 HEAVY_PULSE_TIME 0.6s)。E 冷却充能传 E_CD_HEAVY_TIME 打蓄力重击。"""
+         self.task.mouse_down()
+         try:
+-            self.sleep(self.HEAVY_PULSE_TIME, check_combat=False)
++            self.sleep(self.HEAVY_PULSE_TIME if duration is None else duration, check_combat=False)
+         finally:
+             self.task.mouse_up()
+         self.sleep(0.02, check_combat=False)

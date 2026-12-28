@@ -180,11 +180,13 @@ def _run_nte_ocr_click(
     if not isinstance(fallback_cfg, dict) or not fallback_cfg.get("enabled", False):
         return False
 
-    # 游戏进程已在运行则跳过OCR流程，避免误杀
+    # 游戏进程已在运行则跳过 OCR 流程，避免误点游戏窗口；这里没有做任何兜底，
+    # 返回 False 让停滞监控直接走收口（旧实现返回 True 被当「兜底已执行」，
+    # 白白重置停滞计时再等满一个阈值——2026-12-28 事故多拖了 182 秒）。
     game_process_name = _resolve_exact_process_name(config, "game")
     if game_process_name and ProcessSupervisor.find_processes(game_process_name, exact_name=True):
-        logger.info('[NTE启动] 游戏进程 %s 已在运行，跳过 OCR 点击流程', game_process_name)
-        return True
+        logger.info('[NTE启动] 游戏进程 %s 已在运行，跳过 OCR 点击流程（未执行兜底）', game_process_name)
+        return False
 
     daily_weekly_template = _resolve_template_path(fallback_cfg.get("daily_weekly_template"), "ok-nte 日常周常.png")
     daily_weekly_target_text = fallback_cfg.get("daily_weekly_target_text") or "日常周常"
@@ -645,6 +647,14 @@ def start_ok_script_log_monitor(
     game_process_name = _resolve_exact_process_name(config, "game")
     script_process_name = _resolve_exact_process_name(config, "script")
     cleanup_processes = [str(name).strip() for name in (config.get("cleanup_processes") or []) if str(name).strip()]
+    cleanup_cmd_patterns: list[tuple[str, str]] = []
+    for pattern in config.get("cleanup_cmd_patterns", []) or []:
+        if not isinstance(pattern, dict):
+            continue
+        engine_name = str(pattern.get("name") or "").strip()
+        engine_cmd = str(pattern.get("cmdline") or "").strip()
+        if engine_name and engine_cmd:
+            cleanup_cmd_patterns.append((engine_name, engine_cmd))
     ui_stall_fallback = _build_ui_stall_fallback(config, logger, monitor_config)
 
     process_names = []
@@ -652,10 +662,10 @@ def start_ok_script_log_monitor(
         if name and name not in process_names:
             process_names.append(name)
 
-    def _kill_named_processes(name: str):
+    def _kill_named_processes(name: str, cmd_pattern: Optional[str] = None):
         if not name:
             return
-        for proc in ProcessSupervisor.find_processes(name, exact_name=True):
+        for proc in ProcessSupervisor.find_processes(name, cmd_pattern=cmd_pattern, exact_name=True):
             try:
                 proc_name = proc.name()
             except Exception:
@@ -664,27 +674,16 @@ def start_ok_script_log_monitor(
             ProcessSupervisor.safe_kill_process(proc.pid)
 
     def _handle_restart_requested(monitor: OkScriptErrorMonitor):
-        # 触发前提是「已判定报错后停滞」——此时脚本必然还活着却不再产出，
-        # 游戏进程自然也在跑。旧版把「游戏在运行」当跳过条件，等于让这个
-        # 回调永不生效（2026-12-03 #634：11:37 打出"准备终止脚本和游戏以便
-        # 重试"后只 return，硬等到 11:40 才被另一条通路收掉，白等 3 分钟）。
-        # 停滞本身就是要收口的状态：脚本和游戏都得重来，重试才有干净的起点。
+        # 触发前提是「已判定报错后停滞」且完成标记未置位：这次任务已经失败/卡死，
+        # 必须把脚本（含引擎子进程）和游戏一起终止，主控 _monitor_game 才能从
+        # 「等游戏退出」里走出来交给失败重试。
+        # 2026-12-03 曾按「脚本进程已退出就只清残留、保留游戏」放行，2026-12-28
+        # 反例：ok-nte 包装器 ok-nte.exe 早退，但引擎 pythonw 与 HTGame.exe 都还
+        # 活着；回调只打一行「不杀游戏」就 return，主控也没有别的唤醒路径，硬等到
+        # 47 分钟后游戏自己退出，还按「已收工」落库。脚本退出≠任务完成，包装器
+        # 按名找不到引擎时还要按 cleanup_cmd_patterns 补刀。
         if monitor.completed_event.is_set():
             logger.info('[OK监控] %s 已置完成标记，跳过停滞收口', script_name)
-            return
-
-        # 脚本引擎已自行退出 = 任务已经结束，游戏留着不杀（可能是别的任务在用，
-        # 也可能是脚本正常跑完后自己关的），只清残留脚本进程。
-        script_alive = bool(
-            script_process_name
-            and ProcessSupervisor.find_processes(script_process_name, exact_name=True)
-        )
-        if not script_alive:
-            logger.info(
-                '[OK监控] %s 脚本进程已退出，仅清理残留、不杀游戏 (游戏进程 %s 保留)', script_name, game_process_name or '-'
-            )
-            if script_process_name:
-                _kill_named_processes(script_process_name)
             return
 
         logger.info(
@@ -695,6 +694,8 @@ def start_ok_script_log_monitor(
         )
         for process_name in process_names:
             _kill_named_processes(process_name)
+        for engine_name, engine_cmd in cleanup_cmd_patterns:
+            _kill_named_processes(engine_name, cmd_pattern=engine_cmd)
 
     return OkScriptErrorMonitor(
         logger,
@@ -725,8 +726,9 @@ def run_ok_script_once(
     """执行一次 OK 系列脚本任务（ok-ww / ok-ef），不内部重试。
 
     重试统一由 task_batch_runner 的失败重试逻辑处理。
-    保留日志监控用于检测 completion_markers（任务完成标记）和记录错误日志（仅诊断用，
-    不再触发重试或强制判失败）。
+    日志监控除检测 completion_markers（任务完成标记）与记录错误诊断外，还在
+    「报错后停滞」时请求收口（终止脚本含引擎与游戏）；主控经 CompletionLogMonitor
+    .poll 感知该请求后走提前强杀分支、按失败收口，再交给批次层统一重试。
     """
     script_name = str(config.get("script_name", app_key) or app_key)
     module_mode = config.get("module_mode")

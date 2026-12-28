@@ -117,8 +117,10 @@
   满值 500，常年 0/500 不刷新——**Pearpal 落库已于 2026-10-24 停用**，5 项假进度
   任务（每日心愿/周常奖励/能量体力/派遣/登录天数）删除，名字仅为兼容历史记录）、
   `genshin=每日委托`、`zzz=活跃度`、`endfield=日活跃`、
-  `nte=活跃度`（塔吉多 roleHome 的 dayvalue，上限 100；**2026-11-05 起仅展示**
-  ——接口无日期归属且实测滞后，写库带 stale 标记不判完成，见下方事故条目）。
+  `nte=活跃度`（**2026-12-28 起以 ok-nte 日志里 F1 活动面板 OCR 读数为准**
+  ——`info_set/ocr found daily activity N`，一天取最大读数，满 100 记 success、
+  未满记 pending；塔吉多 roleHome 的 dayvalue 仍只展示/带 stale 不参与判定，
+  见下方两条口径条目）。
   脚本型游戏无计数，用 `KEY_STATUS_TASKS` 按状态判定：`nte=日常领取`
   （2026-11-05 起为主判定口径，解析结果已补落库）、
   `nikki=朝夕心愿`（success=完成，failed=失败，优先级高于计数口径）。
@@ -296,6 +298,19 @@
   教训：**无日期归属的聚合接口不能作当天完成判据**；接入时「实测吻合」可能是
   数值碰巧对上（假验证），必须用异常日（维护日/大额消耗日）做反向验证，并让
   用户在游戏内核对。回归 `tests/suite_nte_dayvalue_20261024.py` 翻新为 28 项。
+- **异环活跃度改认 ok-nte 日志 F1 面板 OCR 读数（2026-12-28 定案）**：12-28 日常
+  核心 3 项成功、边角 4 项失败，卡片活跃度停在 30/100 判 failed——那是塔吉多
+  roleHome 的 stale dayvalue，而 ok-nte 14:07 领活跃度奖励时自己从 F1 活动面板
+  OCR 到并打了日志的是 100。口径：
+  ① `ok_nte_daily_parser` 解析 `ocr found daily activity N` /
+  `info_set daily activity N`，一天只涨不跌取最大值（0~100，超范围丢弃防误读），
+  产出「活跃度」计数任务（extra current/total=100；满 100 success、否则 pending；
+  无读数不补占位行）；② `daily_checker` ok-nte 日志任务落库时把 extra 一并写入，
+  UPSERT 覆盖 roleHome 的 stale 活跃度行；③ `games/nte.merge_daily_log` 有日志
+  活跃度时丢掉库里 stale 活跃度行，卡片进度百分比改用活跃度读数（不再显示脚本
+  子任务比例）；④ completion_state 原有「日常领取 success + 活跃度 <100 否决」
+  逻辑不变，100 时即使边角失败也判 completed。回归
+  `tests/suite_nte_activity_from_log_20261228.py`。
 - **ok-ef 一天可产出多份报告**（异常重跑、执行中快照），`find_today_ok_ef_report()`
   必须取时间戳最新一份；报告里空列表的占位符「无」不是任务名，解析时必须滤掉
   （2026-10-05 事故：读到 15:00 异常快照 +「无」被当任务名 → "无: 未知原因" 改判失败并烧掉一次重试）。

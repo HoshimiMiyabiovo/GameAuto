@@ -289,6 +289,49 @@
   ② ESC 最多 4 次、每次按住 70ms、按前确保前台，失败文案「连续 4 次 ESC 后仍停留在 ESC 菜单（主世界 HUD 未命中）」。
   ok-sp 离线 44+23 项与全量 1649 项通过；**未实机复跑**。game_auto 侧未改流程代码。
 
+- 2026-12-28 **历练会话三次中止核对与 ok-sp 二次修复（代码与离线回放完成，实机复跑待做）**：
+  用户反馈「12:12 / 13:22 / 14:25 三次 TaskDisabledException 整圈没识别到书页徽记」。核对 GameAuto 日志、
+  `flow_failures` 与 ok-sp 日志/截图：**当天白银之城只有 13:22:11（#1102，第 3 轮）与 14:25:36（#1107，第 1 轮）
+  两次失败**，12:12 是异环 ok-nte 报错（白银之城当天 13:12 才首次启动）。报错末尾 `7/10 02:03` / `8/10 01:24`
+  是 `_dungeon_progress` 旧缓存（分别停在 32s / 47s 前），两张失败原图 `H/Alt/Tab` 均在主城精确坐标命中
+  0.87~0.998 且带 `召唤马匹 V` 与任务追踪 `308m / 318m`，**画面确实已回主城**，不是没通关被误判回城。
+  同日另一会话先改了 `tasks/training_claim.py`（`glow_far` 加书页模板锚点 + 追踪阶段一致性校验 +
+  `acquire_invalid` 清 `acquired`）；评审回放发现：① 14:25 被假 `glow_far`（2414px 地面受光白条，无锚点）
+  劫持已防住（终帧 `(687,419)` 下方 `18m` 书页偏离 `glow=3009px` 中线 +251px 也会被拒）；② 13:22 终帧
+  `(1048,458)`（模板 0.958，正下方 OCR `17m` @ (1042,492,47,20)）下方 10px 有 `92x47 / 1565px / 宽高比 1.96`
+  亮斑，只差面积 93px（下限 1658px）和宽度 4px（下限 96px）被旧 `_claim_glow_blobs` 硬下限漏掉，原修复 0 改善；
+  ③ 原修复 `acquire_invalid` 一票否决独立白光、清 `acquired` 时清零 `scan_turns/degrade_mode/degrade_turns`
+  有循环重置死循环风险。
+  **本次在 ok-sp 修正**（`tasks/training_claim.py` / `training_flow.py` / `one_dragon.py`）：
+  ① `_find_claim_glow_for_marker` 在模板分 ≥0.85 + 下方 OCR 读到 `Nm` + 白光上沿距文字底边 0~1.5% 屏高内时，
+  放宽白光面积/宽度下限至 ~1204px / ~81px（长宽比与横向中线一致性不变）；
+  ② 追踪阶段模板未过时优先看独立白光 `source=glow`（加 `CLAIM_GLOW_MAX_ASPECT=3.0` 上限挡地面长条），
+  仅无 template 且无独立白光时才报 `acquire_invalid=True`；
+  ③ 清 `acquired` 改为连续 2 帧确认、最多 3 次（`CLAIM_MAX_ACQUIRE_RESETS`），不清 `scan_turns/degrade_mode/degrade_turns`，
+  底部 `none` 分支在降级模式下继续推进 `degrade_turns` 保证有界退出，并同步清 `last_diag`；
+  ④ `glow_far` 锚点横向容差由 ±18% 收窄到 ±12%，两帧确认同时校验锚点位置一致（≤2% 屏宽/高）；
+  ⑤ 判 `_is_main_world()` 回城时补调 `_update_dungeon_progress()`，日志与失败文案统一写「最后读到的副本进度」。
+  **验证**：真实组件端到端回放（真 `FeatureSet` + 真 `onnxocr`）13:22 原图 `acquire=True` 采信
+  `template / dist=17m / area=1565px`、14:25 原图仍拒绝；单测改用真实 OCR 框坐标并补完整 `_locate_claim_prompt`
+  多帧闭环用例；`test_training_claim` 68 项、`test_one_dragon` 29 项、全量 `unittest discover` 1708 项 OK，
+  `check_hygiene`（含 `--history`）与改动文件 `ruff check` 通过。误留 `tasks/`、`tests/` 的两个 `.bak` 已移入
+  ok-sp `.temp/backup_20261228/`。game_auto 侧未改代码；**修复后的白银之城一条龙尚未提权实机复跑**。
+
+- 2026-12-28 **历练配置源统一到 `StaminaTask.json` + 本机领奖倍率改「自动 (优先双倍)」**：用户问「oksp 似乎
+  不会使用双倍领奖，效率太低」。核对：ok-sp 历练配置在 `<runtime_root>/configs/StaminaTask.json` 中文键
+  （ok-sp GUI「历练清体力」卡片写这份，`tasks/ui_config.py::stamina_config_to_runtime` 转运行时键；一条龙
+  `merged_task_config` 里 host.config=OneDragonTask.json 优先），本机 `"领奖倍率": "单倍 (30精力)"`、
+  OneDragonTask.json 无旧英文训练键 → 实际一直单倍（240 精力清空要 8 场 x30，日志 21:50 Config:init 同值）。
+  GameAuto `OkSpConfigAdapter` 原先仍把 9 个历练字段写 OneDragonTask.json 旧英文键，与 ok-sp GUI 成两个配置源。
+  改：① 本机 `StaminaTask.json`「领奖倍率」单倍 → `自动 (优先双倍)`（240 精力 4 场 x60，剩 30 自动落回单倍；
+  备份 `data/backups/oksp/StaminaTask.json.bak_20261228_multiplier`）；② `services/stamina_configs/ok_sp.py`
+  历练字段统一读写 `StaminaTask.json` 中文键（分类选项加「培养目标」、副本按分类读写 `<分类>副本`、倍率接口
+  仍 single/double/auto 落盘转中文、新增「清空体力」），`Training Difficulty` 仍落 OneDragonTask.json；
+  写入成功后清理 OneDragonTask.json 残留旧英文训练键（对齐 ok-sp `_migrate_stamina_json` 名单，先备份，
+  不动步骤开关/难度/其余键）；③ 回归 `suite_onedragon_config_page_20261221.py`（112 项）等 ALL PASS、ruff 过。
+  **未实机验证**：x2 分支（`docs/validation.md` 仍列待验）需下次一条龙清体力盯日志出现「改点目标档位 x2」→
+  「已改选目标档位 x2（消耗 x60）并复核」→ 结算「消耗：60」，失败必须报红不点领取；GameAuto GUI 需重启加载新适配器。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

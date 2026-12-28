@@ -341,7 +341,8 @@
   注册表从 9 个扩到 10 个（`suite_stamina_configs_phase2_20261029` /
   `suite_stamina_configs_okap_okhna_20261205` / `suite_stamina_view_perf_20261031`
   里的写死计数同步改成 10 适配器 / 10 游戏按钮）。
-- **路径**：`<module_mode.runtime_root>/configs/OneDragonTask.json`；不走 `script_root()`
+- **路径**：`<module_mode.runtime_root>/configs/OneDragonTask.json`（一条龙步骤开关）与
+  `configs/StaminaTask.json`（历练配置，2026-12-28 起，见下条）；不走 `script_root()`
   （apps.SilverPalace 的 launcher 是游戏启动器 stub 不是脚本），runtime_root 缺失时直接报错
   （页面显错误卡），不猜路径。
 - **字段**：一条龙步骤开关（`ONEDRAGON_SWITCHES`，抄自 ok-sp `tasks/one_dragon.py` 的
@@ -350,14 +351,34 @@
   归 `onedragon` 组；历练字段归 `stamina` 组，分类/副本下拉常量抄自 ok-sp
   `tasks/training_dungeons.py`（5 分类 21 副本），难度（`auto` 或 1-6）/倍率（`single`/`double`/`auto`）
   对齐 `tasks/training_plan.py`；`Training Select Difficulty` / `Training Max Unlocked Tier` /
-  `Max Dungeon Runs`（旧链路）不暴露（需坐标或与增强字段重叠）。
+  `Max Dungeon Runs`（旧链路）不暴露（需坐标或与增强字段重叠）。2026-12-28 起历练字段
+  改落 `StaminaTask.json` 中文键并新增「清空体力」（见下条）。
 - **进程守卫**：游戏本体 `SilverPalaceClient-Win64-Shipping.exe` 归 `game_process_names`
   （只开着游戏不锁）；ok-sp 跑在自身 `.venv` 的 python 里认不出进程名，靠 GameAuto
   任务运行登记锁（2026-12-27 起，见文末「配置写守卫 B 口径」）。
 - **回归**：`tests/suite_onedragon_config_page_20261221.py` 的 [8b] 段（路径解析 / 14 个开关 /
   历练字段 / 缺键默认回显 / 写入与未触碰键保持 / 非法下拉与越界与未知字段拒绝 /
   `module_close_game` 假 update_config 截获与零文件备份 / 缺 runtime_root 报错 / 运行中拒绝），
-  该套件共 102 项 ALL PASS。
+  该套件共 112 项 ALL PASS。
+- **2026-12-28 历练配置源统一到 `StaminaTask.json`**：ok-sp 已把历练参数迁到
+  `<runtime_root>/configs/StaminaTask.json` 中文键（ok-sp GUI「历练清体力」卡片写这份，
+  `tasks/ui_config.py::stamina_config_to_runtime` 转运行时键；一条龙 `merged_task_config`
+  按「host.config 优先」，所以 OneDragonTask.json 残留旧英文训练键时会反过来盖住
+  StaminaTask 的中文值）。适配器改为：`_resolve_files` 同时解析 `one_dragon` 与
+  `stamina` 两个文件；`training_category`→`历练分类`（选项=培养目标+5 分类）、
+  `training_dungeon`→按当前分类读写对应的 `日常筹备副本/潜质探索副本/…` 键（培养目标模式按
+  日常筹备读写，`depends_on` 只在 5 个具体分类显示）、`training_multiplier`→`领奖倍率`
+  （接口值仍 `single/double/auto`，落盘/读取时与 ok-sp 的 `单倍 (30精力)/双倍 (60精力)/自动 (优先双倍)`
+  互转）、新增 `training_drain_all`→`清空体力`、`training_max_runs`→`最大场次`、
+  `training_stamina_budget`→`精力预算`、`training_reserve_stamina`→`预留精力`、
+  `training_queue`→`多副本队列`、`fight_in_dungeon`→`副本内自动战斗`；`training_difficulty`
+  仍写 OneDragonTask.json 的 `Training Difficulty`（StaminaTask 中文配置无此键、overlay
+  不转换）。写入成功后清理 OneDragonTask.json 里遗留的旧英文训练键
+  （`LEGACY_ONEDRAGON_TRAINING_KEYS`，名单对齐 ok-sp `_migrate_stamina_json`；清理前备份，
+  不动步骤开关 / `Training Difficulty` / 其余键）。缺 `StaminaTask.json` 时读取直接报错。
+  回归：`suite_onedragon_config_page_20261221.py` [8b] 重写（112 项，含双文件落点 / 中文键写读 /
+  副本与分类不匹配拒绝 / 旧键清理 / 两文件备份 / 缺 StaminaTask 报错），`suite_script_config_guard_20261227` /
+  `suite_silver_palace_one_dragon_20261221` / `suite_oksp_module_20261214` / stamina 三件套 ALL PASS。
 
 ## 配置写守卫 B 口径：只锁脚本、不锁游戏（2026-12-27）
 

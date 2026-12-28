@@ -1441,6 +1441,7 @@ def check_games_progress(  # noqa: C901
                         source="script",
                         message=str(t.get("message") or ""),
                         uid=tajiduo_uid,
+                        extra=dict(t.get("extra") or {}),
                     )
         except Exception as exc:
             LOGGER.warning("[每日检查] 塔吉多检查失败：%s", exc)

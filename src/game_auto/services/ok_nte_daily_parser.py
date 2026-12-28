@@ -20,6 +20,14 @@ ok-nte 执行时会在日志目录下生成形如 `ok-script.log`（当前）或
 
 本模块解析今天日志，按收尾汇总行（缺失时回退逐任务事件）判定整体状态：
 无 failed 任务即视为整体成功；skipped 视为「未执行」而非失败。
+
+活跃度口径（2026-12-28 定案）：ok-nte 在 F1 活动面板自己 OCR 的活跃度是当天
+游戏内实时值，日志里同时有 `ocr found daily activity N` 与
+`info_set daily activity N` 两种写法。塔吉多 roleHome 的 dayvalue 无日期归属且
+实测滞后（2026-11-05 事故），只做展示（stale）；「活跃度」的数值判定与展示
+一律以本日志读数为准。活跃度一天只涨不跌，多次读数取当天最大值，避免某次
+在面板加载中误读 0 把已读到的更高值覆盖掉；有读数时 progress_percent 也直接
+用活跃度（卡片完成度），不再用脚本子任务成功比例。
 """
 
 from __future__ import annotations
@@ -42,6 +50,10 @@ TASK_LINE_PATTERN = re.compile(
 # 收尾汇总行（带或不带 INFO 前缀 / 冒号）：success/failed/skipped [列表]
 SUMMARY_PATTERN = re.compile(
     r"\b(success|failed|skipped)\s*:?\s*(\[.*\])\s*$"
+)
+# F1 活动面板活跃度读数：BaseStaminaTask 的 ocr found / info_set 两种行
+DAILY_ACTIVITY_PATTERN = re.compile(
+    r"(?:info_set|ocr found)\s+daily activity\s+(\d+)"
 )
 # 时间戳：YYYY-MM-DD HH:MM:SS
 TS_PATTERN = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})")
@@ -167,6 +179,7 @@ def parse_ok_nte_log(file_path: str | Path) -> Optional[Dict[str, Any]]:  # noqa
         "skipped": None,
     }
     per_task: Dict[str, str] = {}  # 任务名 -> completed / failed / started（兜底）
+    daily_activity: Optional[int] = None  # 当天 F1 面板活跃度最大值（0~100）
     log_date = ""
     last_ts = ""
 
@@ -192,6 +205,13 @@ def parse_ok_nte_log(file_path: str | Path) -> Optional[Dict[str, Any]]:  # noqa
                 summary[cat] = [str(x) for x in lst]
                 if dm:
                     last_ts = f"{dm.group(1)} {dm.group(2)}"
+
+        am = DAILY_ACTIVITY_PATTERN.search(line)
+        if am:
+            value = int(am.group(1))
+            # 活跃度上限 100；超范围的读数只能是 OCR 误识别，不能拿来抬进度
+            if 0 <= value <= 100:
+                daily_activity = value if daily_activity is None else max(daily_activity, value)
 
         # 逐任务事件行（兜底）：DailyRoutineTask:(开始任务|任务完成|任务失败): 任务名
         tm = TASK_LINE_PATTERN.search(line)
@@ -239,13 +259,22 @@ def parse_ok_nte_log(file_path: str | Path) -> Optional[Dict[str, Any]]:  # noqa
     for t in failed:
         status_map[t] = "failed"
 
-    tasks_data: List[Dict[str, str]] = []
+    tasks_data: List[Dict[str, Any]] = []
     for name, st in status_map.items():
         tasks_data.append({
             "task_key": name,
             "task_name": name,
             "status": st,
             "message": "",
+        })
+    if daily_activity is not None:
+        # 计数任务必须带 extra（tracker 的 KEY_PROGRESS_TASKS 从 extra 取 cur/total）
+        tasks_data.append({
+            "task_key": "活跃度",
+            "task_name": "活跃度",
+            "status": "success" if daily_activity >= 100 else "pending",
+            "message": f"{daily_activity}/100",
+            "extra": {"current": daily_activity, "total": 100},
         })
 
     is_all_success = len(failed) == 0
@@ -258,6 +287,9 @@ def parse_ok_nte_log(file_path: str | Path) -> Optional[Dict[str, Any]]:  # noqa
 
     total = len(status_map)
     progress_percent = int(len(completed) / total * 100) if total > 0 else 0
+    if daily_activity is not None:
+        # 异环卡片完成度走真实活跃度，不走脚本子任务比例（3/7 成功 ≠ 42% 进度）
+        progress_percent = daily_activity
 
     return {
         "game_key": "nte",

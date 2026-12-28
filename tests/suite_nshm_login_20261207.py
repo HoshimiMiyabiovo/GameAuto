@@ -27,6 +27,7 @@
 import inspect
 import logging
 import sys
+from datetime import datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -198,6 +199,18 @@ FIXTURES = {
         ("该账号已经登录，是否顶号？", (958, 525)),
         ("确认", (1737, 535)),
     ),
+    # 2026-12-28 14:17 实机失败帧（flow_failures #1105/#1106）：本体停在开始页，
+    # 区服行是「● 选择服务器  更换」——客户端还没完成 UniSDK 登录/选服，
+    # 「闯荡江湖」点了没反应（旧逻辑 21 秒点满 3 次就判失败并杀进程）。
+    "start_page_server_pending": make_items(
+        ("账号", (1851, 99)),
+        ("公告", (1851, 190)),
+        ("退出", (1851, 782)),
+        ("选择服务器", (880, 695)),
+        ("更换", (1020, 695)),
+        ("闯荡江湖", (960, 843)),
+        ("资源版本：261212125213962p12", (960, 1040)),
+    ),
     # 2026-12-15 实机手控帧（启动器壳窗口 1280×780，窗口局部坐标）：点「闯荡江湖」后
     # 本机可用内存仅 2.7GB 时壳弹的确认框——「提示 / 您的当前可用运行内存为…是否
     # 继续启动游戏？/ 取消 / 继续启动」。旧逻辑只认入口文案 → 这一屏找不到入口，
@@ -239,6 +252,10 @@ class Env:
         self.low_memory_prompt = False
         self.low_memory_pending = False
         self.low_memory_no_button = False
+        # UniSDK 登录进度剧本：每帧推进一格，最后一格常驻（模拟「登录中 → roleEnter」）
+        self.sdk_script = []
+        self.sdk_index = 0
+        self.click_sdk_pending = []
         self._orig = None
 
     def install(self):
@@ -253,6 +270,7 @@ class Env:
             nl._process_running,
             nl.scan_window,
             nl.window_size,
+            nl.current_sdk_login_state,
         )
         nl.is_admin = lambda: self.admin
         nl.find_game_window = lambda: self.game_hwnd
@@ -264,6 +282,7 @@ class Env:
         nl._process_running = lambda name: self.running.get(name.lower(), False)
         nl.scan_window = self.scan
         nl.window_size = lambda hwnd: (1920, 1080)
+        nl.current_sdk_login_state = self.sdk_state
 
     def restore(self):
         (
@@ -277,6 +296,7 @@ class Env:
             nl._process_running,
             nl.scan_window,
             nl.window_size,
+            nl.current_sdk_login_state,
         ) = self._orig
 
     def locate(self, logger, hwnd, texts, *, match_mode=None, top_frac=0.45):
@@ -298,6 +318,7 @@ class Env:
                 return FIXTURES["low_memory"]
             return FIXTURES["shell"]
         if hwnd == self.game_hwnd:
+            self.sdk_index += 1
             if self.game_stage == "loading":
                 self.loading_frames += 1
                 if self.loading_frames >= 3:
@@ -329,6 +350,7 @@ class Env:
 
     def click(self, logger, hwnd, point):
         self.clicks.append((hwnd, point))
+        self.click_sdk_pending.append("role_enter" not in self.sdk_state({}, 0.0))
         if hwnd == self.update_hwnd:
             self.update_hwnd = 0
         elif hwnd == self.shell_hwnd:
@@ -347,7 +369,12 @@ class Env:
                 self.game_hwnd = 321
                 self.game_stage = "login"
         elif hwnd == self.game_hwnd:
-            if self.game_stage in ("login_locked", "start_page_misread", "start_page_with_popup"):
+            if self.game_stage in (
+                "login_locked",
+                "start_page_misread",
+                "start_page_with_popup",
+                "start_page_server_pending",
+            ):
                 # 登录后的开始页点「闯荡江湖」→ 进加载页
                 self.game_stage = "loading"
                 self.loading_frames = 0
@@ -371,6 +398,13 @@ class Env:
         self.running[nl.SHELL_PROCESS.lower()] = True
         return True
 
+    def sdk_state(self, cache, now):
+        """按剧本返回 UniSDK 登录状态；剧本用完常驻最后一格。"""
+        if not self.sdk_script:
+            return {}
+        index = min(self.sdk_index, len(self.sdk_script) - 1)
+        return dict(self.sdk_script[index])
+
 
 def run(env, **kwargs):
     env.install()
@@ -381,6 +415,9 @@ def run(env, **kwargs):
         nl.LOGIN_NO_ENTRY_WAIT_SEC,
         nl.SHELL_NO_ENTRY_WAIT_SEC,
         nl.MIN_TIMEOUT_SEC,
+        nl.SHELL_STUCK_WAIT_SEC,
+        nl.LOGIN_STUCK_WAIT_SEC,
+        nl.SDK_LOGIN_WAIT_SEC,
     )
     nl.CLICK_RETRY_SEC = 0.0
     nl.ENTRY_CLICK_LIMIT = 3
@@ -388,6 +425,10 @@ def run(env, **kwargs):
     nl.LOGIN_NO_ENTRY_WAIT_SEC = 0.15
     nl.SHELL_NO_ENTRY_WAIT_SEC = 0.2
     nl.MIN_TIMEOUT_SEC = 0.5
+    # 12-28 新增：点不动的静默等待与 UniSDK 登录等待（生产是 60s/150s）
+    nl.SHELL_STUCK_WAIT_SEC = 0.2
+    nl.LOGIN_STUCK_WAIT_SEC = 0.2
+    nl.SDK_LOGIN_WAIT_SEC = 0.5
     kwargs.setdefault("poll_sec", 0.01)
     kwargs.setdefault("timeout_sec", 3.0)
     try:
@@ -405,6 +446,9 @@ def run(env, **kwargs):
             nl.LOGIN_NO_ENTRY_WAIT_SEC,
             nl.SHELL_NO_ENTRY_WAIT_SEC,
             nl.MIN_TIMEOUT_SEC,
+            nl.SHELL_STUCK_WAIT_SEC,
+            nl.LOGIN_STUCK_WAIT_SEC,
+            nl.SDK_LOGIN_WAIT_SEC,
         ) = orig
 
 
@@ -834,6 +878,85 @@ def test_shell_low_memory_without_button():
     check("失败文案带超时与最后页面", "未出现游戏窗口" in msg, msg)
 
 
+
+
+def test_start_page_server_pending_waits_sdk():
+    print("[27] 开始页未选服（UniSDK 登录进行中）→ 不点「闯荡江湖」，等 roleEnter 再进服")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "start_page_server_pending"
+    env.sdk_script = [
+        {"login_request": 1.0},
+        {"login_request": 1.0},
+        {"login_request": 1.0, "mpay_success": 2.0, "role_enter": 3.0, "hostid": "1113"},
+    ]
+    ok, msg = run(env)
+    check("返回 True", ok is True, msg)
+    check("登录未完成前没点开始页入口",
+          bool(env.clicks) and env.click_sdk_pending[0] is False, env.click_sdk_pending)
+    check("点的是开始页「闯荡江湖」", env.clicks and env.clicks[0] == (321, (960, 843)),
+          env.clicks)
+    check("进主世界", "主世界" in msg, msg)
+
+
+def test_start_page_server_pending_timeout():
+    print("[28] UniSDK 登录一直没完成 → 到点诚实失败（不乱点开始页入口）")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "start_page_server_pending"
+    env.sdk_script = [{"login_request": 1.0}]
+    ok, msg = run(env)
+    check("返回 False", ok is False, msg)
+    check("说明 UniSDK 登录未完成", "UniSDK 登录" in msg, msg)
+    check("没有点开始页入口", not env.clicks, env.clicks)
+
+
+def test_start_page_stuck_waits_before_fail():
+    print("[29] 开始页点不动 → 先静默等待再失败（不刷点击次数，失败带 UniSDK 摘要）")
+    env = Env()
+    env.game_hwnd = 321
+    env.game_stage = "shell"
+    ok, msg = run(env, timeout_sec=5.0)
+    check("返回 False", ok is False, msg)
+    check("失败说明带 UniSDK 摘要", "UniSDK:" in msg, msg)
+    check("点击仍是 3 次", len(env.clicks) == 3, env.clicks)
+
+
+def test_sdk_login_state_parsing():
+    print("[30] UniSDK 日志解析：只认本轮事件 + roleEnter/hostid/roleid")
+    text = "\n".join([
+        "[2026/12/27 20:14:36][UniSDK] [netease] mpay login success",
+        "[2026/12/28 14:17:25][UniSDK] [base] Base ntLongin",
+        "[2026/12/28 14:17:36][UniSDK] [netease] mpay login success",
+        "[2026/12/28 14:17:43][UniSDK] [base] UNISDK_LOGIN_JSON aid=10367949",
+        "[2026/12/28 14:17:48][UniSDK] [base] ==========SDK LOGIN SUCCESS==========",
+        "[2026/12/28 14:17:49][UniSDK] [netease] roleEnter sn = ABC, aid = 1, "
+        "roleid = 26136501113, hostid = 1113",
+    ])
+    since = datetime(2026, 12, 28, 14, 0, 0).timestamp()
+    state = nl.parse_sdk_login_state(text, since)
+    check("登录请求被认到", state.get("login_request") is not None, state)
+    check("通行证登录成功被认到", state.get("mpay_success") is not None, state)
+    check("SDK 登录成功被认到", state.get("sdk_success") is not None, state)
+    check("roleEnter 被认到", state.get("role_enter") is not None, state)
+    check("hostid 认到 1113", state.get("hostid") == "1113", state)
+    check("roleid 认到 26136501113", state.get("roleid") == "26136501113", state)
+    old_only = nl.parse_sdk_login_state(
+        "[2026/12/27 20:14:36][UniSDK] [netease] mpay login success", since
+    )
+    check("上一轮事件被 since 过滤掉", not old_only, old_only)
+
+
+def test_sdk_login_pending():
+    print("[31] sdk_login_pending：登录请求已发但没 roleEnter → 仍在登录/选服")
+    check("没有日志不算登录中", nl.sdk_login_pending({}) is False)
+    check("只有登录请求 → 登录中", nl.sdk_login_pending({"login_request": 1.0}) is True)
+    check("有 roleEnter → 登录已完成",
+          nl.sdk_login_pending({"login_request": 1.0, "role_enter": 2.0}) is False)
+    check("只有 roleEnter → 不算登录中",
+          nl.sdk_login_pending({"role_enter": 2.0}) is False)
+
+
 def test_wiring():
     print("[14] 默认配置与控制器接线")
     app = DEFAULT_APPS.get("Nshm") or {}
@@ -892,6 +1015,11 @@ def main():
     test_account_conflict_without_confirm()
     test_shell_low_memory_prompt()
     test_shell_low_memory_without_button()
+    test_start_page_server_pending_waits_sdk()
+    test_start_page_server_pending_timeout()
+    test_start_page_stuck_waits_before_fail()
+    test_sdk_login_state_parsing()
+    test_sdk_login_pending()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")

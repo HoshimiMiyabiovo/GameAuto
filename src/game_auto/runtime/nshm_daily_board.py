@@ -515,7 +515,14 @@ def plan_next_action(
 
 
 def _ensure_board(logger, hwnd, step, stop_check) -> Tuple[bool, str]:
-    """回到青崖书看板：主世界 → F1（已经在看板上就直接过）。"""
+    """回到青崖书看板：主世界 → F1（已经在看板上就直接过）。
+
+    已经在「游历 / 小镇」模块页时不能直接放行（2026-12-28 #1097）：`_open_qingyashu`
+    对「已在游历页」返回 True（游历子流程用），旧 `_ensure_board` 照单全收 → 游历
+    事件失败后停在游历页，主循环 30 轮全空转，100 进度 / 周活跃奖励 / 探域寻珍
+    全在游历地图上判失败。看板要的是青崖书**本页**：模块页按 ESC 退一层就是看板
+    （04 篇游历路径：游历页 → … → ESC 回看板）。
+    """
     y = common._youli()
     rect = y._rect(hwnd)
     if not rect:
@@ -523,9 +530,25 @@ def _ensure_board(logger, hwnd, step, stop_check) -> Tuple[bool, str]:
     ok, detail, _results = y._ensure_main_world(logger, hwnd, stop_check)
     if not ok:
         return False, f"起点不是可识别的界面：{detail}"
-    ok, detail, _results = y._open_qingyashu(logger, hwnd, step, stop_check, rect)
+    ok, detail, results = y._open_qingyashu(logger, hwnd, step, stop_check, rect)
     if not ok:
         return False, detail
+    if y._is_qingyashu_page(results):
+        return True, detail
+    if y._is_youli_page(results) or y._is_module_open(results, rect):
+        try:
+            timeout = float(step.get("step_timeout_sec") or y.DEFAULT_STEP_TIMEOUT_SEC)
+        except (TypeError, ValueError):
+            timeout = y.DEFAULT_STEP_TIMEOUT_SEC
+        y._press_escape(logger)
+        if not common._sleep(ACTION_COOLDOWN_SEC, stop_check):
+            return False, "用户停止"
+        ok, _results = y._wait_page(
+            logger, hwnd, y._is_qingyashu_page, stop_check, timeout, what="青崖书看板")
+        if not ok:
+            return False, f"停在游历/小镇页，ESC 一层后 {timeout:.0f}s 内没回到青崖书看板"
+        logger.info("%s 从游历/小镇页 ESC 一层回到青崖书看板", LOG_TAG)
+        return True, "ESC 从游历/小镇页回到青崖书看板"
     return True, detail
 
 

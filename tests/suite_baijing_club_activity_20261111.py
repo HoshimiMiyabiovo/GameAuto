@@ -27,7 +27,9 @@ A~E 节点顺序解锁，点节点 → 详情面板「开始收录」→ 编队�
      战斗目标横幅含「任务失败」但无「推荐」绝不误点（误报陷阱实锤两次）。
 [13] boss 面板判定（标题+面板独有词双证据；地图「已收录」条/战后总结页不匹配）
      + 「本期最高分贝」数值读取（label/数字拆条按同列取数）。
-[14] boss 战斗闸门与链路：重新降噪/快速降噪在场 → skipped；本期分数 ≥ 面板
+[14] boss 战斗闸门与链路：已打过 + 面板有快速降噪 → swept 扫荡（今日降噪分贝
+    0→正数才校准）；无快速降噪 → skipped；本期分数 ≥ 面板顶档 → skipped；正常链
+    fought；空编队弹窗确认后开打。
      阶梯实际顶档（当帧 OCR 读最高档，2026-12-13 #773 起不再写死 9000）
      → skipped；正常链 = 点标题开面板 → 开始降噪 → 编队页（「编队成员数量
      不足」弹窗点确认自动编队）→ 作战开始 → battle 直进 → 作战完成点空白 →
@@ -573,14 +575,16 @@ def boss_panel_frame():
     ]
 
 
-def boss_panel_done_frame():
-    """boss 面板战后帧：重新降噪/快速降噪在场 = 本期已打过。"""
+def boss_panel_done_frame(today="0"):
+    """boss 面板战后帧（12-27 实拍 + 11-14 转录）：重新降噪/快速降噪在场 + 今日降噪分贝。"""
     return [
         {"text": "不协和音·鱼叉将军", "confidence": 1.0, "center": (754, 695)},
         {"text": "重新降噪", "confidence": 1.0, "center": (1728, 944)},
         {"text": "快速降噪", "confidence": 1.0, "center": (1390, 945)},
         {"text": "本期最高分贝", "confidence": 1.0, "center": (1559, 580)},
         {"text": "19532", "confidence": 1.0, "center": (1561, 618)},
+        {"text": "今日降噪分贝", "confidence": 1.0, "center": (1766, 580)},
+        {"text": today, "confidence": 1.0, "center": (1768, 620)},
     ]
 
 
@@ -657,16 +661,46 @@ def test_boss_panel_and_score():
 
 def test_boss_fight_gate_and_chain():
     print("[14] boss 战斗闸门与链路")
-    # 闸门 1：重新降噪/快速降噪在场 → skipped（本期已打过）
-    with mock.patch.object(bd, "_echo_wait_map",
+    # 闸门 1：重新降噪/快速降噪在场 + 快速降噪按钮 → 不重打，点「快速降噪」扫荡
+    guarded, ratios = [], []
+    with _fake_bd_time(), \
+         mock.patch.object(bd, "_echo_wait_map",
+                           return_value=(True, map_frame(), "2026-12-01")), \
+         mock.patch.object(bd, "_ocr_best_match",
+                           return_value={"center": (837, 543), "text": "不协和音·鱼叉将军",
+                                         "confidence": 1.0}), \
+         mock.patch.object(bd, "_pyautogui_click_guarded",
+                           side_effect=lambda *a: guarded.append(a)), \
+         mock.patch.object(bd, "_click_ratio",
+                           side_effect=lambda lg, hw, ratio, label="":
+                               ratios.append(label) or True), \
+         mock.patch.object(bd, "_scene_results", side_effect=[
+             boss_panel_done_frame(),     # 开面板确认
+             boss_panel_done_frame(),     # 闸门读面板（开面板后再取一帧）
+             boss_result_frame(),         # 快速降噪结算页
+             boss_summary_frame(),        # 总结页
+             boss_panel_done_frame("19875"),  # 回面板：今日降噪分贝已更新
+         ]):
+        status, detail = bd._echo_boss_fight(logging_logger(), 1)
+    check("已打过 + 快速降噪 → swept（今日降噪分贝更新才校准）",
+          status == "swept" and "19875" in detail, (status, detail))
+    check("扫荡点的是 OCR「快速降噪」center", (1390, 945) in guarded, guarded)
+    check("结算页/总结页按 boss 战同款收口",
+          "回声猎区快速降噪结算页点空白" in ratios, ratios)
+
+    # 闸门 1b：已打过但面板没有快速降噪（只有重新降噪）→ skipped 只领奖励
+    no_quick = [it for it in boss_panel_done_frame() if it["text"] != "快速降噪"]
+    with _fake_bd_time(), \
+         mock.patch.object(bd, "_echo_wait_map",
                            return_value=(True, map_frame(), "2026-12-01")), \
          mock.patch.object(bd, "_ocr_best_match",
                            return_value={"center": (837, 543), "text": "不协和音·鱼叉将军",
                                          "confidence": 1.0}), \
          mock.patch.object(bd, "_pyautogui_click_guarded", side_effect=lambda *a: None), \
-         mock.patch.object(bd, "_scene_results", return_value=boss_panel_done_frame()):
+         mock.patch.object(bd, "_scene_results", return_value=no_quick):
         status, detail = bd._echo_boss_fight(logging_logger(), 1)
-    check("已打过 → skipped 只领奖励", status == "skipped" and "已打过" in detail, (status, detail))
+    check("已打过但无快速降噪 → skipped 只领奖励",
+          status == "skipped" and "已打过" in detail, (status, detail))
 
     # 闸门 2：本期最高分贝 ≥ 顶档 → skipped
     with mock.patch.object(bd, "_echo_wait_map",

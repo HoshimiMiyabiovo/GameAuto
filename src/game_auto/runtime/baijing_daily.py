@@ -3,7 +3,7 @@
 
 职责：①有猫零售「每日外勤赠礼」免费礼包领取（含防重复标记）；②
 process_task_list 按静态目录调度专项任务（handler 在 baijing_task_handlers）；
-③ run_baijing_daily_vision_flow 主入口（主界面→日常→俱乐部→零售→回主界面），
+③ run_baijing_daily_vision_flow 主入口（主界面→日常→俱乐部→零售→免费单抽→领取邮件→回主界面），
 baijing_flow.run_baijing_full_flow 的日常段就是它。
 
 2026-11-14 拆分后本文件只留**主流程胶水**；基础设施/场景恢复/任务列表/
@@ -64,6 +64,7 @@ from .baijing_task_handlers import (
 )
 from .baijing_echo import claim_club_daily_reward
 from .baijing_free_pull import run_baijing_free_pull
+from .baijing_mail import claim_daily_mail
 from .baijing_core import (
     _baijing_today_key,
     _focus_game_window,
@@ -678,6 +679,23 @@ def run_baijing_daily_vision_flow(  # noqa: C901
         extra=free_pull,
     )
 
+    # 7) 领取邮件（主界面左上角邮件图标 → 邮件面板 → 全部签收/签收 → 关闭面板）。
+    #    待签收态才点击，只点 OCR 命中的领取按钮（A 类领奖禁止比例盲点）；
+    #    失败证据在模块内带当帧 OCR 落库。
+    mail = {"status": "skipped", "claimed": False, "detail": "未执行", "returned_main": False}
+    if not _stopped(stop_check):
+        mail = claim_daily_mail(logger, hwnd, stop_check=stop_check)
+    else:
+        mail["detail"] = "用户停止"
+    _record_baijing_task(
+        logger,
+        "daily_mail",
+        "领取邮件",
+        mail["status"],
+        mail["detail"],
+        extra=mail,
+    )
+
     if _stopped(stop_check):
         _record_baijing_task(logger, "daily", "日常任务", "skipped", "用户停止")
         return False
@@ -694,6 +712,7 @@ def run_baijing_daily_vision_flow(  # noqa: C901
         "club_daily": club,
         "free_gift_pack": gift,
         "free_pull": free_pull,
+        "mail_claim": mail,
         "engine": "vision",
     }
     msg = (
@@ -743,7 +762,8 @@ def run_baijing_daily_vision_flow(  # noqa: C901
         )
     logger.info(
         '[白荆回廊·日常] 视觉版日常流程完成: %s 活跃度 %s/%s（领满线 %s） '
-        '周常领取=%s 叶脉联结领取=%s 免费礼包=%s(%s) 免费单抽=%s(%s) 回主界面=%s',
+        '周常领取=%s 叶脉联结领取=%s 免费礼包=%s(%s) 免费单抽=%s(%s) '
+        '领取邮件=%s(%s) 回主界面=%s',
         message,
         summary['activity_earned'],
         summary['activity_max'],
@@ -754,6 +774,8 @@ def run_baijing_daily_vision_flow(  # noqa: C901
         gift['detail'],
         free_pull['status'],
         free_pull['detail'],
+        mail['status'],
+        mail['detail'],
         back_ok,
     )
     return True

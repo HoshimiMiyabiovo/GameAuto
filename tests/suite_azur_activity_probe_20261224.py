@@ -78,6 +78,27 @@ def test_fused_ratio_block_reads():
     assert reading is not None and reading.current == 60
 
 
+def test_trailing_slash_numerator_reads_settled_value():
+    """2026-12-28 实机帧：OCR 把斜杠粘在分子上（"80/"）+ "/100" 独立一块。
+
+    旧判据只认纯数字分子，把 80 当噪音丢掉，只剩页签动画起始的 0，
+    日报因此误报「0/100」；这里锁住该形态与满值 100/ 都能读。
+    """
+    frame = [
+        _block("80/", 403, 985, conf=0.92),
+        _block("日活跃度", 474, 970),
+        _block("/100", 465, 993),
+        _block("15小时58分", 430, 1033),
+        _block("X", 616, 1029, conf=0.89),
+    ]
+    reading = probe_mod.parse_activity(frame, window_height=1079)
+    assert reading is not None and (reading.current, reading.total) == (80, 100)
+    for current in (0, 100):
+        frame[0] = _block(f"{current}/", 403, 985, conf=0.92)
+        reading = probe_mod.parse_activity(frame, window_height=1079)
+        assert reading is not None and reading.current == current
+
+
 def test_low_confidence_blocks_ignored():
     frame = [
         _block("60", 370, 990, conf=0.1),

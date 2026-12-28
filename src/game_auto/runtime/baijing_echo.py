@@ -214,6 +214,32 @@ ECHO_BOSS_FIGHT_TEXTS = ("开始降噪",)
 ECHO_BOSS_FIGHT_DONE_MARKS = ("重新降噪", "快速降噪")  # 在场 = 本期已打过，跳过战斗
 
 
+# 本期已打过后的每日扫荡：面板「快速降噪」按钮（OCR 定位，实测中心 (1390,945)，
+# 2026-12-27 实拍同一位置；禁盲点——点一下有每日次数代价）。点击后「今日降噪
+# 分贝」应从 0 → 正数，以此作为到账验证；已是正数 = 今日已降噪，幂等跳过。
+ECHO_BOSS_QUICK_TEXTS = ("快速降噪",)
+
+
+ECHO_BOSS_QUICK_REGION = (0.55, 0.78, 1.0, 1.0)
+
+
+ECHO_BOSS_QUICK_TIMEOUT = 120.0        # 扫荡收敛上限（含结算动画/弹窗）
+
+
+ECHO_BOSS_QUICK_VERIFY_SEC = 10.0      # 点完仍停面板时等数字刷新的时限，到点重点一次
+
+
+ECHO_BOSS_QUICK_CONFIRM_MAX = 2        # 快速降噪确认弹窗最多点两次（防反复弹窗死循环）
+
+
+# 页面左上「返回」：2026-12-27 UI 改版后文字中心约 x≈0.05（旧比例兜底 0.101
+# 已落到按钮外点不动），优先 OCR 精确「返回」；认不到才退回实测比例。
+ECHO_BACK_TEXTS = ("返回",)
+
+
+ECHO_BACK_REGION = (0.0, 0.0, 0.25, 0.12)
+
+
 # boss 图标比例（点标题只弹「已收录」条时点图标开面板；实测中心 (842,430)）
 ECHO_BOSS_ICON_FALLBACK = (0.439, 0.398)
 
@@ -823,29 +849,49 @@ def _echo_boss_panel_confirmed(items: List[Dict]) -> bool:
 
 
 
-def _echo_read_top_score(items: List[Dict]) -> Optional[int]:
-    """读 boss 面板「本期最高分贝」数值；读不到返回 None（调用方按开打处理）。
+def _echo_read_score_value(items: List[Dict], label: str) -> Optional[int]:
+    """读 boss 面板某个分贝字段（label 下方的纯数字）；读不到返回 None。
 
     实测 label 与数字常被 OCR 拆成两条（label (1559,580) / 数字 (1561,618)，
     同列 dy≈38）：先试 label 自带数字，再找 label 正下方 20~90px 的纯数字条目。
+    面板上「本期最高分贝」「今日降噪分贝」两列并排（实测 x≈1559 / 1766），
+    同排两个数值相隔 ~200px：按 |dx| 取最近者并限 ≤80，防读串到隔壁列。
+    千分位逗号（19,532）OCR 偶尔出现，先去掉再判纯数字。
     """
     for it in items or []:
         text = str(it.get("text") or "")
-        if "本期最高分贝" not in text:
+        if label not in text:
             continue
-        m = re.search(r"本期最高分贝\D*(\d+)", text)
+        m = re.search(label + r"\D*(\d+)", text)
         if m:
             return int(m.group(1))
         tx, ty = it.get("center") or (0, 0)
+        best: Optional[Tuple[int, int]] = None
         for it2 in items or []:
-            t2 = _normalize_text(str(it2.get("text") or ""))
+            t2 = _normalize_text(str(it2.get("text") or "")).replace(",", "").replace("，", "")
             if not t2.isdigit():
                 continue
             cx, cy = it2.get("center") or (0, 0)
             if abs(cx - tx) <= 80 and 20 <= cy - ty <= 90:
-                return int(t2)
-        return None
+                dx = abs(cx - tx)
+                if best is None or dx < best[0]:
+                    best = (dx, int(t2))
+        return best[1] if best is not None else None
     return None
+
+
+
+
+def _echo_read_top_score(items: List[Dict]) -> Optional[int]:
+    """读 boss 面板「本期最高分贝」数值；读不到返回 None（调用方按开打处理）。"""
+    return _echo_read_score_value(items, "本期最高分贝")
+
+
+
+
+def _echo_read_today_score(items: List[Dict]) -> Optional[int]:
+    """读 boss 面板「今日降噪分贝」数值；读不到返回 None（调用方按未降噪尝试扫荡）。"""
+    return _echo_read_score_value(items, "今日降噪分贝")
 
 
 
@@ -928,6 +974,29 @@ def _echo_boss_open_panel(logger: logging.Logger, hwnd, stop_check=None) -> bool
 
 
 
+def _echo_click_back(logger: logging.Logger, hwnd, items=None, label="返回") -> bool:
+    """点页面左上「返回」：当帧 OCR 精确命中「返回」优先，认不到才用实测比例兜底。
+
+    2026-12-27 实拍：boss 面板「返回」已被 UI 改到最左（x≈0.05），旧比例兜底
+    0.101 落在按钮外 → 阶梯领完回不去地图、左下分贝奖励整段跳过还报了 failed。
+    OCR 命中返回 True；走比例兜底返回 False。
+    """
+    if items is None:
+        items = _scene_results(logger, hwnd)
+    hit = _pick_result(
+        logger, hwnd, items, ECHO_BACK_TEXTS,
+        frac_region=ECHO_BACK_REGION, min_conf=0.55, exact_only=True,
+    )
+    if hit:
+        _pyautogui_click_guarded(*hit["center"])
+        logger.info('[白荆回廊·俱乐部] 回声猎区：OCR 命中「返回」→ %s @ %s', label, hit['center'])
+        return True
+    _click_ratio(logger, hwnd, ECHO_BOSS_BACK_FALLBACK, label)
+    return False
+
+
+
+
 def _echo_boss_wait_settled(
     logger: logging.Logger, hwnd, stop_check, deadline: float
 ) -> Tuple[bool, str, List[Dict]]:
@@ -966,7 +1035,7 @@ def _echo_boss_wait_settled(
                 return (False, '用户停止', last_items)
             continue
         if any("出战队伍" in t for t in texts if t):
-            _click_ratio(logger, hwnd, ECHO_BOSS_BACK_FALLBACK, "回声猎区 boss 总结页点返回")
+            _echo_click_back(logger, hwnd, items, "回声猎区 boss 总结页点返回")
             if not _sleep(2.0, stop_check):
                 return (False, '用户停止', last_items)
             continue
@@ -1022,17 +1091,185 @@ def _echo_confirm_autoteam(logger: logging.Logger, hwnd, items: List[Dict]) -> N
 
 
 
+def _echo_boss_quick_sweep(  # noqa: C901
+    logger: logging.Logger, hwnd, items: List[Dict], stop_check=None
+) -> Tuple[str, str]:
+    """本期已打过后的每日扫荡：面板有「快速降噪」→ 点它 → 收敛 → 今日分贝到账验证。
+
+    2026-12-27 用户实拍：boss 面板「已完成」+「快速降噪/重新降噪」在场、
+    「今日降噪分贝 0」——旧闸门把「快速降噪」在场直接当「本期已打过，只领奖励」
+    返回 skipped，结果扫荡一次都不点。新口径：闸门照旧不重打计分战，但：
+    - 今日降噪分贝已是正数 → 今日已降噪，幂等跳过（不重复耗次数）；
+    - 面板有「快速降噪」→ OCR 定位点击（禁比例盲点），确认弹窗（确认/确定 +
+      取消 同帧，或 确认 + 降噪 文案）点「确认」，结算/总结/奖励浮层按 boss
+      战同款收口，最后读「今日降噪分贝」> 0 才算到账；
+    - 点完 10s 仍停在原面板且分贝还是 0 → 按当帧重新定位又点一次（只一次）；
+      仍 0 或读不到 → 落 flow_failures 证据、报 failed，不假成功；
+    - 面板没有「快速降噪」（只有重新降噪）→ 按已打过跳过只领奖励。
+    返回 (status, detail)，status ∈ swept / skipped / failed。
+    """
+    from .baijing_fitting import P_RESULT_CONTINUE  # 延迟导入：fitting 懒引用本模块，防环
+
+    today_before = _echo_read_today_score(items)
+    if today_before is not None and today_before > 0:
+        logger.info(
+            '[白荆回廊·俱乐部] 回声猎区 boss：今日降噪分贝 %s 已完成，跳过快速降噪', today_before
+        )
+        return "skipped", f"boss：本期已打过，今日降噪分贝 {today_before}（今日已降噪）"
+    btn = _pick_result(
+        logger, hwnd, items, ECHO_BOSS_QUICK_TEXTS,
+        frac_region=ECHO_BOSS_QUICK_REGION, min_conf=0.55, exact_only=True,
+    )
+    if not btn:
+        logger.info("[白荆回廊·俱乐部] 回声猎区 boss：本期已打过（面板无「快速降噪」按钮），只领奖励")
+        return "skipped", "boss：本期已打过（无快速降噪可点），只领奖励"
+    _pyautogui_click_guarded(*btn["center"])
+    logger.info('[白荆回廊·俱乐部] 回声猎区 boss：点击「快速降噪」@ %s', btn['center'])
+    if not _sleep(2.0, stop_check):
+        return "failed", "boss：用户停止"
+    deadline = time.time() + ECHO_BOSS_QUICK_TIMEOUT
+    verify_deadline = time.time() + ECHO_BOSS_QUICK_VERIFY_SEC
+    panel_verify_deadline: Optional[float] = None
+    retried = False
+    left_panel = False
+    confirm_clicks = 0
+    last_items: List[Dict] = items
+    while time.time() < deadline:
+        if _stopped(stop_check):
+            return "failed", "boss：用户停止"
+        items = _scene_results(logger, hwnd)
+        last_items = items
+        texts = [_normalize_text(str(it.get("text") or "")) for it in items or []]
+        on_panel = _echo_boss_panel_confirmed(items)
+        on_map = _echo_map_confirmed(items)
+        # 确认框：确认/确定 按钮在弹窗区，同帧有「取消」或「降噪」文案才认（防误点正文）
+        confirm = _pick_result(
+            logger, hwnd, items, ("确认", "确定"),
+            frac_region=(0.35, 0.35, 0.95, 0.9), min_conf=0.6, exact_only=True,
+        )
+        if confirm and confirm_clicks < ECHO_BOSS_QUICK_CONFIRM_MAX:
+            cancel = _pick_result(
+                logger, hwnd, items, ("取消",),
+                frac_region=(0.35, 0.35, 0.95, 0.9), min_conf=0.6, exact_only=True,
+            )
+            if cancel or any("降噪" in t for t in texts if t):
+                _pyautogui_click_guarded(*confirm["center"])
+                confirm_clicks += 1
+                logger.info(
+                    '[白荆回廊·俱乐部] 回声猎区 boss：快速降噪确认框 → 点「确认」@ %s',
+                    confirm['center'],
+                )
+                if not _sleep(1.5, stop_check):
+                    return "failed", "boss：用户停止"
+                continue
+        if _echo_result_frame(items) or _echo_defeat_frame(items) or any(
+            "作战完成" in t for t in texts if t
+        ):
+            left_panel = True
+            _click_ratio(logger, hwnd, P_RESULT_CONTINUE, "回声猎区快速降噪结算页点空白")
+            if not _sleep(2.0, stop_check):
+                return "failed", "boss：用户停止"
+            continue
+        if any("出战队伍" in t for t in texts if t):
+            left_panel = True
+            _echo_click_back(logger, hwnd, items, "回声猎区快速降噪总结页点返回")
+            if not _sleep(2.0, stop_check):
+                return "failed", "boss：用户停止"
+            continue
+        if any("新物品已存入" in t for t in texts if t):
+            _click_ratio(logger, hwnd, P_RESULT_CONTINUE, "回声猎区快速降噪奖励浮层点空白")
+            if not _sleep(1.5, stop_check):
+                return "failed", "boss：用户停止"
+            continue
+        cont = next(
+            (it for it in items or [] if "点击屏幕继续" in str(it.get("text") or "")),
+            None,
+        )
+        if cont:
+            _pyautogui_click_guarded(*cont["center"])
+            if not _sleep(1.5, stop_check):
+                return "failed", "boss：用户停止"
+            continue
+        if on_map:
+            left_panel = True
+            # 扫荡直接回地图：重开 boss 面板才能读今日降噪分贝验证
+            if not _echo_boss_open_panel(logger, hwnd, stop_check):
+                reason = "boss：快速降噪后回到地图，但重开 boss 面板失败（无法验证到账）"
+                _record_step_failure(
+                    logger, hwnd, "俱乐部回声猎区:boss快速降噪", reason, ocr_results=last_items
+                )
+                return "failed", reason
+            items = _scene_results(logger, hwnd)
+            last_items = items
+            cur = _echo_read_today_score(items)
+            if cur is not None and cur > 0:
+                logger.info(
+                    '[白荆回廊·俱乐部] 回声猎区 boss：快速降噪完成，今日降噪分贝 %s（原 %s）',
+                    cur, today_before,
+                )
+                return "swept", f"boss：本期已打过，快速降噪完成（今日降噪分贝 {cur}）"
+            panel_verify_deadline = time.time() + ECHO_BOSS_QUICK_VERIFY_SEC
+            if not _sleep(1.0, stop_check):
+                return "failed", "boss：用户停止"
+            continue
+        if on_panel:
+            cur = _echo_read_today_score(items)
+            if cur is not None and cur > 0:
+                logger.info(
+                    '[白荆回廊·俱乐部] 回声猎区 boss：快速降噪完成，今日降噪分贝 %s（原 %s）',
+                    cur, today_before,
+                )
+                return "swept", f"boss：本期已打过，快速降噪完成（今日降噪分贝 {cur}）"
+            now = time.time()
+            if left_panel:
+                if panel_verify_deadline is None:
+                    panel_verify_deadline = now + ECHO_BOSS_QUICK_VERIFY_SEC
+                if now >= panel_verify_deadline:
+                    break
+            elif now >= verify_deadline:
+                if retried:
+                    break
+                retried = True
+                btn2 = _pick_result(
+                    logger, hwnd, items, ECHO_BOSS_QUICK_TEXTS,
+                    frac_region=ECHO_BOSS_QUICK_REGION, min_conf=0.55, exact_only=True,
+                )
+                if not btn2:
+                    break
+                _pyautogui_click_guarded(*btn2["center"])
+                logger.warning(
+                    '[白荆回廊·俱乐部] 回声猎区 boss：点「快速降噪」%.0fs 后今日降噪分贝仍为 %s，'
+                    '按当帧重新定位再点一次 @ %s',
+                    ECHO_BOSS_QUICK_VERIFY_SEC, cur, btn2['center'],
+                )
+                verify_deadline = now + ECHO_BOSS_QUICK_VERIFY_SEC
+                if not _sleep(1.5, stop_check):
+                    return "failed", "boss：用户停止"
+                continue
+        if not _sleep(1.0, stop_check):
+            return "failed", "boss：用户停止"
+    cur_end = _echo_read_today_score(last_items)
+    reason = f"boss：已点「快速降噪」但今日降噪分贝未更新（点击前 {today_before}，末帧 {cur_end}）"
+    _record_step_failure(
+        logger, hwnd, "俱乐部回声猎区:boss快速降噪", reason, ocr_results=last_items
+    )
+    return "failed", reason
+
+
+
+
 def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str, str]:  # noqa: C901
     """中央 boss 计分战：地图 → boss 面板 → 战斗闸门 → 开始降噪 → 收敛。
 
     战斗闸门（计分战无重复收益，别天天白打）：面板出现「重新降噪/快速降噪」
-    （本期已打过）或「本期最高分贝」≥ 面板左侧阶梯实际顶档 → 跳过战斗只领奖励；
-    重置期后分数归零闸门自动重开。顶档从当帧 OCR 读（11 月 9000 / 12 月 60000，
-    见 #773），读不到足够档位就不启用分数闸门、按开打处理。编队页可能为空 →
-    「编队成员数量不足，是否自动编队？」弹窗点「确认」（OCR 精确匹配 + 比例
-    兜底）后重等编队页；该弹窗也可能在点「作战开始」之后才弹（2026-12-13
-    实锤），开打等待里同样兜住。返回 (status, detail)，status ∈ fought /
-    skipped / failed。
+    （本期已打过）→ 不重打计分战，但面板有「快速降噪」时做每日扫荡
+    （`_echo_boss_quick_sweep`，swept）再领奖励；或「本期最高分贝」≥ 面板左侧
+    阶梯实际顶档 → 跳过战斗只领奖励；重置期后分数闸门自动重开。顶档从当帧
+    OCR 读（11 月 9000 / 12 月 60000，见 #773），读不到足够档位就不启用分数
+    闸门、按开打处理。编队页可能为空 → 「编队成员数量不足，是否自动编队？」
+    弹窗点「确认」（OCR 精确匹配 + 比例兜底）后重等编队页；该弹窗也可能在点
+    「作战开始」之后才弹（2026-12-13 实锤），开打等待里同样兜住。返回
+    (status, detail)，status ∈ fought / swept / skipped / failed。
     """
     from .baijing_fitting import (  # 延迟导入：fitting 懒引用本模块，防环
         _click,
@@ -1057,8 +1294,8 @@ def _echo_boss_fight(logger: logging.Logger, hwnd, stop_check=None) -> Tuple[str
     items = _scene_results(logger, hwnd)
     texts = [_normalize_text(str(it.get("text") or "")) for it in items]
     if any(m in t for t in texts for m in ECHO_BOSS_FIGHT_DONE_MARKS):
-        logger.info("[白荆回廊·俱乐部] 回声猎区 boss：本期已打过（重新降噪/快速降噪在场）")
-        return "skipped", "boss：本期已打过，只领奖励"
+        logger.info("[白荆回廊·俱乐部] 回声猎区 boss：本期已打过（重新降噪/快速降噪在场）→ 快速降噪/只领奖励")
+        return _echo_boss_quick_sweep(logger, hwnd, items, stop_check)
     top = _echo_read_top_score(items)
     tiers = _echo_read_ladder_tiers(
         items, _abs_region(hwnd, ECHO_BOSS_LADDER_AMOUNT_REGION)
@@ -1329,26 +1566,28 @@ def _echo_map_rewards_claim(logger: logging.Logger, hwnd, stop_check=None) -> Tu
 
 
 def _echo_boss_and_map_rewards(logger: logging.Logger, hwnd, stop_check=None) -> Dict:
-    """boss 计分战（闸门跳过）→ 个人声量阶梯领取 → 地图左下分贝奖励。
+    """boss 计分战（闸门跳过时先「快速降噪」扫荡）→ 个人声量阶梯领取 → 地图左下分贝奖励。
 
     节点链之后执行（口径：abcde → boss → boss 页左侧奖励 → 左下角奖励）。
     boss/领奖失败不连坐节点链结果，分支层挂 result["boss"] 单独呈现；闸门
-    决定打不打（本期分数达标/已打过 → 只领奖励），重置期后自动重开战斗。
+    决定打不打（本期分数达标/已打过 → 只领奖励；已打过且面板有「快速降噪」
+    → 每日扫荡一次，swept=true），重置期后自动重开战斗。
     """
-    out: Dict = {"status": "skipped", "detail": "", "fought": False, "claims": ""}
+    out: Dict = {"status": "skipped", "detail": "", "fought": False, "swept": False, "claims": ""}
     if _stopped(stop_check):
         out["detail"] = "用户停止"
         return out
     parts: List[str] = []
     fight_status, fight_detail = _echo_boss_fight(logger, hwnd, stop_check)
     out["fought"] = fight_status == "fought"
+    out["swept"] = fight_status == "swept"
     parts.append(fight_detail)
     if fight_status == "failed":
         out["status"] = "failed"
         # 失败恢复：尝试一次「返回」回地图（boss 面板/总结页的退出路径），
         # 让后面的地图奖励领取还有机会执行
         if not _echo_map_confirmed(_scene_results(logger, hwnd)):
-            _click_ratio(logger, hwnd, ECHO_BOSS_BACK_FALLBACK, "boss 失败后尝试返回")
+            _echo_click_back(logger, hwnd, None, "boss 失败后尝试返回")
             if not _sleep(2.0, stop_check):
                 out['detail'] = '用户停止'
                 return out
@@ -1363,14 +1602,22 @@ def _echo_boss_and_map_rewards(logger: logging.Logger, hwnd, stop_check=None) ->
         claimed, claim_detail = _echo_boss_claim_ladder(logger, hwnd, stop_check)
     parts.append(claim_detail)
     out["claims"] = claim_detail
-    # 回地图领左下「猎区累计分贝奖励」
+    # 回地图领左下「猎区累计分贝奖励」。返回优先 OCR「返回」（12-27 UI 改版后旧比例
+    # 兜底点空），点完轮询等地图双证据，一次不中再补点一次。
     map_ok = False
-    if not _echo_map_confirmed(_scene_results(logger, hwnd)):
-        _click_ratio(logger, hwnd, ECHO_BOSS_BACK_FALLBACK, "boss 面板返回猎区地图")
-        if not _sleep(2.0, stop_check):
+    back_ok = _echo_map_confirmed(_scene_results(logger, hwnd))
+    for attempt in range(2):
+        if back_ok:
+            break
+        _echo_click_back(
+            logger, hwnd, None,
+            "boss 面板返回猎区地图" if attempt == 0 else "boss 面板返回猎区地图(补点)",
+        )
+        back_ok, _m_items, _m_exp = _echo_wait_map(logger, hwnd, stop_check, timeout=8.0)
+        if _stopped(stop_check):
             out['detail'] = '用户停止'
             return out
-    if _echo_map_confirmed(_scene_results(logger, hwnd)):
+    if back_ok:
         map_ok, map_detail = _echo_map_rewards_claim(logger, hwnd, stop_check)
         parts.append(map_detail)
     else:
@@ -1378,7 +1625,7 @@ def _echo_boss_and_map_rewards(logger: logging.Logger, hwnd, stop_check=None) ->
     if fight_status != "failed" and not map_ok:
         out["status"] = "failed"
     if out["status"] != "failed":
-        out["status"] = "success" if (out["fought"] or claimed or map_ok) else "skipped"
+        out["status"] = "success" if (out["fought"] or out["swept"] or claimed or map_ok) else "skipped"
     out["detail"] = "；".join(p for p in parts if p)
     return out
 

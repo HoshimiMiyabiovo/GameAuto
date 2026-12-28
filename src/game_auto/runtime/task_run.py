@@ -300,11 +300,19 @@ class BetterGIStallMonitor:
 
 
 class CompletionLogMonitor:
-    """完成标记日志监控适配器（无限暖暖奇想盒）：自带后台线程，不参与 poll。
+    """完成标记日志监控适配器（无限暖暖奇想盒 / ok 系脚本）：自带后台线程。
 
     stop 前先等一小段任务摘要（`wait_for_task_results`），否则子流程行会丢——
     与旧批次层 finally 的 3.5s 口径一致。
+
+    poll：raw 若声明 `restart_requested_event`（OkScriptErrorMonitor 判定「报错后
+    停滞」、要求终止脚本与游戏以便重试），返回原因让 `_monitor_game` 立刻走提前
+    结束分支并统一清进程；完成标记已置位时返回 None（脚本已完成，不做停滞收口）。
+    无限暖暖的 FileCompletionMonitor 没有该事件，poll 恒为 None。
     """
+
+    end_reason = "ok_script_stall"
+    label = "脚本报错后停滞"
 
     def __init__(self, raw: Any, *, settle_timeout: float = 3.5):
         self.raw = raw
@@ -314,7 +322,13 @@ class CompletionLogMonitor:
         return True
 
     def poll(self) -> Optional[str]:
-        return None
+        event = getattr(self.raw, "restart_requested_event", None)
+        if event is None or not event.is_set():
+            return None
+        completed = getattr(self.raw, "completed_event", None)
+        if completed is not None and completed.is_set():
+            return None
+        return str(getattr(self.raw, "failure_reason", "") or "脚本报错后停滞")
 
     def stop(self) -> None:
         wait = getattr(self.raw, "wait_for_task_results", None)

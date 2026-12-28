@@ -239,7 +239,7 @@
 | `zzz_one_dragon.py` | 332 | 绝区零 OneDragon（YAML） |
 | `ok_ap.py` | 65 | 蓝色星原 ok-ap |
 | `ok_hna.py` | 74 | 因缘精灵 ok-hna |
-| `ok_sp.py` | 160 | 白银之城 ok-sp（一条龙 + 历练） |
+| `ok_sp.py` | 302 | 白银之城 ok-sp（一条龙 + 历练） |
 
 ## 9. `ui/` 界面
 

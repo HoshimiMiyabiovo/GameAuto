@@ -319,11 +319,17 @@ HusWindow {
     }
 
     // ── Global notification overlay ───────────────────────────────
+    // 必须给出非零尺寸（铺满标题栏下方的内容区）：HusNotification 内部按
+    // control.width 算通知宽度（Math.min(300, width - padding)）。只写 top/right
+    // 锚点时 Item 宽高为 0 → 内层 RowLayout 宽 -24、内容 clip 掉，所有 toast
+    // 都不可见（2026-12-27 用户实报「点了没反应」）。
     HusNotification {
         id: globalNotification
-        anchors.top: parent.top
+        anchors.top: mainWindow.captionBar.bottom
+        anchors.left: parent.left
         anchors.right: parent.right
-        anchors.margins: 20
+        anchors.bottom: parent.bottom
+        position: HusNotification.Position_TopRight
         z: 999
     }
 

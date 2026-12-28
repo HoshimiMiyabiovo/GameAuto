@@ -3,8 +3,9 @@
 异环的专属口径都收在本模块：
 - 默认配置（post_launch_ensure_main / post_launch_ocr_flow / 更新预算）
 - 日常日志缺失时的「游戏内每日」占位
-- 与塔吉多社区任务合并（保留 BBS 签到，丢弃游戏签到）
-- 活跃度满 100 时复核保持原判
+- 与塔吉多社区任务合并（保留 BBS 签到，丢弃游戏签到、
+  活跃度以 ok-nte 日志 F1 面板 OCR 读数为准并丢弃 roleHome stale 行）
+- 活跃度按 ok-nte 日志读数判定（塔吉多 dayvalue 仅展示）
 - 更新中快速跳过（ok-nte 日志更新行 + 官方维护窗口）
 """
 
@@ -117,12 +118,18 @@ def merge_daily_log(bridge, game, data, tool_name, game_key):
 
     历史 bug：过滤条件写成"endswith(签到)"，把 BBS 签到（+80 金币）和异环签到
     也误删，导致签到行只剩兜底文案。这里只丢「游戏签到」这一项。
+
+    2026-12-28 起：ok-nte 日志里带 F1 活动面板 OCR 读到的「活跃度」（实时值），
+    有这行时以日志为准，丢掉库里塔吉多 roleHome 的 stale 活跃度行；进度百分比
+    同步改用活跃度读数，避免卡片已完成却显示脚本子任务比例（3/7=42%）。
     """
     existing_tasks = list(game.get("tasks") or [])
     ok_nte_tasks = list(data.get("tasks") or [])
+    log_activity = _nte_log_activity(ok_nte_tasks)
     kept = [
         t for t in existing_tasks
         if str(t.get("task_name", "")) != "游戏签到"
+        and not (log_activity is not None and str(t.get("task_name", "")) == "活跃度")
     ]
     community_done = all(t.get("status") == "success" for t in kept) if kept else True
     game["tasks"] = list(kept) + ok_nte_tasks
@@ -131,12 +138,32 @@ def merge_daily_log(bridge, game, data, tool_name, game_key):
     if data.get("errors"):
         game["errors"] = (game.get("errors") or []) + list(data.get("errors"))
     game["nickname"] = data.get("nickname", game.get("nickname", ""))
-    game["progress_percent"] = data.get("progress_percent", game.get("progress_percent"))
+    if log_activity is not None:
+        current, total = log_activity
+        game["progress_percent"] = min(max(int(current / total * 100), 0), 100) if total > 0 else 0
+        game["progress_source"] = "real"
+    else:
+        game["progress_percent"] = data.get("progress_percent", game.get("progress_percent"))
     from .base import LOGGER
 
     LOGGER.info(
         "[Bridge] 异环：合并 ok-nte 游戏内进度(%d 项) + 社区任务(%d 项)，成功=%s",
         len(ok_nte_tasks), len(kept), game["is_all_success"])
+
+
+def _nte_log_activity(tasks):
+    """从 ok-nte 日志任务里取「活跃度」的 (current, total)；没有/非法返回 None。"""
+    for t in tasks or []:
+        if str(t.get("task_name") or t.get("task_key") or "") != "活跃度":
+            continue
+        extra = t.get("extra") if isinstance(t.get("extra"), dict) else {}
+        try:
+            current = int(extra.get("current"))
+            total = int(extra.get("total"))
+        except (TypeError, ValueError):
+            return None
+        return (current, total) if total > 0 else None
+    return None
 
 
 def augment_verify(data, load_api_tasks, logger):
