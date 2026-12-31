@@ -20,6 +20,13 @@
   复选框并入词框、有时不并，文本左缘相对方块的位置本身就不固定，只有
   像素检测可靠。定位不到复选框时整步失败，绝不盲点行体（文字区点击只会
   选中行，不会改变勾选）。点击后复核允许 ≤3 次截屏重试，吸收重绘延迟。
+- 登录失败自动重试（2026-12-31，XM 实跑 #1126）：XM 点「登录」后还要登录
+  游戏服务器，服务器/网络抖动会在脚本右下日志面板打「游戏服务器登录失败！」并
+  停在登录页——任务清单为空，限时活动行自然找不到，旧逻辑四轮滚空表后整步失败。
+  现在清单同步开始前（以及某轮滚完整表仍无行时）先 OCR 找失败标记，命中就再点
+  OCR 定位到的「登录」按钮，等 `login_retry_wait_sec` 秒后复查；最多点
+  `login_retry_attempts` 次（未配该键 = 关闭，CJ 等其它清单同步流程零变化）。
+  见 `_recover_login_failure`；XM 流程已配 3 次。
 - 滚动：鼠标必须先移到列表上（pyautogui.scroll 在当前鼠标位置生效，
   停在标签栏上等于白滚）；Qt 列表**不响应内容拖动**（会变成选中行）。
   pyautogui.scroll 的 dwData 走 WM_MOUSEWHEEL 有符号 16 位，单次不要超过 ±250；
@@ -374,6 +381,137 @@ def _click_tab(
     return True, f"已点击标签 {tab_name}"
 
 
+# 登录失败标记（`_norm_text` 去空白后做子串匹配）：XM 日志面板原文
+# 「[07:39:41]:游戏服务器登录失败！」「[Flash] 服务器登录失败」都命中。
+DEFAULT_LOGIN_FAIL_TEXTS = ("服务器登录失败",)
+
+
+def _find_login_fail_text(
+    results: List[Dict], fail_texts: Tuple[str, ...]
+) -> Optional[str]:
+    """当帧 OCR 是否出现登录失败标记（命中返回原文，否则 None）。"""
+    for item in results or []:
+        text = _norm_text(str(item.get("text", "")))
+        for marker in fail_texts:
+            if marker and marker in text:
+                return str(item.get("text", ""))
+    return None
+
+
+def _find_login_button(results: List[Dict], button_text: str) -> Optional[Dict]:
+    """OCR 定位「登录」按钮：优先整词相等，其次包含且取最靠上的一处。"""
+    key = _norm_text(button_text)
+    if not key:
+        return None
+    exact: List[Dict] = []
+    partial: List[Dict] = []
+    for item in results or []:
+        text = _norm_text(str(item.get("text", "")))
+        if not text:
+            continue
+        # 日志面板的失败行原文也带「登录」二字（「游戏服务器登录失败！」），
+        # 绝不能把日志行当真按钮点；只认整词相等或仅多 1~2 字的短标签。
+        if "失败" in text:
+            continue
+        if text == key:
+            exact.append(item)
+        elif key in text and len(text) <= len(key) + 2:
+            partial.append(item)
+    pool = exact or partial
+    if not pool:
+        return None
+    try:
+        return min(pool, key=lambda r: float(r["center"][1]))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return pool[0]
+
+
+def _recover_login_failure(
+    logger: logging.Logger,
+    hwnd: int,
+    step: Dict[str, Any],
+    stop_check: Optional[Callable[[], bool]],
+) -> Tuple[bool, str]:
+    """XM 登录失败时再点「登录」重试，返回 (ok, 失败/停止说明)。
+
+    配置（未配 `login_retry_attempts` 或 <=0 = 关闭，不产生任何 OCR 扫描）：
+    - `login_retry_attempts`：最多再点几次「登录」；
+    - `login_button_text`：登录按钮文字（默认「登录」）；
+    - `login_fail_texts`：失败标记列表（默认 `DEFAULT_LOGIN_FAIL_TEXTS`）；
+    - `login_retry_wait_sec`：点完登录后等待结果刷新的秒数（默认 20）。
+
+    判定口径：OCR 看到失败标记 → 点 OCR 定位到的登录按钮 → 等待 → 复查；
+    失败标记消失即放行交给后续清单扫描（清单是否齐全仍由滚表复核说了算）。
+    重试用尽仍见失败标记 → 明确失败「已重试点击登录 N 次仍未登录成功」，
+    不再盲点 Unity 标签白滚四轮空表。
+    """
+    try:
+        attempts = max(0, int(step.get("login_retry_attempts", 0) or 0))
+    except (TypeError, ValueError):
+        attempts = 0
+    if attempts <= 0:
+        return True, ""
+    button_text = str(step.get("login_button_text") or "登录")
+    raw_fail = step.get("login_fail_texts")
+    if isinstance(raw_fail, (list, tuple)):
+        fail_texts = tuple(
+            _norm_text(str(x)) for x in raw_fail if str(x).strip()
+        )
+    elif raw_fail:
+        fail_texts = (_norm_text(str(raw_fail)),)
+    else:
+        fail_texts = tuple(_norm_text(x) for x in DEFAULT_LOGIN_FAIL_TEXTS)
+    if not fail_texts:
+        fail_texts = tuple(_norm_text(x) for x in DEFAULT_LOGIN_FAIL_TEXTS)
+    try:
+        wait_sec = max(0.0, float(step.get("login_retry_wait_sec", 20)))
+    except (TypeError, ValueError):
+        wait_sec = 20.0
+
+    from .foreground_flow_runner import _pyautogui_click_guarded
+
+    for retry in range(attempts + 1):
+        if stop_check and stop_check():
+            return False, "用户停止"
+        results, _shot, _region = _ocr_scan(logger, hwnd=hwnd)
+        fail_text = _find_login_fail_text(results, fail_texts)
+        if not fail_text:
+            return True, ""
+        if retry >= attempts:
+            return False, (
+                f"游戏服务器登录失败（已重试点击「{button_text}」{attempts} 次"
+                "仍未登录成功）——未点击开始"
+            )
+        target = _find_login_button(results, button_text)
+        if target is None:
+            return False, (
+                f"游戏服务器登录失败，但未找到「{button_text}」按钮（OCR 无匹配）"
+                "——未点击开始"
+            )
+        logger.warning(
+            "[清单同步] 检测到登录失败「%s」，点击「%s」@ %s 重试（第 %d/%d 次）",
+            fail_text, target.get("text", button_text), target.get("center"),
+            retry + 1, attempts,
+        )
+        try:
+            _pyautogui_click_guarded(
+                int(target["center"][0]), int(target["center"][1])
+            )
+        except Exception as exc:  # noqa: BLE001 - 点击异常按本次重试失败处理
+            logger.warning("[清单同步] 点击「%s」失败: %s", button_text, exc)
+            return False, (
+                f"游戏服务器登录失败，重试点击「{button_text}」时出错: {exc}"
+                "——未点击开始"
+            )
+        if not _wait_seconds(wait_sec, stop_check):
+            return False, "用户停止"
+        logger.info(
+            "[清单同步] 已点击「%s」并等待 %.0fs，复查登录结果",
+            target.get("text", button_text), wait_sec,
+        )
+    return True, ""
+
+
 def sync_checklist(  # noqa: C901
     *,
     logger: logging.Logger,
@@ -412,6 +550,9 @@ def sync_checklist(  # noqa: C901
             "[清单同步] 等待 %.0fs 让脚本界面就绪（登录后 UI 可能仍在忙）", pre_wait)
         if not _wait_seconds(pre_wait, stop_check):
             return False, "用户停止"
+    login_ok, login_msg = _recover_login_failure(logger, hwnd, step, stop_check)
+    if not login_ok:
+        return False, login_msg
     attempts = max(1, int(step.get("tab_click_attempts", 4) or 4))
     raw_settles = step.get("tab_settle_secs")
     settles: Optional[Tuple[float, ...]] = None
@@ -546,6 +687,12 @@ def sync_checklist(  # noqa: C901
                 "[清单同步] 第 %d/%d 次点击标签 %s 并滚动整份清单后仍未出现「%s」任务行",
                 attempt, attempts, tab_name, row_prefix,
             )
+            # 慢登录失败：开局没看到失败文字、滚完才发现登录没成功——重试点登录后再滚
+            login_ok, login_msg = _recover_login_failure(
+                logger, hwnd, step, stop_check
+            )
+            if not login_ok:
+                return False, login_msg
             continue
         if not reached_bottom:
             return False, f"扫描未完成（{rounds} 轮，未到列表底部）——请检查窗口状态后重试"

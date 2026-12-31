@@ -69,6 +69,7 @@ BUILTIN_ACTIONS: Tuple[str, ...] = (
     "astudio_claim_daily",
     "dumate_claim_daily",
     "lingxi_claim_daily",
+    "wpslingxi_claim_daily",
     "scnet_claim_daily",
     "raccoon_claim_daily",
     "doubaowork_claim_daily",
@@ -181,6 +182,12 @@ WOOL_FLOW_KEYS: Tuple[str, ...] = (
     # 2026-12-25：SCNet 计算服务（曙光智算桌面端，计算服务.exe）——每日免费领
     # 3000 万 Tokens；客户端 v4.4.1 走左下铃铛/通知与动态（兼容 v4.2.2 活动福利）。
     "SCNET",
+    # 2026-12-28：PhanthyWork（Tauri + WebView2 桌面端，PhanthyWork.exe）——用户口径
+    # 「打开 5s 关闭即可」纯开合；它本身是本 Agent 的宿主应用，关闭安全闸必须保持。
+    "PHANTHYWORK",
+    # 2027-01-01：WPS 灵犀（Electron，WPS 灵犀.exe）——主界面左下角轮播卡「每日登录
+    # 领奖励」→ 成长计划窗口「每日登录奖励」立即领取（每日 100 智点）。
+    "WPSLINGXI",
 )
 
 # 薅羊毛「领取/签到成败核验」动作（非 optional 终验）
@@ -192,6 +199,7 @@ WOOL_CLAIM_VERIFY_ACTIONS: Tuple[str, ...] = (
     "astudio_claim_daily",
     "dumate_claim_daily",
     "lingxi_claim_daily",
+    "wpslingxi_claim_daily",
     "scnet_claim_daily",
     "raccoon_claim_daily",
     "doubaowork_claim_daily",

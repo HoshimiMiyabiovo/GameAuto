@@ -99,6 +99,14 @@ def _exchange_entry_point(entry: Dict, rect) -> Tuple[int, int]:
     return (int(cx), int(cy + height * EXCHANGE_ICON_DY_WINDOW_RATIO))
 
 
+def _crystal_exchange_pending(logger: logging.Logger) -> bool:
+    """本月是否还需要进搭配赛页做晶石兑换（启用、有清单、月度标记未写）。"""
+    plan = load_crystal_exchange_plan(logger)
+    if not plan.get("enabled") or not plan["items"]:
+        return False
+    return not _monthly_done(logger, MONTHLY_META_KEY)
+
+
 def _exchange_crystals(logger: logging.Logger, hwnd: int, stop_check=None) -> str:
     plan = load_crystal_exchange_plan(logger)
     if not plan.get("enabled"):

@@ -374,14 +374,39 @@ WEEKLY_CLAIM_ALL_REGION = (0.72, 0.72, 0.98, 0.88)
 WEEKLY_CLAIM_MAX_ROUNDS = 2
 
 
-# ── 叶脉联结领取（2026-10-18 截图实测） ──
-# 日常完毕后：点左侧「叶脉联结」tab →「任务总览」→「全部领取」。
-# 叶脉联结页含本日/本周/本期任务（如「日常任务累计活跃度达到100」），
-# 奖励与日常 tab 不互通，必须单独领。
-LEAF_TAB_TEXTS = ("叶脉联结", "叶脉连结")              # 左侧 tab（游戏内是"联结"）
+# ── 叶脉重联领取（2026-10-18 截图实测；2026-12-31 补「联结计划」等级奖励页） ──
+# 日常完毕后：点左侧「叶脉重联」tab →「联结计划」→「全部领取」（等级奖励，
+# 基础补给行；进阶补给未购买时锁着，不点旁边的「获取进阶补给」——那是付费购买）
+# →「任务总览」→「本日/本周/本期任务」逐个子页签「全部领取」→ 关奖励弹窗。
+# 2026-12-31 用户实拍：左侧 tab 文案是「叶脉重联」（旧记录写的「叶脉联结」OCR
+# 认不出，每轮都走比例兜底）；底部是「联结计划 / 任务总览」两个子页签，等级奖励
+# 在「联结计划」页（基础补给 37/38/39 带领取高亮 + 右下「全部领取」），任务总览页
+# 只有本日/本周/本期任务奖励——旧流程只进任务总览，等级奖励一直没人领。
+LEAF_TAB_TEXTS = ("叶脉重联", "叶脉联结", "叶脉连结")  # 左侧 tab（实机为「叶脉重联」）
 
 
-LEAF_PAGE_MARKERS = ("本日任务", "联结计划", "任务总览", "当前经验")  # 叶脉联结页特征
+LEAF_PAGE_MARKERS = ("本日任务", "联结计划", "任务总览", "当前经验")  # 叶脉重联页特征
+
+
+# 底部「联结计划」子页签（等级奖励页）：搜索区限定底部子页签条左半，避开左侧主
+# tab 列（右界≈0.167）与右边「任务总览」子页签。
+LEAF_PLAN_TAB_TEXTS = ("联结计划",)
+
+
+LEAF_PLAN_TAB_REGION = (0.17, 0.74, 0.31, 0.84)
+
+
+LEAF_PLAN_TAB_FALLBACK = (0.221, 0.793)  # 实测 tab 中心 ≈(425,856)@1919x1079
+
+
+# 联结计划页（等级奖励）独占特征：基础/进阶补给两行 + 经验条/购买等级；
+# 任务总览页没有这些字样（切页后门禁用，避免没切过去就在别的页签上找按钮）。
+LEAF_PLAN_PAGE_MARKERS = ("基础补给", "进阶补给", "本周经验上限", "购买等级")
+
+
+# 「全部领取」在联结计划页底部偏右（实测 (1360,858)）；区域右界 0.80 排除紧邻的
+# 「获取进阶补给」按钮（付费购买，绝不能点）。
+LEAF_PLAN_CLAIM_REGION = (0.55, 0.70, 0.80, 0.88)
 
 
 LEAF_OVERVIEW_BTN = (0.384, 0.793)   # 任务总览 (736,856)
@@ -1755,13 +1780,123 @@ def _claim_weekly_rewards(logger: logging.Logger, hwnd, stop_check=None) -> bool
     return True
 
 
-def _claim_leaf_vein_rewards(logger: logging.Logger, hwnd, stop_check=None) -> bool:
-    """叶脉联结页领取：点左侧 tab → 任务总览 → 全部领取 → 关奖励弹窗。
+def _claim_leaf_plan_rewards(logger: logging.Logger, hwnd, stop_check=None) -> bool:
+    """叶脉重联「联结计划」等级奖励领取：切子页签 → 确认页面 → 全部领取 → 关弹窗。
 
-    2026-10-18 截图实测：日常 tab 处理完毕后，任务面板左侧还有「叶脉联结」
+    2026-12-31 用户实拍：叶脉重联页底部有「联结计划 / 任务总览」两个子页签，
+    等级奖励（基础补给 37/38/39 可领 + 右下「全部领取」，进阶补给未购买时锁定）
+    在「联结计划」页；只走任务总览的旧流程从不点这一页。
+    只点「全部领取」（区域限定在按钮一带，旁边的「获取进阶补给」是付费购买，
+    绝不碰）；页面无「全部领取」= 没有可领等级奖励，按成功返回。
+    """
+    if _stopped(stop_check):
+        return False
+    # 1) 切到「联结计划」子页签（底部子页签条左半；OCR 优先，比例兜底）
+    hit = _ocr_best_match(
+        logger, LEAF_PLAN_TAB_TEXTS, hwnd, frac_region=LEAF_PLAN_TAB_REGION, min_conf=0.45
+    )
+    if hit:
+        _pyautogui_click_guarded(*hit["center"])
+        logger.info('[白荆回廊·日常] 切换「联结计划」子页签 @ %s', hit['center'])
+    else:
+        _click_ratio(
+            logger, hwnd, LEAF_PLAN_TAB_FALLBACK, "「联结计划」子页签（比例兜底）"
+        )
+    if not _sleep(0.8, stop_check):
+        return False
+    # 2) 确认真的在联结计划页（基础/进阶补给、经验条等独占特征），再找领取按钮
+    if not _wait_page_markers(
+        logger, hwnd, LEAF_PLAN_PAGE_MARKERS, timeout=6.0, stop_check=stop_check
+    ):
+        logger.warning("[白荆回廊·日常] 未进入「联结计划」页，跳过等级奖励领取")
+        return False
+    hit = _ocr_best_match(
+        logger, ("全部领取",), hwnd, frac_region=LEAF_PLAN_CLAIM_REGION, min_conf=0.55
+    )
+    if not hit:
+        logger.info("[白荆回廊·日常] 「联结计划」页没有「全部领取」（无可领取）")
+        return True
+    _pyautogui_click_guarded(*hit["center"])
+    logger.info('[白荆回廊·日常] 「联结计划」点击「全部领取」@ %s', hit["center"])
+    if not _sleep(1.5, stop_check):
+        return False
+    # 3) 领取后可能出奖励弹窗（「点击屏幕继续」等），逐个关掉（最多 3 轮）
+    for _ in range(3):
+        if _stopped(stop_check):
+            return False
+        if not _dismiss_overlay(logger, hwnd):
+            break
+        if not _sleep(0.8, stop_check):
+            return False
+    return True
+
+
+def _claim_leaf_overview_rewards(logger: logging.Logger, hwnd, stop_check=None) -> bool:
+    """任务总览页领取：点「任务总览」→ 本日/本周/本期三个子页签各点「全部领取」并关弹窗。
+
+    2026-12-21 起逐个切三个子页签（只领默认停留的那个会漏本周/本期）；子页签
+    OCR 搜索区限定在左侧子页签列，漏识时按 1919x1079 实测比例兜底。
+    """
+    if _stopped(stop_check):
+        return False
+    hit = _ocr_best_match(logger, ("任务总览",), hwnd, min_conf=0.55)
+    if hit:
+        _pyautogui_click_guarded(*hit["center"])
+        logger.info('[白荆回廊·日常] 点击「任务总览」@ %s', hit['center'])
+    else:
+        _click_ratio(logger, hwnd, LEAF_OVERVIEW_BTN, "「任务总览」（比例兜底）")
+    if not _sleep(1.5, stop_check):
+        return False
+    # 依次切换「本日任务 / 本周任务 / 本期任务」三个子页签，分别点「全部领取」并关弹窗。
+    # 2026-12-21 用户反馈：此前只领当前默认子页签（多为本日任务），本周与本期奖励
+    # 不会一起领；全部走一次也能兼容游戏记住上次子页签的情况。
+    for tab_label, tab_texts, tab_fallback in LEAF_SUBTABS:
+        if _stopped(stop_check):
+            return False
+        sub = _ocr_best_match(
+            logger, tab_texts, hwnd, frac_region=LEAF_SUBTAB_REGION, min_conf=0.45
+        )
+        if sub:
+            _pyautogui_click_guarded(*sub["center"])
+            logger.info("[白荆回廊·日常] 切换「%s」子页签 @ %s", tab_label, sub["center"])
+        else:
+            _click_ratio(
+                logger, hwnd, tab_fallback, f"「{tab_label}」子页签（比例兜底）"
+            )
+        if not _sleep(0.8, stop_check):
+            return False
+        hit = _ocr_best_match(logger, ("全部领取",), hwnd, min_conf=0.55)
+        if hit:
+            _pyautogui_click_guarded(*hit["center"])
+            logger.info("[白荆回廊·日常] 「%s」点击「全部领取」@ %s", tab_label, hit["center"])
+        else:
+            _click_ratio(
+                logger, hwnd, LEAF_CLAIM_ALL_BTN, f"「{tab_label}」全部领取（比例兜底）"
+            )
+        if not _sleep(1.5, stop_check):
+            return False
+        # 领取后可能出奖励弹窗，先关掉再切下一个子页签（最多两轮）
+        for _ in range(2):
+            if _stopped(stop_check):
+                break
+            if not _dismiss_overlay(logger, hwnd):
+                break
+            if not _sleep(0.8, stop_check):
+                return False
+    logger.info("[白荆回廊·日常] 任务总览领取步骤完成（本日/本周/本期）")
+    return True
+
+
+def _claim_leaf_vein_rewards(logger: logging.Logger, hwnd, stop_check=None) -> bool:
+    """叶脉重联页领取：点左侧 tab → 联结计划「全部领取」→ 任务总览 → 本日/本周/本期全部领取。
+
+    2026-10-18 截图实测：日常 tab 处理完毕后，任务面板左侧还有「叶脉重联」
     tab（本日/本周/本期任务，如「日常任务累计活跃度达到100」也有奖励），
     底栏有「任务总览」和「全部领取」。按定案流程：切到叶脉联结 → 任务总览 →
     全部领取。奖励与日常 tab 不互通，漏领会丢每日联结经验。
+    2026-12-31 补：底部还有「联结计划」子页签（等级奖励，基础补给行 + 全部领取），
+    用户实拍 37/38/39 可领奖励一直没人领——现在先领联结计划，再走任务总览三个
+    子页签；两步都成功才返回 True。
     """
     if _stopped(stop_check):
         return False
@@ -1799,52 +1934,24 @@ def _claim_leaf_vein_rewards(logger: logging.Logger, hwnd, stop_check=None) -> b
         return False
     if not _sleep(1.0, stop_check):
         return False
-    # 3) 任务总览（OCR 优先，比例兜底）
-    hit = _ocr_best_match(logger, ("任务总览",), hwnd, min_conf=0.55)
-    if hit:
-        _pyautogui_click_guarded(*hit["center"])
-        logger.info('[白荆回廊·日常] 点击「任务总览」@ %s', hit['center'])
-    else:
-        _click_ratio(logger, hwnd, LEAF_OVERVIEW_BTN, "「任务总览」（比例兜底）")
-    if not _sleep(1.5, stop_check):
+    # 2.5) 联结计划子页签（等级奖励）：2026-12-31 补。先领这一页的「全部领取」，
+    #      再切任务总览；这一步失败不拦后面本日/本周/本期，但最终返回 False 留痕。
+    plan_ok = _claim_leaf_plan_rewards(logger, hwnd, stop_check=stop_check)
+    if not plan_ok and not _stopped(stop_check):
+        logger.warning("[白荆回廊·日常] 联结计划页领取未完成（继续尝试任务总览）")
+    if _stopped(stop_check):
         return False
-    # 4) 依次切换「本日任务 / 本周任务 / 本期任务」三个子页签，分别点「全部领取」并关弹窗。
-    #    2026-12-21 用户反馈：此前只领当前默认子页签（多为本日任务），本周与本期奖励
-    #    不会一起领；全部走一次也能兼容游戏记住上次子页签的情况。
-    for tab_label, tab_texts, tab_fallback in LEAF_SUBTABS:
-        if _stopped(stop_check):
-            return False
-        sub = _ocr_best_match(
-            logger, tab_texts, hwnd, frac_region=LEAF_SUBTAB_REGION, min_conf=0.45
+    # 3) 任务总览页领取（本日/本周/本期三个子页签）
+    overview_ok = _claim_leaf_overview_rewards(logger, hwnd, stop_check=stop_check)
+    if _stopped(stop_check):
+        return False
+    if not (plan_ok and overview_ok):
+        logger.warning(
+            "[白荆回廊·日常] 叶脉重联领取步骤部分完成（联结计划=%s，任务总览=%s）",
+            plan_ok, overview_ok,
         )
-        if sub:
-            _pyautogui_click_guarded(*sub["center"])
-            logger.info("[白荆回廊·日常] 切换「%s」子页签 @ %s", tab_label, sub["center"])
-        else:
-            _click_ratio(
-                logger, hwnd, tab_fallback, f"「{tab_label}」子页签（比例兜底）"
-            )
-        if not _sleep(0.8, stop_check):
-            return False
-        hit = _ocr_best_match(logger, ("全部领取",), hwnd, min_conf=0.55)
-        if hit:
-            _pyautogui_click_guarded(*hit["center"])
-            logger.info("[白荆回廊·日常] 「%s」点击「全部领取」@ %s", tab_label, hit["center"])
-        else:
-            _click_ratio(
-                logger, hwnd, LEAF_CLAIM_ALL_BTN, f"「{tab_label}」全部领取（比例兜底）"
-            )
-        if not _sleep(1.5, stop_check):
-            return False
-        # 5) 领取后可能出奖励弹窗，先关掉再切下一个子页签（最多两轮）
-        for _ in range(2):
-            if _stopped(stop_check):
-                break
-            if not _dismiss_overlay(logger, hwnd):
-                break
-            if not _sleep(0.8, stop_check):
-                return False
-    logger.info("[白荆回廊·日常] 叶脉联结领取步骤完成（本日/本周/本期）")
+        return False
+    logger.info("[白荆回廊·日常] 叶脉重联领取步骤完成（联结计划 + 本日/本周/本期）")
     return True
 
 

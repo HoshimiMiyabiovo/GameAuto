@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
 from .process_supervisor import ProcessSupervisor
+from ..services.safe_log import safe_debug
 from ..services.utils import read_file_with_timeout, safe_mtime_key, snapshot_file_sizes
 
 
@@ -76,6 +77,9 @@ class FileCompletionMonitor:
         self._offsets: dict[str, int] = {}
         self._capture_result_block = False
         self._completion_callback_invoked = False
+        # 异常结束（无汇总块的「一条龙任务完成: ...失败」）时置 True，
+        # 供完成回调在杀游戏进程前补一张现场取证
+        self.abnormal_exit = False
 
         self.matched_file = ""
         self.matched_marker = ""
@@ -173,7 +177,8 @@ class FileCompletionMonitor:
             self.completion_event.set()
             if "一条龙任务完成" in line and self.RESULT_HEADER_MARKER not in line:
                 # 异常结束（如「一条龙任务完成: 前往页面 「地图」 失败」）：没有汇总块，
-                # 成败由日志复核层判，这里只把「脚本已退出」这件事记成 ERROR 便于排查
+                # 成败由日志复核层判，这里记 ERROR 并打标供完成回调在杀进程前取证
+                self.abnormal_exit = True
                 self.logger.error('[CJ流程] 奇想盒一条龙异常结束: %s (%s)', line, path.name)
             else:
                 self.logger.info('[CJ流程] 检测到奇想盒完成标记: %s (%s)', marker, path.name)
@@ -249,6 +254,38 @@ class FileCompletionMonitor:
         return missing_dir_warned
 
 
+def _capture_abnormal_exit_evidence(logger, monitor: FileCompletionMonitor) -> None:
+    """奇想盒异常结束时趁游戏窗口还在抓全屏取证并落 flow_failures，永不抛异常。
+
+    异常结束没有「任务结果如下：」汇总块，批次层 script_task 失败行要等游戏进程被杀
+    之后才落库（save_image=False），若不在这里留图，事后只剩「朝夕心愿 0/500」文字，
+    无法回看卡在哪个页面（2026-12-28 两轮均无截图）。本记录带图后，
+    _persist_task_outcome 会通过 latest_failure_evidence 自动复用同一张图。
+    hwnd=None 走全屏抓图：此时游戏基本在前台，且 psutil 进程对象没有窗口句柄。
+    """
+    try:
+        from .flow_diagnostics import record_failure
+
+        matched_line = str(monitor.matched_line or "")
+        log_name = Path(monitor.matched_file).name if monitor.matched_file else "未知日志"
+        record_failure(
+            logger,
+            flow_key="InfinityNikki",
+            step="奇想盒异常结束",
+            error=f"[CJ流程] 奇想盒一条龙异常结束: {matched_line} ({log_name})",
+            game_key="nikki",
+            save_image=True,
+            extra={
+                "kind": "whimbox_abnormal_evidence",
+                "matched_line": matched_line,
+                "log_file": log_name,
+            },
+        )
+    except Exception as exc:
+        # 取证旁路自身失败不能阻断随后终止游戏进程（与 controller/evidence.py 同口径）
+        safe_debug(logger, "[CJ流程] 奇想盒异常结束取证失败（已忽略）: %s", exc)
+
+
 def format_whimbox_task_summary(monitor: Optional[FileCompletionMonitor]) -> List[str]:
     if monitor is None:
         return []
@@ -304,6 +341,10 @@ def start_infinity_nikki_log_monitor(
         if not matched_procs:
             logger.info("[CJ流程] 检测到奇想盒完成标记，但暖暖游戏进程已退出")
             return
+
+        # 异常结束时必须在杀进程前抓图：进程一死画面就再也无法回看
+        if monitor.abnormal_exit:
+            _capture_abnormal_exit_evidence(logger, monitor)
 
         logger.info('[CJ流程] 奇想盒一条龙已完成，终止暖暖游戏进程以切换到下一步，共命中 %s 个进程', len(matched_procs))
         for proc in matched_procs:

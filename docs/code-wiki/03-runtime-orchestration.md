@@ -252,7 +252,7 @@ zzz_notorious_hunt      zzz_enter_main          nikki_enter_game
 nikki_calendar          starrail_enter_main     genshin_enter_main
 azur_enter_main         qoder_open_campaign     qoder_verify_claim
 codearts_claim_daily    astudio_claim_daily     dumate_claim_daily
-lingxi_claim_daily      raccoon_claim_daily     doubaowork_claim_daily
+lingxi_claim_daily      wpslingxi_claim_daily   raccoon_claim_daily     doubaowork_claim_daily
 wool_open_close_app     wool_dismiss_update     wool_verify_log
 script_checklist_sync   press_key               wait_for_log
 ```
@@ -320,7 +320,7 @@ script_checklist_sync   press_key               wait_for_log
 |---|---|
 | `run_xm_background` / `run_cj_background` | XM/CJ 独立流程；`stop_after_step` 提前返回、挂机型不自动关 |
 | `run_wool_flow_background(logger, flow_keys, ...)` | 按顺序跑羊毛子流程；支持 `not_before` 时间门槛、`skip_done_today`、`stop_check` |
-| `run_wool_background(logger, ...)` | 12 个羊毛子流程集合（MINIMAX/WORKBUDDY/TRAE/QODER/TELEAGENT/CODEARTS/ASTUDIO/DUMATE/RACCOON/DOUBAOWORK/LINGXI/AUTOCLAW） |
+| `run_wool_background(logger, ...)` | 全部羊毛子流程集合（清单唯一真相：`flow_config_schema.WOOL_FLOW_KEYS`，末尾为 AUTOCLAW/SCNET/PHANTHYWORK/WPSLINGXI） |
 | `pending_wool_keys` | 当日未完成的羊毛项（配合 `wool_progress` 账本） |
 | `is_monthly_flow_done` / `_run_monthly_flow` | 月度门控（`monthly_flow:<KEY>`） |
 | `is_weekly_flow_done` / `run_zzz_notorious_hunt_background` | 周常门控（`weekly_flow:<KEY>`） |
@@ -376,7 +376,7 @@ script_checklist_sync   press_key               wait_for_log
 |---|---|
 | `wool_claim_logs.py` | MiniMax/TRAE 等日志核验（claim 接口 200 才算成功） |
 | `qoder_claim.py` | Qoder main.log `[Campaign]` 状态，读不到一律 fail-closed |
-| `codearts_claim.py` / `astudio_claim.py` / `dumate_claim.py` / `lingxi_claim.py` / `raccoon_claim.py` / `doubaowork_claim.py` | 各客户端内建领取动作（豆包工作：卡片「今日签到领 200 额度」+ 前端日志证据） |
+| `codearts_claim.py` / `astudio_claim.py` / `dumate_claim.py` / `lingxi_claim.py` / `wpslingxi_claim.py` / `raccoon_claim.py` / `doubaowork_claim.py` | 各客户端内建领取动作（豆包工作：卡片「今日签到领 200 额度」+ 前端日志证据；WPS 灵犀：主界面轮播卡 → 「灵犀成长计划」窗口「立即领取」→ 「奖励已到账」弹窗双词核验） |
 | `wool_app_session.py` | 客户端会话/窗口复用 |
 | `wool_progress.py` | 当日账本 `data/cache/wool_daily_state.json`（ok/failed/skipped/stopped） |
 | `trae_activation.py` | 托盘/窗口唤醒辅助 |

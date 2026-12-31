@@ -2,7 +2,8 @@
 
 纯 mock，不连游戏。覆盖：
   1. _find_row_button：从列表底部/中段也能足量回顶，并逐屏覆盖到底部行
-  2. _claim_leaf_vein_rewards：OCR 未命中「叶脉联结」tab 时走比例兜底
+  2. _claim_leaf_vein_rewards：OCR 未命中「叶脉重联」tab 时走比例兜底；
+     2026-12-31 补「联结计划」等级奖励子页签（先全部领取再走任务总览本日/本周/本期）
   3. _claim_club_daily_task：无「领取」按钮 → no_claim；点过「领取」仍未完成 → failed
   4. _on_memory_detail_page：模板失配时用 OCR「强化烙痕」兜底
 
@@ -164,13 +165,25 @@ def test_find_row_missing_terminates():
 
 
 class LeafHarness:
-    def __init__(self, tab_hit, subtab_hits=None):
+    def __init__(self, tab_hit, subtab_hits=None, plan_tab_hit=None, plan_claim_hit=None, plan_page_ready=True):
         self.tab_hit = tab_hit
         self.subtab_hits = subtab_hits if subtab_hits is not None else {
             "本日任务": {"text": "本日任务", "center": (440, 329), "confidence": 0.9},
             "本周任务": {"text": "本周任务", "center": (440, 420), "confidence": 0.9},
             "本期任务": {"text": "本期任务", "center": (436, 507), "confidence": 0.9},
         }
+        # 2026-12-31：底部「联结计划」子页签（等级奖励页）的 OCR 桩与页面门禁开关
+        self.plan_tab_hit = (
+            plan_tab_hit
+            if plan_tab_hit is not None
+            else {"text": "联结计划", "center": (425, 856), "confidence": 0.9}
+        )
+        self.plan_claim_hit = (
+            plan_claim_hit
+            if plan_claim_hit is not None
+            else {"text": "全部领取", "center": (1360, 860), "confidence": 0.9}
+        )
+        self.plan_page_ready = plan_page_ready
         self.clicks = []
         self.ocr_regions = []
         self.saved = {}
@@ -185,6 +198,7 @@ class LeafHarness:
                 "_ensure_window",
                 "_window_region",
                 "_dismiss_overlay",
+                "_sleep",
                 # 2026-10-25 起叶脉入口先确认面板在屏，不 mock 会在冻结时间下死循环
                 "_ensure_task_list_open",
                 "time",
@@ -195,6 +209,10 @@ class LeafHarness:
             self.ocr_regions.append((tuple(texts), frac_region))
             if tuple(texts) == tuple(bd.LEAF_TAB_TEXTS):
                 return self.tab_hit
+            if tuple(texts) == tuple(bd.LEAF_PLAN_TAB_TEXTS):
+                return self.plan_tab_hit
+            if tuple(texts) == ("全部领取",) and frac_region == bd.LEAF_PLAN_CLAIM_REGION:
+                return self.plan_claim_hit
             if tuple(texts) == ("任务总览",):
                 return {"text": "任务总览", "center": (700, 850), "confidence": 0.9}
             if tuple(texts) == ("全部领取",):
@@ -204,6 +222,11 @@ class LeafHarness:
                     return self.subtab_hits.get(tab_label)
             return None
 
+        def fake_wait_markers(logger, hwnd, markers, timeout=6.0, stop_check=None, frac_region=None):
+            if tuple(markers) == tuple(bd.LEAF_PLAN_PAGE_MARKERS):
+                return self.plan_page_ready
+            return True
+
         bd._ocr_best_match = fake_ocr
         bd._click_ratio = lambda logger, hwnd, ratio, label="": self.clicks.append(
             ("ratio", ratio)
@@ -211,10 +234,11 @@ class LeafHarness:
         bd._pyautogui_click_guarded = lambda x, y, *a, **k: self.clicks.append(
             ("click", (x, y))
         )
-        bd._wait_page_markers = lambda *a, **k: True
+        bd._wait_page_markers = fake_wait_markers
         bd._ensure_window = lambda logger, hwnd: hwnd
         bd._window_region = lambda hwnd: (0, 0, 1919, 1079)
         bd._dismiss_overlay = lambda *a, **k: False
+        bd._sleep = lambda seconds, stop_check=None: True
         bd._ensure_task_list_open = lambda *a, **k: True
         bd.time = NoSleepTime
 
@@ -223,8 +247,8 @@ class LeafHarness:
 
 
 def test_leaf_ocr_hit():
-    print("[4] 叶脉 tab OCR 命中时不走比例兜底")
-    h = LeafHarness({"text": "叶脉联结", "center": (208, 596), "confidence": 0.7})
+    print("[4] 叶脉重联 tab OCR 命中时不走比例兜底")
+    h = LeafHarness({"text": "叶脉重联", "center": (208, 596), "confidence": 0.7})
     h.install()
     try:
         ok = bd._claim_leaf_vein_rewards(bd.logging.getLogger("test"), 12345)
@@ -236,7 +260,7 @@ def test_leaf_ocr_hit():
 
 
 def test_leaf_fallback():
-    print("[5] 叶脉 tab OCR 未命中时按实测比例兜底")
+    print("[5] 叶脉重联 tab OCR 未命中时按实测比例兜底")
     h = LeafHarness(None)
     h.install()
     try:
@@ -248,31 +272,16 @@ def test_leaf_fallback():
 
 
 def test_leaf_subtabs_ocr_and_claim():
-    print("[5.1] 叶脉联结任务总览依次切换本日/本周/本期并各点一次全部领取")
-    h = LeafHarness({"text": "叶脉联结", "center": (208, 596), "confidence": 0.7})
+    print("[5.1] 叶脉重联：先联结计划全部领取，再任务总览依次本日/本周/本期全部领取")
+    h = LeafHarness({"text": "叶脉重联", "center": (208, 596), "confidence": 0.7})
     h.install()
     try:
         ok = bd._claim_leaf_vein_rewards(bd.logging.getLogger("test"), 12345)
     finally:
         h.restore()
     check("返回 True", ok is True, ok)
-    sub_clicks = [c for c in h.clicks if c in (
-        ("click", (440, 329)),
-        ("click", (440, 420)),
-        ("click", (436, 507)),
-    )]
-    check(
-        "按本日→本周→本期顺序点击子页签",
-        sub_clicks == [
-            ("click", (440, 329)),
-            ("click", (440, 420)),
-            ("click", (436, 507)),
-        ],
-        h.clicks,
-    )
-    claim_clicks = [c for c in h.clicks if c == ("click", (1360, 860))]
-    check("全部领取共点击 3 次", len(claim_clicks) == 3, h.clicks)
     expected_seq = [
+        ("click", (425, 856)), ("click", (1360, 860)),   # 联结计划子页签 → 全部领取
         ("click", (440, 329)), ("click", (1360, 860)),
         ("click", (440, 420)), ("click", (1360, 860)),
         ("click", (436, 507)), ("click", (1360, 860)),
@@ -281,7 +290,8 @@ def test_leaf_subtabs_ocr_and_claim():
         c for c in h.clicks
         if c in set(expected_seq)
     ]
-    check("子页签与全部领取严格交替", sub_and_claim == expected_seq, sub_and_claim)
+    check("联结计划→全部领取→本日/本周/本期严格交替", sub_and_claim == expected_seq, sub_and_claim)
+    check("全部领取共点击 4 次", len([c for c in h.clicks if c == ("click", (1360, 860))]) == 4, h.clicks)
     for tab_label, tab_texts, _ in bd.LEAF_SUBTABS:
         regions = [reg for texts, reg in h.ocr_regions if texts == tuple(tab_texts)]
         check(
@@ -289,12 +299,19 @@ def test_leaf_subtabs_ocr_and_claim():
             regions == [bd.LEAF_SUBTAB_REGION],
             regions,
         )
+    plan_tab_regions = [reg for texts, reg in h.ocr_regions if texts == tuple(bd.LEAF_PLAN_TAB_TEXTS)]
+    check("联结计划子页签 OCR 限定底部页签条", plan_tab_regions == [bd.LEAF_PLAN_TAB_REGION], plan_tab_regions)
+    plan_claim_regions = [
+        reg for texts, reg in h.ocr_regions
+        if texts == ("全部领取",) and reg is not None
+    ]
+    check("联结计划全部领取 OCR 限定按钮区域", plan_claim_regions == [bd.LEAF_PLAN_CLAIM_REGION], plan_claim_regions)
 
 
 def test_leaf_subtabs_fallback():
-    print("[5.2] 叶脉联结子页签 OCR 漏识时按实测比例兜底")
+    print("[5.2] 叶脉重联子页签 OCR 漏识时按实测比例兜底")
     h = LeafHarness(
-        {"text": "叶脉联结", "center": (208, 596), "confidence": 0.7},
+        {"text": "叶脉重联", "center": (208, 596), "confidence": 0.7},
         subtab_hits={},
     )
     h.install()
@@ -314,12 +331,12 @@ def test_leaf_subtabs_fallback():
         ratio_clicks,
     )
     claim_clicks = [c for c in h.clicks if c == ("click", (1360, 860))]
-    check("全部领取仍点击 3 次", len(claim_clicks) == 3, h.clicks)
+    check("全部领取仍点击 4 次（联结计划 + 三子页签）", len(claim_clicks) == 4, h.clicks)
 
 
 def test_leaf_subtabs_stop_check():
-    print("[5.3] 叶脉联结子页签循环响应 stop_check")
-    h = LeafHarness({"text": "叶脉联结", "center": (208, 596), "confidence": 0.7})
+    print("[5.3] 叶脉重联子页签循环响应 stop_check")
+    h = LeafHarness({"text": "叶脉重联", "center": (208, 596), "confidence": 0.7})
     h.install()
     claim_count = {"n": 0}
     orig_click = bd._pyautogui_click_guarded
@@ -339,7 +356,59 @@ def test_leaf_subtabs_stop_check():
     finally:
         h.restore()
     check("中途停止返回 False", ok is False, ok)
-    check("只领完 1 个子页签即停止", claim_count["n"] == 1, claim_count)
+    check("只领完 1 次「全部领取」即停止", claim_count["n"] == 1, claim_count)
+
+
+def test_leaf_plan_no_claim_button():
+    print("[5.4] 联结计划页没有「全部领取」（无可领取）时跳过且不影响任务总览")
+    h = LeafHarness(
+        {"text": "叶脉重联", "center": (208, 596), "confidence": 0.7},
+        plan_claim_hit=False,
+    )
+    h.install()
+    try:
+        ok = bd._claim_leaf_vein_rewards(bd.logging.getLogger("test"), 12345)
+    finally:
+        h.restore()
+    check("返回 True", ok is True, ok)
+    check("仍切到联结计划子页签", ("click", (425, 856)) in h.clicks, h.clicks)
+    claim_clicks = [c for c in h.clicks if c == ("click", (1360, 860))]
+    check("只有任务总览三子页签的全部领取（3 次）", len(claim_clicks) == 3, h.clicks)
+
+
+def test_leaf_plan_tab_fallback():
+    print("[5.5] 联结计划子页签 OCR 漏识时按实测比例兜底")
+    h = LeafHarness(
+        {"text": "叶脉重联", "center": (208, 596), "confidence": 0.7},
+        plan_tab_hit=False,
+    )
+    h.install()
+    try:
+        ok = bd._claim_leaf_vein_rewards(bd.logging.getLogger("test"), 12345)
+    finally:
+        h.restore()
+    check("返回 True", ok is True, ok)
+    check(
+        "走了联结计划比例兜底",
+        ("ratio", bd.LEAF_PLAN_TAB_FALLBACK) in h.clicks,
+        h.clicks,
+    )
+
+
+def test_leaf_plan_fail_still_claims_overview():
+    print("[5.6] 联结计划页未确认时不拦任务总览，但最终如实返回 False")
+    h = LeafHarness(
+        {"text": "叶脉重联", "center": (208, 596), "confidence": 0.7},
+        plan_page_ready=False,
+    )
+    h.install()
+    try:
+        ok = bd._claim_leaf_vein_rewards(bd.logging.getLogger("test"), 12345)
+    finally:
+        h.restore()
+    check("返回 False（联结计划未完成留痕）", ok is False, ok)
+    claim_clicks = [c for c in h.clicks if c == ("click", (1360, 860))]
+    check("任务总览三子页签仍各领一次（3 次）", len(claim_clicks) == 3, h.clicks)
 
 
 class ClubHarness:
@@ -522,6 +591,9 @@ def main():
     test_leaf_subtabs_ocr_and_claim()
     test_leaf_subtabs_fallback()
     test_leaf_subtabs_stop_check()
+    test_leaf_plan_no_claim_button()
+    test_leaf_plan_tab_fallback()
+    test_leaf_plan_fail_still_claims_overview()
     test_club_no_claim_button()
     test_club_claim_button_failed()
     test_memory_ocr_fallback()

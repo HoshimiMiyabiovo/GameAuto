@@ -174,6 +174,11 @@ REGISTRY = {
     ("hsr_version_signin.py", "_is_main_world"): "模板匹配专属主界面图标 `崩铁-主界面.png`（非 OCR 关键词），实帧主世界 max=0.9983、巡星之礼/商店页 ≤0.46",
     ("hsr_version_signin.py", "_is_event_page"): "左上角标题「旅情事记」AND（「活动札记」或左栏「巡星之礼」或「奖励进度/活动说明/开拓任务」）双证据（或已命中更具体的签到子页），并先排除「获得物品/点击空白处关闭」等窄口径浮层",
     ("hsr_version_signin.py", "_is_signin_page"): "左上角标题「旅情事记」AND 右侧内容区「巡星之礼」AND 右侧卡片区 ≥1 个「领取/可领取/已领取/待签到」三证据，并先排除「获得物品/点击空白处关闭」等窄口径浮层",
+    # 2026-12-29 崩铁「领满七天后卡片退场」的否定判定 _signin_entry_absent / 连续 2 帧
+    # 确认的 _confirm_signin_entry_absent 不进本登记表：它们不是判页（正页判定仍是上面
+    # 两条 `_is_*_page`），且函数名不匹配 NAME_RE；证据口径写在 runtime/hsr_version_signin.py
+    # 的 docstring 与 tests/suite_hsr_version_signin_20261224.py [11]（12-29 实帧
+    # #1109/#1115：左栏整列上移一格、开拓任务顶到原「巡星之礼」的 (106,251)）。
 }
 
 FAILURES = []

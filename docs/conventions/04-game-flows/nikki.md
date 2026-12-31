@@ -80,6 +80,15 @@
 - **「空白区域继续」是暖暖奖励页的通用收尾**（实机确认「暖暖的领取都是这个」）：
   OCR 到「空白区域继续/点击屏幕继续」就点屏幕下方空白 (0.50,0.82)，最多 4 轮；
   **不要**按 ESC 或乱点按钮。领奖点击最多 3 轮，点不掉只记录、不阻断。
+- **奇迹之冠领奖按月门控（2026-12-31）**：奇迹之冠搭配赛奖励**每月刷新一次**，
+  到达搭配赛页并确认领完（或没有「领取奖励」可点）后写入月度 meta
+  `monthly_sequence:nikki_crown_claim`（`nikki_common.CROWN_META_KEY`），同月再次
+  运行不再点「领取奖励」：若本月晶石兑换还没做（`_crystal_exchange_pending`），
+  仍按原路径进搭配赛页但只导航不领奖（`_claim_pair_rewards(check_reward=False)`，
+  左列「晶石兑换」菜单只在搭配赛页才有）；若晶石兑换也已完成／未配置清单，
+  则完全不按 L 开日历，在主界面直接走「本月已完成」分支检查共鸣商店。
+  「领取奖励」点不掉、未进搭配赛页、日历打不开都**不写**月度标记，下次运行
+  仍会检查；不要给领奖检查加按天门控（奖励按月刷新，按天会漏当月新出现的奖励）。
 - **晶石兑换**：配置在 `app_config.json → nikki.crystal_exchange`（注意 `nikki`
   段同时存 uid/momo 凭据，**不要新开重复顶层键**）。默认 共鸣水晶×3 + 启示水晶×3
   （本月限购各 3、单价 120），逐件「点商品 → 确认兑换 → 空白区域继续」。
@@ -159,8 +168,8 @@
   测试里 `nc._buy_one = fake` 会**静默失效**、套件看起来仍是绿的。5 个套件现在统一
   `NK_MODULES = (nc, ncommon, nce, nrs)` 逐个 setattr，且**共用同一个 stub 对象**
   （各模块各建一个 mock 的话，`as x` 的 `x.called` 只覆盖自己那个模块）。
-- 共用常量落位：`MONTHLY_META_KEY`/`RESONANCE_META_KEY`（`_monthly_done` 默认参数要
-  用）、「空白区域继续」词表、顶栏图标偏移、`DIALOG_REGION`/`EXCHANGE_GRID_REGION`
+- 共用常量落位：`MONTHLY_META_KEY`/`RESONANCE_META_KEY`/`CROWN_META_KEY`
+  （`_monthly_done` 默认参数要用）、「空白区域继续」词表、顶栏图标偏移、`DIALOG_REGION`/`EXCHANGE_GRID_REGION`
   都在 common；各段只 import 自己那份清单/几何。
 
 ### 无限暖暖 · 奇想日历/晶石兑换/共鸣商店（2026-11-05）

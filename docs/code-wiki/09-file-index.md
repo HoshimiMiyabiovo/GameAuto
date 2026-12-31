@@ -167,6 +167,7 @@
 | `runtime/dumate_claim.py` | 462 | 百度搭子每日签到 |
 | `runtime/doubaowork_claim.py` | 509 | 豆包工作每日签到 |
 | `runtime/lingxi_claim.py` | 340 | 灵犀 AI 每日算力豆 |
+| `runtime/wpslingxi_claim.py` | 566 | WPS 灵犀每日智点 |
 | `runtime/qoder_claim.py` | 222 | Qoder 每日 Credits 核验 |
 | `runtime/raccoon_claim.py` | 856 | 商汤小浣熊每日积分 |
 | `runtime/wool_claim_logs.py` | 745 | MiniMax/TRAE 领取日志核验 |

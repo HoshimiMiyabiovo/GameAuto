@@ -92,6 +92,10 @@
         "checklist_tab": "Unity",
         "row_prefix": "限时活动",
         "pre_click_wait_sec": 12,
+        "login_retry_attempts": 3,
+        "login_button_text": "登录",
+        "login_fail_texts": ["服务器登录失败"],
+        "login_retry_wait_sec": 20,
         "timeout_sec": 420
       },
       {
@@ -1467,7 +1471,7 @@
         "post_delay_sec": 2.0,
         "on_fail": "fail",
         "max_attempts": 1,
-        "_comment": "2026-12-24 用户需求：主世界 F1 打开「旅情事记 / 活动札记」→ 左栏「巡星之礼」领满 7 天送十连（版本更新后第 7 天起自动执行，open_delay_days=6）。只有无「领取」、无「待签到」且 7 张卡全「已领取」才写 version_cycle:HSR_VERSION_SIGNIN；未领满、仍有待签到或失败保留现场取证，下批继续。"
+        "_comment": "2026-12-24 用户需求：主世界 F1 打开「旅情事记 / 活动札记」→ 左栏「巡星之礼」领满 7 天送十连（版本更新后第 7 天起自动执行，open_delay_days=6）。只有无「领取」、无「待签到」且 7 张卡全「已领取」才写 version_cycle:HSR_VERSION_SIGNIN；未领满、仍有待签到或失败保留现场取证，下批继续。**2026-12-29 补入口缺失分支**：玩家手动领满后崩铁把这张卡从「活动札记」左栏摘掉（12-29 08:38/11:32 两帧 #1109/#1115 整列上移一格、开拓任务顶到原「巡星之礼」的 (106,251)），旧逻辑永远找不到入口 → 每天空跑 ❌。现在切页签前先连续 2 帧确认「旅情事记本体 + 左栏 ≥3 条活动名 + 左右都无「巡星之礼」+ 卡片区无状态按钮」（hsr_version_signin._signin_entry_absent），命中即按「已领满下架/活动结束」处理：取证一次 → 关页面 → 返回成功写版本标记；帧太薄（左栏读不出几条）时不认，仍按原样诚实失败。"
       }
     ],
     "close_process_on_finish": true
@@ -2921,7 +2925,7 @@
         "enable_ocr_fallback": true,
         "confirm_type": "none",
         "timeout_sec": 60,
-        "post_delay_sec": 1.0,
+        "post_delay_sec": 0.0,
         "on_fail": "fail",
         "search_interval_sec": 1.5,
         "_comment": "Chromium 冷启动容错：侧栏「新工作任务」/ 左上「豆包工作」/ 输入框「发消息或创建任务」任一命中即主界面就绪；先确认界面再判签到卡片，把「没登录/页面没加载」和「卡片没渲染」分开报。"
@@ -3689,6 +3693,113 @@
         "on_fail": "retry_step",
         "max_attempts": 2,
         "_comment": "内建动作全包：先查当前帧活动卡片/面板 → 无则展开入口（v4.2.2 右上角活动福利 / v4.4.1 左下铃铛通知与动态→动态→活动）→点击「立即领取」→ fail-closed 核验「领取成功 / 今日已领取」。"
+      }
+    ]
+  },
+  "PHANTHYWORK": {
+    "_comment": "2026-12-28 用户需求：PhanthyWork（Tauri + WebView2 桌面端，F:\\\\Program Files\\\\PhanthyWork\\\\PhanthyWork.exe）并入薅羊毛集合，口径「打开 5s 关闭即可」，纯开合不签到。实机取证（PrintWindow 参考帧 + 窗口枚举）：进程名 PhanthyWork.exe（本 Agent 即跑在它里面，claude-sidecar/phanthy-codeo 都是它的子进程）；主窗类名 Tauri Window、标题 PhanthyWork、实测 1936x1048 @(-8,-8)；界面是 WebView2（WRY_WEBVIEW），被其他窗口全屏遮挡时 PrintWindow 取不到图，须先聚焦。左侧栏常驻锚点「新建任务 / 专家·技能·MCP / IM 频道 / 定时任务 / 大学生专区」（左下角带 积分 与手机号）。流程两步：①等主界面（OCR「新建任务/定时任务/IM 频道」任一命中，非 optional）②wool_open_close_app 停留 5s 后关。**close_process_on_finish/fail 固定 false**：集合收尾 _close_wool_flow 按进程名批量清理，而 PhanthyWork 正承载本自动化与用户会话，置 true 等于自杀；真正的关闭只由 wool_open_close_app 按 pid 完成，且四道闸生效（复用实例只记账 / 宿主祖先不关 / launched_after 早于本轮不关 / 存活>600s 不关）。**跨天/已开实例口径同 AutoClaw（严格每天重新打开）**：复用今天 0 点前启动的实例判红，不伪造「今日已打开」；只有本轮真拉起的实例才停 5s 后关闭。",
+    "enabled": true,
+    "window_title_keywords": [
+      "PhanthyWork"
+    ],
+    "window_process_names": [
+      "PhanthyWork.exe"
+    ],
+    "reuse_existing_window": true,
+    "startup_wait_sec": 8,
+    "window_wait_sec": 90,
+    "ocr_match_mode": "smart",
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8
+    ],
+    "match_confidences": [
+      0.88,
+      0.84
+    ],
+    "close_process_on_finish": false,
+    "close_process_on_fail": false,
+    "steps": [
+      {
+        "name": "等待 PhanthyWork 主界面",
+        "action": "wait_template",
+        "template": "",
+        "target_text": [
+          "新建任务",
+          "定时任务",
+          "IM 频道"
+        ],
+        "enable_ocr_fallback": true,
+        "confirm_type": "none",
+        "timeout_sec": 60,
+        "post_delay_sec": 1.0,
+        "on_fail": "fail",
+        "search_interval_sec": 1.5,
+        "_comment": "Tauri 冷启动 8s startup_wait + 本步 60s 双保险；主界面特征取左侧栏常驻项「新建任务/定时任务/IM 频道」三候选（2026-12-28 PrintWindow 参考帧实拍）。非 optional：它同时承担本流程的结束成败判定（schema 要求 wool_open_close_app 收尾前必须有非 optional 核验步）。找不到 = 界面没起来/停在崩溃页，判红并留取证。"
+      },
+      {
+        "name": "打开即关闭",
+        "action": "wool_open_close_app",
+        "app_label": "PhanthyWork",
+        "hold_sec": 5,
+        "close_timeout_sec": 20,
+        "graceful_close": true,
+        "max_process_age_sec": 600,
+        "on_fail": "fail",
+        "_comment": "内建动作 wool_open_close_app（runtime/wool_app_session.py）：停留 5s → WM_CLOSE 走正常退出 → 20s 内没退再按 pid 精确结束进程树。复用既有实例/目标 pid 是宿主祖先（PhanthyWork 就是宿主，此闸必触发）/pid 在本轮启动前就存在/存活超过 600s 时只记账不关闭。"
+      }
+    ]
+  },
+  "WPSLINGXI": {
+    "_comment": "2027-01-01 需求：WPS 灵犀（Electron，E:\\\\Program Files\\\\lingxi-desktop\\\\WPS 灵犀.exe，进程 WPS 灵犀.exe，主窗标题 WPS灵犀）并入薅羊毛集合，领取「每日登录领奖励」100 智点。实机截图（2026-12-31）+ 客户端 app.asar 取证：主界面左下角轮播推广卡（每 6s 切一张）登录奖励态为「每日登录领奖励 / 每日可领 100 智点，领取后31天内有效 / [前往领取]」，卡右上角有 ×（点了当天不再显示）；已领态该卡被前端 filter 滤掉，只剩「灵犀成长计划」卡（[立即前往]）。点前往领取/立即前往 → window.open 1100x720 独立窗口「灵犀成长计划」，左卡「每日登录奖励」可领态 [订阅领双倍] [立即领取] → 点后弹「奖励已到账 / 每日登录奖励已领取 / +100 智点 / 到期时间 / [知道了]」→ 关掉后左卡变「今日已领 100 智点」+ [今日已领]。流程两步：①等主界面（OCR「新任务/助理 Linx/让工作不必从头开始」任一命中，非 optional）②内建 wpslingxi_claim_daily 全包（轮播卡→成长计划窗口→立即领取→核验成功弹窗→知道了→成功时关掉本轮打开的成长窗口）。成败 fail-closed：主界面「已领取」或成长页「今日已领」直接幂等通过；点「立即领取」后必须见「奖励已到账」+「每日登录奖励已领取」弹窗或卡片变「今日已领」才算成功；轮播卡 30s 等不到（被 × 关掉/未登录/活动下线）直接失败，不按幂等成功糊弄。close_process_on_finish/fail 固定 false：WPS 灵犀是用户日常 AI 助手，集合收尾按进程名批量清理会误杀用户会话；reuse_existing_window=true 复用已开窗口不重拉进程。",
+    "enabled": true,
+    "window_title_keywords": [
+      "WPS灵犀"
+    ],
+    "window_process_names": [
+      "WPS 灵犀.exe"
+    ],
+    "reuse_existing_window": true,
+    "startup_wait_sec": 8,
+    "window_wait_sec": 20,
+    "ocr_match_mode": "smart",
+    "match_scales": [
+      1.0,
+      1.25,
+      0.8
+    ],
+    "match_confidences": [
+      0.88,
+      0.84
+    ],
+    "close_process_on_finish": false,
+    "close_process_on_fail": false,
+    "steps": [
+      {
+        "name": "等待 WPS 灵犀主界面",
+        "action": "wait_template",
+        "template": "",
+        "target_text": [
+          "新任务",
+          "助理 Linx",
+          "让工作不必从头开始"
+        ],
+        "enable_ocr_fallback": true,
+        "confirm_type": "none",
+        "timeout_sec": 60,
+        "post_delay_sec": 1.0,
+        "on_fail": "fail",
+        "search_interval_sec": 1.5,
+        "_comment": "Electron 冷启动容错：侧栏「新任务 / 助理 Linx」、中央问候「让工作不必从头开始」三候选任一命中即主界面就绪（2026-12-31 实机主窗 OCR）。"
+      },
+      {
+        "name": "领取 WPS 灵犀每日智点",
+        "action": "wpslingxi_claim_daily",
+        "timeout_sec": 120,
+        "on_fail": "retry_step",
+        "max_attempts": 2,
+        "_comment": "内建动作 wpslingxi_claim_daily（runtime/wpslingxi_claim.py）：主界面左下角轮播卡（每日登录领奖励/前往领取 或 灵犀成长计划/立即前往）→ 打开「灵犀成长计划」窗口 → 左卡「每日登录奖励」立即领取 → 核验「奖励已到账+每日登录奖励已领取」弹窗 → 点「知道了」；已领态（已领取/今日已领/遗留弹窗）幂等零点击；轮播卡或成长页等不到状态一律 fail-closed。"
       }
     ]
   }

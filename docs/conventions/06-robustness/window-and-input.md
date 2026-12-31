@@ -33,6 +33,72 @@
 - 回归：`tests/suite_wuwa_launcher_update_modal_20261118.py`（同 PID/跨进程遮挡比例、exact 避开标题、两份 flow_configs 接线）。
 > 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../../notes/incidents/06-robustness.md)，此处只保留判据与接线。
 
+## 前台点击防护：拒点不是终局，要重试并取证（2026-12-29 XM #1108）
+- **事实**：07:39 XM 步骤3「进入脱机」模板已命中 (518,283)，发点击前硬闸判定「目标窗口
+  不在前台（前台 HWND=131984 标题为空，目标 HWND=723326）」→ 零输入拒点。这是防护该有的
+  行为（11-17 测速软件抢前台时就是它挡住了乱点），问题在**之后**的处理。
+- **旧行为（三处一起坏）**：① `_click_window_local` 只抢 1 次前台（0.12s 后一次）；
+  ② `run_flow` 收到 `clicked=False` 直接 `return False` —— 步骤配的
+  `on_fail=retry_step` / `max_attempts=3` 一次都没生效，`_collect_failure_evidence`
+  也没走，落库「截图=无」，事后无法确认抢焦点的是谁；③ XMFlow 属 standalone，
+  被 `retry_candidates` 的 `not is_standalone_task(...)` 挡在统一重试外，当天再没跑过。
+- **现口径**：
+  1. 抢前台按 `FOREGROUND_FOCUS_RETRY_DELAYS=(0.12, 0.3, 0.6)` 多轮（累计 ~1s），
+     仍抢不到才拒点；拒点本身不变，**始终零输入**（不许为了「跑通」放宽这一条）。
+  2. 拒点并入「未匹配 / 确认失败」同一条重试链：`_next_step_after_failure`
+     （`on_fail` / `max_attempts` 生效），每轮重试前重新聚焦 + `CLICK_GUARD_RETRY_DELAY_SEC`
+     退避（`_sleep_interruptible`，可被停止打断）；**重试耗尽后补采一次取证帧**，
+     error 写真实拒点原因，不吞成「未匹配模板」。
+  3. 拒点日志带**前台窗口进程名**（`_hwnd_process_label`）：标题为空的抢焦点窗口
+     （桌面壳/常驻程序/输入法状态窗）光看 HWND 认不出是谁。
+  4. 统一重试入选口径收敛到 `task_batch_runner._select_retry_candidates`：`state="failed"`
+     且非熔断即重试，**standalone（XM/Wool/Qoder）不再豁免**——它们是不启游戏的虚拟任务，
+     重跑各自幂等（XM 重入步骤、Wool 逐站「已领取」识别、Qoder skip_if_done），
+     整批更新跳过的羊毛是 `skipped` 天然不入选。CJFlow 排批次末尾单独跑、本就不进 `app_results`。
+- 回归：`tests/suite_click_guard_retry_20261229.py`（23 项：诊断/抖动自愈/fail-closed/
+  retry_step 语义/run_flow 端到端重试+取证/重试入选口径）。
+> 本节的事故现场、根因与逐条复盘已移到 [06-robustness 事故复盘](../../notes/incidents/06-robustness.md)，此处只保留判据与接线。
+
+## ok-ef 自定义任务切前台：`ensure_in_front()` 返回 True ≠ 真切过去（2026-12-30 终末地分拣实锤）
+
+- **事实**：ok-ef `HwndWindow.bring_to_front()`（`ok/device/capture_methods/hwnd_window.py`）的
+  `_activate_hwnd` 在 `SetForegroundWindow` 被 Windows 前台锁拦下后走 Alt 轻敲/置顶抬升兜底，
+  **最后无条件 `return True`**；调用方 `task.ensure_in_front()` 也不校验。终末地「分拣吧！管礼员」
+  首跑就是这样：任务以为切到游戏了，实际前台仍在别的程序（ok-ef `update_window_size` 日志
+  `visible:False` 一直没翻 True），小游戏失焦自动暂停+整屏虚化 → 画面锚点不命中，6s 后误报
+  「请先手动进入小游戏」。
+- **口径**：自定义任务需要游戏在前台时，不要只调 `ensure_in_front()` 就信；**以
+  `win32gui.GetForegroundWindow() == 游戏 hwnd` 为准校验**，失败再逐级重试：
+  常规 `ShowWindow/BringWindowToTop/SetForegroundWindow` → Alt 轻敲（按下必须抬起）→
+  `HWND_TOPMOST→HWND_NOTOPMOST` 抬升 → `AttachThreadInput` + `SetForegroundWindow/SetFocus` →
+  在窗口未被遮挡的安全空带上真点一下（`WindowFromPoint` 顶层窗口是目标窗/同 PID 才点，
+  落点被别的窗口盖住就放弃，绝不误点桌面/ok-ef）。参考实现：
+  `tools/ok_ef_tasks/gift_sorting_task.py` 的 `activate_window()` / `click_window()`。
+- **诊断**：失败日志带当前前台窗口的 hwnd/class/title/process（`describe_window`），否则
+  事后不知道是谁抢了焦点（同 12-29 前台点击防护的 `_hwnd_process_label` 口径）。
+- 回归：`tests/suite_endfield_gift_sorting_20261229.py` 失焦恢复 7 组（fake win32：逐级成功路径 /
+  AttachThreadInput 配对释放 / 点击兜底 / 遮挡不点 / 运行中失焦切回 / 虚化点击恢复 / 失败报因）。
+- **补（2026-12-30 23:06 复跑）**：`GetForegroundWindow()==游戏 hwnd` 只校验调用后瞬间仍不够——
+  终末地游戏有自有的平台窗口 UIPlatform（`PlatformProcess.exe`，Qt5158QWindowToolSaveBits，
+  owner 链根=游戏主窗口），`SetForegroundWindow(主窗口)` 后约 0.2s 前台就被它抢走；旧代码误判
+  「已切回」后整局空转（125s、0 次按键）。另外点击时「同 PID 窗口也放行」有坑：点到 owned 窗口
+  只会激活它自己。口径改为：**点击只认顶层落点就是游戏主窗口本身**；抢前台后必须**连续稳定
+  0.35s（每 0.05s 轮询）** 才算成功，中途被抢判失败；先真实点击（用户同款，激活的是主窗口本身）
+  再走 API 逐级；仍被抢时临时隐藏游戏 owned 窗口/游戏目录下的 platform 进程窗口（`SW_HIDE`，
+  收尾 `SW_SHOW` 恢复）。参考实现同文件 `activate_window()` / `_foreground_holds()` /
+  `_suppress_focus_thief()` / `get_root_owner()`；回归新增 owner 链（多层/成环）、点击优先、
+  API 被抢不算成功、隐藏兜底与收尾恢复、始终不稳 6s 内明确 FAIL。
+- **纠正（2026-12-31 00:03 复跑）**：UIPlatform 不是抢焦点的外来窗口，而是**游戏自有的游戏内网页
+  窗口**（`PlatformProcess.exe` 承载活动页/网页小游戏，`Qt5158QWindowToolSaveBits`，owner 链根=
+  游戏主窗口）。把它当抢焦窗口 `SW_HIDE` 会让活动页直接消失；反复顶主窗口/隐藏它还会让前台
+  来回跳、ok-ef 卡顿且切不出前台（`update_window_size` 的 `visible` 与 overlay 每 ~0.2s 翻转）。
+  口径改为：**游戏自有窗口（owner 链根=游戏主窗口）和游戏目录 platform 进程窗口都算游戏在前台**；
+  绝不隐藏；需要切回时优先切回上次在前台/可见的游戏自有窗口（而不是硬切主窗口）；它在前台时用
+  桌面抓屏取帧（内容不在主窗口 WGC 里）、校验「前台是游戏窗口家族」后直接发键。参考实现
+  `is_game_window()` / `find_game_overlay_hwnds()` / `grab_screen_frame()` /
+  `press_key_foreground()`，均在 `tools/ok_ef_tasks/gift_sorting_task.py`；上一段的
+  `_suppress_focus_thief()` 已删除。
+
 ## 应用自己弹的活动遮罩：流程级 overlay_guard 兜底（2026-11-26 WorkBuddy 实锤）
 
 - **为什么步骤级 dismiss_texts 不够**：那套机制要求「弹窗上有字可点」（「今日到账」/「点击屏幕继续」）；

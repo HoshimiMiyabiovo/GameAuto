@@ -50,6 +50,18 @@ UI 几何（2026-12-17 用户截图 1919×1031 实测 OCR）
   留足缩放余量。卡片钉在左侧栏底部（窗口左下角），区域不做绝对比例门禁——
   OCR 命中文字即视为存在，位置只用于锚点/按钮的相对关系校验与候选排序。
 
+2026-12-29 客户端 2.42.17 改版实测（10:45:23 标注图
+`ocr_debug/ocr_match_DOUBAOWORK_s1_*_1798512322993.jpg`）：卡片换成新文案
+「签到领 200 额度」+「天天来豆包，免费领额度」+ 右侧「立即签到」+ 右上角 ×，
+标题/副标题/按钮不再纵向排成一列（按钮在卡片右侧，与文字块左右并列）；且卡片只
+露面约 2.5s 就被关掉（10:45:25.22 帧还在、25.58 帧已消失，日志无点击）。同日
+前端日志文件也换名成 `saman_2026.1229.0.log`/二进制 `.alaudalog`，旧
+`saman_frontend_*.log` 不再更新、新文件明文里搜不到 daily_signin → 日志兜底
+（`log_has_today_signin`）在新版本上实际失效，签到核验只能靠 OCR。
+抢卡加速（2026-12-29）：flow 配置步骤1 `post_delay_sec=0`（不白等 1s）；窗口
+已在前台时 Phase 0 先直接 OCR 当前帧（不等 `ensure_visible` 的 focus + 0.8s），
+未命中/不在前台才走原慢路径；点击仍由 `_click_window_local` 的前台防护闸把关。
+
 坐标系：OCR 结果的 `center` 是屏幕绝对坐标、`box` 是截图局部坐标（差区域原点）。
 
 点击方式：`human_move=True`（人手缓动移鼠、停稳再按；2026-12-16 用户口径）。
@@ -76,9 +88,18 @@ from .window_ops import (
 
 LOGGER = logging.getLogger("GameAutomation")
 
-# 卡片锚点词：确认当时画面里那块是「今日签到领 200 额度」卡片。
-# 「额度可用于完成工作任务」是副标题全串；「今日签到」容忍 OCR 漏掉「领」的形态。
-CARD_ANCHOR_TEXTS = ("今日签到领", "额度可用于完成工作任务", "今日签到")
+# 卡片锚点词：确认当时画面里那块是每日签到卡片。
+# 旧版（2026-12-17 文案）：「今日签到领 200 额度」/ 副标题「额度可用于完成工作任务」/「今日签到」
+# 新版（2026-12-29 实机改版，额度 200、标题去「今日」、副标题换文案）：
+#   标题「签到领 200 额度」+ 副标题「天天来豆包，免费领额度」+ 右侧「立即签到」。
+# 新旧两套都收录：只认卡片独有文案，且仍要求同帧下方出现「立即签到」块才算可领。
+CARD_ANCHOR_TEXTS = (
+    "今日签到领",
+    "额度可用于完成工作任务",
+    "今日签到",
+    "签到领",
+    "天天来豆包",
+)
 CLAIM_BUTTON_TEXT = "立即签到"
 # 点击后的已签态候选（未实机观察到——实机点完卡片直接移出侧栏；首跑取证校准）。
 CLAIMED_TEXTS = ("已签到", "今日已签", "明天再来", "明日再来", "签到成功")
@@ -343,6 +364,23 @@ def _click(hwnd: int, lx: int, ly: int) -> bool:
     return _click_window_local(hwnd, lx, ly, human_move=True)
 
 
+def _window_is_foreground(hwnd: int) -> bool:
+    """目标窗口是否已在前台（同 root owner 即算），供快路径判断能否直接信当前帧。"""
+    if not hwnd:
+        return False
+    try:
+        import win32gui
+
+        fg = win32gui.GetForegroundWindow()
+        if not fg:
+            return False
+        if fg == hwnd:
+            return True
+        return win32gui.GetAncestor(fg, 2) == win32gui.GetAncestor(hwnd, 2)
+    except Exception:  # noqa: BLE001 - 查不到前台一律按非前台走慢路径
+        return False
+
+
 def _wait_for(
     logger: logging.Logger,
     hwnd: int,
@@ -377,20 +415,31 @@ def claim_daily(  # noqa: C901
         return False, "未找到豆包工作窗口"
     _deadline, budgeted, stopped = claim_budget(timeout_sec, stop_check)
 
-    visible, reason = _ensure_visible(hwnd)
-    if not visible:
-        return False, reason
-
     def _refresh():
         return _ocr(logger, hwnd)
 
-    # ── Phase 0：先看现有画面（已签幂等 / 可领直接进入点击）──
-    initial = _refresh()
-    state = card_state(initial, rect)
-    if state == "claimed":
-        logger.info("[豆包工作] 卡片显示已签到，今日已签（幂等通过）")
-        return True, "卡片显示已签到，今日已签"
-    found = ("claimable", claim_button_block(initial, rect)) if state == "claimable" else None
+    def _classify(frame):
+        st = card_state(frame, rect)
+        if st == "claimed":
+            return ("claimed", None)
+        if st == "claimable":
+            return ("claimable", claim_button_block(frame, rect))
+        return None
+
+    # ── Phase 0 快路径（2026-12-29）：悬浮签到卡只露面约 2.5 秒，窗口已经在
+    # 前台时先直接 OCR 当前帧（不等 ensure_visible 的 focus + 0.8s 停顿）；
+    # 误遮挡时 _ocr 自带遮挡告警/拒绝，点击仍走 _click_window_local 的前台
+    # 防护闸（目标不在前台/点属别的窗口一律拒点），不放松安全口径。
+    initial = _refresh() if _window_is_foreground(hwnd) else []
+    found = _classify(initial)
+
+    # ── Phase 0 慢路径：卡片不在 / 窗口不在前台 → 前台化 + 遮挡复核后重抓一帧 ──
+    if found is None:
+        visible, reason = _ensure_visible(hwnd)
+        if not visible:
+            return False, reason
+        initial = _refresh()
+        found = _classify(initial)
 
     if found is None:
         # 卡片缺席：先看应用前端日志今天是否已有签到成功记录（用户可能已手动签）
@@ -402,12 +451,7 @@ def claim_daily(  # noqa: C901
 
         def card_judge(ocr_results):
             last_frame[0] = ocr_results
-            st = card_state(ocr_results, rect)
-            if st == "claimed":
-                return ("claimed", None)
-            if st == "claimable":
-                return ("claimable", claim_button_block(ocr_results, rect))
-            return None
+            return _classify(ocr_results)
 
         found = _wait_for(logger, hwnd, card_judge, budgeted(CARD_WAIT_SEC), POLL_INTERVAL_SEC, stop_check)
         if stopped():
@@ -425,8 +469,9 @@ def claim_daily(  # noqa: C901
                     f"（或按钮距锚点异常）；当帧 OCR: {_snapshot_texts(frame)}"
                 )
             return False, (
-                f"{int(CARD_WAIT_SEC)}s 内未找到「今日签到领 200 额度」卡片，且今日应用日志无签到记录"
-                f"（可能未登录/活动未下发/页面未加载）；当帧 OCR: {_snapshot_texts(frame)}"
+                f"{int(CARD_WAIT_SEC)}s 内未找到每日签到卡片（旧版「今日签到领 200 额度」/新版"
+                f"「签到领 200 额度」），且今日应用日志无签到记录"
+                f"（可能未登录/活动未下发/页面未加载，或卡片已自动关闭）；当帧 OCR: {_snapshot_texts(frame)}"
             )
     state, btn = found
     if state == "claimed":

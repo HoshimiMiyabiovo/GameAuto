@@ -53,6 +53,7 @@
   （`ui/webui/static/app.js` 的 `loadFailures()`）。**`getRecentFlowFailures` 必须写
   `@Slot(int, result=str)`**，漏 `result` 时 QML 拿到 undefined 且不报错。
 - **脚本级失败复用同轮截图（2026-12-14 起）**：`task_batch_runner` 汇总行落库时进程已清，不能现拍；但流程内已趁窗口活着落过带图细分记录（逆水寒 `NSHM_DAILY` / `NSHM_BATTLE_PASS` / 登录接管等）。`_persist_task_outcome` 失败时按同游戏/流程 + 本轮开始时间查 `WorkflowDB.latest_flow_failure_with_image`，把该记录的 `image_path` / `ocr_texts` / `hwnd` 经 `record_failure(reuse_evidence=...)` 挂到汇总行并标 `extra.evidence_ref`（不重抓图、不重跑 OCR；原图文件不在了则保留文本、image_path 空）。起因：12-14 用户质询「为什么逆水寒失败一张图没有」——`Nshm / 默认脚本` 12 条汇总行 image_path 全空，顶端聚合把已有证的失败也显示成「无截图」。同时控制器 `_ensure_ingame_failure_evidence` 在逆水寒日课/战令失败收尾前查同轮带图取证，漏取（子流程异常/早期 return）就趁窗口活着补拍；`_record_launch_failure_evidence` 在游戏窗关闭（hwnd=0）时回退壳窗口或抓全屏（只有非管理员/UAC 失败跳过）。原有 7 条可匹配的 `Nshm / 默认脚本` 历史行已回填同一张图（第 4 残留的 #802/#804/#805/#806 发生在补取证前，现场确实无图）。
+- **whimbox 异常结束补取证（2026-12-29）**：`runtime/whimbox_log_monitor` 识别无汇总块的异常结束行（「一条龙任务完成: ...失败」）时打 `abnormal_exit`，完成回调必须在**终止暖暖进程之前**调 `_capture_abnormal_exit_evidence` 抓全屏图并落 `kind=whimbox_abnormal_evidence`（`flow_key=InfinityNikki` / `game_key=nikki`），随后 `_persist_task_outcome` 经 `latest_failure_evidence` 自动复用同一张图；否则 script_task 行在游戏进程已死后才落库，现场永久丢失（12-28 两轮均无截图）。回归 `tests/suite_whimbox_abnormal_evidence_20261229.py`。
 - **窗口不可用不退化全屏约定**：`capture_failure_image` 传了 hwnd 但 rect 取不到时**直接不存图**，绝不退化成全屏截图（调用方显式不传 hwnd 时才走全屏，如启动器级失败/游戏窗已关闭的兜底）。
 - 回归：`artifacts/test_flow_diagnostics_20261018.py`（落库字段/查询过滤/聚合/清理/报告渲染/
   不抛异常/埋点仍在/三个 bridge slot 的 MetaObject 返回类型，共 48 项断言）。

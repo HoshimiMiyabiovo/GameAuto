@@ -111,6 +111,8 @@ def test_build_archive():
     tmp = Path(tempfile.mkdtemp(prefix="ga_okef_plugin_"))
     for module, _cls in bp.DEFAULT_TASKS:
         (tmp / f"{module}.py").write_text("# stub\nclass X:\n    pass\n", encoding="utf-8")
+    for extra in bp.EXTRA_FILES:
+        (tmp / extra).write_text("# stub\ndef install_login_guard():\n    return True\n", encoding="utf-8")
     archive = bp.build_plugin("1.0.0", source_dir=tmp, output_dir=tmp / "dist")
     check("产物命名 <id>-<version>.zip",
           archive.name == f"{bp.PLUGIN_ID}-1.0.0.zip" and archive.is_file(), str(archive))
@@ -121,7 +123,13 @@ def test_build_archive():
     with zipfile.ZipFile(archive) as zf:
         names = set(zf.namelist())
     check("包内含 manifest.json 与声明的任务文件",
-          names == {"manifest.json"} | {f"{m}.py" for m, _ in bp.DEFAULT_TASKS}, names)
+          names == {"manifest.json"} | {f"{m}.py" for m, _ in bp.DEFAULT_TASKS} | set(bp.EXTRA_FILES),
+          names)
+    check("包内带登录页兜底模块（周年庆典月卡）",
+          bp.EXTRA_FILES == ("endfield_login_guard.py",)
+          and "endfield_login_guard.py" in names
+          and (TASKS_DIR / "endfield_login_guard.py").is_file(),
+          (bp.EXTRA_FILES, names))
 
     missing_ok = False
     try:

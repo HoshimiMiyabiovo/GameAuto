@@ -263,8 +263,16 @@
   `wool_open_close_app` 收尾（`hold_sec=5`、`close_timeout_sec=20`、
   `max_process_age_sec=600`；流程 `reuse_existing_window=true`、`startup_wait_sec=8`）。
   窗口关键词只取固定后缀「豆包工作」（前缀是当前会话名，会变），进程名 `DoubaoWork.exe`。
+- **2026-12-29 卡片改版（客户端 2.42.17）**：文案换成「签到领 200 额度」（无「今日」）+
+  副标题「天天来豆包，免费领额度」+ 卡片**右侧**「立即签到」+ 右上角 ×；按钮与副标题近乎同一
+  水平线，锚点必须靠标题行（「签到领」）才在其上方。实机帧（10:45:23）只露面约 2.5s 就被关掉
+  （25.22 帧还在、25.58 帧消失，日志无点击），锚点白名单已补「签到领」「天天来豆包」；同日前端
+  日志文件换名（`saman_frontend_*.log` 停更，新 `saman_2026.1229.0.log`/`.alaudalog` 明文无
+  daily_signin）→ 日志兜底在新版本实际失效，核验只靠 OCR。**抢卡加速（2026-12-29）**：步骤1
+  `post_delay_sec=0`（原 1.0），`claim_daily` 前台窗口先直接 OCR 当前帧（快路径，省
+  `ensure_visible` 的 focus+0.8s），未命中或不在前台才走原慢路径；点击仍过前台防护闸。
 - **签到核验口径（fail-closed，无模板全 OCR）**：先认卡片锚点（今日签到领 / 额度可用于
-  完成工作任务 / 今日签到），再认**锚点正下方**纵距 ≤0.20h 的「立即签到」块（无锚点不认，
+  完成工作任务 / 今日签到 / 签到领 / 天天来豆包），再认**锚点正下方**纵距 ≤0.20h 的「立即签到」块（无锚点不认，
   防点到页面别处同名文字；纵距上限拦 OCR 坐标系错位帧）；点击走 `human_move=True` 缓动，
   点后立即复核一帧、按钮位漂移 ≥40px 按最新帧补点一次。**点击后**必须见下列之一才算成功：
   ① 已签到类文案（已签到/今日已签/明日再来/签到成功）；② 锚点与按钮一起消失且整帧 OCR 仍
@@ -437,5 +445,86 @@
   点击后是否见「领取成功 / 今日已领取」）。
 - **回归**：`tests/suite_scnet_wool_20261225.py`（接线锁 / schema / 双活动并存防误判 /
   v4.4.1 与 v4.2.2 全打桩链路 / fail-closed），已登记 CI。
+
+## PhanthyWork 每日打开即关闭（2026-12-28 接入薅羊毛集合）
+
+- **任务事实**：PhanthyWork（Tauri + WebView2 桌面端，`<数据盘>\Program Files\PhanthyWork\PhanthyWork.exe`，
+  进程 `PhanthyWork.exe`，主窗类名 `Tauri Window`、标题 `PhanthyWork`，实测 1936×1048 @(-8,-8)）。
+  用户口径「**打开 5s 关闭即可**」——纯开合零点击（同 AUTOCLAW），无签到卡可点。WOOL_FLOW_KEYS
+  追加 `PHANTHYWORK`（排末位），GUI/WebUI/WoolFlow 自动获得；exe 走 `flow_exe_paths.PHANTHYWORK`。
+- **⚠ 与 DOUBAOWORK 同级的宿主风险（更极端）**：PhanthyWork 本身就是本 Agent 的宿主应用
+  （2026-12-28 实测进程链 `PhanthyWork → claude-sidecar → phanthy-codeo → pwsh`），也是桌面
+  用户会话的载体。`close_process_on_finish/fail` **固定 false**——集合收尾 `_close_wool_flow`
+  按进程名批量清理，置 true 等于把宿主一起杀掉；真正的关闭只由 `wool_open_close_app` 按 pid
+  完成，四道闸生效。**宿主祖先闸对本流程运行时必触发**（自动化就跑在 PhanthyWork 里），
+  即流程实际效果是「本轮拉起的实例停 5s 后关闭；GUI/WebUI 自身场景命中宿主闸只记账不动手」。
+- **流程设计（两步，同 AUTOCLAW 骨架）**：①等主界面（`wait_template` OCR
+  「新建任务 / 定时任务 / IM 频道」三候选，**非 optional**——左侧栏常驻项，2026-12-28
+  PrintWindow 参考帧 `data/artifacts/ref_phanthywork_20261228.png` 实拍；它同时是强制结束
+  成败判定，schema 要求 `wool_open_close_app` 收尾前必须有非 optional 核验步）②`wool_open_close_app`
+  （`hold_sec=5` → WM_CLOSE → 20s 没退按 pid 精确结束进程树）。
+- **窗口特殊性（Tauri/WebView2，2026-12-28 实测）**：主窗类名是 `Tauri Window`（非 Electron 的
+  `Chrome_WidgetWin_1`），界面在 `WRY_WEBVIEW` 子窗里；**被其他窗口全屏遮挡时 PrintWindow /
+  BitBlt 都取不到自身画面**（访问被拒 error 5），只有 `Intermediate D3D Window` 子窗可
+  PrintWindow 成功（取证用；生产 run_flow 走聚焦 + 遮挡复核，行为正确）。窗口标题栏顶部有
+  全屏录制指示条时 OCR 不受影响。
+- **跨天口径（同 AUTOCLAW 严格每天重新打开）**：复用今天 0 点前启动的实例判红
+  「跨天未重启」，不伪造「今日已打开」；PHANTHYWORK 不进 `CLAIM_VERIFIED_REUSE_FLOWS`。
+- **实机验证到哪一步**：窗口/进程/锚点取证完成（参考帧见上，OCR 锚点取自实拍画面）；本机
+  现有实例是 12-28 23:31 启动的当日实例，**完整 `run_flow("PHANTHYWORK")` 未实机跑过**——
+  首跑看日志应出现「已启动 → OCR 新建任务 → 停留 5s → 已正常退出」；若 OCR 不认锚点
+  （WebView2 渲染字形与 Electron 有差异），按 `flow_failures` 取证帧补候选，不猜坐标。
+- **回归**：`tests/suite_phanthywork_wool_20261228.py`（双份配置/schema 正反例/`[0,1]` 终验/
+  接线锁/末位锁移交/本机路径/**宿主祖先闸专项**/跨天判红/5s 停留/四道关闭闸/dispatch 透传），
+  已登记 CI。
+
+## WPS 灵犀 每日智点（2027-01-01 接入薅羊毛集合）
+
+- **任务事实**：WPS 灵犀（WPS 的 AI 助手，Electron，`<ProgramFiles>\lingxi-desktop\WPS 灵犀.exe`，
+  进程 `WPS 灵犀.exe`，主窗类名 `Chrome_WidgetWin_1`、标题 `WPS灵犀`——进程名带空格、标题不带）。
+  主界面**左下角轮播推广卡**（每 6s 切一张：登录奖励 /「灵犀成长计划」/ 邀请好友；app.asar
+  `growth-plan-carousel` 的 `TN(..., 6e3)`）：登录奖励态 =「每日登录领奖励」+「每日可领 100 智点，
+  领取后31天内有效」+ [前往领取] + 右上角 ×（点了当天不再显示）。**已领态该卡被前端
+  `.filter(a=>a.id!=="login-reward"||n!=="claimed")` 直接滤掉**，轮播只剩「灵犀成长计划」
+  （[立即前往]）等卡——「看不到登录奖励卡」不能直接当已领，要走成长计划卡到成长页复核。
+  `WOOL_FLOW_KEYS` 追加 `WPSLINGXI`（排末位），GUI/WebUI/WoolFlow 自动获得；exe 走
+  `flow_exe_paths.WPSLINGXI`，GUI「路径配置」页已加条目。
+- **流程（两步）**：①等主界面（`wait_template` OCR「新任务 / 助理 Linx / 让工作不必从头开始」
+  任一，非 optional，2026-12-31 实机主窗截图）→ ②内建动作 `wpslingxi_claim_daily`
+  （`runtime/wpslingxi_claim.py`）全包：主界面左下角区域闸内认轮播卡 → 点「前往领取」
+  （登录奖励卡）或「立即前往」（成长计划卡）→ 等 `window.open` 的 1100×720 独立窗口
+  「灵犀成长计划」（同进程）→ 左卡「每日登录奖励」可领态点「立即领取」→ 核验居中弹窗
+  「奖励已到账 / 每日登录奖励已领取 / +100 智点 / 到期时间 / [知道了]」→ 点「知道了」→
+  成功时关掉本轮打开的成长计划窗口（WM_CLOSE，关不掉只告警）。
+- **UI 几何（2026-12-31 三张实机截图 OCR 定标）**：
+  - 主窗 1259×881：卡片 x 0.056-0.240、y 0.883-0.963；「前往领取」center (263,838)；区域闸
+    `x ≤ 0.35w、y ≥ 0.80h`。参考帧 `data/artifacts/ref_wpslingxi_main_20261231.png`。
+  - 成长窗 1080×708：左卡「每日登录奖励」x 0.046-0.267、y 0.453-0.80；「立即领取」center
+    (229,556)，已领态同位置变「今日已领」；右卡「连续活跃奖励」从 x 0.326 起，区域闸
+    `x ≤ 0.35w、y 0.40-0.88` 不会串到右卡。参考帧 `ref_wpslingxi_claimable_20261231.png` /
+    `ref_wpslingxi_success_20261231.png`。
+- **成败口径（fail-closed，无本地领取日志）**：主界面卡片「已领取」、成长页「今日已领」、
+  上次遗留「奖励已到账」弹窗都按已领幂等通过；点「立即领取」后必须 OCR 到「奖励已到账」+
+  「每日登录奖励已领取」双词，或左卡变「今日已领」，都没有 → 失败。轮播卡等满 30s 仍等不到
+  （被 × 关掉/未登录/活动下线/轮播没轮到）→ 直接失败，**不按幂等成功糊弄**（卡片有独立 ×，
+  昨天领过不代表今天已领；沿用 LINGXI 收紧口径）。成长页等不到「每日登录奖励」状态 → 失败。
+  成功弹窗「知道了」关不掉只告警、不判失败（同 lingxi_claim）。并块兜底：按钮都在块右下角，
+  按「块右缘 -30px、块底缘 -10px」换算（box 是截图局部坐标、center 是屏幕绝对坐标，用相对
+  块中心偏移）。
+- **权限与关闭口径**：2026-12-31 实测客户端与普通进程同为 Medium IL（TokenElevation=0），
+  无需管理员；若将来提权运行，`run_flow` 的 `_uipi_block_reason` 会拦。`reuse_existing_window=true`；
+  `close_process_on_finish/fail` **固定 false**：WPS 灵犀是用户日常 AI 助手，集合收尾
+  `_close_wool_flow` 按进程名批量清理会误杀用户会话（只关本轮自己打开的成长计划窗口）。
+- **未实机跑完整 `run_flow("WPSLINGXI")`**：2026-12-31 23:52 用户手动领取截图 + app.asar
+  文案/状态机取证 + 本机窗口/进程枚举（主窗/成长窗同 PID、成长窗 1100×720、IL 均为 Medium）
+  完成；状态机与全链路点击由打桩套件覆盖。本次 AI 会话的执行环境对 Win32 窗口操作（SetForegroundWindow/
+  SetWindowPos/ShowWindow）一律返回拒绝访问，无法聚焦实窗做自动化验证；首跑看日志应出现
+  「已点击主界面卡片「前往领取」」→「已打开「灵犀成长计划」窗口」→「已点击「立即领取」」→
+  「已点击成功弹窗「知道了」」→「领取核验通过」；若 OCR 锚点不认（WebView2 字形差异），按
+  `flow_failures` 取证帧补候选，不猜坐标。**主窗最小化时** run_flow 的复用检索只认可见且非
+  最小化窗口，会重新拉起 exe（单实例把原窗唤回）再经「未找到本轮新窗口→复用已存在的陈旧窗口」
+  兜底接管，会多吃 `window_wait_sec=20s`。
+- **回归**：`tests/suite_wpslingxi_wool_20270101.py`（接线锁 / schema 正反例 / 纯函数三处状态机
+  与并块换算 / 区域闸 / 双词弹窗 / pick_growth_window / claim_daily 打桩全链路 / 关窗），已登记 CI。
 
 > AI生成

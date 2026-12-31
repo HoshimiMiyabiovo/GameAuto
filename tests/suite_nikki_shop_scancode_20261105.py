@@ -184,6 +184,7 @@ def test_monthly_meta_evidence():
     src = _source(ncommon)
     check("晶石兑换月度键", "monthly_sequence:nikki_crystal_exchange" in src)
     check("共鸣商店月度键", "monthly_sequence:nikki_resonance_shop" in src)
+    check("奇迹之冠领奖月度键", "monthly_sequence:nikki_crown_claim" in src)
     out = PROJECT_ROOT / "data" / "artifacts"
     evidence = out / "flow_failures" / "20261105_083255_NikkiLauncher_奇想日历-打开.jpg"
     # 失败取证图随本机 flow_failures 清理（data/artifacts 不入库），缺失跳过不挂

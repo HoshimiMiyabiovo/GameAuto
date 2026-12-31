@@ -38,6 +38,111 @@ def check(name, cond, detail=""):
         FAILURES.append(name)
 
 
+def _run_endfield_checks(today):
+    """[1d] 终末地 fetch_endfield（bulletin 详情正文罐头；cid 全假值）。"""
+    from game_auto.services import game_activities as ga
+
+    print("[1d] 终末地 fetch_endfield（bulletin 详情正文罐头）")
+
+    class _FakeEfResp:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _FakeEfClient:
+        """列表接口返回罐头条目，详情接口按 cid 返回正文 HTML 或抛错。"""
+
+        def __init__(self, items, details):
+            self._items = items
+            self._details = details
+            self.calls = []
+
+        def get(self, url, params=None, headers=None):
+            p = dict(params or {})
+            self.calls.append((url, p))
+            if url == ga.ENDFIELD_BULLETIN_API:
+                page = int(p.get("page") or 1)
+                return _FakeEfResp({"code": 0, "data": {
+                    "list": self._items if page == 1 else []}})
+            m = re.search(r"/api/bulletin/(\d+)$", url)
+            if m:
+                val = self._details.get(m.group(1))
+                if isinstance(val, Exception):
+                    raise val
+                return _FakeEfResp(val if val is not None else {"code": 0, "data": {}})
+            raise AssertionError(f"unexpected url: {url}")
+
+    def _ef_item(cid, title, days_ago, brief=""):
+        return {"cid": cid, "title": title, "brief": brief,
+                "displayTime": int((today - timedelta(days=days_ago)).timestamp())}
+
+    ef_items = [
+        # brief 截断（到「版本更新维护前」没有截止日期），详情正文有完整时间对
+        _ef_item("9001", "「详情正文」活动说明", 2,
+                 "「详情正文」活动说明▼//活动时间2026/12/20 12:00（服务器时间） - 版本更新维护前"),
+        # 详情接口异常 → 回退 brief 解析
+        _ef_item("9002", "「详情失败」回退摘要", 3,
+                 "活动时间：2026/12/25 10:00 - 2027/01/02 23:59"),
+        # 45 天外 → 不拉详情、无条目
+        _ef_item("9003", "「超窗旧活动」", 50,
+                 "活动时间：2026/11/01 10:00 - 2027/01/10 23:59"),
+        # 详情正文只有图片 → 无条目
+        _ef_item("9004", "「纯图公告」", 1, "只有文字，没有时间"),
+        # brief 与详情正文时间对不一致 → 以详情正文为准（中文「至」无空格写法）
+        _ef_item("9005", "「正文优先」活动", 4,
+                 "活动时间：2026/12/01 00:00 - 2027/01/01 00:00"),
+    ]
+    ef_details = {
+        "9001": {"code": 0, "data": {"data":
+                 "<p>活动时间</p><p>2026/12/20 12:00（服务器时间） - 2027/01/05 04:00</p>"}},
+        "9002": RuntimeError("详情接口 500（桩）"),
+        "9004": {"code": 0, "data": {"data":
+                 '<p><img src="https://web.hycdn.cn/fake.png"></p>'}},
+        "9005": {"code": 0, "data": {"data":
+                 "<p>开放时间</p><p>2026年12月22日4:00至2027年1月3日4:00（服务器时间）</p>"}},
+    }
+    ef = _FakeEfClient(ef_items, ef_details)
+    with mock.patch.object(ga.time, "sleep", lambda *_a, **_k: None):
+        ef_rows = ga.fetch_endfield(ef, today)
+
+    def _ef_row(prefix):
+        return [r for r in ef_rows if r["title"].startswith(prefix)]
+
+    check("终末地详情正文提取时间对",
+          len(_ef_row("「详情正文」")) == 1
+          and _ef_row("「详情正文」")[0]["start"] == "2026-12-20 12:00"
+          and _ef_row("「详情正文」")[0]["end"] == "2027-01-05 04:00",
+          f"got {ef_rows}")
+    check("终末地详情失败回退 brief",
+          len(_ef_row("「详情失败」")) == 1
+          and _ef_row("「详情失败」")[0]["end"] == "2027-01-02 23:59",
+          f"got {ef_rows}")
+    check("终末地详情正文优先于 brief（中文至无空格）",
+          len(_ef_row("「正文优先」")) == 1
+          and _ef_row("「正文优先」")[0]["start"] == "2026-12-22 04:00"
+          and _ef_row("「正文优先」")[0]["end"] == "2027-01-03 04:00",
+          f"got {ef_rows}")
+    check("终末地 45 天外与纯图公告无条目",
+          not _ef_row("「超窗旧活动」") and not _ef_row("「纯图公告」"),
+          f"got {ef_rows}")
+    check("终末地条目字段（game/source/url）",
+          all(r["game"] == "终末地" and r["source"] == "endfield_official"
+              and r["url"].startswith("https://endfield.hypergryph.com/news/detail/")
+              for r in ef_rows),
+          f"got {ef_rows}")
+    detail_cids = [u.rsplit("/", 1)[-1] for u, _ in ef.calls
+                   if u != ga.ENDFIELD_BULLETIN_API]
+    check("终末地只对 45 天内条目拉详情",
+          detail_cids == ["9001", "9002", "9004", "9005"], f"got {detail_cids}")
+    check("终末地详情请求带 code=endfield_web",
+          all(p.get("code") == "endfield_web" and p.get("lang") == "zh-cn"
+              for u, p in ef.calls if u != ga.ENDFIELD_BULLETIN_API),
+          f"got {ef.calls}")
+
+
 def main():
     today = datetime(2026, 12, 5, 16, 0, 0)
 
@@ -51,6 +156,7 @@ def main():
         ("版本更新后起点", "活动时间 / 3.4版本更新后~2027/01/12 03:59（服务器时间）", 1, "2027-01-12 03:59"),
         ("跨年中文区间", "领取时间：2026年12月5日 10:00 ~ 2027年1月6日 03:49", 1, "2027-01-06 03:49"),
         ("双倍掉落区间", "▌活动时间 2026/11/23 04:00 - 2026/12/07 03:59", 1, "2026-12-07 03:59"),
+        ("中文至无空格", "「每周事务」将于2027年1月11日4:00至2027年2月22日4:00（服务器时间）开放限时活动", 1, "2027-02-22 04:00"),
     ]
     for name, text, n, end_prefix in cases:
         r = ga._extract_future(text, today)
@@ -315,6 +421,8 @@ def main():
     # 噪声治理不影响真实跨年宽松区间
     r = ga._extract_future("12月28日~1月5日，欢迎参与", today)
     check("跨年宽松区间仍保留", len(r) == 1 and r[0]["end"] == "2027-01-05 23:59", f"got {r}")
+
+    _run_endfield_checks(today)
 
     # ── 2) 缓存 round-trip（临时文件，不碰生产缓存）──
     print("[2] 缓存读写")

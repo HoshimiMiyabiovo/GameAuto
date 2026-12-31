@@ -2,7 +2,8 @@
 """SCNet 计算服务 每日免费 Tokens 领取回归（2026-12-25）。
 
 覆盖：
-[1] 源码接线锁：WOOL_FLOW_KEYS 末位为 SCNET、schema 与 runner 同源、
+[1] 源码接线锁：SCNET 在 WOOL_FLOW_KEYS 排 PHANTHYWORK 之前（2026-12-28 起
+    末位让给 PHANTHYWORK）、schema 与 runner 同源、
     scnet_claim_daily 已登记 _BUILTIN_ACTIONS / WOOL_CLAIM_VERIFY_ACTIONS、
     GUI/WebUI meta 与路径配置页向导覆盖全部羊毛流程、WoolFlow friendly_note、
     通知铃铛模板资产存在。
@@ -79,7 +80,10 @@ def _blk(text: str, fx: float, fy: float) -> dict:
 def test_wiring():
     print("[1] 接线锁")
     check("WOOL_FLOW_KEYS 含 SCNET", KEY in btr.WOOL_FLOW_KEYS, btr.WOOL_FLOW_KEYS)
-    check("WOOL_FLOW_KEYS 末位为 SCNET", btr.WOOL_FLOW_KEYS[-1] == KEY, btr.WOOL_FLOW_KEYS)
+    check("WOOL_FLOW_KEYS 中 SCNET 在 PHANTHYWORK 之前（2026-12-28 PHANTHYWORK 接入后让出末位，末位锁移交 phanthywork 套件）",
+          "PHANTHYWORK" in btr.WOOL_FLOW_KEYS
+          and btr.WOOL_FLOW_KEYS.index(KEY) < btr.WOOL_FLOW_KEYS.index("PHANTHYWORK"),
+          btr.WOOL_FLOW_KEYS)
     check("schema 与 runner 同源", list(schema.WOOL_FLOW_KEYS) == list(btr.WOOL_FLOW_KEYS))
     check("scnet_claim_daily 已登记 _BUILTIN_ACTIONS", "scnet_claim_daily" in ffr._BUILTIN_ACTIONS)
     check(

@@ -93,6 +93,8 @@ _LIMIT_RE = re.compile(r"本月限购\s*(\d+)\s*/\s*(\d+)")
 
 MONTHLY_META_KEY = "monthly_sequence:nikki_crystal_exchange"
 RESONANCE_META_KEY = "monthly_sequence:nikki_resonance_shop"
+# 奇迹之冠搭配赛领奖：每月刷新一次，确认领过（或确认无奖励可领）后当月不再进日历检查
+CROWN_META_KEY = "monthly_sequence:nikki_crown_claim"
 
 
 def _stop(stop_check: Optional[Callable[[], bool]]) -> bool:

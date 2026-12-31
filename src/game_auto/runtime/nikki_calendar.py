@@ -38,6 +38,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from .nikki_common import (
     CALENDAR_TITLE,
+    CROWN_META_KEY,
     _abs_region,
     _click,
     _click_ratio,
@@ -48,7 +49,9 @@ from .nikki_common import (
     _focus_and_press,
     _has_main,
     _is_main_world,
+    _mark_monthly_done,
     _markers_present,
+    _monthly_done,
     _ocr_full,
     _pick,
     _record_failure,
@@ -58,7 +61,7 @@ from .nikki_common import (
     _wait_for,
     _window_rect,
 )
-from .nikki_crystal_exchange import _exchange_crystals
+from .nikki_crystal_exchange import _crystal_exchange_pending, _exchange_crystals
 from .nikki_resonance_shop import _run_resonance_shop
 
 
@@ -209,8 +212,19 @@ def _pair_click_point(pair: Dict, rect) -> Tuple[int, int]:
     )
 
 
-def _claim_pair_rewards(logger: logging.Logger, hwnd: int, stop_check=None) -> Tuple[int, str]:
-    """奇想日历 → 奇迹之冠 → 搭配赛 → 有「领取奖励」就点掉并收尾奖励页。"""
+def _claim_pair_rewards(
+    logger: logging.Logger,
+    hwnd: int,
+    stop_check=None,
+    *,
+    check_reward: bool = True,
+) -> Tuple[int, str]:
+    """奇想日历 → 奇迹之冠 → 搭配赛 → 有「领取奖励」就点掉并收尾奖励页。
+
+    奇迹之冠领奖按月刷新：到达搭配赛页并确认领完（或没有可领奖励）后写入
+    `CROWN_META_KEY` 月度标记，同月再进流程直接跳过领奖检查。`check_reward=False`
+    时只走导航到搭配赛页（本月已确认、仍要进「晶石兑换」时用），不点领奖、不改标记。
+    """
     if _stop(stop_check):
         return 0, "用户停止"
     rect = _window_rect(hwnd)
@@ -271,6 +285,9 @@ def _claim_pair_rewards(logger: logging.Logger, hwnd: int, stop_check=None) -> T
         # 退不出 hub 就回不去主界面 → 共鸣商店会被整段跳过，先自己退出来
         _leave_crown_hub(logger, hwnd, stop_check=stop_check)
         return 0, "搭配赛页面未就绪"
+    if not check_reward:
+        logger.info("[无限暖暖·奇想日历] 本月奇迹之冠已确认，跳过领奖检查")
+        return 0, "本月奇迹之冠已完成"
 
     claimed = 0
     for _ in range(3):
@@ -293,6 +310,7 @@ def _claim_pair_rewards(logger: logging.Logger, hwnd: int, stop_check=None) -> T
         return claimed, (
             f"领奖 {claimed} 次（仍有领取按钮，已记录）" if claimed else "领取奖励未能点掉（已记录）"
         )
+    _mark_monthly_done(logger, CROWN_META_KEY)
     return claimed, (f"领奖 {claimed} 次" if claimed else "无可领奖励")
 
 
@@ -340,27 +358,38 @@ def _run_flow_inner(
         logger.warning("[无限暖暖·奇想日历] %s", message)
         return True, message
 
-    if not _open_calendar(logger, hwnd, stop_check=stop_check):
-        _record_failure(logger, "奇想日历-打开", "按 L 后未出现奇想日历", hwnd)
-        _ensure_main_or_close(logger, hwnd, scales, confidences, stop_check=stop_check)
-        # 2026-11-05：以前返回 True「已记录，继续后续任务」，日报看起来像前置
-        # 流程成功了，实际 _exchange_crystals / _run_resonance_shop 整段没跑，
-        # task_meta 里本月两个 nikki 商店标记一条都没有。这里保留「不阻断
-        # whimbox 日常」的容错（prelaunch 返回 False 会让整个暖暖任务失败），
-        # 但必须把「商店未执行」写进报告，不能冒充成功。
-        message = "奇想日历未打开：本月晶石兑换/共鸣商店未执行（不阻断 whimbox 日常）"
-        logger.error("[无限暖暖·奇想日历] %s", message)
-        return True, message
-
     notes: List[str] = []
     try:
-        _, claim_note = _claim_pair_rewards(logger, hwnd, stop_check=stop_check)
-        notes.append(claim_note)
-        notes.append(_exchange_crystals(logger, hwnd, stop_check=stop_check))
-        if _back_to_main_for_shop(logger, hwnd, scales, confidences, stop_check=stop_check):
+        crown_done = _monthly_done(logger, CROWN_META_KEY)
+        if crown_done and not _crystal_exchange_pending(logger):
+            # 奇迹之冠按月刷新：本月已确认领过，晶石兑换也无需再进搭配赛页，
+            # 就不用按 L 开日历绕一圈了（已在主界面，直接检查共鸣商店）。
+            logger.info("[无限暖暖·奇想日历] 本月奇迹之冠与晶石兑换均已完成，跳过奇想日历")
+            notes.append("本月奇迹之冠已完成")
+            notes.append(_exchange_crystals(logger, hwnd, stop_check=stop_check))
             notes.append(_run_resonance_shop(logger, hwnd, stop_check=stop_check))
         else:
-            notes.append("未回到主界面，跳过共鸣商店")
+            if not _open_calendar(logger, hwnd, stop_check=stop_check):
+                _record_failure(logger, "奇想日历-打开", "按 L 后未出现奇想日历", hwnd)
+                _ensure_main_or_close(logger, hwnd, scales, confidences, stop_check=stop_check)
+                # 2026-11-05：以前返回 True「已记录，继续后续任务」，日报看起来像前置
+                # 流程成功了，实际 _exchange_crystals / _run_resonance_shop 整段没跑，
+                # task_meta 里本月两个 nikki 商店标记一条都没有。这里保留「不阻断
+                # whimbox 日常」的容错（prelaunch 返回 False 会让整个暖暖任务失败），
+                # 但必须把「商店未执行」写进报告，不能冒充成功。
+                message = "奇想日历未打开：本月晶石兑换/共鸣商店未执行（不阻断 whimbox 日常）"
+                logger.error("[无限暖暖·奇想日历] %s", message)
+                return True, message
+
+            _, claim_note = _claim_pair_rewards(
+                logger, hwnd, stop_check=stop_check, check_reward=not crown_done
+            )
+            notes.append(claim_note)
+            notes.append(_exchange_crystals(logger, hwnd, stop_check=stop_check))
+            if _back_to_main_for_shop(logger, hwnd, scales, confidences, stop_check=stop_check):
+                notes.append(_run_resonance_shop(logger, hwnd, stop_check=stop_check))
+            else:
+                notes.append("未回到主界面，跳过共鸣商店")
     finally:
         handoff = _ensure_main_or_close(logger, hwnd, scales, confidences, stop_check=stop_check)
         if handoff == "closed":

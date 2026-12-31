@@ -16,12 +16,23 @@ background_template_runner 的 `version_cycle:HSR_VERSION_SIGNIN`，
 （默认 7）→ 签到后取证 → 成功才关闭活动札记回主世界；未领满 / 仍有待签到 /
 失败时保留现场给 run_flow 失败取证，且不写版本标记（下次批次自动继续领）。
 
+入口缺失分支（2026-12-29 实锤）：崩铁把**已领满七天**的「巡星之礼」卡片从
+「活动札记」左栏摘掉——整列上移一格，开拓任务顶到原「巡星之礼」的 (106,251)。
+于是 `_find_sidebar_text` 永远找不到入口，玩家手动领完后流程每天空跑一次 ❌
+（12-29 08:38 / 11:32 两帧，`flow_failures` #1109/#1115）。现在切页签前先走
+`_confirm_signin_entry_absent`：**连续 2 帧**都确认「旅情事记本体 + 左栏读到
+≥3 条活动名 + 左右两侧都没有「巡星之礼」+ 卡片区没有任何状态按钮」时，按
+「已领完下架 / 活动结束」处理——取证一次、正常关页面、返回成功让
+`_run_version_cycle_flow` 写掉版本标记，避免每天报错。帧太薄（左栏读不出
+几条）时不认，仍旧按原样报失败，不会把 OCR 抽风当完成。
+
 页面判定（登记在 tests/suite_page_judgement_policy.py，实帧快照矩阵见
 tests/suite_hsr_version_signin_20261224.py）：
 - `_is_event_page`：左上角标题「旅情事记」AND（「活动札记」或左栏「巡星之礼」
   或「奖励进度」/「活动说明」），先排除「获得物品」浮层；
 - `_is_signin_page`：左上角标题「旅情事记」AND 右侧内容区有「巡星之礼」
   AND 右侧卡片区 ≥1 个「领取 / 已领取 / 待签到」（先排除「获得物品」浮层）。
+- `_signin_entry_absent`：否定判定（入口退场），证据见上，不是判页函数。
 
 实帧 OCR 校验（1919x1079，2026-12-24 用户截图）：
 - 主世界：`崩铁-主界面.png` 模板 max=0.9983 @ (27,66)，签到页/商城页均 ≤0.46；
@@ -70,6 +81,17 @@ REWARD_MARKERS = ("获得物品", "点击空白处关闭", "点击空白区域�
 
 MIN_CONF = 0.5
 CARD_MIN_CONF = 0.6
+
+# ── 入口缺失（已领满下架 / 活动结束，2026-12-29 实锤）─────────────────────
+# 左栏至少读出这么多条活动名，才敢认为「列表读到了、入口确实不在」：
+# 12-29 实帧左栏 7 条全部 conf≥0.98；只有 1~2 条的帧一律当 OCR 抽风，继续报失败。
+ABSENT_MIN_SIDEBAR_ROWS = 3
+# 连续这么多帧同样结论才认（单帧漏识不当退场）
+ABSENT_CONFIRM_FRAMES = 2
+ABSENT_DETAIL = (
+    "旅情事记左栏已无「巡星之礼」入口（右侧文字/卡片区也无该活动）："
+    "已领满下架或活动已结束，视为完成"
+)
 
 # ── 区域比例（窗口局部 0~1，取自 1919x1079 实帧并留余量）──────────────────
 TITLE_MAX_X_FRAC = 0.25
@@ -406,6 +428,75 @@ def _find_close_button(results: Sequence[Dict], rect) -> Tuple[int, int]:
     )
 
 
+# ── 入口缺失（已领满下架 / 活动结束）───────────────────────────────────────
+
+def _signin_entry_absent(
+    results: Sequence[Dict],
+    rect,
+    tab_text: str = DEFAULT_TAB_TEXT,
+) -> bool:
+    """旅情事记页上「巡星之礼」整个活动都不在列表（已领满下架 / 活动已结束）。
+
+    2026-12-29 实锤：领满七天后崩铁把这张卡从「活动札记」左栏摘掉，整列上移
+    一格（开拓任务顶到原「巡星之礼」的 (106,251)，其余 7 条活动名 OCR conf 0.98~1.00），
+    不是漏识、不是滚动、也不是改名（12-24 参考帧同名同位）。
+
+    窄口径（宁可漏判继续报失败，也不把 OCR 抽风当完成）：
+    1. 页面必须是「旅情事记」本体（`_classify_frame` == "event"；浮层/签到页都不算）；
+    2. 左栏必须读出 ≥ABSENT_MIN_SIDEBAR_ROWS 条文字（证明列表读到了；标题带
+       「旅情事记/活动札记」也落在左栏 x 区间内，按 y 排除掉，只数真正的活动条目）；
+    3. 左栏与右侧内容区都没有 tab_text；
+    4. 卡片区没有「领取/已领取/待签到」（有卡片状态就不叫退场）。
+    """
+    if not rect:
+        return False
+    if _classify_frame(results, rect, tab_text=tab_text) != "event":
+        return False
+    _, _, width, height = rect
+    norm_tab = normalize_ocr_text(tab_text)
+    if not norm_tab:
+        return False
+    rows = _rows(results, rect)
+    sidebar = [
+        r for r in rows
+        if r.lx <= width * SIDEBAR_MAX_X_FRAC and r.ly > height * TITLE_MAX_Y_FRAC
+    ]
+    if len(sidebar) < ABSENT_MIN_SIDEBAR_ROWS:
+        return False
+    if any(norm_tab in r.text for r in sidebar):
+        return False
+    if any(norm_tab in r.text and r.lx >= width * CONTENT_MIN_X_FRAC for r in rows):
+        return False
+    cards = _card_buttons(results, rect)
+    return not (cards["claimable"] or cards["claimed"] or cards["pending"])
+
+
+def _confirm_signin_entry_absent(
+    logger: logging.Logger,
+    hwnd: int,
+    tab_text: str,
+    results: Optional[Sequence[Dict]] = None,
+    rect=None,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> bool:
+    """连续 ABSENT_CONFIRM_FRAMES 帧都判定「入口缺失」才认（首帧复用调用方 OCR）。"""
+    cur_results = results
+    cur_rect = rect
+    for idx in range(ABSENT_CONFIRM_FRAMES):
+        if _stopped(stop_check):
+            return False
+        if idx > 0 or cur_results is None or cur_rect is None:
+            cur_rect = _rect_of(hwnd)
+            if not cur_rect:
+                return False
+            cur_results = _ocr(logger, hwnd)
+        if not _signin_entry_absent(cur_results, cur_rect, tab_text):
+            return False
+        if idx + 1 < ABSENT_CONFIRM_FRAMES and not _sleep(POLL_SEC, stop_check):
+            return False
+    return True
+
+
 # ── 步骤 ────────────────────────────────────────────────────────────────────
 
 def _open_event_page(
@@ -707,6 +798,10 @@ def claim_version_signin(
     只有无「领取」、无「待签到」且 `claimed >= target_days` 才返回 True
     （上层据此写版本标记）；未领满或失败时不关闭旅情事记，保留真实画面给
     run_flow 失败取证。
+
+    额外一支（2026-12-29）：旅情事记页上入口整个不在列表（连续 2 帧确认，
+    见 `_signin_entry_absent`）时按「已领满下架 / 活动结束」处理——取证一次、
+    关页面、返回 True，让门控写掉版本标记，不再每天空跑报 ❌。
     """
     label = str(step.get("log_label") or DEFAULT_LABEL).strip() or DEFAULT_LABEL
     tab_text = str(step.get("tab_text") or DEFAULT_TAB_TEXT).strip() or DEFAULT_TAB_TEXT
@@ -723,6 +818,22 @@ def claim_version_signin(
         return False, msg
 
     if state != "signin":
+        # 先问「入口是不是整个退场了」（已领满下架 / 活动结束）：是就当完成收口，
+        # 否则照旧切页签（找不到入口再按原样诚实失败）。
+        if _confirm_signin_entry_absent(logger, hwnd, tab_text, results, rect, stop_check):
+            logger.warning(
+                "[%s] 旅情事记左栏已无「%s」入口（整列上移一格、右侧也无该活动标题/卡片），"
+                "判定为已领满下架或活动结束；取证后按完成处理（写版本标记，下次不再空跑）",
+                label, tab_text,
+            )
+            capture_shop_evidence(
+                logger, hwnd, flow_label=label, stage="入口缺失",
+                summary=ABSENT_DETAIL, annotate=True,
+            )
+            _close_event_page(logger, hwnd, label, tab_text, stop_check)
+            if _stopped(stop_check):
+                return False, "用户停止 | " + ABSENT_DETAIL
+            return True, ABSENT_DETAIL
         ok, msg, results, rect = _select_signin_tab(
             logger, hwnd, label, tab_text, results, rect, stop_check
         )

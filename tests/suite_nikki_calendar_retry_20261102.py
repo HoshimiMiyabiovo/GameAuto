@@ -162,6 +162,8 @@ def test_pair_click_retried():
          _patch("_ocr_full", lambda logger, hwnd, region=None: CALENDAR_ITEMS + HUB_ITEMS), \
          _patch("_wait_for", _fake_wait), \
          _patch("_click", lambda center: clicks.append(center)), \
+         _patch("_monthly_done", lambda *a, **k: False), \
+         _patch("_mark_monthly_done", lambda *a, **k: None), \
          _patch("_record_failure", lambda *a, **k: None), \
          _patch("_leave_crown_hub", lambda *a, **k: True):
         claimed, note = nc._claim_pair_rewards(LOGGER, 1234)
@@ -177,18 +179,26 @@ def test_pair_click_succeeds_after_retry():
     print("[3b] 第一次点不进去、第二次成功")
     state = {"n": 0}
     clicks = []
+    marks = []
 
     def _fake_wait(logger, hwnd, predicate, timeout, stop_check=None, **kw):
         state["n"] += 1
-        return HUB_ITEMS if state["n"] >= 2 else None
+        if state["n"] == 1:
+            return HUB_ITEMS  # 第一次等待：确认进入奇迹之冠 hub
+        # 第一次点搭配赛未就绪，重试后第二次成功
+        return HUB_ITEMS if state["n"] >= 3 else None
 
     with _patch("_window_rect", lambda hwnd: RECT), \
          _patch("_ocr_full", lambda logger, hwnd, region=None: CALENDAR_ITEMS + HUB_ITEMS), \
          _patch("_wait_for", _fake_wait), \
          _patch("_click", lambda center: clicks.append(center)), \
+         _patch("_monthly_done", lambda *a, **k: False), \
+         _patch("_mark_monthly_done", lambda logger, meta_key=None: marks.append(meta_key)), \
          _patch("_record_failure", lambda *a, **k: None):
         claimed, note = nc._claim_pair_rewards(LOGGER, 1234)
     check("重试后进去了", "未就绪" not in note, note)
+    check("到达搭配赛页并确认无奖励 → 写奇迹之冠月度标记",
+          marks == [ncommon.CROWN_META_KEY], marks)
 
 
 def test_exchange_entry_polled():
@@ -239,6 +249,7 @@ def test_run_flow_still_tries_resonance_shop():
          _patch("_window_rect", lambda hwnd: RECT), \
          _patch("_has_main", lambda *a, **k: True), \
          _patch("_dismiss_continue_screens", lambda *a, **k: 0), \
+         _patch("_monthly_done", lambda *a, **k: False), \
          _patch("_open_calendar", lambda *a, **k: True), \
          _patch("_claim_pair_rewards", lambda *a, **k: (0, "无可领奖励")), \
          _patch("_exchange_crystals", lambda *a, **k: "未找到「晶石兑换」入口"), \

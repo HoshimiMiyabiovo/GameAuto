@@ -5,7 +5,8 @@
     fetch_all(force) ── 各游戏 fetcher（独立 try，失败不影响其他游戏）
         ├─ 米哈游三款：米游社版区公告列表（翻页）→ getPostFull 正文 → 正则提取时间区间
         ├─ 无限暖暖：官网 /api/news 列表 → SSR 详情页正文 → 正则提取
-        ├─ 终末地：鹰角 bulletin 列表 → brief 摘要提取（详情正文不可得，能提多少算多少）
+        ├─ 终末地：鹰角 bulletin 列表 → /api/bulletin/{cid} 详情正文 → 正则提取
+        │   （详情拉取失败时回退列表 brief 摘要，能提多少算多少）
         ├─ 异环：塔吉多社区官方账号流（免登录，正文全文内嵌）→ 正则提取
         │   ＋ 版本活动日历海报（services/nte_calendar.py：OCR 海报 → 精确区间，
         │     补公告流漏掉的无公告活动）
@@ -31,8 +32,11 @@
   单页上限 20 条，翻页靠响应里的 last_id 游标。
 - 公告正文里常见「X版本更新后 ~ 2027/01/12 03:59」写法：起点不是日期，
   提取截止时间时直接抓右侧完整日期，起点留空（start=None）。
-- 终末地 bulletin API 的 brief 约 200 字且在句中截断，时间对经常被截掉右半边——
-  解析不出的条目直接丢弃，宁缺毋滥（定案口径：数据缺乏可靠依据宁可不做）。
+- 终末地 bulletin 列表的 brief 只有约 100 字且在句中截断，时间对常被截掉右半边
+  （2026-12-31 实测），不能当正文用；详情正文要从 /api/bulletin/{cid} 单独取
+  （data.data 是富文本 HTML）。详情失败才回退 brief，仍解析不出的条目丢弃——
+  宁缺毋滥（定案口径：数据缺乏可靠依据宁可不做）。正文里「X - 版本更新维护前」
+  这类相对截止时间目前没有可靠维护时刻可换算，同样跳过。
 - 鸣潮/绝区零大量公告正文是长图，文字提取天然拿不到；OCR 兜底是后续独立
   增量（详见 docs/changelog 2026-12-05），本模块不掺图片逻辑。
 - 异环公告主阵地是塔吉多社区而不是官网：官网 gameevent 频道只有线下/
@@ -182,10 +186,13 @@ def _get_client() -> httpx.Client:
 # ── 时间解析 ─────────────────────────────────────────────────────
 
 # 「2026/11/11 12:00 - 2026/12/22 15:00」「2026年11月11日 - 2026.12.22 15:00」等；
-# 起点时间允许带秒（异环官方帖实测写法「2026/11/27 5:00:00 - 2026/12/11 4:59」）
+# 起点时间允许带秒（异环官方帖实测写法「2026/11/27 5:00:00 - 2026/12/11 4:59」）；
+# 起点后允许无时刻/空格的「（服务器时间）」注记（终末地公告实测：时间在括号前）、
+# 分隔符前允许 0 个字符（「2027年1月11日4:00至2027年2月22日4:00」终末地研发通讯实测）
 _PAIR_SLASH = re.compile(
     r"(\d{4})[/.\-年](\d{1,2})[/.\-月](\d{1,2})日?\s*"
-    r"(?:(\d{1,2}):(\d{2})(?::\d{2})?)?\s*[^0-9]{1,6}[-~～至到]\s*"
+    r"(?:(\d{1,2}):(\d{2})(?::\d{2})?)?"
+    r"(?:\s*[（(][^0-9（()）]{1,12}[）)])?\s*[^0-9]{0,6}[-~～至到]\s*"
     r"(\d{4})[/.\-年](\d{1,2})[/.\-月](\d{1,2})日?\s*(\d{1,2}):(\d{2})"
 )
 # 「12月5日 10:00 - 12月25日 23:59」（不带年份，跨年按候选年推断；起点允许带秒）
@@ -639,17 +646,24 @@ def fetch_nikki(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
 
 # ── 终末地（鹰角官网公告） ───────────────────────────────────────
 
-def fetch_endfield(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
-    """终末地：bulletin 列表 brief 摘要提取。
+ENDFIELD_BULLETIN_API = "https://web-news.hypergryph.com/api/bulletin"
+# 详情正文逐条请求间隔（秒）：列表 2 页里 45 天内的条目约 10~15 条，缓和连发
+ENDFIELD_DETAIL_GAP = 0.3
 
-    鹰角官网详情页是 SPA（bulletin API 无正文字段），brief 约 200 字且句中
-    截断——时间对被截掉右半边时该条丢弃，宁缺毋滥。
+
+def fetch_endfield(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
+    """终末地：bulletin 列表 → /api/bulletin/{cid} 详情正文提取时间区间。
+
+    列表项自带的 brief 已被截到约 100 字且常断在时间对中间（2026-12-31 实测
+    「开放时间2026/12/…」「2026/12/23 12:00 - 版本更新维护前」），必须再取
+    详情正文（data.data 为富文本 HTML，_strip_html 转纯文本）。单条详情抓取
+    失败回退该条 brief，正文里仍解析不出完整时间对的条目丢弃（宁缺毋滥）。
     """
     rows: List[Dict[str, Any]] = []
+    params = {"lang": "zh-cn", "code": "endfield_web"}
     for page in (1, 2):
-        r = client.get("https://web-news.hypergryph.com/api/bulletin",
-                       params={"lang": "zh-cn", "code": "endfield_web",
-                               "page": page, "pageSize": 20}).json()
+        r = client.get(ENDFIELD_BULLETIN_API,
+                       params={**params, "page": page, "pageSize": 20}).json()
         items = (r.get("data") or {}).get("list") or []
         for it in items:
             title = str(it.get("title") or "").strip()
@@ -661,8 +675,15 @@ def fetch_endfield(client: httpx.Client, today: datetime) -> List[Dict[str, Any]
                 continue
             if pub < today - timedelta(days=45):
                 continue
-            brief = str(it.get("brief") or "")
-            for iv in _extract_future(brief, today):
+            text = ""
+            try:
+                detail = client.get(f"{ENDFIELD_BULLETIN_API}/{cid}", params=params).json()
+                text = _strip_html(str((detail.get("data") or {}).get("data") or ""))
+            except Exception as exc:
+                logger.debug("[Activities] 终末地详情 %s 抓取失败，回退摘要: %s", cid, exc)
+            if not text.strip():
+                text = str(it.get("brief") or "")
+            for iv in _extract_future(text, today):
                 rows.append({
                     "game": "终末地",
                     "title": title,
@@ -670,6 +691,7 @@ def fetch_endfield(client: httpx.Client, today: datetime) -> List[Dict[str, Any]
                     "url": f"https://endfield.hypergryph.com/news/detail/{cid}",
                     **iv,
                 })
+            time.sleep(ENDFIELD_DETAIL_GAP)
     return rows
 
 

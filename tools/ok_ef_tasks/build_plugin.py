@@ -59,6 +59,10 @@ DEFAULT_TASKS: Tuple[Tuple[str, str], ...] = (
 )
 # 可选任务：文件不在本目录时打包会直接报错，故默认不打包，确认要发版时再 --with-moon-axis。
 MOON_AXIS_TASK = ("moon_axis_task", "MoonAxisTask")
+# 任务模块依赖的辅助文件（不是任务入口，不进 manifest.tasks）：
+# endfield_login_guard.py 给 GameFlowMixin.is_main 装「周年庆典月卡」登录页兜底，
+# 由 war_echo_both_task / material_dispatch_buy_all_task 在 import 时调用。
+EXTRA_FILES: Tuple[str, ...] = ("endfield_login_guard.py",)
 
 PACKAGE_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 # 与 ok/util/version.py 的 _VERSION 同构的宽松校验：只判断「会不会被 compare_versions 拒」，
@@ -144,6 +148,7 @@ def build_plugin(
     manifest = validate_manifest(build_manifest(version, plugin_id, SCRIPT_NAME, tasks))
 
     missing = [f"{module}.py" for module, _cls in tasks if not (source / f"{module}.py").is_file()]
+    missing += [name for name in EXTRA_FILES if not (source / name).is_file()]
     if missing:
         raise FileNotFoundError(f"任务源码缺失，无法打包: {', '.join(missing)}")
 
@@ -153,6 +158,8 @@ def build_plugin(
         zf.writestr(MANIFEST_NAME, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
         for module, _cls in tasks:
             zf.write(source / f"{module}.py", arcname=f"{module}.py")
+        for name in EXTRA_FILES:
+            zf.write(source / name, arcname=name)
     return archive
 
 
@@ -164,6 +171,7 @@ def inspect_plugin(archive: Path) -> dict:
             raise ValueError(f"包里没有 {MANIFEST_NAME}")
         manifest = validate_manifest(json.loads(zf.read(MANIFEST_NAME).decode("utf-8")))
         missing = [f"{module}.py" for module, _cls in manifest["tasks"] if f"{module}.py" not in names]
+        missing += [name for name in EXTRA_FILES if name not in names]
         if missing:
             raise ValueError(f"包里缺任务文件: {', '.join(missing)}")
     return manifest
@@ -195,6 +203,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{module}.py" for module, _cls in manifest["tasks"]
                 if not (source / f"{module}.py").is_file()
             ]
+            missing += [name for name in EXTRA_FILES if not (source / name).is_file()]
             if missing:
                 raise FileNotFoundError(f"任务源码缺失: {', '.join(missing)}")
             print(f"manifest OK: {json.dumps(manifest, ensure_ascii=False)}")

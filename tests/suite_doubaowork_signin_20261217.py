@@ -18,7 +18,8 @@ outcome:exit} → sidebar_card_popup_emptied）。因此：
     （WOOL 流程以 wool_open_close_app 收尾前必须有非 optional 核验步）；
 [2] doubaowork_claim 纯函数：card_state（claimable/claimed/absent，无锚点不认）、
     按钮块选择（锚点正下方 + 纵距上限）、并块点击点换算、纵距比例、
-    主界面文字判定、前端日志行/文本判定；
+    主界面文字判定、前端日志行/文本判定；2026-12-29 卡片改版夹具
+    （「签到领 200 额度」+「天天来豆包，免费领额度」+ 右侧「立即签到」）；
 [3] 常量：锚点词 / 按钮词 / 已签词 / 等待与核验预算；
 [4] claim_daily 真机交互层打桩：可领→点击→卡片消失成功 / 已签幂等零点击 /
     卡片缺席+今日日志有记录幂等 / 卡片缺席+无日志必失败（不伪造幂等成功）/
@@ -66,6 +67,19 @@ SAMPLE_MAIN = [
     {"text": "发送消息或创建任务.../使用技能 @ 添加资料", "center": (770, 941)},
 ]
 RECT = (0, 0, 1919, 1031)
+
+# 2026-12-29 10:45:23 实机改版卡片（标注图
+# data/artifacts/ocr_debug/ocr_match_DOUBAOWORK_s1_等待豆包工作主界面_1798512322993.jpg
+# 实测；原帧 1936×1048）：标题「签到领 200 额度」+ 副标题「天天来豆包，免费领额度」
+# + 卡片右侧「立即签到」。日志 auto_runner.log:6403-6405 逐块文本一致。
+SAMPLE_NEW_TITLE = {"text": "签到领 200 额度", "center": (86, 887), "box": (18, 876, 154, 898)}
+SAMPLE_NEW_SUBTITLE = {
+    "text": "天天来豆包，免费领额度",
+    "center": (94, 943),
+    "box": (25, 935, 163, 951),
+}
+SAMPLE_NEW_BUTTON = {"text": "立即签到", "center": (234, 937), "box": (206, 929, 262, 945)}
+RECT_NEW = (0, 0, 1936, 1048)
 
 
 def check(label, ok, detail=None):
@@ -132,6 +146,17 @@ def test_wiring():
     )
     check("DOUBAOWORK 仅开合一步（无签到核验）被 schema 拦截", len(errs_only) == 1, errs_only)
 
+    # 2026-12-29：悬浮签到卡只露面约 2.5s，步骤1 等主界面后不再白等 1s post_delay
+    for cfg_name in ("flow_configs.example.json", "flow_configs.json"):
+        cfg_path = PROJECT_ROOT / cfg_name
+        if not cfg_path.exists():
+            continue
+        fcfg = json.loads(cfg_path.read_text(encoding="utf-8")).get("DOUBAOWORK") or {}
+        steps = fcfg.get("steps") or []
+        delay = steps[0].get("post_delay_sec") if steps else None
+        check(f"{cfg_name}: DOUBAOWORK 步骤1 post_delay_sec ≤0.2（抢悬浮卡窗口）",
+              delay is not None and float(delay) <= 0.2, delay)
+
     for app_cfg_path in (PROJECT_ROOT / "app_config.json", PROJECT_ROOT / "data" / "app_config.json"):
         if not app_cfg_path.exists():
             continue
@@ -151,6 +176,22 @@ def test_pure_functions():
     check("card_state: 实机坐标未领态 → claimable",
           dclaim.card_state(unclaimed, RECT) == "claimable",
           dclaim.card_state(unclaimed, RECT))
+    # 2026-12-29 改版文案（实机失败帧夹具）：旧白名单只认「今日签到领」会判 absent
+    new_card = [SAMPLE_NEW_TITLE, SAMPLE_NEW_SUBTITLE, SAMPLE_NEW_BUTTON, *SAMPLE_MAIN]
+    check("card_state: 2026-12-29 改版卡片（签到领 200 额度+天天来豆包+右侧立即签到）→ claimable",
+          dclaim.card_state(new_card, RECT_NEW) == "claimable",
+          dclaim.card_state(new_card, RECT_NEW))
+    new_btn = dclaim.claim_button_block(new_card, RECT_NEW)
+    check("按钮块: 改版卡片选中右侧「立即签到」", new_btn is SAMPLE_NEW_BUTTON, new_btn)
+    check("点击点: 改版卡片取按钮中心 (234, 937)",
+          new_btn is not None and dclaim.claim_click_point(new_btn) == (234, 937),
+          dclaim.claim_click_point(new_btn) if new_btn else None)
+    new_gap = dclaim.anchor_button_gap_frac(new_card, SAMPLE_NEW_BUTTON, RECT_NEW)
+    check(f"纵距比例: 改版卡片标题→按钮 ≈0.048h（实际 {new_gap}）",
+          new_gap is not None and 0.03 <= new_gap <= 0.08, new_gap)
+    # 新卡按钮在右侧、与副标题几乎同一水平线（dy<0）：只有副标题时拿不到「锚点下方按钮」→ absent
+    check("card_state: 改版卡片只有副标题+按钮（按钮不在锚点下方）→ absent（不盲点）",
+          dclaim.card_state([SAMPLE_NEW_SUBTITLE, SAMPLE_NEW_BUTTON], RECT_NEW) == "absent")
     claimed = [SAMPLE_TITLE, SAMPLE_SUBTITLE, {"text": "已签到", "center": (112, 931)}]
     check("card_state: 卡片+已签到文案 → claimed",
           dclaim.card_state(claimed, RECT) == "claimed")
@@ -253,6 +294,11 @@ def test_constants():
           "今日签到领" in dclaim.CARD_ANCHOR_TEXTS
           and "额度可用于完成工作任务" in dclaim.CARD_ANCHOR_TEXTS,
           dclaim.CARD_ANCHOR_TEXTS)
+    check("锚点词含 2026-12-29 改版文案「签到领」「天天来豆包」",
+          "签到领" in dclaim.CARD_ANCHOR_TEXTS and "天天来豆包" in dclaim.CARD_ANCHOR_TEXTS,
+          dclaim.CARD_ANCHOR_TEXTS)
+    check("锚点词不收录「立即签到」本身（防无锚点误点）",
+          "立即签到" not in dclaim.CARD_ANCHOR_TEXTS, dclaim.CARD_ANCHOR_TEXTS)
     check("按钮词 = 立即签到", dclaim.CLAIM_BUTTON_TEXT == "立即签到")
     check("已签词含「已签到」且不误伤「立即签到」",
           "已签到" in dclaim.CLAIMED_TEXTS
@@ -267,11 +313,20 @@ def test_constants():
     check("点击后核验预算 10~60s", 10 <= dclaim.VERIFY_POLL_SEC <= 60, dclaim.VERIFY_POLL_SEC)
 
 
-def _install_claim_stubs(ocr_frames, wait_frames, clicks, log_values, rect=(120, 40, 1919, 1031)):
+def _install_claim_stubs(
+    ocr_frames,
+    wait_frames,
+    clicks,
+    log_values,
+    rect=(120, 40, 1919, 1031),
+    foreground=True,
+    ensure_calls=None,
+):
     """把 claim_daily 的窗口/OCR/点击/等待/日志读取全部打桩，返回还原函数。"""
     original = {
         "_window_rect": dclaim._window_rect,
         "_ensure_visible": dclaim._ensure_visible,
+        "_window_is_foreground": dclaim._window_is_foreground,
         "_ocr": dclaim._ocr,
         "_click": dclaim._click,
         "_wait_for": dclaim._wait_for,
@@ -295,8 +350,14 @@ def _install_claim_stubs(ocr_frames, wait_frames, clicks, log_values, rect=(120,
     def fake_log(_logger=None):
         return logs.pop(0) if logs else False
 
+    def fake_ensure(_hwnd):
+        if ensure_calls is not None:
+            ensure_calls.append(1)
+        return (True, "")
+
     dclaim._window_rect = lambda _hwnd: rect
-    dclaim._ensure_visible = lambda _hwnd: (True, "")
+    dclaim._ensure_visible = fake_ensure
+    dclaim._window_is_foreground = lambda _hwnd: bool(foreground)
     dclaim._ocr = fake_ocr
     dclaim._click = lambda _hwnd, lx, ly: clicks.append((int(lx), int(ly)))
     dclaim._wait_for = fake_wait
@@ -333,14 +394,33 @@ def test_claim_daily_behavior():
 
     # 1) 可领 → 点击 → 复核帧已消失 → 核验帧主界面仍在 → 成功
     clicks = []
+    ensure_calls = []
     restore = _install_claim_stubs(
-        [claimable, main_only], [main_only], clicks, [False]
+        [claimable, main_only], [main_only], clicks, [False], ensure_calls=ensure_calls
     )
     try:
         ok, msg = dclaim.claim_daily(_logger(), 123)
         check("可领态：点击「立即签到」→ 卡片消失 → 成功", ok is True, (ok, msg))
         check("可领态：点击坐标换算为窗口内 (112, 931)", clicks == [(112, 931)], clicks)
         check("可领态：说明含「签到成功」且提卡片已消失", "签到成功" in msg and "消失" in msg, msg)
+        check("可领态：前台窗口走快路径，不调用 _ensure_visible（省 0.8s 聚焦等待）",
+              ensure_calls == [], ensure_calls)
+    finally:
+        restore()
+
+    # 1b) 2026-12-29 改版卡片：同样可领 → 点击按钮中心 → 卡片消失 → 成功
+    new_claimable = _shift_blocks(
+        [SAMPLE_NEW_TITLE, SAMPLE_NEW_SUBTITLE, SAMPLE_NEW_BUTTON, *SAMPLE_MAIN]
+    )
+    new_main_only = _shift_blocks(SAMPLE_MAIN)
+    clicks = []
+    restore = _install_claim_stubs(
+        [new_claimable, new_main_only], [new_main_only], clicks, [False], rect=(120, 40, 1936, 1048)
+    )
+    try:
+        ok, msg = dclaim.claim_daily(_logger(), 123)
+        check("改版卡片：可领态 → 点击右侧「立即签到」→ 成功", ok is True, (ok, msg))
+        check("改版卡片：点击坐标换算为窗口内 (234, 937)", clicks == [(234, 937)], clicks)
     finally:
         restore()
 
@@ -366,7 +446,7 @@ def test_claim_daily_behavior():
 
     # 4) 卡片缺席 + 无日志 → 必失败（不伪造幂等成功）
     clicks = []
-    restore = _install_claim_stubs([main_only], [], clicks, [False, False])
+    restore = _install_claim_stubs([main_only, main_only], [], clicks, [False, False])
     try:
         ok, msg = dclaim.claim_daily(_logger(), 123)
         check("卡片缺席+无日志：必须失败", not ok, (ok, msg))
@@ -388,7 +468,7 @@ def test_claim_daily_behavior():
     # 6) 锚点在但按钮认不出 → 失败并给出区分性说明
     clicks = []
     no_button = _shift_blocks([SAMPLE_TITLE, SAMPLE_SUBTITLE, *SAMPLE_MAIN])
-    restore = _install_claim_stubs([no_button], [], clicks, [False, False])
+    restore = _install_claim_stubs([no_button, no_button], [], clicks, [False, False])
     try:
         ok, msg = dclaim.claim_daily(_logger(), 123)
         check("锚点在按钮认不出：必须失败", not ok, (ok, msg))
@@ -444,6 +524,39 @@ def test_claim_daily_behavior():
         ok, msg = dclaim.claim_daily(_logger(), 123)
         check("日志兜底：画面未确认但日志有今日记录 → 成功", ok, (ok, msg))
         check("日志兜底：说明含「应用日志确认」", "应用日志确认" in msg, msg)
+    finally:
+        restore()
+
+    # 11) 窗口不在前台：跳过快路径 → ensure_visible 前台化后照常点击成功
+    clicks = []
+    ensure_calls = []
+    restore = _install_claim_stubs(
+        [claimable, main_only],
+        [main_only],
+        clicks,
+        [False],
+        foreground=False,
+        ensure_calls=ensure_calls,
+    )
+    try:
+        ok, msg = dclaim.claim_daily(_logger(), 123)
+        check("非前台窗口：先 _ensure_visible 前台化，再点击成功", ok is True and ensure_calls == [1],
+              (ok, msg, ensure_calls))
+        check("非前台窗口：点击坐标仍为窗口内 (112, 931)", clicks == [(112, 931)], clicks)
+    finally:
+        restore()
+
+    # 12) 前台窗口但卡片缺席：快路径未命中 → 仍走 ensure_visible 慢路径（安全口径不变）
+    clicks = []
+    ensure_calls = []
+    restore = _install_claim_stubs(
+        [main_only, main_only], [main_only], clicks, [False, False],
+        ensure_calls=ensure_calls,
+    )
+    try:
+        ok, msg = dclaim.claim_daily(_logger(), 123)
+        check("前台但无卡片：必须失败且走过 ensure_visible 慢路径",
+              not ok and ensure_calls == [1] and not clicks, (ok, msg, ensure_calls, clicks))
     finally:
         restore()
 

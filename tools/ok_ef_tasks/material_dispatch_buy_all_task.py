@@ -45,6 +45,20 @@ from src.data.FeatureList import FeatureList as fL
 from src.data.world_map import areas_list
 from src.tasks.mixin.common import Common, edit_distance
 
+# ok-ef 启动加载 ok_tasks 时顺带装上登录活动页兜底（周年庆典月卡全屏页，2026-12-30）：
+# 包在 GameFlowMixin.is_main 上，本任务与上游 DailyTask 都受益。ok_tasks 裸文件模式走
+# sys.path 同级 import，插件模式走同包相对 import；离线单测无此文件时跳过不影响任务。
+try:
+    from .endfield_login_guard import install_login_guard as _install_login_guard
+except ImportError:
+    try:
+        from endfield_login_guard import install_login_guard as _install_login_guard
+    except ImportError:  # 兜底模块未同步/离线测试
+
+        _install_login_guard = None
+if _install_login_guard is not None:
+    _install_login_guard()
+
 RESULT_PREFIX = "MaterialDispatchBuyAllTask:MaterialDispatchResult:"
 CFG_SHOP_WHITELIST = "购物白名单"
 

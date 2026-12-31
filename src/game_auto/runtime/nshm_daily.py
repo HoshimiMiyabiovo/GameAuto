@@ -151,6 +151,11 @@ CHAIN_TIMEOUT_SEC = 480.0
 REFRESH_MAX_PER_SLOT = 15
 DEFAULT_MAX_ROUNDS = 30
 DEFAULT_CLAIM_ROUNDS = 5
+# 子任务自报「完成」但看板那张卡还没变成可领/已领（游戏没记账）时的补跑次数上限：
+# 2026-12-19 朋友圈亮度 81→158、2026-12-31 #1132 朋友圈两下没点上，卡都始终没变可领。
+# 旧实现照样把它记进 done_titles → 这一项从此不再碰，日课点停在 80（「80 就不领了？」）。
+# 重跑是「摘掉 done 再让状态机挑一次」：每张卡最多补跑这么多次，不无限烧预算。
+SUBTASK_MISCREDIT_RETRY_MAX = 1
 
 
 def load_daily_step(logger: Optional[logging.Logger] = None) -> Optional[dict]:
@@ -253,6 +258,9 @@ def run_daily_board(  # noqa: C901
     allow_refresh = bool(step.get("refresh_unknown_cards", True))
 
     done_titles: set = set()
+    # 自报「完成」的子任务名（用于下一轮核对看板这张卡到底有没有变成可领/已领）与已补跑次数
+    subtask_ok_titles: set = set()
+    miscredit_retries: Dict[str, int] = {}
     # 「刷不动/刷到上限」的卡位次（plan_next_action 据此跳过）；刷新成功只换成一张新的
     # 未知卡时**不**进这里——下一轮继续刷同一张，直到刷出子任务或到 refresh_max。
     tried_refresh: set = set()
@@ -298,6 +306,27 @@ def run_daily_board(  # noqa: C901
                 return False, f"当前不在青崖书看板，且回不来：{detail}"
             continue
 
+        # 子任务自报「完成」但卡片没变成可领/已领 = 游戏没记账：旧实现照样记进 done_titles，
+        # 这一项从此不再碰，日课点停在 80。这里把这种卡摘出 done 让状态机重跑（每张卡最多
+        # `SUBTASK_MISCREDIT_RETRY_MAX` 次）；已可领/已领、看板没这张卡、到上限都不动。
+        for label in list(subtask_ok_titles):
+            if label not in done_titles:
+                continue
+            card = next((c for c in board["cards"]
+                         if board_mod.SUBTASK_LABELS.get(
+                             board_mod.subtask_key(c.get("title") or "")) == label), None)
+            if card is None or card.get("claimable") or board_mod._card_looks_claimed(card):
+                continue
+            used = miscredit_retries.get(label, 0)
+            if used >= SUBTASK_MISCREDIT_RETRY_MAX:
+                continue
+            miscredit_retries[label] = used + 1
+            done_titles.discard(label)
+            notes.append(f"{label}自报完成但卡片未记账，重跑第 {used + 1} 次")
+            logger.warning(
+                "%s %s 自报完成但看板上这张卡还没可领（游戏没记账）→ 摘掉 done 重跑（第 %d 次）",
+                LOG_TAG, label, used + 1)
+
         action, slot = board_mod.plan_next_action(board["cards"], done_titles, tried_refresh,
                                         allow_refresh=allow_refresh,
                                         skip_slots=stuck_slots)
@@ -332,6 +361,7 @@ def run_daily_board(  # noqa: C901
             notes.append(f"小镇{'完成' if ok else '失败'}（{detail}）")
             if ok:
                 subtasks_ok += 1
+                subtask_ok_titles.add("小镇")
             if not ok:
                 failed_subtasks.append("小镇")
                 logger.warning("%s 小镇子任务失败：%s", LOG_TAG, detail)
@@ -354,6 +384,7 @@ def run_daily_board(  # noqa: C901
             notes.append(f"游历{'完成' if ok else '失败'}（{detail}）")
             if ok:
                 subtasks_ok += 1
+                subtask_ok_titles.add("游历")
             if not ok:
                 failed_subtasks.append("游历")
                 logger.warning("%s 游历子任务失败：%s", LOG_TAG, detail)
@@ -369,6 +400,7 @@ def run_daily_board(  # noqa: C901
             notes.append(f"朋友圈{'完成' if ok else '失败'}（{detail}）")
             if ok:
                 subtasks_ok += 1
+                subtask_ok_titles.add("朋友圈")
             if not ok:
                 failed_subtasks.append("朋友圈")
                 logger.warning("%s 朋友圈子任务失败：%s", LOG_TAG, detail)
@@ -384,6 +416,7 @@ def run_daily_board(  # noqa: C901
             notes.append(f"好感度{'完成' if ok else '失败'}（{detail}）")
             if ok:
                 subtasks_ok += 1
+                subtask_ok_titles.add("好感度")
             if not ok:
                 failed_subtasks.append("好感度")
                 logger.warning("%s 好感度子任务失败：%s", LOG_TAG, detail)
@@ -399,6 +432,7 @@ def run_daily_board(  # noqa: C901
             notes.append(f"拍照{'完成' if ok else '失败'}（{detail}）")
             if ok:
                 subtasks_ok += 1
+                subtask_ok_titles.add("拍照")
             if not ok:
                 failed_subtasks.append("拍照")
                 logger.warning("%s 拍照子任务失败：%s", LOG_TAG, detail)
@@ -469,7 +503,18 @@ def run_daily_board(  # noqa: C901
         unverified.append(f"「{board_mod._card_label(target)}」{detail}")
         logger.error("%s 补领「%s」未到账：%s", LOG_TAG, board_mod._card_label(target), detail)
 
-    progress_ok, progress_detail = progress._claim_progress_100(logger, hwnd, rect, stop_check)
+    # 100 节点：看板还有未领卡（日课点没到 100）就不点（2026-12-31 #1132：只做了 80
+    # 还去点 100，弹的是奖励「物品说明」浮层，还把看板中间盖住）。收尾补领循环最后一次
+    # 认领成功后不会再重读（board 还是领之前的旧帧），所以这里现读一张再判。
+    gate_board = board_mod.read_board(logger, hwnd)
+    block_reason = progress.progress_100_blocker(gate_board)
+    if block_reason:
+        progress_ok, progress_detail = False, (
+            f"日课点未到 100（{block_reason}），不点 100 节点")
+        logger.info("%s %s", LOG_TAG, progress_detail)
+    else:
+        progress_ok, progress_detail = progress._claim_progress_100(
+            logger, hwnd, rect, stop_check)
     # 每周「周活跃奖励」（看板底部进度条）：用户口径「每天日课领完可以领周活跃奖励，
     # 一天 100，一周最多 500」。排在五卡领取与 100 进度之后（日课做完才累积到 100 的
     # 倍数）；失败只写进摘要，不阻断回大世界。

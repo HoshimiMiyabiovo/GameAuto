@@ -2,7 +2,7 @@
 """薅羊毛全流程「强制结束成败判定」回归（2026-12-13）。
 
 覆盖六层防假成功机制：
-1. schema 强制约束：12 个 WOOL_FLOW_KEYS 必须以非 optional 的终验动作收尾；
+1. schema 强制约束：全部 WOOL_FLOW_KEYS 必须以非 optional 的终验动作收尾；
    optional_if_missing=true、未核验点击、或仅关闭进程（缺前置领取核验，
    DOUBAOWORK 自 2026-12-17 起同样要求先有签到核验步）均在启动前报错拦截；
 2. run_flow 运行期终验守卫：即使流程跳过配置校验或步骤被跳过，结束前若未真实
@@ -112,15 +112,24 @@ def _make_valid_wool_cfg(key: str) -> dict:
         ]
     elif key == "SCNET":
         steps = [{"name": "领取每日免费 Tokens", "action": "scnet_claim_daily"}]
+    elif key == "PHANTHYWORK":
+        # 纯开合型（用户 2026-12-28 口径「打开 5s 关闭即可」）：开合前必须有一条
+        # 非 optional 的界面核验（wait_template 也算领取/签到核验动作），否则被拦。
+        steps = [
+            {"name": "等待 PhanthyWork 主界面", "action": "wait_template", "target_text": ["新建任务"]},
+            {"name": "打开即关闭", "action": "wool_open_close_app"},
+        ]
+    elif key == "WPSLINGXI":
+        steps = [{"name": "领取每日智点", "action": "wpslingxi_claim_daily"}]
     else:
         raise ValueError(f"unknown wool key: {key}")
     return {"enabled": True, "window_title_keywords": [key], "steps": steps}
 
 
 def test_schema_mandatory_verdict():
-    print("[1] schema 强制结束成败判定：覆盖全部 13 个羊毛流程")
+    print("[1] schema 强制结束成败判定：覆盖全部羊毛流程")
     check("WOOL_FLOW_KEYS 与 schema 同源一致", list(schema.WOOL_FLOW_KEYS) == list(btr.WOOL_FLOW_KEYS))
-    check("共 13 个羊毛流程", len(schema.WOOL_FLOW_KEYS) == 13, schema.WOOL_FLOW_KEYS)
+    check("共 15 个羊毛流程", len(schema.WOOL_FLOW_KEYS) == 15, schema.WOOL_FLOW_KEYS)
 
     for key in schema.WOOL_FLOW_KEYS:
         cfg = _make_valid_wool_cfg(key)

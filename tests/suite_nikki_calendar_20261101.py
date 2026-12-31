@@ -147,6 +147,7 @@ class Harness:
         fail_serene=False,
         fail_esc=False,
         start_state="main",
+        crown_done=False,
     ):
         self.state = start_state
         self.claim = claim  # "once" / "none" / "forever"
@@ -157,6 +158,7 @@ class Harness:
         self.monthly = {
             ncommon.MONTHLY_META_KEY: bool(monthly_done),
             ncommon.RESONANCE_META_KEY: bool(monthly_done),
+            ncommon.CROWN_META_KEY: bool(crown_done),
         }
         self.fail_open = fail_open
         self.no_confirm = no_confirm
@@ -722,6 +724,7 @@ def test_full_flow():
     check("兑换 6 件（3+3）", "已兑换 6 件" in msg, msg)
     check("共鸣水晶/启示水晶都买满", h.crystal_limits == {"共鸣水晶": 0, "启示水晶": 0}, h.crystal_limits)
     check("写月度完成标记", h.marked_keys.count(ncommon.MONTHLY_META_KEY) == 1, h.marked_keys)
+    check("奇迹之冠确认后写月度标记", h.marked_keys.count(ncommon.CROWN_META_KEY) == 1, h.marked_keys)
     check("确认按钮点了 6 次", sum(1 for c in h.clicks if _points_near(c, (960, 810))) == 6, h.clicks)
     check("流程结束回到主界面", h.close(), h.state)
     check("没有失败记录", not h.failures, h.failures)
@@ -734,6 +737,8 @@ def test_full_flow():
     h = Harness(claim="forever")
     ok, msg = _run_flow(h)
     check("领取按钮点不掉 → 有界点击并记录", "仍有领取按钮" in msg and len(h.failures) == 2, (msg, h.failures))
+    check("领取按钮点不掉 → 不写奇迹之冠月度标记",
+          ncommon.CROWN_META_KEY not in h.marked_keys, h.marked_keys)
     check("弹窗挡路时兑换如实跳过（不假成功、不阻断）",
           ok is True and "未找到「晶石兑换」入口" in msg, msg)
 
@@ -748,6 +753,35 @@ def test_full_flow():
     check("本月已兑换 → 跳过兑换", "本月晶石兑换已完成" in msg, msg)
     check("跳过时不点晶石兑换图标", not any(_points_near(c, (150, 749)) for c in h.clicks), h.clicks)
     check("跳过时仍先领奖", "领奖 1 次" in msg, msg)
+
+    h = Harness(crown_done=True, claim="none")
+    ok, msg = _run_flow(h)
+    check("本月奇迹之冠已确认 → 跳过领奖检查", "本月奇迹之冠已完成" in msg, msg)
+    check("跳过领奖时不点「领取奖励」",
+          not any(_points_near(c, (961, 752)) for c in h.clicks), h.clicks)
+    check("仍需晶石兑换 → 仍进搭配赛页并买满",
+          "已兑换 6 件" in msg and h.crystal_limits == {"共鸣水晶": 0, "启示水晶": 0},
+          (msg, h.crystal_limits))
+    check("已确认不重复写奇迹之冠标记",
+          ncommon.CROWN_META_KEY not in h.marked_keys, h.marked_keys)
+
+    h = Harness(crown_done=True, monthly_done=True)
+    ok, msg = _run_flow(h, with_resonance=True)
+    check("三项月度都完成 → 完全跳过日历/奇迹之冠/商店",
+          "本月奇迹之冠已完成" in msg and "本月晶石兑换已完成" in msg
+          and "本月共鸣商店已完成" in msg, msg)
+    check("完全跳过时不按 L / 不点击", not h.keys and not h.clicks, (h.keys, h.clicks))
+    check("完全跳过不写新标记", not h.marked_keys, h.marked_keys)
+    check("完全跳过仍在主界面且无失败",
+          h.close() and not h.failures, (h.state, h.failures))
+
+    h = Harness(crown_done=True)
+    ok, msg = _run_flow(h, plan={"enabled": True, "items": []}, with_resonance=True)
+    check("奇迹之冠已确认、兑换无清单 → 主界面直接跑共鸣商店",
+          "本月奇迹之冠已完成" in msg and "已兑换 10 件" in msg, msg)
+    check("提前跳过日历也不按 L", "l" not in [k.lower() for k in h.keys], h.keys)
+    check("共鸣商店照常买满",
+          h.shop_limits == {"启示水晶": 0, "共鸣水晶": 0}, h.shop_limits)
 
     h = Harness(already=True)
     ok, msg = _run_flow(h)

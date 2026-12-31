@@ -16,8 +16,8 @@
       浮层）→ 7/7 全「已领取」→ 点 × 关闭回主世界
   [5] 打开兜底：登录奖励浮层先关 / 非主世界先按 ESC 再按 F1
   [6] 边界与诚实失败：仍有「待签到」（2/7）→ False 且不关闭旅情事记；6/7 未领满 →
-      False；左栏找不到入口 → False；浮层关不掉 → False；点击防护拦截 → False；
-      点击「领取」无变化 → 重试一次后 False；用户停止 → False
+      False；左栏找不到入口但帧太薄 → False；浮层关不掉 → False；点击防护拦截 →
+      False；点击「领取」无变化 → 重试一次后 False；用户停止 → False
   [7] 版本延迟门控 `open_delay_days=6`：4.8 于 12-23 开服 → 12-23~12-28 顺延、
       12-29 起放行
   [8] 接线：动作白名单 / 执行规格（keyword-only）/ 版本周期注册表 / runner /
@@ -25,6 +25,9 @@
   [9] runner 端到端（临时 SQLite 库）：未满第 7 天顺延不写标记；第 7 天未领满
       不写标记；领满写标记；同版本跳过
   [10] 实图参考帧主界面模板分离度（文件存在才测，缺文件 SKIP）
+  [11] 入口缺失分支（2026-12-29 实帧：领满七天后卡片退场）——正样本 12-29 帧、
+      负样本（签到页/浮层/主世界/薄帧/左栏仍挂着入口）、端到端「视为完成 + 取证
+      一次 + 关页面 + 不点领取」，以及「首帧缺失但第二帧回到签到页」不当完成
 
 跑法：.venv\\Scripts\\python.exe -m pytest tests\\suite_hsr_version_signin_20261224.py -q
 """
@@ -118,6 +121,23 @@ REWARD_POPUP = [
 SHOP_HOME = [
     ("商店", 1.0, 148, 58), ("常驻商店", 0.99, 455, 72),
     ("兑换商店", 0.998, 175, 420), ("戏言成真", 1.0, 1160, 169),
+]
+
+# 2026-12-29 实帧（flow_failures #1109 / #1115 的 ocr_texts，已剔除 UID）：
+# 领满七天后「巡星之礼」整个从「活动札记」左栏退场，整列上移一格——开拓任务顶到
+# 原「巡星之礼」的 (106,251)，右栏内容是「开拓任务」详情，卡片区无任何状态按钮。
+EVENT_AFTER_SIGNIN_GONE = [
+    ("旅情事记", 1.0, 140, 51), ("活动札记", 1.0, 151, 74),
+    ("奖励进度：", 1.0, 450, 66), ("24%", 1.0, 520, 66),
+    ("第五幕·第九节", 0.97, 1752, 189), ("来自胶卷的旅客", 1.0, 1641, 231),
+    ("开拓任务", 1.0, 106, 251), ("开拓任务开启", 1.0, 1738, 292),
+    ("相乐园游梦记", 1.0, 140, 345),
+    ("终末幻影再度到访，命运的胁迫如影随形。异象深处，", 1.0, 1583, 340),
+    ("另一片银河的旅者正期盼着你的到来...", 1.0, 1515, 366),
+    ("列车贪吃派对（测试版）", 1.0, 136, 444), ("锋芒崭露", 1.0, 100, 540),
+    ("末日幻影", 1.0, 100, 634), ("货币战争·入画奇航", 0.99, 146, 731),
+    ("差分宇宙·乐园漫记", 0.98, 144, 827),
+    ("可提前解锁", 1.0, 1443, 918), ("立即解锁", 1.0, 1671, 980),
 ]
 
 
@@ -337,7 +357,7 @@ def test_failures_and_guards():
         ok, msg = vs.claim_version_signin(LOG, 1234, {})
     check("6/7 未领满返回 False", ok is False and "6/7" in msg, msg)
 
-    # 6c. 左栏找不到入口
+    # 6c. 左栏找不到入口，但帧太薄（左栏只读出 1 条）→ 不认「入口缺失」，诚实失败
     no_tab_event = _res([("旅情事记", 1.0, 141, 49), ("活动札记", 0.999, 153, 77), ("开拓任务", 1.0, 102, 347)])
     with mock.patch.object(vs, "_rect_of", return_value=RECT), \
             mock.patch.object(vs, "_ocr", return_value=no_tab_event), \
@@ -346,7 +366,8 @@ def test_failures_and_guards():
             mock.patch.object(vs, "_sleep", side_effect=fake_sleep), \
             mock.patch.object(vs.time, "time", side_effect=fake_time):
         ok, msg = vs.claim_version_signin(LOG, 1234, {})
-    check("左栏缺「巡星之礼」返回 False", ok is False and "巡星之礼" in msg, msg)
+    check("左栏缺「巡星之礼」且帧太薄返回 False", ok is False and "巡星之礼" in msg, msg)
+    check("帧太薄不当成「已领满下架」", "视为完成" not in msg, msg)
 
     # 6d. 浮层关不掉
     with mock.patch.object(vs, "_rect_of", return_value=RECT), \
@@ -384,6 +405,80 @@ def test_failures_and_guards():
     # 6g. 用户停止
     ok, msg = vs.claim_version_signin(LOG, 1234, {}, stop_check=lambda: True)
     check("用户停止立即返回 False", ok is False and "停止" in msg, msg)
+
+
+def test_entry_absent_branch():
+    print("[11] 入口缺失分支（2026-12-29 实帧：领满七天后卡片退场）")
+    frame = _res(EVENT_AFTER_SIGNIN_GONE)
+    check("12-29 实帧仍判旅情事记页 → event", vs._classify_frame(frame, RECT) == "event")
+    check("12-29 实帧判入口缺失", vs._signin_entry_absent(frame, RECT) is True)
+
+    thin = _res([("旅情事记", 1.0, 141, 49), ("活动札记", 0.999, 153, 77),
+                 ("开拓任务", 1.0, 102, 347)])
+    check("薄帧（左栏只读出 1 条）不判缺失", vs._signin_entry_absent(thin, RECT) is False)
+    check("左栏仍挂「巡星之礼」不判缺失",
+          vs._signin_entry_absent(_res(EVENT_OTHER_TAB), RECT) is False)
+    check("签到页（有卡片状态）不判缺失",
+          vs._signin_entry_absent(_res(EVENT_SIGNIN_2_5), RECT) is False)
+    check("「获得物品」浮层不判缺失",
+          vs._signin_entry_absent(_res(REWARD_POPUP), RECT) is False)
+    check("主世界不判缺失", vs._signin_entry_absent(_res(MAIN_WORLD), RECT) is False)
+    no_cards = [row for row in EVENT_AFTER_SIGNIN_GONE] + [("待签到", 1.0, 1050, 839)]
+    check("卡片区还有状态按钮时不判缺失（退回切页签流程）",
+          vs._signin_entry_absent(_res(no_cards), RECT) is False)
+
+    # 端到端：08:38 那种帧 → 视为完成、取证一次、关页面、从不点「领取」
+    fake_time, fake_sleep = _fake_clock()
+    state = {"page": "event", "events": []}
+    evidence = []
+
+    def fake_ocr(_logger, _hwnd):
+        return _res(MAIN_WORLD) if state["page"] == "main" else frame
+
+    def fake_click(_logger, _hwnd, point, what, _label=vs.DEFAULT_LABEL):
+        state["events"].append(f"click:{what}")
+        if what == "旅情事记关闭「×」":
+            state["page"] = "main"
+        return True
+
+    def fake_capture(_logger, _hwnd, **kwargs):
+        evidence.append(kwargs.get("stage"))
+        return None
+
+    with mock.patch.object(vs, "_rect_of", return_value=RECT), \
+            mock.patch.object(vs, "_ocr", side_effect=fake_ocr), \
+            mock.patch.object(vs, "_click_point", side_effect=fake_click), \
+            mock.patch.object(vs, "capture_shop_evidence", side_effect=fake_capture), \
+            mock.patch.object(vs, "_sleep", side_effect=fake_sleep), \
+            mock.patch.object(vs.time, "time", side_effect=fake_time):
+        ok, msg = vs.claim_version_signin(LOG, 1234, {}, scales=None, confidences=None)
+
+    check("入口缺失返回 True（让门控写版本标记）", ok is True, msg)
+    check("文案写明视为完成", "视为完成" in msg and "巡星之礼" in msg, msg)
+    check("只取证一次，且标记为「入口缺失」", evidence == ["入口缺失"], evidence)
+    check("收尾关掉旅情事记回主世界", state["page"] == "main", state)
+    check("没有误点任何「领取」",
+          not any("领取" in e for e in state["events"]), state["events"])
+
+    # 反例：首帧像「缺失」但第二帧回到签到页 → 不认，按原有失败口径返回
+    seq = {"n": 0}
+
+    def flaky_ocr(_logger, _hwnd):
+        seq["n"] += 1
+        return frame if seq["n"] == 1 else _res(EVENT_SIGNIN_2_5)
+
+    with mock.patch.object(vs, "_rect_of", return_value=RECT), \
+            mock.patch.object(vs, "_ocr", side_effect=flaky_ocr), \
+            mock.patch.object(vs, "_click_point", return_value=True), \
+            mock.patch.object(vs, "capture_shop_evidence"), \
+            mock.patch.object(vs, "_sleep", side_effect=fake_sleep), \
+            mock.patch.object(vs.time, "time", side_effect=fake_time):
+        ok, msg = vs.claim_version_signin(LOG, 1234, {})
+    check("首帧巧合不当完成（第二帧不是缺失即让路）",
+          ok is False and "视为完成" not in msg, (ok, msg))
+
+    ok, msg = vs.claim_version_signin(LOG, 1234, {}, stop_check=lambda: True)
+    check("入口缺失支路也尊重用户停止", ok is False and "停止" in msg, msg)
 
 
 def test_open_delay_days():
@@ -500,6 +595,7 @@ def main():
     test_happy_path_with_late_popup()
     test_open_fallbacks()
     test_failures_and_guards()
+    test_entry_absent_branch()
     test_open_delay_days()
     test_wiring_and_runner()
     test_real_template_separation()

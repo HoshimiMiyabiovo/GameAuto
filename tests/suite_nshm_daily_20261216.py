@@ -1323,7 +1323,8 @@ def test_run_daily_board():
     today_titles = ["小镇", "游历", "朋友圈", "副本", "竞技"]
     b_claimed = _board(today_titles, [222.4, 160.0, 160.0, 160.0, 120.0])
     b_after = _board(today_titles, [120.0, 160.0, 160.0, 160.0, 120.0])
-    today_boards = [b_claimed] + [b_after] * 6
+    # 2026-12-31：100 节点入口闸前多看一张看板，这里多备几张同一态（b_after）的帧。
+    today_boards = [b_claimed] + [b_after] * 12
     _order11, _c11, restore11 = _install_harness(
         today_boards, youli_ok=False, moments_ok=False, town_ok=True,
         carnival_ok=False, weekly_activity_ok=False, progress_ok=False,
@@ -1345,6 +1346,26 @@ def test_run_daily_board():
           "100 进度未确认领到" in msg11, msg11)
     check("今日现场：整体未完成也落 flow_failures（日课整体）",
           "日课整体" in _c11["record_failure"], _c11["record_failure"])
+
+    # 2026-12-31 #1132：日课点只到 80（看板还有未领卡）→ 收尾不该去点 100 节点。
+    # 100 节点只在五张卡都领完（日课点 = 100）时才点——未到 100 点它弹的是奖励
+    # 「物品说明」浮层，还把看板中间盖住。
+    gate_titles = ["游历", "朋友圈", "拍照", "小镇", "好感度"]
+    gate_boards = [_board(gate_titles, [120.0, 147.5, 120.0, 120.0, 120.0],
+                          claimed=[True, False, True, True, True]) for _ in range(8)]
+    order14, _c14, restore14 = _install_harness(gate_boards)
+    try:
+        ok14, msg14 = nd.run_daily_board(LOG, 777, {"timeout_sec": 60, "max_rounds": 4})
+    finally:
+        restore14()
+    check("#1132：看板还有未领卡（只做了 80）→ 不去点 100 节点",
+          "progress100" not in order14, order14)
+    check("#1132：摘要写明日课点未到 100、点名未领卡",
+          "日课点未到 100" in msg14 and "未领卡" in msg14 and "朋友圈" in msg14, msg14)
+    check("#1132：整体未完成（未做卡：朋友圈）",
+          ok14 is False and "未做卡" in msg14, msg14)
+    check("#1132：自报完成的卡没变可领 → 重跑一次（不白停在 80）",
+          order14.count("moments") == 2 and "重跑第 1 次" in msg14, order14)
 
     # 2026-12-15 实机手控：不认识的卡可以连续刷新（单卡连刷 9 次才出「好感度」），
     # 且已领灰卡（拍照/小镇）跳过、不重跑子任务。旧口径「每张卡只刷一次」会停在

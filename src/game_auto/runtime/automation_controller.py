@@ -657,6 +657,26 @@ class AutomationController(
             # 残留会导致 ok-nte 自更新被“仍在运行”挡住。所有脚本任务启动前统一清理。
             self._cleanup_stale_script_before_launch(config, game_display, script_choice)
 
+            # 终末地 ok-ef：每次拉起前同步仓库内自定义任务与登录页兜底模块（2026-12-30，
+            # 周年庆典月卡登录页卡死事件）。ok-ef 启动时会加载 ok_tasks 下全部 .py，兜底
+            # 随任务模块 import 包到 is_main 上，日常（-t 1）与周期单任务都受益；
+            # 同步失败只告警，继续按 ok-ef 目录现有文件执行。
+            if app_name == "ArknightsEndfield":
+                try:
+                    from .task_batch_runner import sync_ok_ef_custom_tasks
+
+                    if not sync_ok_ef_custom_tasks(app_name, self.logger):
+                        self.logger.warning(
+                            "[%s] 同步 ok-ef 自定义任务/登录页兜底未全部成功，按现有文件继续",
+                            game_display,
+                        )
+                except Exception as exc:  # noqa: BLE001 - 同步失败不能阻断任务启动
+                    self.logger.warning(
+                        "[%s] 同步 ok-ef 自定义任务/登录页兜底异常（忽略继续）: %s",
+                        game_display,
+                        exc,
+                    )
+
             prelaunch_ok, prelaunch_message = self._run_prelaunch_flow(config, game_display)
             if not prelaunch_ok:
                 self._kill_related_processes(config, include_script=False)

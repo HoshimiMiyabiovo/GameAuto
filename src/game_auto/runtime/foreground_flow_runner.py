@@ -1620,6 +1620,26 @@ def _same_app_or_overlay_window(other_hwnd: int, target_hwnd: int) -> bool:
         return False
 
 
+def _hwnd_process_label(hwnd: int) -> str:
+    """窗口所属进程名，只用于诊断日志。
+
+    2026-12-29 XM 实锤：拒点日志只写「前台 HWND=131984 标题=''」，标题为空的
+    窗口（桌面壳 / 常驻程序 / 输入法状态窗）事后完全认不出是谁抢了前台，只能靠猜。
+    这里补进程名；取不到（句柄已消失、权限不足、pid 已退出）返回空串，
+    绝不影响拦截判定本身。
+    """
+    try:
+        _, pid = win32process.GetWindowThreadProcessId(int(hwnd))
+    except Exception:
+        return ""
+    if not pid:
+        return ""
+    try:
+        return psutil.Process(int(pid)).name() or ""
+    except Exception:
+        return ""
+
+
 def _foreground_click_block_reason(hwnd: int, sx: int, sy: int) -> str:
     """前台点击前的硬闸：目标不在前台、或点击点属于别的窗口 → 拒绝点击。
 
@@ -1637,8 +1657,11 @@ def _foreground_click_block_reason(hwnd: int, sx: int, sy: int) -> str:
     except Exception:
         fg = 0
     if fg and fg != hwnd and not _same_app_or_overlay_window(fg, hwnd):
+        # 进程名只为诊断（2026-12-29 XM：标题为空的抢焦点窗口事后无法定位）
+        fg_proc = _hwnd_process_label(fg)
         return (
-            f"目标窗口不在前台（前台 HWND={fg} 标题={_window_title(fg)!r}，"
+            f"目标窗口不在前台（前台 HWND={fg} 标题={_window_title(fg)!r}"
+            f"{f' 进程={fg_proc!r}' if fg_proc else ''}，"
             f"目标 HWND={hwnd} 标题={_window_title(hwnd)!r}）"
         )
     owner = _click_spot_owner(hwnd, sx, sy)
@@ -1709,10 +1732,13 @@ def _click_window_local(hwnd: int, x_local: int, y_local: int, clicks: int = 1,
     _release_modifier_keys()
     _focus_window(hwnd)
     sx, sy = left + int(x_local), top + int(y_local)
-    # 置顶/前台可能被系统前台锁拒绝，给一次短暂重试；仍失败就不发点击。
+    # 置顶/前台可能被系统前台锁拒绝（另一个进程占着前台时 SetForegroundWindow
+    # 会被静默忽略）：按 FOREGROUND_FOCUS_RETRY_DELAYS 多抢几轮，仍失败就不发点击。
     block_reason = _foreground_click_block_reason(hwnd, sx, sy)
-    if block_reason:
-        time.sleep(0.12)
+    for delay in FOREGROUND_FOCUS_RETRY_DELAYS:
+        if not block_reason:
+            break
+        time.sleep(delay)
         _focus_window(hwnd)
         block_reason = _foreground_click_block_reason(hwnd, sx, sy)
     if block_reason:
@@ -1779,6 +1805,16 @@ try:
     DEFAULT_CLICK_HOLD_SEC = max(0.0, float(os.environ.get("GAMEAUTO_CLICK_HOLD_SEC", "0.06")))
 except (TypeError, ValueError):
     DEFAULT_CLICK_HOLD_SEC = 0.06
+
+
+# 前台点击防护的「抢前台」重试节奏（2026-12-29 XM 实锤）：以前抢 1 次就隔 0.12s
+# 再抢一次，两次都不成就按 fail-closed 拒点——前台被别的进程占住一瞬间就把整步
+# 判死（当天 07:39 因此丢掉整条 XM 流程）。现在 0.12→0.3→0.6s 多抢几轮（累计
+# ~1s），仍抢不到才拒点；拒点本身不变，仍然一个输入都不发。
+FOREGROUND_FOCUS_RETRY_DELAYS: Tuple[float, ...] = (0.12, 0.3, 0.6)
+
+# 拒点后步骤级重试前的退避秒数（run_flow 用 _sleep_interruptible，可被停止打断）。
+CLICK_GUARD_RETRY_DELAY_SEC = 0.5
 
 
 # ── 人手缓动移鼠（2026-12-16 用户口径：小浣熊签到不要瞬间把鼠标挪过去点击，
@@ -2830,6 +2866,12 @@ _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
     "lingxi_claim_daily": _module_action(
         ".lingxi_claim", "claim_daily", "灵犀每日算力豆领取完成",
         style=_STYLE_TIMEOUT, timeout_default=90),
+    # WPS 灵犀（lingxi-desktop）：主界面左下角轮播卡「每日登录领奖励」→ 前往领取 →
+    # 「灵犀成长计划」窗口「立即领取」→ 「奖励已到账 / 每日登录奖励已领取」弹窗 → 知道了。
+    # 轮播卡有独立 ×（当天不再显示），等不到卡直接失败，不按幂等成功糊弄。
+    "wpslingxi_claim_daily": _module_action(
+        ".wpslingxi_claim", "claim_daily", "WPS 灵犀每日智点领取完成",
+        style=_STYLE_TIMEOUT, timeout_default=120),
     # SCNet 计算服务：v4.4.1 左下铃铛「通知与动态」/ 事件卡片（兼容 v4.2.2 活动福利）→
     # 点「立即领取」→ fail-closed 核验「领取成功 / 今日已领取」。
     "scnet_claim_daily": _module_action(
@@ -5017,7 +5059,37 @@ def run_flow(  # noqa: C901
                     abort_for_stop=_abort_for_stop,
                 )
                 if not clicked:
-                    return False, click_msg
+                    # 2026-12-29 XM 实锤（失败记录 #1108）：点击防护拒点（前台被别的
+                    # 进程抢走）此前在这里直接 return —— 步骤声明的 on_fail=retry_step /
+                    # max_attempts=3 一次都没生效，取证帧也没留（落库「截图=无」），
+                    # 一瞬的焦点抖动被当成终局。现在走「未匹配 / 确认失败」同一套重试
+                    # 链，每次重试前重新聚焦并短暂退避；重试耗尽才按失败收口并落取证。
+                    next_i = _next_step_after_failure(
+                        spec, logger, flow_key, step_attempts, reason="点击防护拒点"
+                    )
+                    if next_i is None:
+                        _collect_failure_evidence(
+                            logger=logger,
+                            flow_key=flow_key,
+                            step=step,
+                            name=spec.name,
+                            step_no=spec.no,
+                            action=spec.action,
+                            target_texts=spec.target_texts,
+                            template=spec.template,
+                            hwnd=hwnd,
+                            retry_count=step_attempts.get(i, 0),
+                            max_attempts=spec.max_attempts,
+                            step_enable_ocr=spec.enable_ocr,
+                            error=str(click_msg)[:500],
+                            log_panel_frac=_flow_log_panel_frac(cfg),
+                        )
+                        return False, click_msg
+                    if not _sleep_interruptible(CLICK_GUARD_RETRY_DELAY_SEC, stop_check):
+                        return False, f"[{flow_key}] 用户已请求停止"
+                    _focus_window(hwnd)
+                    i = next_i
+                    continue
             elif spec.action == "wait_template":
                 logger.info('[%s] 状态确认通过: %s', flow_key, spec.name)
             elif spec.action == "wait_process":

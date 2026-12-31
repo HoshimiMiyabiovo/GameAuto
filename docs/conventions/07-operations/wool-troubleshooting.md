@@ -74,7 +74,7 @@
   `_all_wool_subflows_skipped` / 补跑队列不会把它误判成"整批因更新没跑"）；
   全部跳过时返回 `已跳过（N 项今日已完成）`，不再用"全部禁用或未到刷新时间"那句。
 - 回归 `tests/suite_wool_rerun_failed_20261212.py`（含停止/更新跳过/跨日/损坏账本）+
-  `tests/suite_wool_mandatory_verdict_20261213.py`（12 个羊毛流程强制结束成败判定：
+  `tests/suite_wool_mandatory_verdict_20261213.py`（全部羊毛流程强制结束成败判定：
   schema 约束 + `run_flow` 运行期终验守卫 + CodeArts/AStudio/Raccoon/DoubaoWork
   防假成功 + 账本清旧消息 + 集合停机语缀拦截）。运行时代码改动需重启 GUI 生效。
 

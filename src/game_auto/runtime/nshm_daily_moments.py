@@ -13,8 +13,10 @@ ESC 回看板。
 
 2026-12-19 口径（「点赞点了再取消也可以算完成，所以保险起见可以多点几次」）：
 动作条里认到的帖子逐条各点一次（已赞的点了就是取消，同样算互动），点击被前台
-归属闸接收即记一次互动；亮度前后值只写说明留证据、不再当阈值；最终算不算数由
-青崖书那张卡验收（看板 `_verify`/收口看未领卡），不是由点击次数说话。
+归属闸接收**且点完仍在朋友圈页**才记一次互动（2026-12-31 #1132：全服第 2 个锚点
+点下去整页换成了别的界面——是点开了帖子不是点赞，ESC 退回不计点赞）；亮度前后值
+只写说明留证据、不再当阈值；最终算不算数由青崖书那张卡验收（看板 `_verify`/
+收口看未领卡），不是由点击次数说话。
 
 调用 `board_mod.read_board` 找卡；OCR/点击/等待走 `nshm_daily_common`。
 测试打桩口径：本模块的 `like_anchors` / `_do_moments` 在本模块 patch；
@@ -138,11 +140,18 @@ def like_anchors(results: Sequence[Dict], region, limit: int = LIKE_MAX_ANCHORS)
 def _click_like_posts(logger, hwnd, rect, stop_check) -> Tuple[int, List[str]]:
     """当前页签动作条里认到的帖子**逐条各点一次**赞，返回 (点击被接收的次数, 逐条说明)。
 
-    成功判据只有一条：点击被前台归属闸接收（`_click_frac` 返回 True）。亮度前后值只写进
-    说明留证据，**不再当阈值**——2026-12-19 用户口径「点赞点了再取消也可以算完成，
-    多点几次更保险」，所以「已亮=已赞=跳过」的旧规则一并去掉：点了等于取消赞，照样是一次互动。
-    旧口径（+10 亮度即成功）在 12-19（81→158）和 12-18（101→126）都判过「已点赞」，
-    可青崖书那张卡始终没变可领——亮度证明不了游戏记没记账，真凭据是 `_verify_card_done`。
+    成功判据只有一条：点击被前台归属闸接收（`_click_frac` 返回 True）**且点完还在
+    朋友圈页**（`_is_moments_page` 复核）。亮度前后值只写进说明留证据，**不再当阈值**——
+    2026-12-19 用户口径「点赞点了再取消也可以算完成，多点几次更保险」，所以「已亮=已赞=
+    跳过」的旧规则一并去掉：点了等于取消赞，照样是一次互动。旧口径（+10 亮度即成功）在
+    12-19（81→158）和 12-18（101→126）都判过「已点赞」，可青崖书那张卡始终没变可领——
+    亮度证明不了游戏记没记账，真凭据是 `_verify_card_done`。
+
+    2026-12-31 #1132 起每次点完复核页归属：全服第 2 个锚点点下去整页换成了另一个界面
+    （OCR 文本 60+ → 20 条）——是点开了帖子/浮层不是点赞；旧代码照样记「已点击」、按
+    2 次收工，青崖书「朋友圈」卡一直没变可领（日课点停在 80）。不在朋友圈页就 ESC
+    退回、**这一下不计点赞**，接着试下一个锚点（或在 `_do_moments` 里按不足 2 次切
+    本服页签）；点完读不到画面也如实收口，不瞎计。
     """
     results, image, region = common._scan(logger, hwnd)
     if region is None:
@@ -161,11 +170,28 @@ def _click_like_posts(logger, hwnd, rect, stop_check) -> Tuple[int, List[str]]:
         if not common._click_frac(logger, rect, pt):
             details.append(f"第{idx}条点击失败（前台归属闸拒绝/坐标异常）")
             continue
-        clicks += 1
         if not common._sleep(ACTION_COOLDOWN_SEC, stop_check):
             details.append("用户停止")
             break
-        _results2, image2, region2 = common._scan(logger, hwnd)
+        results2, image2, region2 = common._scan(logger, hwnd)
+        if not results2:
+            details.append(f"第{idx}条点击后读不到画面（无法复核是否点赞）")
+            break
+        if not _is_moments_page(results2):
+            # 点开的是帖子/浮层，不是点赞（#1132）：ESC 退回，这一下不计点赞。
+            logger.info("%s 第%d条点完不在朋友圈页（点开了别的页面），ESC 退回、不计点赞",
+                        LOG_TAG, idx)
+            details.append(f"第{idx}条点开了别的页面（非点赞）→ ESC 退回")
+            common._press_escape(logger)
+            if not common._sleep(ACTION_COOLDOWN_SEC, stop_check):
+                details.append("用户停止")
+                break
+            results, image, region = common._scan(logger, hwnd)
+            if not _is_moments_page(results or []):
+                details.append("ESC 后回不到朋友圈页")
+                break
+            continue
+        clicks += 1
         after = common._mean_brightness(image2, like_sample_box(pt), region2)
         if before is not None and after is not None:
             tag = "变亮" if after - before >= LIKE_BRIGHT_DELTA else "未见变化"

@@ -667,6 +667,12 @@ _WAR_ECHO_TASK_SOURCE = (
 _MATERIAL_DISPATCH_TASK_SOURCE = (
     Path(__file__).resolve().parents[3] / "tools" / "ok_ef_tasks" / "material_dispatch_buy_all_task.py"
 )
+# 登录活动页兜底辅助模块（周年庆典月卡全屏页，2026-12-30）：随两份自定义任务一起同步，
+# 任务模块 import 时把兜底包到 GameFlowMixin.is_main 上（上游 DailyTask 也受益）。
+_ENDFIELD_LOGIN_GUARD_SOURCE = (
+    Path(__file__).resolve().parents[3] / "tools" / "ok_ef_tasks" / "endfield_login_guard.py"
+)
+_ENDFIELD_LOGIN_GUARD_NAME = "endfield_login_guard.py"
 # ok-ef 插件包 id：与 tools/ok_ef_tasks/build_plugin.py 打出的 manifest.json 的 file_name
 # 必须一致，也是 ok-script 解包目录 working/ok_import/<id>/ 的名字。
 OK_EF_PLUGIN_ID = "gameauto_endfield"
@@ -724,11 +730,14 @@ def _sync_ok_ef_custom_task(
     target_name: str,
     label: str,
     install_root: Optional[Path] = None,
+    extras: Optional[List[Tuple[Path, str]]] = None,
 ) -> Optional[Path]:
     """把仓库内自定义 ok-ef 任务同步到 `working/ok_tasks/`（通用实现）。
 
     返回目标路径；源文件/安装目录缺失或写入失败返回 None（只告警，不抛异常）。
     内容相同不重写（避免无谓落盘）；先写 .tmp 再 replace，避免半截文件被 ok-ef 加载。
+    ``extras`` 是任务模块依赖的辅助文件 ``[(源路径, 目标文件名)]``（如登录页兜底模块），
+    与主任务一起写进同一 ok_tasks 目录；辅助文件缺失/写入失败只告警，不否定主任务同步。
 
     装了同 id 插件（方案 C，2026-12-27）时**不写裸 py**，返回插件目录：任务已由
     `ok_import/<id>/manifest.json` 的 tasks 提供，再写一份会让同类名被加载两次。
@@ -756,6 +765,35 @@ def _sync_ok_ef_custom_task(
     target = root / "data" / "apps" / "ok-ef" / "working" / "ok_tasks" / target_name
     try:
         data = source_path.read_bytes()
+        if not (target.is_file() and target.read_bytes() == data):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+            ensure_owner_full_control(target)
+            if logger is not None:
+                logger.info("[%s] 已同步自定义 ok-ef 任务: %s", label, target)
+    except OSError as exc:
+        if logger is not None:
+            logger.warning("[%s] 同步自定义 ok-ef 任务失败: %s", label, exc)
+        return None
+    for extra_source, extra_name in extras or ():
+        _sync_ok_ef_extra_file(target.parent, extra_source, extra_name, logger, label)
+    return target
+
+
+def _sync_ok_ef_extra_file(
+    target_dir: Path, source: Path, name: str, logger, label: str
+) -> Optional[Path]:
+    """同步自定义任务的辅助文件到 ok_tasks（内容相同不重写；失败只告警返回 None）。"""
+    source_path = Path(source)
+    if not source_path.is_file():
+        if logger is not None:
+            logger.warning("[%s] 仓库内 ok-ef 辅助文件不存在: %s", label, source_path)
+        return None
+    target = target_dir / name
+    try:
+        data = source_path.read_bytes()
         if target.is_file() and target.read_bytes() == data:
             return target
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -765,17 +803,17 @@ def _sync_ok_ef_custom_task(
         ensure_owner_full_control(target)
     except OSError as exc:
         if logger is not None:
-            logger.warning("[%s] 同步自定义 ok-ef 任务失败: %s", label, exc)
+            logger.warning("[%s] 同步 ok-ef 辅助文件失败: %s", label, exc)
         return None
     if logger is not None:
-        logger.info("[%s] 已同步自定义 ok-ef 任务: %s", label, target)
+        logger.info("[%s] 已同步 ok-ef 辅助文件: %s", label, target)
     return target
 
 
 def _ensure_ok_ef_war_echo_task(
     app_key: str, logger=None, *, source: Optional[Path] = None, install_root: Optional[Path] = None
 ) -> Optional[Path]:
-    """把仓库内 war_echo_both_task.py 同步到 ok-ef 的 working/ok_tasks/。"""
+    """把仓库内 war_echo_both_task.py（+ 登录页兜底模块）同步到 ok-ef 的 working/ok_tasks/。"""
     return _sync_ok_ef_custom_task(
         app_key,
         logger,
@@ -784,13 +822,14 @@ def _ensure_ok_ef_war_echo_task(
         target_name="war_echo_both_task.py",
         label="战争回响",
         install_root=install_root,
+        extras=[(_ENDFIELD_LOGIN_GUARD_SOURCE, _ENDFIELD_LOGIN_GUARD_NAME)],
     )
 
 
 def _ensure_ok_ef_material_dispatch_task(
     app_key: str, logger=None, *, source: Optional[Path] = None, install_root: Optional[Path] = None
 ) -> Optional[Path]:
-    """把仓库内 material_dispatch_buy_all_task.py 同步到 ok-ef 的 working/ok_tasks/。"""
+    """把仓库内 material_dispatch_buy_all_task.py（+ 登录页兜底模块）同步到 ok-ef 的 working/ok_tasks/。"""
     return _sync_ok_ef_custom_task(
         app_key,
         logger,
@@ -799,7 +838,22 @@ def _ensure_ok_ef_material_dispatch_task(
         target_name="material_dispatch_buy_all_task.py",
         label="物资调度",
         install_root=install_root,
+        extras=[(_ENDFIELD_LOGIN_GUARD_SOURCE, _ENDFIELD_LOGIN_GUARD_NAME)],
     )
+
+
+def sync_ok_ef_custom_tasks(app_key: str, logger=None) -> bool:
+    """启动任何终末地 ok-ef 任务前同步仓库内自定义任务与登录页兜底（幂等）。
+
+    ok-ef 启动时会加载 ok_tasks 下全部 .py，登录页兜底随任务模块 import 生效，
+    所以日常（-t 1，上游 DailyTask）和周期单任务都需要先把最新文件放进 ok_tasks。
+    任一同步失败返回 False（调用方只告警，不阻断启动）。
+    """
+    if app_key != "ArknightsEndfield":
+        return True
+    war = _ensure_ok_ef_war_echo_task(app_key, logger)
+    material = _ensure_ok_ef_material_dispatch_task(app_key, logger)
+    return war is not None and material is not None
 
 
 def _ok_ef_log_dir_for(app_key: str) -> str:
@@ -2307,6 +2361,26 @@ def _run_single_task(
     )
 
 
+def _select_retry_candidates(app_results: List["TaskAppResult"]) -> List["TaskAppResult"]:
+    """统一重试的入选口径（纯函数，便于回归）。
+
+    `state == "failed"` 才重试；用户终止 / FailSafe 熔断（should_stop_batch）
+    一律不重试——那是人叫停，重跑只会再撞一次。
+
+    2026-12-29 起 standalone 独立流程（XMFlow / WoolFlow / QoderFlow）也入选：
+    XM 当天 07:39 因点击防护拒点失败后，被这里的 `not is_standalone_task(...)`
+    挡在统一重试之外，当天再没跑过（失败记录 #1108）。它们是**不启游戏**的
+    虚拟任务，重跑各自幂等（XM 重入「进入脱机」、Wool 逐站「已领取」识别、
+    Qoder skip_if_done），代价只是多一轮耗时；「整批更新跳过」的羊毛是
+    state="skipped"（见 _progress_status_map），天然不在这里。CJFlow 排在批次
+    末尾由 run_cj_background 单独执行，本就不进 app_results。
+    """
+    return [
+        r for r in app_results
+        if r.state == "failed" and not r.should_stop_batch
+    ]
+
+
 def run_task_batch(  # noqa: C901
     controller,
     target_apps: List[Tuple[str, Optional[str]]],
@@ -2472,14 +2546,10 @@ def run_task_batch(  # noqa: C901
             report.append(f"{'重聚前台流程':20} ✅ 成功")
 
     # 统一重试：日常任务失败就重试一次（启动失败/超时/内容没做完都算失败，
-    # 不失败不可能日常成功）。只限常规游戏任务：standalone 杂项、用户终止/熔断不管。
+    # 不失败不可能日常成功）。入选口径见 _select_retry_candidates（用户终止/
+    # FailSafe 熔断不管；standalone 独立流程 2026-12-29 起也重试）。
     # 关机/邮件在 run_task_batch 返回之后，天然在重试之后。
-    retry_candidates = [
-        r for r in app_results
-        if r.state == "failed"
-        and not is_standalone_task(r.app_key)
-        and not r.should_stop_batch
-    ]
+    retry_candidates = _select_retry_candidates(app_results)
     if retry_candidates and not controller.stop_current_task:
         controller.logger.info(
             "[一条龙] 首轮失败 %d 项（%s），8 秒后统一重试一次",

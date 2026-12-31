@@ -34,6 +34,7 @@
 - 调度走 `version_cycle:HSR_VERSION_SIGNIN`（`app_key="HonkaiStarRail"`，`open_delay_days=6`：开服当天算第 1 天，+6 个自然日起放行，如 4.8 于 12-23 开服 → 12-29 起领），与 `HSR_VERSION_SHOP` 各自独立标记。
 - 实现在 `runtime/hsr_version_signin.py`：进入前先排除/关闭「获得物品 / 点击空白处关闭」等窄口径浮层；非主世界（`崩铁-主界面.png` 未命中）且非活动页时第 2 次起先按 `ESC` 清一层再按 `F1`；判据 `_is_event_page` / `_is_signin_page` 已登记 `tests/suite_page_judgement_policy.py`；逐张点击右侧卡片区「领取 / 可领取」，每次领后走落定状态机（关晚到浮层并等按钮计数变化稳定）。
 - **只有无「领取」、无「待签到」且「已领取」≥7 才返回成功并写版本标记**；仍有「待签到」、未领满或失败时不关闭旅情事记（保留取证现场），下次批次自动继续领。关闭时优先点右上「×」（OCR 未识时回退 `1919x1079` 实测亮像素质心 `(0.970, 0.061)`），兜底 `ESC`。
+- **入口缺失分支（2026-12-29 实锤）**：玩家手动领满七天后，崩铁把「巡星之礼」整张卡从「活动札记」左栏摘掉——整列上移一格，`开拓任务` 顶到原「巡星之礼」的 `(106,251)`（12-29 08:38 / 11:32 两帧，`flow_failures` #1109/#1115；左栏其余 7 条 OCR conf 0.98~1.00，既不是漏识也不是滚动，活动当时还剩 37 天没有到期）。旧逻辑在此永远找不到入口，于是每天空跑一条 ❌ 且不写标记。现在 `claim_version_signin` 切页签前先走 `_signin_entry_absent` + `_confirm_signin_entry_absent`：**连续 2 帧**满足「旅情事记本体（`_classify_frame`=="event"）+ 左栏标题带以下 ≥3 条活动名 + 左栏与右侧内容区都没有「巡星之礼」+ 卡片区没有任何状态按钮」时判「已领满下架 / 活动已结束」，取证一张（`capture_shop_evidence(stage="入口缺失")`）→ 关页面 → 返回成功让门控写版本标记，不再每天报错。帧太薄（左栏读不出 3 条）或卡片区还有状态按钮时**不**走这条，仍按原样诚实失败——防 OCR 抽风被当成完成。回归见 `tests/suite_hsr_version_signin_20261224.py` [11]（12-29 实帧快照 `EVENT_AFTER_SIGNIN_GONE` + 端到端 + 反例）。
 - 参考图：`data/artifacts/ref_hsr_main_20261224.png`、`data/artifacts/ref_hsr_version_signin_20261224.png`；回归：`tests/suite_hsr_version_signin_20261224.py`（已登记 CI）。**未实机验证**（`已领取` 卡片实际 OCR 形态与「获得物品」浮层待首跑确认）。
 
 ### 崩铁日报解析：三月七日志目录自愈（2026-12-22）
