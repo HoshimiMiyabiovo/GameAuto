@@ -78,6 +78,28 @@ def _compute_next_schedule(tasks: List[Dict[str, Any]], now_dt: datetime) -> Dic
     }
 
 
+def _seed_failure_fields(app_key: str, date_key: str) -> Dict[str, Any]:
+    """今日历史里的失败项：补一句人话原因 + 当轮失败截图（读 flow_failures，失败静默）。
+
+    和实时运行（bridge_views/automation.py `_failure_digest_fields`）共用
+    services/failure_digest：重启后卡片种子里同样能直接看到「WHY + 看截图」。
+    """
+    try:
+        start_ts = datetime.strptime(str(date_key or ""), "%Y-%m-%d").timestamp()
+        from ...services.failure_digest import build_failure_digest
+
+        digest = build_failure_digest(app_key, since_ts=start_ts, until_ts=start_ts + 86399.0)
+        out: Dict[str, Any] = {}
+        if digest.get("reason"):
+            out["reason"] = digest["reason"]
+        if digest.get("shots"):
+            out["shots"] = digest["shots"]
+        return out
+    except Exception as exc:
+        logger.debug("[Overview] 生成今日失败摘要失败(%s): %s", app_key, exc)
+        return {}
+
+
 def _seed_last_run_from_today(today_games: Any, date_key: str) -> Optional[Dict[str, Any]]:
     """当会话尚无运行记录时，用今日 daily_progress 里的 script_ 行构造初始摘要。"""
     records = list(today_games.values()) if isinstance(today_games, dict) else list(today_games or [])
@@ -97,12 +119,15 @@ def _seed_last_run_from_today(today_games: Any, date_key: str) -> Optional[Dict[
             ui_state = "已跳过"
         else:
             ui_state = "待执行"
-        items.append({
+        item = {
             "app_key": record.game_key,
             "display_name": record.game_name or record.game_key,
             "state": ui_state,
             "elapsed_sec": 0,
-        })
+        }
+        if ui_state == "失败":
+            item.update(_seed_failure_fields(record.game_key, date_key))
+        items.append(item)
     if not items:
         return None
     has_fail = any(it["state"] == "失败" for it in items)

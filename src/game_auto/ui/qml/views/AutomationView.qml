@@ -1512,39 +1512,77 @@ Item {
                             Repeater {
                                 model: root.displayLastRunItems.slice(0, 6)
 
-                                delegate: RowLayout {
+                                delegate: ColumnLayout {
+                                    id: lastRunRow
                                     required property var modelData
                                     Layout.fillWidth: true
-                                    spacing: 8
+                                    spacing: 2
 
-                                    HusIconText {
-                                        iconSource: {
-                                            var s = modelData.state || ""
-                                            if (s === "已完成") return HusIcon.CheckCircleOutlined
-                                            if (s === "失败") return HusIcon.CloseCircleOutlined
-                                            if (s === "运行中") return HusIcon.SyncOutlined
-                                            return HusIcon.ClockCircleOutlined
-                                        }
-                                        iconSize: 13
-                                        color: {
-                                            var s = modelData.state || ""
-                                            if (s === "已完成") return Theme.success
-                                            if (s === "失败") return Theme.danger
-                                            if (s === "运行中") return Theme.info
-                                            return Theme.textTertiary
-                                        }
-                                    }
-                                    HusText {
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        text: modelData.display_name || modelData.app_key || ""
-                                        font.pixelSize: root.fsPx(12)
-                                        color: Theme.text
-                                        elide: Text.ElideRight
+                                        spacing: 8
+
+                                        HusIconText {
+                                            iconSource: {
+                                                var s = lastRunRow.modelData.state || ""
+                                                if (s === "已完成") return HusIcon.CheckCircleOutlined
+                                                if (s === "失败") return HusIcon.CloseCircleOutlined
+                                                if (s === "运行中") return HusIcon.SyncOutlined
+                                                return HusIcon.ClockCircleOutlined
+                                            }
+                                            iconSize: 13
+                                            color: {
+                                                var s = lastRunRow.modelData.state || ""
+                                                if (s === "已完成") return Theme.success
+                                                if (s === "失败") return Theme.danger
+                                                if (s === "运行中") return Theme.info
+                                                return Theme.textTertiary
+                                            }
+                                        }
+                                        HusText {
+                                            Layout.fillWidth: true
+                                            text: lastRunRow.modelData.display_name || lastRunRow.modelData.app_key || ""
+                                            font.pixelSize: root.fsPx(12)
+                                            color: Theme.text
+                                            elide: Text.ElideRight
+                                        }
+                                        HusText {
+                                            text: root.formatElapsed(lastRunRow.modelData.elapsed_sec) || (lastRunRow.modelData.state || "")
+                                            font.pixelSize: root.fsPx(11)
+                                            color: lastRunRow.modelData.state === "失败" ? Theme.danger : Theme.textTertiary
+                                        }
                                     }
+
+                                    // 失败原因人话（services/failure_digest 生成；聚合任务每个失败站一行）
                                     HusText {
-                                        text: root.formatElapsed(modelData.elapsed_sec) || (modelData.state || "")
+                                        objectName: "lastRunReason_" + (lastRunRow.modelData.app_key || "")
+                                        visible: !!(lastRunRow.modelData.reason)
+                                        text: lastRunRow.modelData.reason || ""
                                         font.pixelSize: root.fsPx(11)
-                                        color: modelData.state === "失败" ? Theme.danger : Theme.textTertiary
+                                        color: Theme.textSecondary
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 21
+                                    }
+
+                                    // 失败当刻截图：点开用系统看图器看原图（不用翻日志）
+                                    RowLayout {
+                                        visible: (lastRunRow.modelData.shots || []).length > 0
+                                        spacing: 4
+                                        Layout.leftMargin: 21
+
+                                        Repeater {
+                                            model: lastRunRow.modelData.shots || []
+
+                                            delegate: HusButton {
+                                                required property var modelData
+                                                required property int index
+                                                objectName: "lastRunShot_" + (lastRunRow.modelData.app_key || "") + "_" + index
+                                                text: modelData.label ? (modelData.label + " 截图") : "看当时截图"
+                                                type: HusButton.Type_Text
+                                                onClicked: bridge.openFlowFailureImage(modelData.image || "")
+                                            }
+                                        }
                                     }
                                 }
                             }

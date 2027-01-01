@@ -12,6 +12,23 @@ from ..services.file_ownership import ensure_owner_full_control
 
 _logger = logging.getLogger("GameAutomation.WorkflowDB")
 
+
+def _decode_flow_failure_row(row: sqlite3.Row) -> Dict[str, Any]:
+    """flow_failures 行 → dict：ocr_texts / extra_json 两列 JSON 解码成 ocr_texts / extra。"""
+    item = dict(row)
+    for key, default in (("ocr_texts", []), ("extra_json", {})):
+        raw = item.pop(key)
+        try:
+            item[key.replace("_json", "")] = json.loads(raw) if raw else default
+        except (json.JSONDecodeError, TypeError, ValueError):
+            # 历史行里的坏 JSON 不能让失败列表整页失败，该列退回空默认值。
+            item[key.replace("_json", "")] = default
+    return item
+
+
+def _decode_flow_failure_rows(rows: Sequence[sqlite3.Row]) -> List[Dict[str, Any]]:
+    return [_decode_flow_failure_row(row) for row in rows]
+
 # 模块级初始化缓存：同一规范化库路径在进程生命周期内只执行一次建表、
 # WAL 切换与 Win32 ACL 修正，避免高频实例化重复申请写锁与做权限检查。
 _INIT_LOCK = threading.Lock()
@@ -489,17 +506,38 @@ class WorkflowDB:
                 """,
                 tuple(params),
             ).fetchall()
-        out: List[Dict[str, Any]] = []
-        for row in rows:
-            item = dict(row)
-            for key, default in (("ocr_texts", []), ("extra_json", {})):
-                raw = item.pop(key)
-                try:
-                    item[key.replace("_json", "")] = json.loads(raw) if raw else default
-                except Exception:
-                    item[key.replace("_json", "")] = default
-            out.append(item)
-        return out
+        return _decode_flow_failure_rows(rows)
+
+    def query_flow_failures_between(
+        self,
+        since_ts: float,
+        until_ts: float = 0.0,
+        limit: int = 600,
+    ) -> List[Dict[str, Any]]:
+        """按时间戳区间（ts ∈ [since_ts, until_ts]，until_ts<=0 表示不限上限）倒序取失败记录。
+
+        给「上次运行」卡片的人话摘要用：实时运行按任务开始时刻切窗口，今日历史按当天 0 点切，
+        都不受 query_flow_failures 的「最近 N 天」粗粒度口径影响。
+        """
+        clauses = ["ts >= ?"]
+        params: List[Any] = [float(since_ts or 0.0)]
+        if until_ts and float(until_ts) > 0:
+            clauses.append("ts <= ?")
+            params.append(float(until_ts))
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, ts, date_key, flow_key, game_key, step, error, retry_count,
+                       hwnd, window_title, image_path, ocr_texts, extra_json
+                FROM flow_failures
+                WHERE {' AND '.join(clauses)}
+                ORDER BY ts DESC, id DESC
+                LIMIT ?
+                """,
+                tuple(params),
+            ).fetchall()
+        return _decode_flow_failure_rows(rows)
 
     def latest_flow_failure_with_image(
         self,
@@ -543,14 +581,7 @@ class WorkflowDB:
             ).fetchone()
         if not row:
             return None
-        item = dict(row)
-        for key, default in (("ocr_texts", []), ("extra_json", {})):
-            raw = item.pop(key)
-            try:
-                item[key.replace("_json", "")] = json.loads(raw) if raw else default
-            except Exception:
-                item[key.replace("_json", "")] = default
-        return item
+        return _decode_flow_failure_row(row)
 
     def summarize_flow_failures(
         self, days: int = 7, group_limit: int = 20

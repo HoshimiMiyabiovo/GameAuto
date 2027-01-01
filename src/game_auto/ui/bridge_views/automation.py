@@ -23,6 +23,27 @@ from ...services.post_run import (  # noqa: F401 - EMAIL_* 被既有套件从这
 )
 
 
+def _failure_digest_fields(app_key: str, since_ts: float) -> Dict[str, object]:
+    """失败任务的人话原因 + 截图（供「上次运行」卡片直接展示，不再让人翻日志）。
+
+    读 flow_failures 里该任务本轮窗口内的记录（services/failure_digest），任何异常
+    都只记 debug 返回空——摘要只是锦上添花，不能影响批次收尾上报。
+    """
+    try:
+        from ...services.failure_digest import build_failure_digest
+
+        digest = build_failure_digest(app_key, since_ts=since_ts)
+        out: Dict[str, object] = {}
+        if digest.get("reason"):
+            out["reason"] = digest["reason"]
+        if digest.get("shots"):
+            out["shots"] = digest["shots"]
+        return out
+    except Exception as exc:
+        logger.debug("[Bridge] 生成失败人话摘要失败(%s): %s", app_key, exc)
+        return {}
+
+
 class _BridgeBatchObserver:
     """把 BatchRunner 的事件翻成 QML 队列/日志与 WebUI 共享状态。"""
 
@@ -40,6 +61,7 @@ class _BridgeBatchObserver:
             "status": "running",
             "items": [],
             "starts": {},
+            "wall_starts": {},
         }
         b.emit_event("last_run_summary", data={
             "started_at": b._current_run_trace["started_at"],
@@ -113,6 +135,8 @@ class _BridgeBatchObserver:
         trace = getattr(b, "_current_run_trace", None)
         if isinstance(trace, dict):
             trace.setdefault("starts", {})[app_key] = time.monotonic()
+            # 失败人话摘要按墙上时钟切窗口查 flow_failures（monotonic 不能和库里的 ts 比）
+            trace.setdefault("wall_starts", {})[app_key] = time.time()
         # 批次内「最近任务动静」基准：卡死兜底用它判断批次是否 30 分钟没动静
         b._post_run().note_progress()
         b.emit_event("queue_state", app_key=app_key, state="运行中")
@@ -143,18 +167,22 @@ class _BridgeBatchObserver:
             starts = trace.get("starts") or {}
             started_mono = starts.pop(app_key, None)
             elapsed_sec = max(0, int(time.monotonic() - started_mono)) if started_mono is not None else 0
+            since_ts = float((trace.get("wall_starts") or {}).pop(app_key, 0.0) or 0.0)
             display_name = getattr(result, "display_name", "") or app_key
             try:
                 from ...settings import get_app_display_name
                 display_name = get_app_display_name(app_key) or display_name
             except Exception as exc:
                 logger.debug("[Bridge] 解析显示名失败(%s): %s", app_key, exc)
-            trace.setdefault("items", []).append({
+            item = {
                 "app_key": app_key,
                 "display_name": display_name,
                 "state": ui_state,
                 "elapsed_sec": elapsed_sec,
-            })
+            }
+            if ui_state == "失败":
+                item.update(_failure_digest_fields(app_key, since_ts))
+            trace.setdefault("items", []).append(item)
             b.emit_event("last_run_summary", data={
                 "started_at": trace.get("started_at", ""),
                 "finished_at": "",
