@@ -2,7 +2,7 @@
 """PhanthyWork 每日打开即关闭回归（2026-12-28）。
 
 背景：用户要求把 PhanthyWork（Tauri + WebView2 桌面端，
-``F:\\Program Files\\PhanthyWork\\PhanthyWork.exe``）并入薅羊毛一条龙，口径
+``<ProgramFiles>\\PhanthyWork\\PhanthyWork.exe``）并入薅羊毛一条龙，口径
 「**打开 5s 关闭即可**」（纯开合，无领取动作）。实机取证（2026-12-28
 PrintWindow 参考帧 + 窗口枚举）：进程名 ``PhanthyWork.exe``；主窗类名
 ``Tauri Window``、标题 ``PhanthyWork``、1936×1048 @(-8,-8)；界面是 WebView2

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """TeleAgent 每日签到回归（2026-11-14）。
 
-背景：TeleAgent（电信星辰超级智能体，Electron，F:\\Program Files\\teleagent）
+背景：TeleAgent（电信星辰超级智能体，Electron，%ProgramFiles%\\teleagent）
 每日可领 100 积分。定案：并入薅羊毛集合调度（WOOL_FLOW_KEYS 追加）、
 跑完关进程、入口「点击左下角头像/用户名」进用户面板（面板含积分福利社块）。
 两张截图实测两态：未领 = 面板内「立即领取 >」；已领 = 「今日已领 ✓ +

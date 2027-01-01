@@ -167,6 +167,29 @@ ok-ap 的 `claim_home`（`working/src/home/harvest.py`）是**白名单式**画�
 一直没被 OCR 命中，当天仍可能停在 `0/100`——所以别只看首次读数，日志里要看有没有
 领取后的更高读数（探针只保留最大值）。
 
+## 活动提醒（2027-01-01 新增，已接活动提醒）
+
+- **数据源**：`services/game_activities.py::fetch_azur_promilia`——客户端内置公告接口
+  `POST https://prod-version-all-p3-cn.manjuu.com/version/client/v1_0/announce`，
+  请求体 `{"zoneId":22,"serverId":3,"channel":"C000","buildPipe":1,"subChannel":"SC000"}`
+  字段顺序固定；头部 `client_sign = sha256(请求体 JSON 原文 + launchSecret)`（launchSecret
+  是客户端 resources.assets 内嵌常量 `abc123456`，不是账号凭据）。**参数必须整组带齐**：
+  实测空 `subChannel` 少 2 条资讯，换 `serverId`/`channel`（`0`/`ob1.0`/`alpha_debug`）
+  返回 `data={}`；接口 `code=0` 但缺 `infos` 视为失败（标 failed 而非 ok 0 条）。
+- **范围**：只取 `tabId=0`（活动）且 `hide=false` 的公告（实测 18 条；tabId=1 是维护/
+  处罚公告、2 是资讯）；标题以「商店上新」开头的只有折扣/在售时间，直接跳过；列表
+  `endTime` 与正文截止不一定同口径，起止一律以正文「活动时间」为准。
+- **正文**：`https://prod-patch-all-p3-cn.manjuu.com/` + `meta[0].content`（公开静态
+  HTML，`&lt;mj ...&gt;` 转义富文本）；`_clean_azur_detail_text` 去标签/实体、去
+  `<mj>` 标记、**剥掉 `（UTC+8）` 时区注记**（括号含数字，`_PAIR_SLASH` 的注记分组不认，
+  不剥会整条匹配失败）。「开服后/版本维护后」起点由 `[^0-9]{0,6}` 吃掉、落当日 00:00；
+  单篇正文失败只记 debug 跳过（宁缺毋滥）。
+- **界面/缓存**：游戏名「蓝色星原：旅谣」，`source=azur_promilia_official` →
+  「蓝色星原官方公告」；`ActivitiesView.qml` 的 `knownGameOrder`/搜索别名
+  （蓝色星原/蓝原/azur/promilia/ok-ap）与 `SOURCE_LABELS` 同步；`fetch_all` 的
+  `all_labels`/tasks 已纳入，48h 新鲜期按其他免风控源口径。回归：
+  `tests/suite_game_activities_20261205.py [1f]`、`suite_activities_risk_cooldown_20261224.py`。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

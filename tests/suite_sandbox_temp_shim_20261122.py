@@ -146,6 +146,16 @@ def test_wiring():
     ci = (PROJECT / "tests" / "ci_suites.txt").read_text(encoding="utf-8")
     check("ci_suites.txt 登记本套件", "suite_sandbox_temp_shim_20261122.py" in ci)
 
+    if os.name == "nt":
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"SYSTEMROOT": r"C:\Windows"}, clear=False):
+            os.environ.pop("SYSTEMDRIVE", None)
+            os.environ.pop("SystemDrive", None)
+            sandbox_temp._ensure_windows_system_drive()
+            check("沙箱缺失 SYSTEMDRIVE 时从 SYSTEMROOT 补齐",
+                  os.environ.get("SYSTEMDRIVE") == "C:", os.environ.get("SYSTEMDRIVE"))
+
 
 def main():
     for t in (test_install_idempotent, test_mkdtemp_writable,

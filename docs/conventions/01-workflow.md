@@ -19,7 +19,7 @@
 - Prefer logs at user action boundaries and IO boundaries: start, key step, success summary, failure reason.
 - Do not write full secrets such as cookies or tokens into logs. Use masked account identifiers or short summaries instead.
 - **日志长期保留，不自动删除**：`logs/auto_runner.log` 按天轮转，`log.backup_count=0` 表示永久保留历史文件；禁止把默认值改回正数或新增日志清理逻辑。看门狗 dump 超过 5MB 只归档为带时间戳的副本，不覆盖旧内容。
-- **日志调用一律延迟格式化**：用 `logger.info("xx %s", value)`，禁止 `logger.info(f"xx {value}")`——f-string 在调用前就求值，日志级别过滤时仍白拼字符串（轮询循环里的 `logger.debug` 最明显）。`src/game_auto` 已于 2026-12-15 全量清理（1084 处），新增/改动沿用 `%s` 占位写法。
+- **日志调用一律延迟格式化**：用 `logger.info("xx %s", value)`，禁止 f-string 日志——已由 `pyproject.toml` ruff **`G004`** 与 `tools/hygiene_check.py`（`safe_log*`）机器拦截（pre-commit / CI 生效）。
 - **`except` 里记 `error`/`critical` 必须带 `exc_info=True`**（或直接用 `logger.exception(...)`）：只打 `{e}`/`str(e)` 会丢异常类型与完整堆栈；只有同一处理块里记录与当前异常无关的现场信息才可不带（2026-12-15 补齐 42 处）。
 - **禁止无说明的 `except Exception: pass`**：预期异常用窄类型并写明原因；非预期异常至少记 `logger.debug`；只有日志/信号基础设施自身失败才允许静默，且必须注释说明（2026-10-28 已清理 123 处）。**禁止手写 `try: logger.xxx(...) / except Exception: pass` 嵌套样板**——日志/取证旁路统一走 `services/safe_log.py` 的 `safe_log` / `safe_debug` / `safe_warning`（logger 为 None 或自身抛错（含 handler emit 抛错）都吞掉返回 False，msg/args 保持延迟格式化；2026-12-21 起）。2026-12-21 复核 `src/game_auto`：`except` 体只有 `pass` 的处理点 73 处（AST 扫描，含窄类型），其中宽口径（`Exception`/`BaseException`）19 处、全部带原因注释（0 处无注释）。高风险吞业务异常的一律补 `logger.debug`/`exception`（事件回调、DB 计数、会话收尾），基础设施自身的保留 `pass` 但写清"为什么不能记日志（递归）"，防御性枚举/清理按调用面窄化成 `psutil.Error`/`OSError` 或补 debug。**残留口径**：这 19 处不要求一次性全补注释（历史遗留集中在抽卡缓存解码、Qt 对象生命周期、日志桥接这类"到这儿也没别的可做"的面），按「改到哪清到哪」处理；新增或本次改动到的点必须带原因注释或已窄化。审计口径提醒：搜索工具对含空格的短语（`except Exception`）返回空，用 `Exception:` 查行号再本地复核。
 ## Scope Notes
@@ -89,32 +89,10 @@
     生产行为不变）。读库门控同理：`WORKFLOW_DB_PATH` 指向临时库，别读生产
     `workflow.sqlite3` 的当日标记。
   - **沙箱临时目录垫片（2026-11-22 起）**：DSH workspace-write 沙箱下
-    `tempfile.mkdtemp/TemporaryDirectory` 的 mode=0700 会建出受保护 DACL，
-    受限令牌写不进自己建的目录（WinError 5，约 40 套件假红；默认权限
-    `os.mkdir` 正常——不是工作区 ACL 缺陷）。`tests/sandbox_temp.py` 把
-    `tempfile.mkdtemp` 换成默认权限版；**新套件用到 tempfile 目录 API 时**，
-    在 `sys.path.insert` 后加 `from sandbox_temp import install; install()`
-    （conftest 已覆盖 pytest 路径，直跑路径靠套件自己装）。临时库/夹具一律
-    放 `.temp` 或系统 temp，**别放 `data/`**（生产目录，会被"测试进程不写
-    生产库"守卫拦，见 05-daily-progress）。
-
-    **实测矩阵（2026-11-22，受限令牌、工作区内，venv 3.13 与内置 3.12 双解释器
-    同结果；.temp / data/cache / 系统 temp 三处位置同结果）**：
-
-    | 建目录方式 | 建目录 | 往里写文件 | 能读它的权限 |
-    |---|---|---|---|
-    | `os.makedirs(p)` / `os.mkdir(p)` / `os.mkdir(p, 0o755)` | ✅ | ✅ | ✅ |
-    | `os.mkdir(p, 0o700)` | ✅ | ❌ PermissionError | ❌ 连 icacls 都 Access is denied |
-    | `tempfile.mkdtemp()` / `TemporaryDirectory()` | ✅ | ❌ WinError 5 | ❌ |
-
-    机制：带 mode=0700 建目录写出的是**受保护 DACL**（丢掉继承），沙箱受限
-    令牌（CodexSandboxUsers / S-1-4-* 能力组）拿不到任何授权——目录建完自己
-    立刻进不去，也删不掉；不带 mode 则继承父目录授权，一切正常。文件类
-    `tempfile.mkstemp / NamedTemporaryFile` 不受影响（实测可写）。
-    **推论**：① 沙箱里建目录永远别带 mode；② 0700 目录一旦建出来就是死目录，
-    沙箱内无解，只能沙箱外 `rmdir /s /q`；③ 这不是工作区 ACL 缺陷，跑 ACL
-    修复脚本没用（diagnose-windows-sandbox-acl 流程已走过，审批无应答未执行，
-    结论以本矩阵为准）。
+    `tempfile.mkdtemp/TemporaryDirectory` 的 mode=0700 会建出受保护 DACL（WinError 5）。
+    新套件用到 tempfile 目录 API 时在 `sys.path.insert` 后加 `from sandbox_temp import install; install()`
+    （conftest 已覆盖 pytest 路径，直跑路径靠套件自己装）。临时库/夹具放 `.temp` 或系统 temp，**别放 `data/`**。
+    实测权限矩阵见 `AGENTS.md`「沙箱临时目录坑」，本文不重复抄写。
   - **默认快回归（2026-11-16 起）**：`.venv\Scripts\python.exe -m pytest tests -q`
     跑 `GAMEAUTO_TEST_TIER=fast`，即 ci 清单减去 `LOCAL_HEAVY_SUITES`（真机 OCR /
     >30s / 依赖会被改写的本机文件）；结尾打印最慢 10 个套件耗时。
@@ -146,21 +124,10 @@
 - **安装入口**：统一 `setup_deps.bat`（普通权限；检测到管理员会用 explorer 降权重启）。
   GUI/CLI 启动**只检查不安装**，缺包提示运行 setup_deps.bat。**禁止**恢复启动时提权
   pip install（`run_full_dependency_check` 已无 auto_install 参数）。
-- **静态检查**：`pyproject.toml` 配 ruff 规则（E9/F401/F821/F822/F823/F841/E722/E731/E741/E501/
-  W292/W293/F541；2026-12-12 在零噪音类基础上扩入未用导入、未用变量、歧义变量名、lambda 赋值、
-  超长行，全量清零后常开；2026-12-26 再扩入 bugbear `B`、圈复杂度 `C901`（阈值 20）、
-  写法简化 `SIM`、异常处理 `TRY`，存量全量清零后常开），前端 CI 门禁是
-  `regression.yml` 里不参与分片的 `lint` job；开发工具在 `requirements-dev.txt`；
-  `pyproject.toml` 不放运行时依赖，避免第三份清单。
-  - C901 存量豁免：超过阈值 20 的既有函数在定义行挂 `# noqa: C901` 逐个锁定，新代码不得再超标；
-    拆分/重构后顺手删掉标记，别把 noqa 当永久护身符。
-  - TRY 的 `TRY003`（异常消息内联）、`TRY300`（try/else）、`TRY301`（try 内 raise）、`TRY004`
-    （类型错误抛 ValueError）存量豁免，原因写在 `pyproject.toml` 的 `ignore` 注释里；
-    `TRY400`（except 里别用 logger.error 丢堆栈）、`TRY401`（logger.exception 别重复打异常对象）常开。
-  - E402（模块导入不在文件顶部）**刻意不开**：`settings/manager.py`、`ui/webui/app.py` 等
-    是 `sys.path`/环境变量引导后的有意导入，开规则等于逼着逐处加 noqa。
-  - 新代码必须 `ruff check .` 零违规；确实需要的副作用导入（如 `pyhuskarui.*_rc` 资源注册）
-    写 `import x  # noqa: F401  原因`，不要改成"删掉再报错"。
+- **静态检查**：`pyproject.toml` 配 ruff 规则（`E9/F401/F821/F822/F823/F841/E722/E731/E741/E501/W292/W293/F541/B/C901/SIM/TRY/G004`，豁免原因见 `pyproject.toml`），`G004` 拦截 f-string 日志。
+- **机器化卫生闸门（2027-01-01 起）**：`.bak` / `.bak_*` 残留与误提交、本机盘符绝对路径与 `file:///...` URI <!-- hygiene: allow-path -->、`safe_log*` f-string、`docs/changelog/YYYY-MM.md` 条目超长（≤ 280 字符 / ≤ 2 行），统一由 `tools/hygiene_check.py` 拦截，接入 `.githooks/pre-commit`（`git config core.hooksPath .githooks`）、`.pre-commit-config.yaml`、CI `regression.yml` 与 `tests/suite_repo_hygiene.py`。开发工具在 `requirements-dev.txt`；`pyproject.toml` 不放运行时依赖。
+  - C901 存量豁免：既有超标函数在定义行挂 `# noqa: C901`，新代码不得再超标；拆分后删掉标记。
+  - `E402` 刻意不开（`sys.path` 引导后的有意导入）。新代码必须 `ruff check .` 零违规；副作用导入写 `# noqa: F401  原因`。
 - **打包元数据（2026-12-26 起）**：`pyproject.toml` 补了 `[build-system]` + `[project]`
   （name=`game-auto`、CalVer 版本号、两个 console script），只为让开发机拿得到
   `pip install -e .`、可查的版本号与 `game-auto` 命令，**部署方式不变**（仍走
@@ -273,73 +240,22 @@
   保存一次配置后 `(Get-Acl app_config.json).Owner` 应为登录用户而不是
   `BUILTIN\Administrators`。
 
-## 工作区卫生（2026-11-17 起定案）
+## 工作区卫生（机器化）
 
-**根目录禁止堆临时产物，用完即删。** 适用于所有 AI 会话（Claude Code / Trae /
-Kilo / Qoder / WorkBuddy / 星辰等）与人工操作：
+- **根目录禁止堆临时产物，用完即删**：一次性脚本/探针/中间产物放系统临时目录或 `.temp/`（已 gitignore）；有保留价值的产物入 `data/artifacts/` / `tools/` / `tests/`。
+- **禁止 `.bak` / `.bak_*`（已由 `tools/hygiene_check.py` 强制拦截）**：改前快照交给 git（`git diff` / `git show HEAD:<path>`）；确需留档的本机快照放 `data/backups/`。唯一允许留在根目录的是程序恢复契约 `app_config.json.bak`（不入库）。
+- **套件临时目录**：`tests/sandbox_temp.py` 的 `install()` 会把回退到 cwd 的 tempdir 重定向到可写临时目录；sqlite 连接上加 `PRAGMA temp_store = MEMORY`。
 
-- 一次性脚本、探针、中间产物放**系统临时目录**或 `.temp/`（已 gitignore），
-  **绝不落在仓库根**；根目录出现 `_tmp_*`、`tmp*`、`*_tmp*`、`pytest-of-*`、
-  `ga_*` 等一律视为未清理的垃圾。
-- 任务收尾动作：删除本任务产生的临时文件/目录/截图/探针脚本——**收尾即清理，
-  不等用户提醒**。pytest/mkdtemp 的临时目录在套件 finally 里回收。
-- 并行会话正在写入的产物（按 mtime 判断，几分钟内活跃）不删，等其收尾；
-  已在 changelog 里宣告收尾的会话遗留物可清。
-- 有保留价值的产物进正式目录：截图/工件 `data/artifacts/`，脚本入 `tools/`，
-  套件入 `tests/`——**不放根目录**。
-- **改前快照交给 git，不再留 `.bak`（2026-12-23 起）**：改代码/测试/文档前不留
-  `.bak` 或 `*.bak_日期_标记` 恢复点——历史由 git 管（`git diff`、`git show HEAD:<path>`），
-  代码目录里的备份文件既干扰检索，又可能被文件扫描/打包工具误收进分发包。确需保留的
-  本机快照放 `data/backups/`（已忽略）。
-- `app_config.json.bak`（`_BACKUP_SUFFIX` 只有这一个）是程序自动备份 + 主文件损坏时的恢复契约，**必须留在原地**，不属于垃圾（不入库，但磁盘上要保留）；带日期/标签后缀的 `*.bak_*`（如 `app_config.json.bak_20261205_pre_nshm`、`flow_configs.json.bak_20261204_azur_titlepage`）是编辑会话留的恢复点，清出代码目录，确需留档归档到 `data/backups/`。
-- **套件/脚本自建临时目录必须显式 `dir=` 钉到 `data/cache/`**（gitignored）：
-  本机 Git Bash 的 `TEMP=/tmp` 不存在，绕过 pytest 直跑 python/套件时
-  tempfile 一路回退 **cwd（仓库根）**——11-16 conftest 修过 pytest 侧，
-  2026-11-18 又在四个直跑套件复发
-  （根目录 ga_git_ver_×15 + tmp×9）。sqlite 的 `order by` 排序临时文件
-  同理报 unable to open，连接上 `PRAGMA temp_store = MEMORY`。
-- 兜底（2026-12-10）：`tests/sandbox_temp.py` 的 `install()` 检测 `tempfile.gettempdir()`
-  是否已回退 cwd，回退就钉到可写目录（TEMP / `%LOCALAPPDATA%\Temp` /
-  `%SYSTEMROOT%\Temp` 优先，兜底仓库 `.temp`），没回退不动平台设置；直跑套件
-  也覆盖，不用每条路径自己判断。当天根目录扫出 69 个 tmp* + 40 个 ga_*/wb_* 目录。
+## 入库文件禁止本机绝对路径（机器化）
 
-## 入库文件禁止本机绝对路径（2026-12-12 起）
-
-入库文件（`docs/`、`tests/`、`AGENTS.md`、`README.md`）**一律不写本机绝对路径**。
-起因：2026-12-12 全仓扫描，`docs/` 与 `tests/` 里有 20 余处「盘符 + 仓库 / 游戏 / 数据
-目录」形式的绝对路径、`%USERPROFILE%` 下的真实用户目录，以及 `file:///` 本机 URI；既把开发机
-盘符与目录布局带进公开仓库，也把套件钉死在作者本机（换机 clone 直接 ImportError
-或断言必红）。`tests/ci_suites.txt` 当时已有一条 `!suite_okhna_daily_items…` 就是
-为绕开这类写死路径而退出 CI 的。
-
-- **仓库内路径从 `__file__` 推导**：`PROJECT_ROOT = Path(__file__).resolve().parents[1]`，
-  `sys.path.insert(0, str(PROJECT_ROOT / "src"))`。禁止
-  `sys.path.insert(0, "<盘符>:/…/src")` 这种写死仓库路径的写法——同一仓库换个目录就
-  import 不到。
-- **仓库外路径按「app_config 登记 → 环境变量覆盖 → SKIP」三层解析，缺文件 SKIP 而不是 FAIL**：
-  某个工具装在哪儿，用户本来就登记在 `app_config.json` 里（`apps.GenshinImpact.bettergi_log_monitor.log_dir`、
-  `apps.HonkaiStarRail._discovery.script_exe_path` 等），套件直接读这份本机配置取路径——既不
-  把路径写进仓库，也不用每台机器记环境变量；`BETTERGI_LOG_DIR` / `M7A_CONFIG` / `OK_HNA_ROOT`
-  只作临时覆盖，两者都拿不到就 `SKIP` 并打印原因。**外部工具/游戏装在哪不是回归契约**，
-  找不到不能判红。
-- **固定系统位置写环境变量形式**：`%ProgramFiles%\…`、`%ProgramData%\…`、
-  `%LOCALAPPDATA%\…`、`%USERPROFILE%\…`；文档里的示例路径用占位符
-  `<数据盘>:\data\…`、`<ProgramFiles>\Game\…`、`<ProjectsRoot>\autoGame\…`
-  （`04-game-flows` / `overview-2026-11` 早就是这个写法，照它抄）。
-- **测试夹具必须是一眼可辨的假值**：`X:\labs\…`、`E:\a\b`、`C:\tools`、`D:\libs`、
-  `C:/fake/game.exe` 这类；不要照抄本机真实安装位置或真实用户目录（Star Rail /
-  DoubaoWork / 小浣熊快捷方式这类真实路径第一版就是照抄事故现场留下的）。
-- **文档链接禁止 `file:///` 本机 URI**，用仓库相对路径（`src/game_auto/games/registry.py`）。
-- 复核办法（提交前顺手跑一遍，再人工分辨合成值）：
-  `Get-ChildItem docs,tests -Recurse -Include *.md,*.py,*.txt | Select-String '[A-Za-z]:[\\/]'`
-  命中项只允许占位符、环境变量、`qrc:/` 与上面那类假路径。`*.bak_*` 备份已被
-  `.gitignore` 挡住，不算入库内容。
+已由 `tools/hygiene_check.py`（pre-commit / CI / `suite_repo_hygiene.py`）强制拦截：
+- 仓库内路径用 `Path(__file__).resolve().parents[1]` 推导；仓库外路径按 `app_config → 环境变量 → SKIP` 解析。
+- 固定系统位置写 `%ProgramFiles%\...` / `%SystemRoot%\...` / `%USERPROFILE%\...`；文档示例用 `<数据盘>:\...`、`<ProgramFiles>\...`；测试夹具用明显假值（`X:\labs\...`、`C:/fake/game.exe`）。
+- 文档禁止 `file:///` 本机 URI（规则元文档本身需用 `<!-- hygiene: allow-path -->` 显式豁免）。 <!-- hygiene: allow-path -->
 
 ## 变更记录约定
 
-- 每次改动在 [docs/changelog.md](../changelog.md) 对应日期下**追加一行**，
-  只写"做了什么 / 为什么"；实现细节与踩坑写进本目录对应分篇，不写进 changelog。
-- 新增游戏：在 `games/` 加一个 `GameProfile` 模块并 `register()`，不要再手改
-  `settings/defaults.py`、`game_update_calendar.py`、`task_batch_runner.py` 的映射表。
+- 每次改动在 `docs/changelog/YYYY-MM.md` 对应日期下**追加 1~2 行**（可见长度 ≤ 280 字符，由 `tools/hygiene_check.py` 拦截）；长篇根因/取证/回归写入 `docs/notes/incidents/` 并外链。
+- 新增游戏：在 `games/` 加一个 `GameProfile` 模块并 `register()`，不要再手改映射表。
 
 > AI生成

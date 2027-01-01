@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """AutoClaw 每日打开即关闭回归（2026-12-21）。
 
-背景：用户要求把 AutoClaw（智谱 AI 桌面端，`F:\\Program Files\\autoclaw\\AutoClaw2\\
+背景：用户要求把 AutoClaw（智谱 AI 桌面端，`<ProgramFiles>\\autoclaw\\AutoClaw2\\
 AutoClaw2.exe`）并入薅羊毛一条龙，口径「**每天打开 5s 关闭即可**」；界面左下角
 那张「VIP 升级会员 / 每日签到 400 积分」卡用户明确不点，所以本流程是纯开合型
 （无领取动作）。实机取证：Electron 应用（FileVersion 2.8.3.627 / chromium 44.7.0），

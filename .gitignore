@@ -154,3 +154,22 @@ storage/cache/
 /Microsoft/
 # 白银之城 ok-sp 运行时状态目录（类比 /data/okww/ /data/okhna/，不入库）
 /data/oksp/
+# 蓝色星原日常活跃度旁路读数（运行时 OCR 落盘，含当日原文，不入库）
+/data/azur_activity/
+# onnxruntime 图优化缓存（运行时生成，体积大，不入库）
+/cache/
+
+# 各 AI 工具会话工作目录统一归口目录（与各工具可能在根目录重建的目录兜底）
+/.ai/
+/.acode/
+/.agents/
+/.box-agent/
+/.box-agent-scratch/
+/.freebuff/
+/.meituan-catpaw/
+/.zwork/
+
+# 沙箱剥离环境变量导致 Windows Shell/驱动回落到仓库根的系统缓存目录兜底
+/%SystemDrive%/
+/NVIDIA Corporation/
+

@@ -56,7 +56,7 @@ def run_mypy() -> tuple[int, dict[str, int], str]:
 
     mypy 未安装时给出明确指引后退出 2——CI 里属配置问题，不该被当成"类型变差"。
     """
-    cmd = [sys.executable, "-m", "mypy", *TYPECHECK_TARGETS, "--pretty=false", "--no-error-summary"]
+    cmd = [sys.executable, "-m", "mypy", *TYPECHECK_TARGETS, "--no-pretty", "--no-error-summary"]
     try:
         proc = subprocess.run(
             cmd,

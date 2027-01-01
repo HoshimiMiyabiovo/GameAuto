@@ -19,6 +19,25 @@ if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
 
+def _ensure_windows_system_drive() -> None:
+    """沙箱剥离环境变量缺失 SystemDrive 时，从 Windows 目录推导并补齐。"""
+    if os.name != "nt" or os.environ.get("SYSTEMDRIVE"):
+        return
+    sys_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or ""
+    if not sys_root:
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.kernel32.GetWindowsDirectoryW(buf, len(buf)):
+                sys_root = buf.value
+        except OSError:
+            sys_root = ""
+    drive, _ = os.path.splitdrive(sys_root)
+    if drive:
+        os.environ["SYSTEMDRIVE"] = drive
+
+
 def _pin_real_tempdir() -> None:
     """Git Bash 给子进程传 TEMP=/tmp，Windows Python 找不到该路径（如 <盘符>:\tmp）时 tempfile
     一路回退到 cwd——pytest 主进程与所有套件子进程的 mkdtemp/tmp_path 全建进
@@ -28,6 +47,7 @@ def _pin_real_tempdir() -> None:
     """
     if os.name != "nt":
         return
+    _ensure_windows_system_drive()
     try:
         if Path(tempfile.gettempdir()).resolve() != Path.cwd().resolve():
             return
@@ -38,8 +58,10 @@ def _pin_real_tempdir() -> None:
         os.path.expandvars(r"%SYSTEMROOT%\Temp"),
         os.path.expandvars(r"%SYSTEMDRIVE%\Temp"),
     ):
+        if not candidate or "%" in candidate:
+            continue
         try:
-            if candidate and Path(candidate).is_dir():
+            if Path(candidate).is_dir():
                 os.environ["TEMP"] = os.environ["TMP"] = candidate
                 tempfile.tempdir = candidate
                 return

@@ -374,7 +374,7 @@
 ## AutoClaw 每日打开即关闭（2026-12-21 接入薅羊毛集合）
 
 - **任务事实**：AutoClaw（智谱 AI 桌面端，Electron，
-  `F:\Program Files\autoclaw\AutoClaw2\AutoClaw2.exe`；`FileVersion 2.8.3.627`、
+  `<ProgramFiles>\autoclaw\AutoClaw2\AutoClaw2.exe`；`FileVersion 2.8.3.627`、
   内嵌 chromium 44.7.0）。进程名 `AutoClaw2.exe`（Electron 多进程，实测 6 个），
   主窗类名 `Chrome_WidgetWin_1`、标题 **`AutoClaw`**（英文，不带中文后缀）、
   实测 1936×1048 @(-8,-8)；用户把它收进托盘时主窗 `visible=false`（12-21 实测

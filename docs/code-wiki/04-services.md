@@ -172,6 +172,8 @@
 - `build_activity_reminder_payload()` 结合 `data/cache/game_activities_state.json`（提醒天数阈值、社区帖过滤、单条忽略、今日已阅/24h 升级重弹）驱动弹窗、侧栏角标、首页提醒条与每日邮件汇总；
 - `filter_ending_soon(doc, hours=24)` 保留向后兼容查询；
 - 鸣潮长图活动使用 `announcement_ocr` 纯 CPU OCR 兜底（与实时 onnxocr 引擎互不影响）。
+- 白银之城活动来自乐元素官网 CMS（`https://silverpalace.leyuansu.com/server/index.php` 免登录：`home/news_list?type=events` 列表 → `home/news_detail` 正文 HTML），按 `publish_date` 过滤 45 天外旧公告；`版本日历` 只有海报图不做 OCR。
+- 终末地「<日期时间> - 版本更新维护前」相对截止按公告发布日逐条定：发布日之后有维护时间（优先）/研发通讯版本开启日（当日 04:00）就用官方值；下个版本公告未发布时按「本版本维护日 + 43 天」（历次间隔 36~49 天均值）估算并写 end_estimated（界面标「版本更新维护前（预计）」，官方公告出来后自动换确切日期）；「发放时间」类邮件发放条目不当作活动。
 
 ---
 

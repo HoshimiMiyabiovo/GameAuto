@@ -584,9 +584,8 @@ def _back_to_trial_page(  # noqa: C901
                 return False, page, items
         elif page == "item_popup":
             _dismiss_item_popup(logger, hwnd)
-        elif page == "result":
-            if not _click(logger, hwnd, P_RESULT_CONTINUE, "结算页点空白"):
-                return False, page, items
+        elif page == "result" and not _click(logger, hwnd, P_RESULT_CONTINUE, "结算页点空白"):
+            return False, page, items
         if not _sleep(1.0, stop_check):
             return (False, 'stopped', last_items)
     logger.warning('%s 等回试玩页超时，停在「%s」', LOG_TAG, last_page)

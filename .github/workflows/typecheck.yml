@@ -66,10 +66,12 @@ jobs:
 
       # 只装 mypy 本体：类型检查不需要运行时依赖（缺的包由 ignore_missing_imports 兜住），
       # 装 requirements.lock 会白拉 PySide6 / onnxruntime-gpu，纯浪费 CI 时间。
+      # 版本钉死在 requirements-dev.txt（cache-dependency-path 同源），
+      # 避免 mypy 跨大版本改动 CLI/检查行为造成口径漂移。
       - name: Install mypy
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "mypy>=1.11"
+          python -m pip install -r requirements-dev.txt
 
       # 类型检查是纯静态分析，不 import 也不执行项目代码，因此**不需要**
       # flow_configs.json / app_config.json 这类本机配置（与 regression 不同）。

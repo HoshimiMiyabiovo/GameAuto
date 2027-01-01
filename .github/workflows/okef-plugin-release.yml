@@ -49,11 +49,16 @@ jobs:
           python-version: "3.13"
 
       # tag 推送取 ref_name，手动触发取 inputs.version；统一去掉 v 前缀。
+      # 用 env 传递表达式，禁止把 ${{ }} 直接内插进脚本（防注入/转义问题）。
       - name: Resolve version
         id: ver
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $raw = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}" }
+          $raw = if ($env:EVENT_NAME -eq "workflow_dispatch") { $env:INPUT_VERSION } else { $env:REF_NAME }
           $ver = ($raw -replace '^[vV]', '').Trim()
           if ([string]::IsNullOrWhiteSpace($ver)) {
             Write-Error "版本为空：tag 需形如 v1.0.0，或手动触发时填 version"
@@ -66,7 +71,9 @@ jobs:
       # 打包脚本按 ok-script 规则校验 manifest（file_name / version 可比较 /
       # tasks=[模块,类名]），并回读 zip 自检；任一不合法即 exit 1，卡在这里不发版。
       - name: Build plugin package
-        run: python tools/ok_ef_tasks/build_plugin.py --version ${{ steps.ver.outputs.version }} --output-dir dist
+        env:
+          PLUGIN_VERSION: ${{ steps.ver.outputs.version }}
+        run: python tools/ok_ef_tasks/build_plugin.py --version $env:PLUGIN_VERSION --output-dir dist
 
       # 二次确认产物内容（与打包脚本内部自检互为兜底）：manifest 在包根、声明的任务文件都在。
       - name: Verify package contents

@@ -562,14 +562,15 @@ def _validate_overlay_guard(  # noqa: C901
                             display,
                             f"{alabel}.{axis}={action.get(axis)!r} 必须是 0~1 的窗口比例",
                         )
-            elif kind == "key":
-                if not _key_configuration_ok(action.get("key") or "escape", aliases):
-                    add(
-                        LEVEL_ERROR,
-                        step_no,
-                        display,
-                        f"{alabel}.key={action.get('key')!r} 无法映射成虚拟键码",
-                    )
+            elif kind == "key" and not _key_configuration_ok(
+                action.get("key") or "escape", aliases
+            ):
+                add(
+                    LEVEL_ERROR,
+                    step_no,
+                    display,
+                    f"{alabel}.key={action.get('key')!r} 无法映射成虚拟键码",
+                )
 
 
 # ── 主校验入口 ────────────────────────────────────────────────────────────

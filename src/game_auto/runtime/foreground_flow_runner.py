@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import random
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -297,6 +298,18 @@ def _read_flow_exe_override(flow_key: str) -> str:
         return ""
 
 
+_UNEXPANDED_ENV_RE = re.compile(r"%[A-Za-z_][A-Za-z0-9_()]*%")
+
+
+def _expand_env_path(path: object) -> str:
+    """展开路径中的 %VAR%；含未展开占位符时返回空串，避免被当作 cwd 相对路径。"""
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    expanded = os.path.expandvars(raw)
+    return "" if _UNEXPANDED_ENV_RE.search(expanded) else expanded
+
+
 def _resolve_shortcut_target(path: str) -> str:
     """把 .lnk 快捷方式解析成真实 exe 路径；解析不了返回原路径。
 
@@ -305,18 +318,19 @@ def _resolve_shortcut_target(path: str) -> str:
     而且窗口/进程过滤要的是真实进程名，光留着 .lnk 名字对不上。解析成目标
     exe 后，启动、`window_process_names` 匹配、版本日志三处一次对齐。
     """
-    if not path or not path.lower().endswith(".lnk"):
-        return path
+    expanded = _expand_env_path(path)
+    if not expanded or not expanded.lower().endswith(".lnk"):
+        return expanded or path
     try:
         import win32com.client  # 延迟导入：只有 .lnk 流程才需要 COM
 
         shell = win32com.client.Dispatch("WScript.Shell")
-        target = str(shell.CreateShortcut(os.path.abspath(path)).TargetPath or "").strip()
+        target = _expand_env_path(shell.CreateShortcut(os.path.abspath(expanded)).TargetPath)
         if target and os.path.exists(target):
             return target
     except Exception as exc:  # noqa: BLE001 - 解析失败退回原路径，由调用方报错
-        _LOGGER.warning("解析快捷方式失败（%s）: %s", path, exc)
-    return path
+        _LOGGER.warning("解析快捷方式失败（%s）: %s", expanded, exc)
+    return expanded
 
 
 def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[logging.Logger] = None) -> Optional[str]:
@@ -346,11 +360,11 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
         try:
             from ..settings import get_app_config
             app_cfg = get_app_config(official_app)
-            launcher_path = str(
+            launcher_path = _expand_env_path(
                 app_cfg.get("official_launcher")
                 or (app_cfg.get("_discovery") or {}).get("official_launcher")
                 or ""
-            ).strip()
+            )
         except Exception:
             launcher_path = ""
         if launcher_path and os.path.exists(launcher_path):
@@ -367,9 +381,9 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
     if game_app:
         try:
             from ..settings import get_app_config
-            game_path = str(
+            game_path = _expand_env_path(
                 (get_app_config(game_app).get("_discovery") or {}).get("game_exe_path") or ""
-            ).strip()
+            )
         except Exception:
             game_path = ""
         if game_path and os.path.exists(game_path):
@@ -386,7 +400,7 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
     if app_key:
         try:
             from ..settings import get_app_config
-            app_path = str(get_app_config(app_key).get("launcher") or "").strip()
+            app_path = _expand_env_path(get_app_config(app_key).get("launcher") or "")
         except Exception:
             app_path = ""
         if app_path and os.path.exists(app_path):
@@ -398,7 +412,7 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
                 app_key,
                 app_path or '空',
             )
-    override = _read_flow_exe_override(flow_key)
+    override = _expand_env_path(_read_flow_exe_override(flow_key))
     if override:
         # 支持精确路径与通配符（如带版本号的程序名，自动取最新匹配）
         candidates = sorted(glob.glob(override), key=os.path.getmtime, reverse=True)
@@ -406,10 +420,12 @@ def _resolve_exe_path(cfg: Dict[str, Any], flow_key: str = "", logger: Optional[
             return candidates[0]
         if logger:
             logger.warning('[%s] GUI 配置的 exe 路径无效: %s', flow_key, override)
-    if cfg.get("exe_path"):
-        return cfg["exe_path"] if os.path.exists(cfg["exe_path"]) else None
-    if cfg.get("exe_glob"):
-        candidates = sorted(glob.glob(cfg["exe_glob"]), key=os.path.getmtime, reverse=True)
+    exe_path = _expand_env_path(cfg.get("exe_path") or "")
+    if exe_path:
+        return exe_path if os.path.exists(exe_path) else None
+    exe_glob = _expand_env_path(cfg.get("exe_glob") or "")
+    if exe_glob:
+        candidates = sorted(glob.glob(exe_glob), key=os.path.getmtime, reverse=True)
         return candidates[0] if candidates else None
     return None
 

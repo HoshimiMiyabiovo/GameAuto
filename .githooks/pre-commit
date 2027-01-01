@@ -1,0 +1,38 @@
+#!/usr/bin/env sh
+# 仓库提交前闸门（无需额外安装 pre-commit 框架即可启用）：
+#   git config core.hooksPath .githooks
+#
+# 拦截内容：
+#   1. *.bak / *.bak_* 误提交或工作区代码/文档目录备份残留（放行 app_config.json.bak）
+#   2. docs/ / tests/ / AGENTS.md / README.md 本机盘符绝对路径与 file:/// URI
+#   3. safe_log* / stdlib logging f-string（ruff G004 + hygiene_check）
+#   4. docs/changelog/YYYY-MM.md 超长条目（长复盘请放 docs/notes/incidents/ 并外链）
+
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if [ -x ".venv/Scripts/python.exe" ]; then
+    PY=".venv/Scripts/python.exe"
+elif [ -x ".venv/bin/python" ]; then
+    PY=".venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+    PY="python3"
+else
+    PY="python"
+fi
+
+# 1) 卫生与文档铁律（零第三方依赖）
+"$PY" tools/hygiene_check.py --staged --check-worktree-bak
+
+# 2) 仅对暂存区内的 Python 文件跑 ruff（含 G004 f-string 日志门禁）
+STAGED_PY="$(git diff --cached --name-only --diff-filter=ACMR -- '*.py' || true)"
+if [ -n "$STAGED_PY" ]; then
+    if "$PY" -m ruff --version >/dev/null 2>&1; then
+        # shellcheck disable=SC2086
+        echo "$STAGED_PY" | tr '\n' '\0' | xargs -0 "$PY" -m ruff check --force-exclude
+    else
+        echo "[WARN] 未检测到 ruff，跳过暂存 .py 静态检查（CI 仍会强制检查）" >&2
+    fi
+fi

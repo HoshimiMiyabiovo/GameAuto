@@ -23,6 +23,7 @@ import glob
 import hashlib
 import logging
 import os
+import re
 import struct
 import threading
 from ctypes import wintypes
@@ -164,13 +165,19 @@ def iter_icon_sources(
     return [str(c) for c in candidates if c]
 
 
+_UNEXPANDED_ENV_RE = re.compile(r"%[A-Za-z_][A-Za-z0-9_()]*%")
+
+
 def resolve_existing(path_or_pattern: str) -> Optional[Path]:
-    """把配置里的路径（可含 ``*`` 通配）解析成真实存在的文件。"""
+    """把配置里的路径（可含 ``*`` 通配与环境变量）解析成真实存在的文件。"""
     if not path_or_pattern:
         return None
-    if any(ch in path_or_pattern for ch in "*?"):
+    expanded = os.path.expandvars(str(path_or_pattern).strip())
+    if not expanded or _UNEXPANDED_ENV_RE.search(expanded):
+        return None
+    if any(ch in expanded for ch in "*?"):
         try:
-            matches = sorted(glob.glob(path_or_pattern))
+            matches = sorted(glob.glob(expanded))
         except Exception:  # noqa: BLE001 - 非法模式直接放弃该候选
             return None
         for match in matches:
@@ -178,7 +185,7 @@ def resolve_existing(path_or_pattern: str) -> Optional[Path]:
             if candidate.is_file():
                 return candidate
         return None
-    candidate = Path(path_or_pattern)
+    candidate = Path(expanded)
     return candidate if candidate.is_file() else None
 
 

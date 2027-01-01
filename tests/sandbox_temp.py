@@ -175,11 +175,31 @@ def _sandbox_mkdtemp(suffix=None, prefix=None, dir=None):
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found")
 
 
+def _ensure_windows_system_drive() -> None:
+    """沙箱缺失 SystemDrive 时从 Windows 目录推导，防 Shell/propsys 在 cwd 建 %SystemDrive%。"""
+    if os.name != "nt" or os.environ.get("SYSTEMDRIVE"):
+        return
+    sys_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or ""
+    if not sys_root:
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.kernel32.GetWindowsDirectoryW(buf, len(buf)):
+                sys_root = buf.value
+        except OSError:
+            sys_root = ""
+    drive, _ = os.path.splitdrive(sys_root)
+    if drive:
+        os.environ["SYSTEMDRIVE"] = drive
+
+
 def install() -> bool:
     """给 tempfile 装上沙箱兼容垫片；已装过返回 False。绝不抛异常。"""
     global _installed, _orig_mkdtemp
     if _installed:
         return False
+    _ensure_windows_system_drive()
     _pin_away_from_cwd()  # 先钉临时根，再换 mkdtemp
     _orig_mkdtemp = tempfile.mkdtemp
     tempfile.mkdtemp = _sandbox_mkdtemp

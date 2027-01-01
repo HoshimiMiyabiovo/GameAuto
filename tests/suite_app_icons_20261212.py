@@ -77,6 +77,13 @@ def test_resolve_existing():
         check("缺失文件返回 None", app_icons.resolve_existing(str(tmp / "nope.exe")) is None)
         check("通配符能解析", app_icons.resolve_existing(str(tmp / "fake_*.exe")) == target)
         check("空串返回 None", app_icons.resolve_existing("") is None)
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"GA_TEST_ICON_DIR": str(tmp)}):
+            check("已定义环境变量可 expandvars 解析",
+                  app_icons.resolve_existing(r"%GA_TEST_ICON_DIR%\fake_game.exe") == target)
+        check("未展开 %VAR% 返回 None（不落相对路径）",
+              app_icons.resolve_existing(r"%GA_NONEXISTENT_VAR_XYZ%\fake_game.exe") is None)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

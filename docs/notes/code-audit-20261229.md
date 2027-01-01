@@ -149,7 +149,7 @@
 
 - 914 处 `except Exception` 中，`except Exception: pass` 只剩 **8 处**（2026-12-21 复核口径是 19 处），
   收敛趋势良好；建议把这 8 处的原因注释补齐后加进 guard 套件的白名单，让数量成为可回归指标。
-- `settings/_layout.py:86` 的 `C:\Windows` 回退、`settings/discovery.py:264` 的盘符扫描、
+- `settings/_layout.py:86` 的 `%SystemRoot%` 回退、`settings/discovery.py:264` 的盘符扫描、
   `clients/wuwa_kujiequ_adb.py:95-97` 的 adb 候选路径——**盘符硬编码属设计需要**，不算违规。
 - `gacha/genshin_analysis.py`、`gacha/hoyo_importer.py`、`gacha/nikki_item_catalog.py` 既无套件也无
   模块级全局声明，抽卡数据链路是最"贵"的数据（用户长期资产），建议补最小回归。

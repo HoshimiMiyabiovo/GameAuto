@@ -1,0 +1,19 @@
+# 可选：若本机已安装 pre-commit 框架，运行 `pre-commit install` 即可复用与 .githooks/pre-commit / CI 相同的闸门。
+# 无 pre-commit 环境推荐直接用零依赖内置钩子：
+#   git config core.hooksPath .githooks
+
+repos:
+  - repo: local
+    hooks:
+      - id: game-auto-hygiene
+        name: repo hygiene (bak / local-path / safe-log / changelog-len)
+        entry: python tools/hygiene_check.py --staged --check-worktree-bak
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: game-auto-ruff
+        name: ruff check (incl. G004 logging-f-string)
+        entry: ruff check --force-exclude
+        language: system
+        types: [python]

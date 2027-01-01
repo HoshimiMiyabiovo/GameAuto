@@ -23,9 +23,15 @@ on:
       - "tests/**"
       - "assets/**"
       - "data/models/**"
+      - "docs/**"
+      - "tools/hygiene_check.py"
+      - "AGENTS.md"
+      - "README.md"
       - "requirements.txt"
       - "requirements.lock"
       - "pyproject.toml"
+      - ".githooks/**"
+      - ".pre-commit-config.yaml"
       - ".github/workflows/regression.yml"
   pull_request:
     paths:
@@ -33,9 +39,15 @@ on:
       - "tests/**"
       - "assets/**"
       - "data/models/**"
+      - "docs/**"
+      - "tools/hygiene_check.py"
+      - "AGENTS.md"
+      - "README.md"
       - "requirements.txt"
       - "requirements.lock"
       - "pyproject.toml"
+      - ".githooks/**"
+      - ".pre-commit-config.yaml"
       - ".github/workflows/regression.yml"
   workflow_dispatch:
 
@@ -64,15 +76,21 @@ jobs:
 
       # 纯静态分析：不 import 项目代码，所以不装 requirements.lock，
       # 也就**不需要** flow_configs.json / app_config.json（与回归分片不同）。
-      - name: Install ruff
+      # 工具版本全钉在 requirements-dev.txt（与 cache-dependency-path 同源），
+      # 禁止再写 "ruff>=0.5" 这类下限——上游扩规则会让本地绿、CI 红。
+      - name: Install dev tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "ruff>=0.5"
+          python -m pip install -r requirements-dev.txt
 
       # 规则集与排除项全部来自 pyproject.toml，命令里不再重复 select，
       # 避免"CI 口径与本地口径"两份真值。
       - name: Ruff check
         run: ruff check .
+
+      # 仓库卫生与文档铁律（.bak / 本机盘符路径 / safe_log f-string / changelog 长度上限）
+      - name: Repo hygiene check
+        run: python tools/hygiene_check.py
 
   regression:
     name: shard ${{ matrix.shard }}/3
@@ -102,7 +120,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --no-deps -r requirements.lock
-          pip install pytest
+          pip install -r requirements-dev.txt
 
       # flow_configs.json 是 gitignore 的本机实例，CI 只有 example——
       # example 即开箱合法配置，拷贝后 ~14 个读实例配置的套件直接可跑。

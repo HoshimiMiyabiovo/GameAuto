@@ -332,6 +332,26 @@
   **未实机验证**：x2 分支（`docs/validation.md` 仍列待验）需下次一条龙清体力盯日志出现「改点目标档位 x2」→
   「已改选目标档位 x2（消耗 x60）并复核」→ 结算「消耗：60」，失败必须报红不点领取；GameAuto GUI 需重启加载新适配器。
 
+- 2027-01-01 **活动提醒接入**（`services/game_activities.py::fetch_silver_palace`）：
+  数据源为乐元素官网 CMS `https://silverpalace.leyuansu.com/server/index.php`（免登录，
+  GET `/home/news_list?lang=zh-cn&type=events&page=&size=` 取「活动」页签列表 →
+  GET `/home/news_detail?id=` 取 HTML 正文，`_strip_html` 后正则提取时间区间）。实测活动
+  tab 9 条，45 天窗内可提取 6 条：`「短途旅行指南」活动说明` 12/31 04:00~01/14 03:59、
+  `「她心、炉芯」限时独白开场` 与 `「蝼蚁的复仇」限时剧目开场`（正文「服务器开放后 ~
+  2027年1月4日 11:59:59」→ 起点空）、`「拾星入夜」活动说明` 01/25 05:59、`特惠礼包上新一览`
+  01/25 05:59（归噪音，默认不显示）、`「侦探行令」说明` 02/17 03:59；`版本日历` 只有两张
+  海报图不做 OCR；2026-01-09 的旧测试活动按 `publish_date` 45 天窗过滤（否则无年份
+  「1月13日 10:00~1月18日 10:00」会被 `_PAIR_CN` 落到今年而误报）。
+  `_PAIR_OPEN_END` 增补「版本开启/服务器开放后」起点为空（**不吞「开服后」**：带前置日期的
+  「2026年11月26日 开服后 - …」由 `_PAIR_SLASH` 处理，同时匹配会多出一条空起点重复条目）；
+  `_NOISE_TITLE_RE` 扩 `礼包.*上[架新]`；`SOURCE_LABELS` 加 `silver_palace_official` →
+  「白银之城官网」，`all_labels` / tasks 纳入「白银之城」；`ActivitiesView.qml` 的
+  `knownGameOrder`、来源标签与搜索别名（白银之城/白银/silver palace/sp/ok-sp）同步。
+  回归 `tests/suite_game_activities_20261205.py [1g]` 与 `suite_activities_risk_cooldown_20261224.py`；
+  未实机点 GUI，需重启 GUI 或在活动提醒页点刷新后生效。
+- **每日进度分步明细与历练未清完提示（2027-01-01）**：
+  `ok-sp` `OneDragonTask.run()` 通过 `_record_daily_item` 向 `self.info["DailyItems"]` 写入启用步骤（`商城月度采购` / `待办事项` / `邮箱领取` / `城市地产收益` / `同谋赠礼` / `历练清体力` / `侦探行令` 及各可选步骤；`stamina_incomplete=True` 记 `pending` + `current=rem`；步骤抛错记 `failed` 并保留前置已完成明细）；`task_batch_runner._persist_task_outcome` 在存在 `pending` / `failed` 子项时把 `script_ok-sp` 文案改为 `已收工（N 项未完成：…）` 避免伪满。同步接入 `services/ok_sp_daily_parser.py` + `silver_palace.py:merge_daily_log` + `daily_checker.py` 离线回填，旧日仅含 `script_ok-sp` 的记录与独立启动 `ok-sp` 的日志均按 4:00 换日窗解析补全。
+
 ## 历史复盘
 
 （本篇暂无历史复盘，以上为全部现行口径。）

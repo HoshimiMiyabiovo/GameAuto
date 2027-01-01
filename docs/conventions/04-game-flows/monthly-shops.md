@@ -238,6 +238,16 @@
   自然月的 monthly_flow 标记。参考图 `data/artifacts/ref_starrail_xiyan_20261112.png`
   （1919x1079，页签文字中心 ≈(0.605,0.157)）。**未实机验证**：页签 OCR/确认弹窗复用/
   商品卡定位按首跑证据图校准。回归 `tests/suite_hsr_version_shop_20261112.py`。
+  - **角标串行误判（2027-01-01 修，2026-12-27 首跑实锤）**：首跑买完自塑尘脂/遗器残骸后，
+    孤星明尘（货架 可兑换 2/2 仍在卖）被**正下方自塑尘脂卡**的「已售罄」角标串中——
+    `_read_card_badges` 旧口径以商品名中心 dy_tol=300 扫角标，而 1080p 实测
+    孤星明尘名 (432,408)、本卡「可兑换」角标在上方 -172px、下方邻卡「已售罄」在
+    +148px（行距 320px），全会命中 → 误判 SOLD_OUT 跳过、版本标记照写、整期漏买。
+    修法：`_read_card_badges` 加可选 `dy_range`，`_buy_once` 用
+    `step.card_badge_dy_range_frac` × 窗高换算；崩铁配 `[-0.22, -0.08]`
+    （1080 下 -237~-86px）只认本卡上方角标带，其它游戏不配 = 旧行为不变。
+    2026-12-27 那次已清的 `version_cycle:HSR_VERSION_SHOP`（4.8）标记让下批补买；
+    回归 `tests/suite_hsr_shop_card_badge_range_20270101.py`。
 - **商店顶层页签（2026-12-24，`shop_tab_text`）**：崩铁 4.8（12-23 11:00 开服）起
   点「商店」**默认落在推荐商店**（新时装「银河潮流指南·自在游」促销页），而
   「兑换商店 / 聚灵铸星 / 外观商店 / 协议商店 / 捕获梦华 / 星琼购买」六行左侧导航
@@ -273,7 +283,7 @@
   标记时的旧流程兜底。宗室武器 `forbidden_texts` 仍保留作第二道闸。实测：星尘页命中
   摩拉/并生嵌合胞/嵌合种（conf 0.78-0.83），星辉页（2026-10-25 旧参考图）一个都不命中。
 - **原神启动路径（exe_from_game）**：`apps.GenshinImpact.launcher` 是 BetterGI（一条龙脚本），**不能给每月流程用 exe_from_app**（会启动 BetterGI 而不是游戏）。新增 flow 字段 `exe_from_game`，从 `apps.<key>._discovery.game_exe_path` 取游戏本体（`_resolve_exe_path` 里实现），GENSHIN_MONTHLY 用 `exe_from_game: GenshinImpact` → YuanShen.exe。**不要**再走 GenshinLauncher 的 `exe_path` 硬编码，也不要把它加进「路径配置」的 launcher 列表（那会改坏 BetterGI 启动路径）。
-- **购买交互未实跑**：复用后勤商店 `zzz_monthly_shop._buy_once`（新增 `label` 参数只为日志前缀），即「点商品 → 确认 → 确认按钮」。绝区零信号残响沿用 `assets/templates/绝区零-商店-确认.png`；原神/崩铁均已补齐确认模板（2026-11-01 实机弹窗截图：`assets/templates/原神-兑换确认.png` / `assets/templates/崩铁-兑换确认.png`）。
+- **购买交互未实跑**：复用后勤商店 `zzz_monthly_shop._buy_once`（新增 `label` 参数只为日志前缀），即「点商品 → 确认 → 确认按钮」。绝区零信号残响沿用 `assets/templates/绝区零-商店-确认.png`；原神/崩铁均已补齐确认模板（2026-11-01 实机弹窗截图：`assets/templates/原神-兑换确认.png` / `assets/templates/崩铁-兑换确认.png`）。**2027-01-01 起绝区零三套月流程的弹窗改走数量控件一次买满**（step.quantity_control，见 [zzz.md](zzz.md)「交互模型」），原神/崩铁未配该键、行为不变。
 - **退出**：买完先查 `exit_marker_template`（绝区零主世界「···」/ 崩铁主界面图标 / 原神派蒙图标），看不到才按 ESC，最多 3 次；先查再按是防止多按一次又把主世界切回菜单。未确认回到主界面只在摘要里标注，不单独判失败。
 - **月度门控在流程层**（`background_template_runner._run_monthly_flow` 的 `monthly_flow:<KEY>`）：本月流程已跑过再补 items，需要手动重跑，不会自动补。
 - 回归：`tests/suite_monthly_exchange_20261025.py`（三游戏：空清单/完整链路/已在菜单/已达上限/页签缺失/商品定位失败/停止/回不到主世界/确认模板缺失/页签已选中/区域导航/页签未切换必须失败/亮度读不到必须失败/原神错页签拦截必须失败/原神清单与确认模板 + **绝区零清单（加密/原装母带各 5）与储值电卡内容校验** + **崩铁清单（星轨专票/通票各 5 + 命运的足迹 2）与信用点内容校验** + 原神内容强校验（星尘页有摩拉、星辉页没有）+ 三游戏「外观已选中但无内容标记必须失败、零购买」+ 三游戏内容标记/确认模板真图分离度 + 配置与独立任务静态）、`data/artifacts/test_monthly_exchange_templates_20261025.py`（三游戏真图模板正反向 + RapidOCR + 面包屑陷阱 + 选中态亮度夹逼 + 原神宗室武器可识别，参考图 `data/artifacts/ref_{zzz,starrail,genshin}_exchange_{menu,shop}_20261025.png`）。插入新步骤后 `test_zzz_monthly_main_screen_20261021.py` 的步骤数/序号同步改为 7 步。

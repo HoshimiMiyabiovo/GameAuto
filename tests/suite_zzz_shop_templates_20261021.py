@@ -20,7 +20,7 @@ from game_auto.runtime.foreground_flow_runner import (
 )
 
 TEMPLATES = PROJECT_ROOT / "assets" / "templates"
-SHOT_DIR = Path(r"C:/Users/admin/Pictures/Screenshots")
+SHOT_DIR = Path.home() / "Pictures" / "Screenshots"
 SHOTS = {
     "menu": SHOT_DIR / "屏幕截图 2026-10-21 225210.png",
     "shop": SHOT_DIR / "屏幕截图 2026-10-21 225301.png",

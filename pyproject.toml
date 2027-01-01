@@ -71,6 +71,8 @@ exclude = [".venv", "data/reference", "artifacts", "tools/flet", "tests/suite_*.
 #   C901 —— 圈复杂度门禁，阈值见 [tool.ruff.lint.mccabe]；
 #   SIM  —— 可简化的写法（嵌套 if / 布尔返回 / try-except-pass → contextlib.suppress）；
 #   TRY  —— 异常处理劣化（except 里 error 当 exception 用、类型错误抛错类型不对等）。
+# 2027-01-01 增补：
+#   G004 —— 禁止 f-string 日志（强制延迟 %s 格式化；safe_log* 由 tools/hygiene_check.py 补充）。
 # 仍不启用及原因：
 #   E402 module-import-not-at-top（24 处）——多为 sys.path 引导后的有意导入
 #       （settings/manager.py、ui/webui/app.py 等），开规则等于逼着加 noqa；
@@ -78,7 +80,7 @@ exclude = [".venv", "data/reference", "artifacts", "tools/flet", "tests/suite_*.
 #   mypy 走 .github/workflows/typecheck.yml 的增量门禁，不在此重复。
 select = [
     "E9", "F401", "F821", "F822", "F823", "F841", "E722", "E731", "E741", "E501", "W292", "W293", "F541",
-    "B", "C901", "SIM", "TRY",
+    "B", "C901", "SIM", "TRY", "G004",
 ]
 # TRY 的存量豁免（全库清零代价高且多数只是风格，不构成质量劣化）：
 #   TRY003 —— 「异常消息要写进异常类」：本仓库习惯把中文可读消息直接写在 raise 处，
