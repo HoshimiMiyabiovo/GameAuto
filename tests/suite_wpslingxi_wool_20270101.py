@@ -381,6 +381,16 @@ def test_regions_and_dialog():
     check("「知道了」精确块可选中", wl.ack_button_block(wl.dialog_region_blocks(dialog, GROWTH_RECT)) is not None)
     check("「知道了」并块可选中", wl.ack_button_block([_blk("知道了知道了", 700, 470, (680, 460, 745, 485))]) is not None)
 
+    check("空白页判定：仅标题栏文字（2027-01-01 18:11 现场）→ True", wl.growth_page_is_blank([
+        _blk("灵犀成长计划", 68, 11),
+        _blk("□", 1040, 12),
+        _blk("×", 1068, 12),
+    ], GROWTH_RECT) is True)
+    check("空白页判定：空结果 → True", wl.growth_page_is_blank([], GROWTH_RECT) is True)
+    check("空白页判定：正文出现「每日登录奖励」→ False", wl.growth_page_is_blank(growth_claimable(), GROWTH_RECT) is False)
+    check("空白页判定：正文出现任意文字（如未登录）→ False", wl.growth_page_is_blank([_blk("请先登录", 540, 360)], GROWTH_RECT) is False)
+    check("空白页判定：rect None → False", wl.growth_page_is_blank([], None) is False)
+
     windows = [
         {"hwnd": 1, "pid": 9, "title": "灵犀成长计划", "rect": (0, 0, 1100, 720), "visible": True},
         {"hwnd": 2, "pid": 7, "title": "其他程序", "rect": (0, 0, 1900, 1000), "visible": True},
@@ -438,7 +448,9 @@ def test_constants():
     check("成长页左卡锚点含「每日登录奖励」", "每日登录奖励" in wl.GROWTH_CARD_ANCHOR_TEXTS)
     check("轮播等卡预算 25-60s（6s 一张、3 张一轮≈18s）", 25 <= wl.MAIN_CARD_WAIT_SEC <= 60, wl.MAIN_CARD_WAIT_SEC)
     check("点卡后等成长窗 10-30s", 10 <= wl.GROWTH_WINDOW_WAIT_SEC <= 30, wl.GROWTH_WINDOW_WAIT_SEC)
-    check("成长页状态等待 15-60s", 15 <= wl.GROWTH_PAGE_WAIT_SEC <= 60, wl.GROWTH_PAGE_WAIT_SEC)
+    check("成长页状态等待 20-30s（页面秒开，白屏不干等 60s）", 20 <= wl.GROWTH_PAGE_WAIT_SEC <= 30, wl.GROWTH_PAGE_WAIT_SEC)
+    check("空白页重开次数 = 1", wl.GROWTH_BLANK_REOPEN_MAX == 1, wl.GROWTH_BLANK_REOPEN_MAX)
+    check("空白页正文门槛位于标题栏下方（0.05-0.15）", 0.05 <= wl.GROWTH_BODY_Y_MIN_FRAC <= 0.15, wl.GROWTH_BODY_Y_MIN_FRAC)
     check("点击后核验预算 10-60s", 10 <= wl.VERIFY_POLL_SEC <= 60, wl.VERIFY_POLL_SEC)
     check("并块右内缩 20-40px（实测 23-31）", 20 <= wl.MERGED_BUTTON_INSET_RIGHT <= 40, wl.MERGED_BUTTON_INSET_RIGHT)
     check("并块底内缩 5-20px（实测 10-11）", 5 <= wl.MERGED_BUTTON_INSET_BOTTOM <= 20, wl.MERGED_BUTTON_INSET_BOTTOM)
@@ -649,13 +661,61 @@ def test_claim_daily_behavior():
     finally:
         restore()
 
-    # 10) 成长页等不到状态（页面未加载/未登录）→ 失败
+    # 10) 成长页等不到状态（页面未加载/空白白屏）→ 重开 1 次仍空白 → 失败
     fake = _Fake(main_ocr=[main_login_claimable()], growth_ocr=[[_blk("灵犀成长计划", 68, 11)]])
     ok, msg, restore = _run_claim(fake)
     try:
         check("成长页无「每日登录奖励」状态：失败", not ok, (ok, msg))
-        check("成长页无状态：说明含「未见」", "未见" in msg, msg)
+        check("成长页无状态：说明含「未见」与「空白」", "未见" in msg and "空白" in msg, msg)
+        check("成长页空白：触发 1 次关窗重开", fake.closed == [GROWTH_HWND], fake.closed)
+        check("成长页无状态：说明含「已重开 1 次」", "已重开 1 次" in msg, msg)
         check("成长页无状态：零点击（成长页）", not any(c[0] == GROWTH_HWND for c in fake.clicks), fake.clicks)
+    finally:
+        restore()
+
+    # 10b) 成长页首次空白 → 关窗重开后加载出可领态 → 领取成功并收尾关窗
+    fake = _Fake(
+        main_ocr=[main_login_claimable(), main_login_claimable()],
+        growth_ocr=[
+            [_blk("灵犀成长计划", 68, 11), _blk("□", 1040, 12), _blk("×", 1068, 12)],
+            growth_claimable(),
+            growth_dialog(),
+        ],
+    )
+    ok, msg, restore = _run_claim(fake)
+    try:
+        check("空白页重开后加载成功 → 领取成功", ok, (ok, msg))
+        check("空白页重开：关窗 2 次（1 次重开 + 1 次成功收尾）", fake.closed == [GROWTH_HWND, GROWTH_HWND], fake.closed)
+        growth_clicks = [c for c in fake.clicks if c[0] == GROWTH_HWND]
+        check(
+            "空白页重开：成功点击成长页「立即领取」",
+            growth_clicks == [(GROWTH_HWND, 229, 556)],
+            fake.clicks,
+        )
+    finally:
+        restore()
+
+    # 10c) 成长页已有正文（未登录/页面改版，非白屏）→ 不重开直接失败
+    fake = _Fake(
+        main_ocr=[main_login_claimable()],
+        growth_ocr=[[_blk("灵犀成长计划", 68, 11), _blk("请先登录", 540, 360)]],
+    )
+    ok, msg, restore = _run_claim(fake)
+    try:
+        check("成长页非空白缺卡片：失败且不重开", (not ok) and not fake.closed, (ok, msg, fake.closed))
+        check("成长页非空白缺卡片：说明不含「空白」", "空白" not in msg, msg)
+    finally:
+        restore()
+
+    # 10d) 用户已打开的成长窗空白 → 不关用户窗口，直接失败
+    fake = _Fake(
+        growth_ocr=[[_blk("灵犀成长计划", 68, 11)]],
+        initial_growth=GROWTH_HWND,
+    )
+    ok, msg, restore = _run_claim(fake)
+    try:
+        check("用户已开空白窗：失败且不关窗", (not ok) and not fake.closed, (ok, msg, fake.closed))
+        check("用户已开空白窗：说明含「空白」", "空白" in msg, msg)
     finally:
         restore()
 

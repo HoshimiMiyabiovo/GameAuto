@@ -133,7 +133,13 @@ GROWTH_WINDOW_MIN_HEIGHT = 400
 
 MAIN_CARD_WAIT_SEC = 30.0      # 主界面轮播卡等卡（6s 一张、3 张一轮≈18s）
 GROWTH_WINDOW_WAIT_SEC = 15.0  # 点卡片后等成长计划窗口出现
+# 2027-01-01 18:11 实机取证：成长页 HTML/资源实测 <0.1s、API 超时 10s，故障为
+# Electron 沙箱子渲染进程卡白屏（仅标题栏、内存 113-141MB 远低于正常 250-331MB）。
+# 不干等 60s：维持 30s 轮询，仍为空白且剩余预算充足时关窗重开重试一次。
 GROWTH_PAGE_WAIT_SEC = 30.0    # 成长计划页等「立即领取 / 今日已领 / 弹窗」
+GROWTH_BODY_Y_MIN_FRAC = 0.08  # 跳过顶部标题栏（实测约 0.015-0.025h）判正文空白
+GROWTH_BLANK_REOPEN_MAX = 1    # 成长计划窗仍白屏时最多关窗重开次数
+GROWTH_REOPEN_MIN_REMAINING_SEC = 25.0  # 重开前至少留出重开 + 首屏 + 核验预算
 VERIFY_POLL_SEC = 20.0         # 点「立即领取」后等成功弹窗或已领态
 CLOSE_WAIT_SEC = 5.0           # 点「知道了」关成功弹窗的等待预算
 GROWTH_CLOSE_WAIT_SEC = 3.0    # 收尾关本次打开的成长计划窗口
@@ -281,6 +287,22 @@ def growth_card_state(blocks: Sequence[dict]) -> Tuple[str, Optional[dict]]:
     if button is not None:
         return "claimable", button
     return "absent", None
+
+
+def growth_page_is_blank(results: Sequence[dict], rect) -> bool:
+    """成长计划页正文区是否仍为空白（仅标题栏或全空，纯函数）。
+
+    用于区分「页面还没加载出来 / Electron 子窗白屏」与「页面已加载但没认出
+    每日登录奖励卡片」——前者在有剩余预算时值得关窗重开重试一次，后者不重开。
+    """
+    if not rect:
+        return False
+    for item in results or []:
+        if not _norm_text((item or {}).get("text")):
+            continue
+        if _in_region(item, rect, 0.0, 1.0, GROWTH_BODY_Y_MIN_FRAC, 1.0):
+            return False
+    return True
 
 
 def success_dialog_state(results: Sequence[dict], rect) -> str:
@@ -522,21 +544,51 @@ def _open_growth_page(
     return "absent", None
 
 
-def _claim_on_growth(
+def _growth_page_timeout_verdict(
+    last_ocr: Sequence[dict],
+    rect,
+    wait_sec: float,
+    reopen_attempts: int,
+) -> Tuple[bool, str, bool]:
+    """成长页等满预算仍无状态时的失败消息与空白标记。"""
+    if growth_page_is_blank(last_ocr, rect):
+        reopen_note = f"，已重开 {reopen_attempts} 次" if reopen_attempts else ""
+        return False, (
+            f"「灵犀成长计划」页 {int(wait_sec)}s 内未见「每日登录奖励」"
+            f"可领/已领状态（窗口正文仍为空白未加载{reopen_note}）"
+        ), True
+    return False, (
+        f"「灵犀成长计划」页 {int(wait_sec)}s 内未见「每日登录奖励」"
+        "可领/已领状态（未登录/页面未加载/活动下线都可能）"
+    ), False
+
+
+def _claim_on_growth_detail(
     logger: logging.Logger,
     hwnd: int,
     budgeted,
     stop_check,
-) -> Tuple[bool, str]:
-    """在「灵犀成长计划」窗口里判状态 → 点「立即领取」→ 核验 → 点「知道了」。"""
+    *,
+    reopen_attempts: int = 0,
+) -> Tuple[bool, str, bool]:
+    """在「灵犀成长计划」窗口里判状态 → 点「立即领取」→ 核验 → 点「知道了」。
+
+    返回 `(ok, msg, still_blank)`：`still_blank=True` 表示等满本轮预算后窗口
+    正文区仍无任何 OCR 文字（仅标题栏或全空），供 `claim_daily` 决定是否重开。
+    """
     rect = _window_rect(hwnd)
     if not rect:
-        return False, "未找到「灵犀成长计划」窗口"
+        return False, "未找到「灵犀成长计划」窗口", False
     visible, reason = _ensure_visible(hwnd)
     if not visible:
-        return False, reason
+        return False, reason, False
+
+    last_ocr: List[dict] = []
+    wait_sec = budgeted(GROWTH_PAGE_WAIT_SEC)
 
     def _judge(ocr_results):
+        nonlocal last_ocr
+        last_ocr = list(ocr_results or [])
         if not ocr_results:
             return None
         if success_dialog_state(ocr_results, rect) == "success":
@@ -548,26 +600,23 @@ def _claim_on_growth(
             return "claimable", button
         return None
 
-    found = _wait_for(logger, hwnd, _judge, budgeted(GROWTH_PAGE_WAIT_SEC), 1.0, stop_check)
+    found = _wait_for(logger, hwnd, _judge, wait_sec, 1.0, stop_check)
     if stop_check and stop_check():
-        return False, "用户请求停止"
+        return False, "用户请求停止", False
     if not found:
-        return False, (
-            f"「灵犀成长计划」页 {int(GROWTH_PAGE_WAIT_SEC)}s 内未见「每日登录奖励」"
-            "可领/已领状态（未登录/页面未加载/活动下线都可能）"
-        )
+        return _growth_page_timeout_verdict(last_ocr, rect, wait_sec, reopen_attempts)
     state, button = found
     if state == "claimed":
         logger.info("[WPS灵犀] 成长计划页显示「今日已领」，今日已领（幂等通过）")
-        return True, "成长计划页显示「今日已领」，今日已领"
+        return True, "成长计划页显示「今日已领」，今日已领", False
     if state == "dialog":
         closed = _close_success_dialog(logger, hwnd, rect, stop_check)
         logger.info("[WPS灵犀] 发现上次遗留的「奖励已到账」弹窗，已按今日已领处理（关闭=%s）", closed)
-        return True, "发现「奖励已到账」弹窗（视为今日已领）"
+        return True, "发现「奖励已到账」弹窗（视为今日已领）", False
 
     point = button_click_point(button, GROWTH_CLAIM_BUTTON_TEXT)
     if not point:
-        return False, "「立即领取」块缺少 center 坐标，无法换算点击点"
+        return False, "「立即领取」块缺少 center 坐标，无法换算点击点", False
     _click(hwnd, *_to_local(rect, point))
     logger.info(
         "[WPS灵犀] 已点击「%s」 @ (%d, %d) [块: %s]",
@@ -587,19 +636,30 @@ def _claim_on_growth(
 
     verdict = _wait_for(logger, hwnd, _verify, budgeted(VERIFY_POLL_SEC), 1.0, stop_check)
     if stop_check and stop_check():
-        return False, "用户请求停止"
+        return False, "用户请求停止", False
     if verdict == "dialog":
         closed = _close_success_dialog(logger, hwnd, rect, stop_check)
         msg = "领取成功（已看到「奖励已到账 / 每日登录奖励已领取」弹窗）"
         if not closed:
             msg += "，但「知道了」弹窗未能关闭"
         logger.info("[WPS灵犀] 领取核验通过: %s", msg)
-        return True, msg
+        return True, msg, False
     if verdict == "claimed":
         msg = "点击后卡片变为「今日已领」"
         logger.info("[WPS灵犀] 领取核验通过: %s", msg)
-        return True, msg
-    return False, "点击「立即领取」后未见「奖励已到账」弹窗或「今日已领」态"
+        return True, msg, False
+    return False, "点击「立即领取」后未见「奖励已到账」弹窗或「今日已领」态", False
+
+
+def _claim_on_growth(
+    logger: logging.Logger,
+    hwnd: int,
+    budgeted,
+    stop_check,
+) -> Tuple[bool, str]:
+    """兼容封装：在「灵犀成长计划」窗口里执行领取并返回 `(ok, msg)`。"""
+    ok, msg, _still_blank = _claim_on_growth_detail(logger, hwnd, budgeted, stop_check)
+    return ok, msg
 
 
 def claim_daily(
@@ -616,6 +676,7 @@ def claim_daily(
     timeout_sec 总预算（分相等待按剩余预算封顶）。幂等：主界面卡片显示「已领取」
     或成长计划页显示「今日已领」/ 上次遗留成功弹窗都按今日已领通过；轮播卡与
     成长页都等不到状态时 fail-closed（卡片有独立 ×，缺席不能证明已领）。
+    本轮打开的成长计划窗等满预算仍空白未加载且剩余预算充足时，关窗重开重试一次。
     """
     logger = logger or LOGGER
     del scales, confidences
@@ -644,7 +705,42 @@ def claim_daily(
             )
         opened_by_run = True
 
-    ok, msg = _claim_on_growth(logger, growth_hwnd, budgeted, stop_check)
+    ok = False
+    msg = ""
+    for attempt in range(GROWTH_BLANK_REOPEN_MAX + 1):
+        ok, msg, still_blank = _claim_on_growth_detail(
+            logger, growth_hwnd, budgeted, stop_check, reopen_attempts=attempt
+        )
+        if ok or stopped() or not still_blank or not opened_by_run:
+            break
+        if attempt >= GROWTH_BLANK_REOPEN_MAX:
+            break
+        if budgeted(GROWTH_PAGE_WAIT_SEC) < GROWTH_REOPEN_MIN_REMAINING_SEC:
+            logger.info("[WPS灵犀] 成长计划页仍为空白，但剩余预算不足 %.0fs，不再重开", GROWTH_REOPEN_MIN_REMAINING_SEC)
+            break
+        logger.warning(
+            "[WPS灵犀] 「灵犀成长计划」窗口仍为空白未加载，关闭并重新打开重试 (%d/%d)",
+            attempt + 1,
+            GROWTH_BLANK_REOPEN_MAX,
+        )
+        if not _close_window(logger, growth_hwnd, GROWTH_CLOSE_WAIT_SEC, stop_check):
+            logger.warning("[WPS灵犀] 关闭空白「灵犀成长计划」窗口失败，放弃重开 HWND=%s", growth_hwnd)
+            break
+        visible, reason = _ensure_visible(hwnd)
+        if not visible:
+            msg = reason
+            break
+        verdict, reopened_hwnd = _open_growth_page(logger, hwnd, rect, budgeted, stop_check)
+        if verdict == "stopped" or stopped():
+            return False, "用户请求停止"
+        if verdict == "claimed":
+            return True, "主界面卡片显示「已领取」，今日已领"
+        if verdict != "opened" or not reopened_hwnd:
+            return False, (
+                f"「灵犀成长计划」页空白重开失败（主界面 {int(MAIN_CARD_WAIT_SEC)}s "
+                "内未找到轮播卡或窗口未弹出）"
+            )
+        growth_hwnd = reopened_hwnd
     if ok and opened_by_run:
         closed = _close_window(logger, growth_hwnd, GROWTH_CLOSE_WAIT_SEC, stop_check)
         if closed:

@@ -57,8 +57,10 @@ def main():
     check("标题→X 固定像素偏移 = (634,-62)", wl._UPDATE_POPUP_CLOSE_PX == (634, -62), wl._UPDATE_POPUP_CLOSE_PX)
     check("CTA 文案 = 立即体验", wl._UPDATE_POPUP_CTA_TEXT == "立即体验")
     check("CTA→X 偏移 = (517,-388)", wl._UPDATE_POPUP_CTA_CLOSE_PX == (517, -388))
+    check("竖版 CTA→X 偏移 = (241,-606)", wl._UPDATE_POPUP_TALL_CTA_CLOSE_PX == (241, -606))
+    check("竖版标题→X 偏移 = (396,-349)", wl._UPDATE_POPUP_TALL_TITLE_CLOSE_PX == (396, -349))
 
-    print("[2] 内置 overlay_guard 与 flow_configs 同构（动作序列：key→anchor_click→anchor_click→click_frac）")
+    print("[2] 内置 overlay_guard 与 flow_configs 同构（含竖版 × 模板/UIA/双版偏移兜底）")
     guard = wl.minimax_overlay_guard()
     check("特征词含「立即体验」+ 三个标题",
           guard["texts"][0] == "立即体验" and set(wl._UPDATE_POPUP_TITLES).issubset(set(guard["texts"])),
@@ -67,10 +69,45 @@ def main():
     check("max_dismiss = 2", guard.get("max_dismiss") == 2, guard.get("max_dismiss"))
     check("带 band 区域闸", isinstance(guard.get("band"), (list, tuple)), guard.get("band"))
     kinds = [a.get("type") for a in guard.get("actions") or []]
-    check("动作序列 = key/anchor_click/anchor_click/click_frac",
-          kinds == ["key", "anchor_click", "anchor_click", "click_frac"], kinds)
-    check("第二个 anchor_click 用 CTA 偏移", guard["actions"][1]["offset"] == [517, -388], guard["actions"][1]["offset"])
-    check("第三个 anchor_click 用标题偏移", guard["actions"][2]["offset"] == [634, -62], guard["actions"][2]["offset"])
+    check("动作序列 = key/template/uia_close/4×anchor_click/2×click_frac",
+          kinds == [
+              "key", "template", "uia_close",
+              "anchor_click", "anchor_click", "anchor_click", "anchor_click",
+              "click_frac", "click_frac",
+          ], kinds)
+    check("template 用关闭 × 模板且带 region 限制",
+          guard["actions"][1].get("template") == "assets/templates/minimax-更新弹窗关闭x.png"
+          and guard["actions"][1].get("region") == [0.45, 0.12, 0.8, 0.42],
+          guard["actions"][1])
+    check("竖版 CTA anchor_click 偏移 = (241,-606)",
+          guard["actions"][3]["offset"] == [241, -606], guard["actions"][3]["offset"])
+    check("竖版标题 anchor_click 偏移 = (396,-349)",
+          guard["actions"][4]["offset"] == [396, -349], guard["actions"][4]["offset"])
+    check("旧横版 CTA anchor_click 偏移 = (517,-388)",
+          guard["actions"][5]["offset"] == [517, -388], guard["actions"][5]["offset"])
+    check("旧横版标题 anchor_click 偏移 = (634,-62)",
+          guard["actions"][6]["offset"] == [634, -62], guard["actions"][6]["offset"])
+
+    print("[2b] 竖版 × 模板对 2027-01-01 弹窗角命中、对标题栏 × 负样本不误报")
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    tpl_path = PROJECT_ROOT / "assets" / "templates" / "minimax-更新弹窗关闭x.png"
+    fix_pos = Path(__file__).parent / "fixtures" / "minimax_tall_popup_corner_20270101.png"
+    fix_neg = Path(__file__).parent / "fixtures" / "minimax_titlebar_x_20270101.png"
+    check("× 模板存在", tpl_path.is_file(), tpl_path)
+    tpl_g = cv2.cvtColor(np.asarray(Image.open(tpl_path)), cv2.COLOR_RGB2GRAY)
+    pos_g = cv2.cvtColor(np.asarray(Image.open(fix_pos)), cv2.COLOR_RGB2GRAY)
+    neg_g = cv2.cvtColor(np.asarray(Image.open(fix_neg)), cv2.COLOR_RGB2GRAY)
+    _, mx_pos, _, loc_pos = cv2.minMaxLoc(cv2.matchTemplate(pos_g, tpl_g, cv2.TM_CCOEFF_NORMED))
+    cx_pos = 1140 + loc_pos[0] + tpl_g.shape[1] // 2
+    cy_pos = 170 + loc_pos[1] + tpl_g.shape[0] // 2
+    check(f"弹窗角命中 × 中心 (1201,212)±3px (conf={mx_pos:.3f})",
+          mx_pos >= 0.9 and abs(cx_pos - 1201) <= 3 and abs(cy_pos - 212) <= 3,
+          (cx_pos, cy_pos, mx_pos))
+    _, mx_neg, _, _ = cv2.minMaxLoc(cv2.matchTemplate(neg_g, tpl_g, cv2.TM_CCOEFF_NORMED))
+    check(f"窗口顶栏 × 负样本不误报 (max={mx_neg:.3f})", mx_neg < 0.5, mx_neg)
 
     print("[3] 配置优先：流程里配了 overlay_guard 就用配置那份")
     custom = {"texts": ["自定义"], "actions": [{"type": "key", "key": "escape"}], "require": 1, "max_dismiss": 1}

@@ -90,6 +90,14 @@ _UPDATE_POPUP_CTA_TEXT = "立即体验"
 # X 相对「立即体验」中心的下偏移（2026-11-26 / 2026-12-04 两张现场图实测：
 #   (1075,278)-(562,656)=(+513,-378)；(1327,320)-(807,717)=(+520,-397)，取中值）
 _UPDATE_POPUP_CTA_CLOSE_PX = (517, -388)
+# 2027-01-01「AI管家Bunny升级!/更新已来」竖版卡片（宽 553px/高 685px）：
+# 旧横版偏移与比例点全落进右侧暗遮罩（窗口 (-8,-8,1936,1048) 内点到 (1485,437)/(1447,506)/(1326,319)）。
+# 同轮像素定位 × 窗口内中心 (1209,219)，由日志反推锚点中心「立即体验」(968,825)、「更新已来」(813,568)。
+_UPDATE_POPUP_CLOSE_TEMPLATE = "assets/templates/minimax-更新弹窗关闭x.png"
+_UPDATE_POPUP_CLOSE_REGION = (0.45, 0.12, 0.80, 0.42)
+_UPDATE_POPUP_TALL_CTA_CLOSE_PX = (241, -606)
+_UPDATE_POPUP_TALL_TITLE_CLOSE_PX = (396, -349)
+_UPDATE_POPUP_TALL_CLOSE_FRAC = (0.625, 0.209)
 # CTA 只有落在窗口这个中部区域才算公告卡：左下角签到卡在 x~9%/y~90%，
 # 页面里的「体验 MiniMax H3 Image」等宣传位也不在中带。
 _UPDATE_POPUP_CTA_BAND = (0.20, 0.15, 0.85, 0.92)  # x0, y0, x1, y1（窗口比例）
@@ -144,15 +152,41 @@ _MINIMAX_OVERLAY_GUARD = {
     "actions": [
         {"type": "key", "key": "escape"},
         {
+            "type": "template",
+            "template": _UPDATE_POPUP_CLOSE_TEMPLATE,
+            "region": list(_UPDATE_POPUP_CLOSE_REGION),
+            "confidences": [0.9],
+        },
+        {
+            "type": "uia_close",
+            "names": ["关闭", "Close"],
+            "region": list(_UPDATE_POPUP_CLOSE_REGION),
+        },
+        {
+            "type": "anchor_click",
+            "anchor_texts": [_UPDATE_POPUP_CTA_TEXT],
+            "offset": list(_UPDATE_POPUP_TALL_CTA_CLOSE_PX),
+            "band": list(_UPDATE_POPUP_CTA_BAND),
+        },
+        {
+            "type": "anchor_click",
+            "anchor_texts": list(_UPDATE_POPUP_TITLES),
+            "offset": list(_UPDATE_POPUP_TALL_TITLE_CLOSE_PX),
+            "band": list(_UPDATE_POPUP_CTA_BAND),
+        },
+        {
             "type": "anchor_click",
             "anchor_texts": [_UPDATE_POPUP_CTA_TEXT],
             "offset": list(_UPDATE_POPUP_CTA_CLOSE_PX),
+            "band": list(_UPDATE_POPUP_CTA_BAND),
         },
         {
             "type": "anchor_click",
             "anchor_texts": list(_UPDATE_POPUP_TITLES),
             "offset": list(_UPDATE_POPUP_CLOSE_PX),
+            "band": list(_UPDATE_POPUP_CTA_BAND),
         },
+        {"type": "click_frac", "x": _UPDATE_POPUP_TALL_CLOSE_FRAC[0], "y": _UPDATE_POPUP_TALL_CLOSE_FRAC[1]},
         {"type": "click_frac", "x": 0.685, "y": 0.305},
     ],
     "settle_sec": 1.0,
