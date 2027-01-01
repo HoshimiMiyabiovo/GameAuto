@@ -2520,11 +2520,14 @@ def _call_step_style(fn, spec: _StepActionSpec, ctx: _StepActionContext) -> _Ste
     # zzz_notorious_hunt）的 scales/confidences 都是 keyword-only
     # （2026-12-12 蓝原月商店 TypeError：按位置传 5 个撞 keyword-only 限制，
     # 10:01/18:51 两轮同错）。改造前各分支本就按关键字传，这里保持原契约。
-    ok, msg = fn(
-        ctx.logger, ctx.hwnd, ctx.step,
-        scales=ctx.scales, confidences=ctx.confidences,
-        stop_check=ctx.stop_check,
-    )
+    extra: Dict[str, Any] = {
+        "scales": ctx.scales,
+        "confidences": ctx.confidences,
+        "stop_check": ctx.stop_check,
+    }
+    if spec.flow_key_kwarg:
+        extra["flow_key"] = ctx.flow_key
+    ok, msg = fn(ctx.logger, ctx.hwnd, ctx.step, **extra)
     return bool(ok), str(msg or ""), ctx.hwnd, ctx.pid
 
 
@@ -2810,7 +2813,9 @@ def _custom_action(
 
 _STEP_ACTION_SPECS: Dict[str, _StepActionSpec] = {
     # 绝区零后勤商店采购：内部完成页签切换 + 逐商品「点商品→确认」循环
-    "zzz_shop_buy": _module_action(".zzz_monthly_shop", "buy_shop_groups", "采购完成"),
+    "zzz_shop_buy": _module_action(
+        ".zzz_monthly_shop", "buy_shop_groups", "采购完成", flow_key_kwarg=True
+    ),
     # 商店 → 兑换商店 → 目标页签 每月兑换（绝区零信号残响 / 崩铁余烬兑换共用）
     "monthly_exchange": _module_action(
         ".monthly_exchange", "buy_monthly_exchange", "每月兑换完成"),

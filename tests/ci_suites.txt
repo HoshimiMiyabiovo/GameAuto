@@ -347,3 +347,6 @@ suite_endfield_login_guard_20261230.py
 suite_xm_login_retry_20261231.py
 suite_nshm_daily_1132_20261231.py
 suite_wpslingxi_wool_20270101.py
+suite_zzz_shop_quantity_20270101.py
+suite_zzz_logistics_shop_sold_out_20270101.py
+suite_hsr_shop_card_badge_range_20270101.py

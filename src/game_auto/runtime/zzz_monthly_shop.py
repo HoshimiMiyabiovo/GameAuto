@@ -18,13 +18,19 @@ flow 配置里写相对路径「assets/templates\\xxx.png」即可。
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import time
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from ..settings.paths import resolve_template_path as _abs_template
+from ..settings.paths import (
+    WORKFLOW_DB_PATH,
+    is_production_data_path,
+    is_test_process,
+    resolve_template_path as _abs_template,
+)
 from .monthly_shop_evidence import capture_shop_evidence
 from .ui_coords import CONFIRM_MIN_Y_RATIO
 
@@ -113,6 +119,26 @@ SOLD_OUT = "sold_out"
 # 与 CONFIRM_GONE_FAIL 区分开：这是"没钱"这条稳定的业务事实，不是界面异常，
 # 日志与失败摘要要能一眼看出来，别再把用户引到"弹窗卡住"的死胡同。
 INSUFFICIENT_CURRENCY = "insufficient_currency"
+# 2027-01-01：数量控件读回的数字比目标大（点了确认就会多花货币）——中止该商品，
+# 不确认购买；与"确认后弹窗未关"分开，日志能一眼看出是数量没设对。
+QUANTITY_MISMATCH = "quantity_mismatch"
+
+# ── 兑换弹窗数量控件（2027-01-01 绝区零）──────────────────────────────────
+# 用户反馈「绝区零商店你一个一个买啊？你打算买到什么时候」：ZZZ 的「兑换确认」弹窗
+# 自带数量滑条 + 减/加圆钮（弹窗默认 ×1），以前买 N 个 = N 轮「点商品 → 确认」，
+# 10 个日常业绩要开 10 次弹窗、等 10 次获得浮层。step.quantity_control 启用后：
+# OCR 读「兑换数量×N」「月剩余×M」→ 目标 = min(count, M) → 连点加号（点多了用
+# 减号退）→ 读回数量等于目标才点确认，一次买完。
+# 坐标实测自 2026-11-01 实机弹窗参考图
+# data/artifacts/ref_zzz_signal_resonance_dialog_20261101.png（1919x1079）：
+# 「兑换数量×1」@(952,605)、加号圆钮 @(1272,672)、减号圆钮 @(645,672)、
+# 「月剩余×5」@(960,700)。比例按窗口换算，16:9 换分辨率不失效。
+# 读不到「兑换数量」或读回失准时退回旧的一轮一个口径（少买但绝不超买）。
+QUANTITY_CLICK_INTERVAL_SEC = 0.15   # 连点 +/- 的间隔（Unity 按钮需逐次触发）
+QUANTITY_SETTLE_SEC = 0.35           # 点完数量后等数字刷新
+QUANTITY_READ_SETTLE_SEC = 0.2       # 首次没读到弹窗文字时的重读间隔
+QUANTITY_READ_TRIES = 2              # 读「兑换数量」失败后的重读次数
+QUANTITY_ADJUST_ROUNDS = 3           # 读回 → 补点/退点的最大校正轮数
 
 # 2026-12-03 实机（#630 / #638，两次同型）：绝区零「邦布币」页改版后，主货架多出一张
 # **常驻「不限购」邦布券**（原价 40 邦布币），月度 5 折券挪到底部「珍藏兑换」条，
@@ -123,18 +149,29 @@ INSUFFICIENT_CURRENCY = "insufficient_currency"
 NON_MONTHLY_MARKERS = ("不限购",)
 # OCR 实测（12-03 同一张图两次识别）：游戏内窗口截图读成「已售罄」(1.00)，
 # 重跑图片读成「已售帮」(0.88) ——「罄」字识别不稳，只写精确串会时灵时不灵。
-# 该页只有「已售罄」这一种「已售X」，用前缀兜底足够，且不会误伤可购买的月剩余卡。
-SOLD_OUT_MARKERS = ("已售罄", "已售帮", "售罄")
+# 2027-01-01 实测（#1143）：绝区零后勤商店「协会物资」买满的卡片留在货架上
+# 只写「限购×0」（不消失也不写「已售罄」），「哨站后勤」常驻限满卡写「已达上限」，
+# 点进限购×0 灰卡后弹出「兑换确认 / 已售罄 / 限购×0 / 灰色不可点确认」弹窗。
+SOLD_OUT_MARKERS = ("已售罄", "已售帮", "售罄", "已达上限")
+_ZERO_LIMIT_RE = re.compile(r"(?:本月限购|限购|月[剩制]余)[:：×xX*+]?0(?:\D|$)")
 
-# 「本月已经买过」的三种表现，都不计失败（2026-11-01 / 2026-12-03 拍板）：
+# 绝区零「兑换确认」弹窗右上角红 × 按钮（实测 2026-11-01 1919x1079 @(0.6821,0.2874)
+# 与 2027-01-01 960x540 @(0.6814,0.2865)）及弹窗中心识别区（排除背景边缘卡片）
+DIALOG_CLOSE_FRAC = (0.682, 0.287)
+DIALOG_OCR_BOX_FRAC = (0.25, 0.22, 0.75, 0.80)
+DIALOG_CLOSE_SETTLE_SEC = 0.6
+
+# 「本月已经买过」的四种表现，都不计失败（2026-11-01 / 2026-12-03 / 2027-01-01）：
 #   1. 点了商品不出弹窗 —— 已达上限
 #   2. 页面上根本看不到商品 —— 到上限后商店直接不展示该商品
 #   3. 只剩「不限购」常驻券且月度券已售罄 —— 月度份额买完（含用户手动买完）
+#   4. 本月前次已买完（WorkflowDB 当月逐项记录已确认）后撤架 —— 中途中断重跑时不再判错
 # 买之前已确认进对页签，所以"看不到"按已购买处理，不是失败。
 ALREADY_BOUGHT_REASONS = (
     "已达上限或无弹窗",
     "页面上没看到该商品，按已购买处理",
     "月度券已售罄，按本月已完成处理",
+    "本月前次已买完，按已购买处理",
 )
 
 # ── 「买不起」判据（2026-12-06 蓝色星原 #680 实锤）─────────────────────────
@@ -506,6 +543,10 @@ def _locate_item(
     ocr_text = str(item.get("ocr_text", "") or "").strip()
     has_template = bool(item_template) and os.path.isfile(item_template)
     use_color = bool(item.get("color_match"))
+    try:
+        locate_timeout = max(1, int(item.get("_locate_timeout_sec") or ITEM_TIMEOUT_SEC))
+    except (TypeError, ValueError):
+        locate_timeout = ITEM_TIMEOUT_SEC
 
     center = None
     # 定位只有两道：模板（配了 color_match 走三通道）→ OCR 文字，都是
@@ -516,7 +557,7 @@ def _locate_item(
     # 盲点花货币。
     if has_template:
         center = _locate(
-            hwnd, item_template, scales, confidences, ITEM_TIMEOUT_SEC, stop_check,
+            hwnd, item_template, scales, confidences, locate_timeout, stop_check,
             use_color=use_color,
         )
         if center and use_color:
@@ -622,6 +663,7 @@ def _read_card_badges(
     center: Tuple[int, int],
     dx_tol: int = 130,
     dy_tol: int = 300,
+    dy_range: Optional[Tuple[int, int]] = None,
 ) -> Tuple[bool, bool]:
     """读目标卡片上的限购角标 → (是否「不限购」, 是否出现「已售罄」)。
 
@@ -639,6 +681,14 @@ def _read_card_badges(
     1452 / 丁尼 1676），而角标就在本卡名字正下方 ~172px。圆形 320 会把邻卡的
     「不限购」一起收进来（实测玛瑟尔/控件被误判成不限购）。故按**列对齐**判：
     x 方向只认本卡列（±130 = 半张卡宽），y 方向允许到 300（覆盖图标→角标）。
+
+    dy_range（2027-01-01 崩铁戏言成真事故）：可选的角标纵向偏移窗口（相对传入
+    center 的像素，负值 = 商品名上方）。网格密排时上下两行相邻卡的角标同样落在
+    dy_tol=300 内——12-27 实机 1080p：孤星明尘商品名 (432,408)，同卡「可兑换」
+    角标在上方 -172px，正下方自塑尘脂（已售罄）的「已售罄」角标却在 +148px，
+    被误算到孤星明尘头上 → 判 SOLD_OUT 跳过、`version_cycle` 标记照写、整期漏买。
+    配了 dy_range 就只认该区间（调用方按 step.card_badge_dy_range_frac × 窗高
+    换算）；不配 = 旧行为 dy_tol 径向容忍。
     """
     from .ocr_click_tester import ocr_window_content
 
@@ -655,18 +705,148 @@ def _read_card_badges(
         try:
             c = r.get("center") or (0, 0)
             x, y = int(c[0]), int(c[1])
-            if abs(x - cx) > dx_tol or abs(y - cy) > dy_tol:
+            if abs(x - cx) > dx_tol:
+                continue
+            dy = y - cy
+            if dy_range is not None:
+                if not (dy_range[0] <= dy <= dy_range[1]):
+                    continue
+            elif abs(dy) > dy_tol:
                 continue
             compact = str(r.get("text") or "").replace(" ", "")
             if not compact:
                 continue
             if any(m in compact for m in NON_MONTHLY_MARKERS):
                 unlimited = True
-            if any(m in compact for m in SOLD_OUT_MARKERS):
+            if _is_sold_out_text(compact):
                 sold_out = True
         except Exception:
             continue
     return unlimited, sold_out
+
+
+def _is_sold_out_text(compact: str) -> bool:
+    """判断去除空白后的角标/弹窗文本是否表示已售罄或限购归零。"""
+    if not compact:
+        return False
+    return any(m in compact for m in SOLD_OUT_MARKERS) or bool(_ZERO_LIMIT_RE.search(compact))
+
+
+def _read_dialog_texts(logger: logging.Logger, hwnd: int) -> List[str]:
+    """读取居中弹窗区域内的去空白 OCR 文本列表（排除背景边缘商品卡）。"""
+    from .foreground_flow_runner import _window_rect
+    from .ocr_click_tester import ocr_window_content
+
+    try:
+        results = ocr_window_content(logger, hwnd=hwnd) or []
+    except Exception as exc:  # noqa: BLE001 - 读不到弹窗文本交给旧流程兜底
+        LOGGER.debug('[商店采购] 读取兑换弹窗文本失败: %s', exc)
+        return []
+    rect = _window_rect(hwnd)
+    texts: List[str] = []
+    for r in results:
+        if not isinstance(r, dict):
+            continue
+        compact = str(r.get("text") or "").replace(" ", "")
+        if not compact:
+            continue
+        if rect and len(rect) >= 4 and int(rect[2]) > 0 and int(rect[3]) > 0:
+            left, top, width, height = rect
+            center = r.get("center")
+            if center and len(center) >= 2:
+                lx = (int(center[0]) - left) / width
+                ly = (int(center[1]) - top) / height
+                fx0, fy0, fx1, fy1 = DIALOG_OCR_BOX_FRAC
+                if not (fx0 <= lx <= fx1 and fy0 <= ly <= fy1):
+                    continue
+        texts.append(compact)
+    return texts
+
+
+def _dialog_is_sold_out(logger: logging.Logger, hwnd: int) -> bool:
+    """已点开「兑换确认」弹窗时，弹窗自身是否写着「已售罄 / 限购×0」（确认键灰掉）。"""
+    texts = _read_dialog_texts(logger, hwnd)
+    if not texts:
+        return False
+    has_dialog = any("兑换确认" in t for t in texts)
+    if not has_dialog:
+        return False
+    return any(_is_sold_out_text(t) for t in texts)
+
+
+def _press_dialog_escape() -> None:
+    """关闭兑换弹窗时的扫描码 ESC 兜底（单测进程不发真实全局按键）。"""
+    if is_test_process():
+        return
+    from .foreground_flow_runner import press_key_scancode
+
+    press_key_scancode("escape")
+
+
+def _close_confirm_dialog(
+    logger: logging.Logger,
+    hwnd: int,
+    label: str,
+    stop_check: Optional[Callable[[], bool]],
+) -> None:
+    """确认「兑换确认」弹窗还在屏幕上时把它关掉，避免遮挡后续商品定位。
+
+    绝不盲关：只有弹窗区 OCR 明确见到「兑换确认」才点右上角 ×（失配再 ESC），
+    关闭后复查确认消失；已退回商店页时绝不动手，防止 ESC 把商店本身关掉。
+    """
+    from .foreground_flow_runner import _click_window_local
+
+    texts = _read_dialog_texts(logger, hwnd)
+    if not any("兑换确认" in t for t in texts):
+        return
+    close_pt = _frac_point(hwnd, DIALOG_CLOSE_FRAC)
+    if close_pt is not None:
+        logger.info('[%s] 兑换弹窗仍开着，点击右上角 × 关闭 @ %s', label, close_pt)
+        _click_window_local(hwnd, close_pt[0], close_pt[1], clicks=1)
+        if not _sleep(DIALOG_CLOSE_SETTLE_SEC, stop_check):
+            return
+        texts = _read_dialog_texts(logger, hwnd)
+        if not any("兑换确认" in t for t in texts):
+            return
+    if stop_check is not None and stop_check():
+        return
+    logger.info('[%s] 点 × 后兑换弹窗仍在，按 ESC 关闭', label)
+    _press_dialog_escape()
+    _sleep(DIALOG_CLOSE_SETTLE_SEC, stop_check)
+
+
+def _card_badge_dy_range(step: Optional[Dict], hwnd: int) -> Optional[Tuple[int, int]]:
+    """按 step.card_badge_dy_range_frac 换算角标纵向搜索窗口（窗口局部像素）。
+
+    配置形如 `[-0.22, -0.08]`（窗高比例，负 = 商品名上方，1080p 即 -237~-86px）。
+    缺省/格式错/取不到窗口尺寸一律返回 None（保持 dy_tol 旧口径），不容许
+    配置错误把护栏整个关掉：dy_range=None 时 `_read_card_badges` 仍走原路径。
+    """
+    frac = step.get("card_badge_dy_range_frac") if isinstance(step, dict) else None
+    if not (isinstance(frac, (list, tuple)) and len(frac) == 2):
+        return None
+    try:
+        lo_f, hi_f = float(frac[0]), float(frac[1])
+    except (TypeError, ValueError):
+        return None
+    if not (lo_f < hi_f):
+        return None
+    from .foreground_flow_runner import _window_rect
+
+    try:
+        rect = _window_rect(hwnd)
+    except Exception as exc:  # noqa: BLE001 - 取不到窗口尺寸就退回旧口径
+        LOGGER.debug('[商店采购] 读取窗口尺寸失败（角标纵向范围）: %s', exc)
+        return None
+    if not rect:
+        return None
+    try:
+        height = int(rect[3])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if height <= 0:
+        return None
+    return (int(height * lo_f), int(height * hi_f))
 
 
 def _monthly_share_sold_out(
@@ -1051,6 +1231,260 @@ def _wait_purchase_numbers(
     return False, ""
 
 
+def _parse_dialog_quantity(
+    items: Sequence[Dict],
+    anchor_text: str = "兑换数量",
+    remaining_text: str = "月剩余",
+) -> Tuple[Optional[int], Optional[int]]:
+    """从 OCR 文本项解析「兑换数量×N」「月剩余×M」。"""
+    anchor = str(anchor_text or "").replace(" ", "")
+    remain_marker = str(remaining_text or "").replace(" ", "")
+    qty: Optional[int] = None
+    remaining: Optional[int] = None
+    for item in items or ():
+        text = str(item.get("text") or "").replace(" ", "")
+        if not text:
+            continue
+        numbers = re.findall(r"\d+", text)
+        if not numbers:
+            continue
+        if qty is None and anchor and anchor in text:
+            qty = int(numbers[-1])
+        elif remaining is None and remain_marker and remain_marker in text:
+            remaining = int(numbers[-1])
+    return qty, remaining
+
+
+def _items_indicate_dialog_sold_out(items: Sequence[Dict], hwnd: int) -> bool:
+    """在同一帧 OCR 结果里判定「兑换确认」弹窗是否处于已售罄/限购×0状态。"""
+    from .foreground_flow_runner import _window_rect
+
+    rect = _window_rect(hwnd)
+    texts: List[str] = []
+    for r in items or ():
+        if not isinstance(r, dict):
+            continue
+        compact = str(r.get("text") or "").replace(" ", "")
+        if not compact:
+            continue
+        if rect and len(rect) >= 4 and int(rect[2]) > 0 and int(rect[3]) > 0:
+            left, top, width, height = rect
+            center = r.get("center")
+            if center and len(center) >= 2:
+                lx = (int(center[0]) - left) / width
+                ly = (int(center[1]) - top) / height
+                fx0, fy0, fx1, fy1 = DIALOG_OCR_BOX_FRAC
+                if not (fx0 <= lx <= fx1 and fy0 <= ly <= fy1):
+                    continue
+        texts.append(compact)
+    return any("兑换确认" in t for t in texts) and any(_is_sold_out_text(t) for t in texts)
+
+
+def _read_dialog_quantity(
+    logger: logging.Logger,
+    hwnd: int,
+    anchor_text: str = "兑换数量",
+    remaining_text: str = "月剩余",
+) -> Tuple[Optional[int], Optional[int]]:
+    """OCR 兑换弹窗里的「兑换数量×N」「月剩余×M」→ (当前数量, 剩余可买数)。
+
+    只认含锚点词的整行文字（2027-01-01 在参考图上实测「兑换数量×1」conf 0.99），
+    取该行最后一个数字。读不到返回 None，调用方按旧的一轮一个口径降级，
+    绝不瞎猜数量去点确认。
+    """
+    from .ocr_click_tester import ocr_window_content
+
+    try:
+        items = ocr_window_content(logger, hwnd=hwnd) or []
+    except Exception as exc:  # noqa: BLE001 - OCR 失败按读不到处理，走旧口径
+        LOGGER.debug("[商店采购] 读取弹窗数量失败: %s", exc)
+        return None, None
+    return _parse_dialog_quantity(items, anchor_text, remaining_text)
+
+
+def _read_dialog_state(
+    logger: logging.Logger,
+    hwnd: int,
+    anchor_text: str = "兑换数量",
+    remaining_text: str = "月剩余",
+) -> Tuple[Optional[int], Optional[int], bool]:
+    """单次 OCR 读取兑换弹窗的数量、剩余与是否已售罄/限购×0（零额外 OCR 开销）。"""
+    from .ocr_click_tester import ocr_window_content
+
+    try:
+        items = ocr_window_content(logger, hwnd=hwnd) or []
+    except Exception as exc:  # noqa: BLE001 - OCR 失败按读不到处理，走旧口径
+        LOGGER.debug("[商店采购] 读取弹窗状态失败: %s", exc)
+        return None, None, False
+    qty, remaining = _parse_dialog_quantity(items, anchor_text, remaining_text)
+    sold_out = _items_indicate_dialog_sold_out(items, hwnd)
+    return qty, remaining, sold_out
+
+
+def _click_quantity_step(
+    logger: logging.Logger,
+    hwnd: int,
+    frac,
+    label: str,
+    item_name: str,
+    what: str,
+    stop_check: Optional[Callable[[], bool]],
+    interval_sec: float,
+    times: int,
+) -> bool:
+    """按窗口比例坐标连点 +/- 按钮 times 次；被防护拦下或用户停止返回 False。"""
+    from .foreground_flow_runner import _click_window_local
+
+    point = _frac_point(hwnd, frac)
+    if point is None:
+        logger.warning("[%s] %s 数量「%s」按钮比例坐标无效: %s", label, item_name, what, frac)
+        return False
+    for _ in range(max(1, int(times))):
+        if stop_check is not None and stop_check():
+            return False
+        clicked = _click_window_local(hwnd, point[0], point[1], clicks=1)
+        if clicked is False:
+            logger.warning(
+                "[%s] %s 数量「%s」按钮点击被防护拦下 @ %s", label, item_name, what, point
+            )
+            return False
+        if not _sleep(interval_sec, stop_check):
+            return False
+    return True
+
+
+def _read_initial_dialog_state(
+    logger: logging.Logger,
+    hwnd: int,
+    anchor: str,
+    remain_text: str,
+    stop_check: Optional[Callable[[], bool]],
+) -> Tuple[Optional[int], Optional[int], bool, bool]:
+    """弹窗刚打开时读初始数量/剩余/售罄状态（带有限次重读），返回 (qty, remaining, sold_out, stopped)。"""
+    qty, remaining, dialog_sold_out = _read_dialog_state(logger, hwnd, anchor, remain_text)
+    for _ in range(max(0, QUANTITY_READ_TRIES - 1)):
+        if qty is not None or dialog_sold_out:
+            break
+        if not _sleep(QUANTITY_READ_SETTLE_SEC, stop_check):
+            return qty, remaining, dialog_sold_out, True
+        qty, remaining, dialog_sold_out = _read_dialog_state(logger, hwnd, anchor, remain_text)
+    return qty, remaining, dialog_sold_out, False
+
+
+def _apply_quantity_control(
+    logger: logging.Logger,
+    hwnd: int,
+    step: Optional[Dict],
+    item: Dict,
+    label: str,
+    stop_check: Optional[Callable[[], bool]],
+) -> Dict:
+    """按 step.quantity_control 把兑换弹窗数量设到目标值，返回状态字典。
+
+    配置字段：anchor_text（默认「兑换数量」）/ remaining_text（默认「月剩余」）/
+    plus_point_frac、minus_point_frac（窗口比例坐标）/ click_interval_sec。
+
+    返回键：
+      enabled       启用了数量控件
+      qty           最终读回的数量（读不到为 None）
+      target        目标数量 = min(item.count, 弹窗月剩余)
+      remaining     弹窗「月剩余×M」（读不到为 None）
+      limit_reached 目标覆盖本月剩余（这次买完该商品售罄）
+      mismatch      读回数量超过目标 —— 调用方必须中止、绝不点确认
+      sold_out      弹窗自身已显示「已售罄 / 限购×0」
+    """
+    info: Dict = {
+        "enabled": False, "qty": None, "target": None,
+        "remaining": None, "limit_reached": False, "mismatch": False,
+        "sold_out": False,
+    }
+    cfg = step.get("quantity_control") if isinstance(step, dict) else None
+    if not isinstance(cfg, dict) or not cfg:
+        return info
+    plus_frac = cfg.get("plus_point_frac")
+    minus_frac = cfg.get("minus_point_frac")
+    if not plus_frac:
+        logger.warning("[%s] quantity_control 缺少 plus_point_frac，按默认数量兑换", label)
+        return info
+    info["enabled"] = True
+    item_name = str(item.get("name", "商品") or "商品")
+    anchor = str(cfg.get("anchor_text") or "兑换数量").strip() or "兑换数量"
+    remain_text = str(cfg.get("remaining_text") or "月剩余").strip() or "月剩余"
+    try:
+        count = max(1, int(item.get("count", 1) or 1))
+    except (TypeError, ValueError):
+        count = 1
+    try:
+        interval = max(0.02, float(cfg.get("click_interval_sec", QUANTITY_CLICK_INTERVAL_SEC)))
+    except (TypeError, ValueError):
+        interval = QUANTITY_CLICK_INTERVAL_SEC
+
+    qty, remaining, dialog_sold_out, stopped = _read_initial_dialog_state(
+        logger, hwnd, anchor, remain_text, stop_check,
+    )
+    info["qty"] = qty
+    info["remaining"] = remaining
+    if stopped:
+        return info
+    if dialog_sold_out:
+        info["sold_out"] = True
+        return info
+    if qty is None:
+        logger.warning(
+            "[%s] %s 弹窗里没读到「%s」数量，按默认数量逐个补买", label, item_name, anchor
+        )
+        return info
+
+    target = count
+    if remaining is not None and remaining >= 1:
+        target = min(count, remaining)
+    target = max(1, target)
+    info["target"] = target
+    info["limit_reached"] = bool(remaining is not None and target >= remaining)
+    if qty == target:
+        return info
+
+    for round_no in range(1, QUANTITY_ADJUST_ROUNDS + 1):
+        diff = target - qty
+        if diff == 0:
+            break
+        if diff > 0:
+            ok = _click_quantity_step(
+                logger, hwnd, plus_frac, label, item_name, "＋", stop_check, interval, diff,
+            )
+        elif minus_frac:
+            ok = _click_quantity_step(
+                logger, hwnd, minus_frac, label, item_name, "－", stop_check, interval, -diff,
+            )
+        else:
+            ok = False
+        if not ok:
+            break
+        if not _sleep(QUANTITY_SETTLE_SEC, stop_check):
+            break
+        new_qty, _remain = _read_dialog_quantity(logger, hwnd, anchor, remain_text)
+        if new_qty is None:
+            new_qty, _remain = _read_dialog_quantity(logger, hwnd, anchor, remain_text)
+        logger.info(
+            "[%s] %s 数量调整第 %s 轮：目标 %s，读回 %s",
+            label, item_name, round_no, target, new_qty,
+        )
+        if new_qty is None:
+            # 读不回数字时不能拿旧值当真：置 None，调用方按默认数量保守记账
+            qty = None
+            info["qty"] = None
+            break
+        qty = new_qty
+        info["qty"] = qty
+    if qty is not None and qty > target:
+        info["mismatch"] = True
+        logger.error(
+            "[%s] %s 兑换数量读回 %s 超过目标 %s，不点确认（避免多花货币）",
+            label, item_name, qty, target,
+        )
+    return info
+
+
 def _buy_once(  # noqa: C901
     logger: logging.Logger,
     hwnd: int,
@@ -1079,6 +1513,8 @@ def _buy_once(  # noqa: C901
     标签词表）/ `confirm_texts`（按钮词表覆盖，如蓝色星原的「兑换」）/
     `quantity_max_point_frac`、`quantity_max_template` + `quantity_max_region_frac`
     （弹窗数量 MAX 按钮，蓝色星原买满用；MIN/MAX 同形，必须限定区域）/
+    `quantity_control`（弹窗只有 +/- 没有 MAX 按钮时用：按商品 count 连点加号、
+    读回数量校验后一次确认，绝区零三套月商店用，见 `_apply_quantity_control`）/
     `confirm_verify_numbers`（成交判据改用「本月限购」数字变化 +「获得物品」浮层，
     蓝原这种"兑换按钮常驻面板、成交也不消失"的商店必须开）/ `afford_gate`
     （点商品前读价格红字判买不起，见 `_afford_shortage`）等可选配置；
@@ -1090,6 +1526,10 @@ def _buy_once(  # noqa: C901
         return STOPPED
 
     step = step or {}
+    if detail_out is not None:
+        # 上一轮留下的数量记账不能串到本轮
+        detail_out.pop("bought_units", None)
+        detail_out.pop("limit_reached", None)
     min_y_ratio = step.get("confirm_min_y_ratio")
     verify = step.get("purchase_verify")
     confirm_texts = tuple(
@@ -1117,7 +1557,9 @@ def _buy_once(  # noqa: C901
     # 卡片同样要在点之前过这道闸。
     # **必须排在「买不起」之前**（2026-12-13 蓝色星原实锤）：售罄卡的价格同样是红字，
     # 先过 afford_gate 会把「本月份额已买完」误报成余额不足 → 月度标记不写、每轮重跑。
-    unlimited, sold_out_near = _read_card_badges(logger, hwnd, center)
+    unlimited, sold_out_near = _read_card_badges(
+        logger, hwnd, center, dy_range=_card_badge_dy_range(step, hwnd),
+    )
     if sold_out_near:
         logger.info('[%s] %s 卡片已标「已售罄」，本月份额买完', label, item_name)
         return SOLD_OUT
@@ -1214,6 +1656,40 @@ def _buy_once(  # noqa: C901
             if not _sleep(SETTLE_SEC, stop_check):
                 return STOPPED
 
+    # 绝区零（2027-01-01）：弹窗只有减/加号没有 MAX 按钮，按 step.quantity_control
+    # 读到「兑换数量×N / 月剩余×M」后连点加号设到 min(count, M)，读回校验过一次确认。
+    qty_info = _apply_quantity_control(logger, hwnd, step, item, label, stop_check)
+    bought_units = 1
+    limit_reached = False
+    if qty_info.get("enabled"):
+        qty_read = qty_info.get("qty")
+        target_qty = qty_info.get("target")
+        if qty_info.get("sold_out") or (qty_read is None and _dialog_is_sold_out(logger, hwnd)):
+            logger.info('[%s] %s 兑换弹窗显示已售罄/限购归零，关闭弹窗并按本月已买完处理', label, item_name)
+            _close_confirm_dialog(logger, hwnd, label, stop_check)
+            return SOLD_OUT
+        if qty_info.get("mismatch"):
+            if detail_out is not None:
+                detail_out["reason"] = (
+                    f"兑换数量读回 {qty_read} 超过目标 {target_qty}，未点确认"
+                )
+            _close_confirm_dialog(logger, hwnd, label, stop_check)
+            return QUANTITY_MISMATCH
+        if qty_read is not None and qty_read >= 1:
+            bought_units = int(qty_read)
+        if (
+            qty_info.get("limit_reached")
+            and qty_read is not None
+            and target_qty is not None
+            and qty_read == target_qty
+        ):
+            limit_reached = True
+        if target_qty is not None:
+            logger.info(
+                '[%s] %s 本次一次兑换 %s 个（目标 %s，月剩余 %s）',
+                label, item_name, bought_units, target_qty, qty_info.get("remaining"),
+            )
+
     # 成交判据换成数字（step.confirm_verify_numbers）：在**点兑换之前**读一次签名，
     # 点完对比同一个面板里的「本月限购」—— 蓝原面板常驻，按钮消失这条判据不成立。
     verify_by_numbers = bool(step.get("confirm_verify_numbers")) and verify is not None
@@ -1238,6 +1714,7 @@ def _buy_once(  # noqa: C901
             logger.warning(
                 '[%s] %s 点「兑换」后本月限购仍是 %s、也没出现「获得物品」浮层 —— 本次没成交', label, item_name, sig_before
             )
+            _close_confirm_dialog(logger, hwnd, label, stop_check)
             return CONFIRM_GONE_FAIL
         logger.info('[%s] %s 成交证据：%s', label, item_name, evidence)
         # 数字已经变了就是真成交，下面那次"前后签名一致=假成功"的复核不用再跑。
@@ -1257,7 +1734,12 @@ def _buy_once(  # noqa: C901
         if stop_check is not None and stop_check():
             return STOPPED
         if not _reward_popup_present(logger, hwnd):
+            if _dialog_is_sold_out(logger, hwnd):
+                logger.info('[%s] %s 弹窗显示已售罄/限购归零，关闭弹窗并按本月已买完处理', label, item_name)
+                _close_confirm_dialog(logger, hwnd, label, stop_check)
+                return SOLD_OUT
             logger.warning('[%s] 已点确认但弹窗未关闭（可能余额不足或界面异常）', label)
+            _close_confirm_dialog(logger, hwnd, label, stop_check)
             return CONFIRM_GONE_FAIL
         # 购买已成功：复核命中的是奖励弹窗自带的「确认」按钮（ZZZ 获得弹窗，
         # 2026-11-10 实锤）。这里若返回，浮层会盖住商店让后续商品全看不见；
@@ -1281,7 +1763,11 @@ def _buy_once(  # noqa: C901
             logger.error(
                 '[%s] %s 点完确认但购买证据未变化（%s），疑似点到弹窗标题的假成功，本次不计入已购买', label, item_name, before
             )
+            _close_confirm_dialog(logger, hwnd, label, stop_check)
             return PURCHASE_UNVERIFIED
+    if detail_out is not None:
+        detail_out["bought_units"] = bought_units
+        detail_out["limit_reached"] = limit_reached
     return BOUGHT
 
 
@@ -1314,8 +1800,74 @@ def _leave_shop_to_main(
         press_key_scancode("escape")
         if not _sleep(1.2, stop_check):
             return False
+    # 最后一次 ESC 发出后必须复查一次：弹窗+商店+手机恰好 3 层时第 3 下才回大世界
+    if _locate(hwnd, marker, scales, confidences, EXIT_CHECK_SEC, stop_check):
+        logger.info('[%s] 已退回主世界', label)
+        return True
     logger.warning('[%s] 采购完成，但按 %s 次 ESC 没确认回到主世界', label, EXIT_MAX_ESC)
     return False
+
+
+def monthly_shop_items_meta_key(flow_key: str, month_key: Optional[str] = None) -> str:
+    """当月逐项已买完台账在 WorkflowDB.task_meta 的键名。"""
+    month = month_key or time.strftime("%Y-%m")
+    return f"monthly_shop_items:{flow_key}:{month}"
+
+
+def _can_use_monthly_item_ledger(flow_key: str) -> bool:
+    """非空 flow_key 且测试进程不读写生产库时才启用当月逐项台账。"""
+    if not str(flow_key or "").strip():
+        return False
+    return not (is_test_process() and is_production_data_path(WORKFLOW_DB_PATH))
+
+
+def _load_done_monthly_items(flow_key: str, month_key: Optional[str] = None) -> Set[str]:
+    """读取本月已买完（可跨中断重跑跳过撤架失败）的 `页签/商品` 集合。"""
+    if not _can_use_monthly_item_ledger(flow_key):
+        return set()
+    try:
+        from ..storage.workflow_db import WorkflowDB
+
+        raw = WorkflowDB(str(WORKFLOW_DB_PATH)).get_task_meta(
+            monthly_shop_items_meta_key(flow_key, month_key)
+        )
+        if not raw:
+            return set()
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return {str(v) for v in parsed if str(v).strip()}
+    except Exception as exc:  # noqa: BLE001 - 台账读不到按未买处理，不放松门控
+        LOGGER.debug('[商店采购] 读取当月已购项台账失败(%s): %s', flow_key, exc)
+    return set()
+
+
+def _record_done_monthly_item(
+    flow_key: str, item_key: str, month_key: Optional[str] = None
+) -> None:
+    """把本轮明确买满/售罄的 `页签/商品` 记入当月台账（中断重跑时撤架不再判错）。"""
+    if not item_key or not _can_use_monthly_item_ledger(flow_key):
+        return
+    try:
+        from ..storage.workflow_db import WorkflowDB
+
+        db = WorkflowDB(str(WORKFLOW_DB_PATH))
+        meta_key = monthly_shop_items_meta_key(flow_key, month_key)
+        done = _load_done_monthly_items(flow_key, month_key)
+        if item_key in done:
+            return
+        done.add(item_key)
+        db.set_task_meta(meta_key, json.dumps(sorted(done), ensure_ascii=False))
+    except Exception as exc:  # noqa: BLE001 - 台账写失败不能搞崩采购流程
+        LOGGER.debug('[商店采购] 写入当月已购项台账失败(%s/%s): %s', flow_key, item_key, exc)
+
+
+def _resolve_shop_scroll_finder(step: Dict):
+    """step 开启 item_scroll_search 时懒加载翻页定位器（避免顶层循环导入）。"""
+    if not step.get("item_scroll_search"):
+        return None
+    from .monthly_exchange import _scroll_find_item
+
+    return _scroll_find_item
 
 
 def buy_shop_groups(  # noqa: C901
@@ -1326,6 +1878,7 @@ def buy_shop_groups(  # noqa: C901
     scales,
     confidences,
     stop_check: Optional[Callable[[], bool]] = None,
+    flow_key: str = "",
 ) -> Tuple[bool, str]:
     """按 shop_groups 配置执行后勤商店采购。
 
@@ -1338,6 +1891,7 @@ def buy_shop_groups(  # noqa: C901
     返回 (是否全部买够, 摘要消息)。
     """
     log_label = str(step.get("log_label") or "后勤商店").strip() or "后勤商店"
+    eff_flow_key = str(flow_key or step.get("flow_key") or "").strip()
     confirm_template = _abs_template(str(step.get("confirm_template", "") or ""))
     if not confirm_template or not os.path.isfile(confirm_template):
         return False, "确认按钮模板缺失，无法采购"
@@ -1353,6 +1907,8 @@ def buy_shop_groups(  # noqa: C901
     stopped = False
     missing_count = 0      # 页面上没看到的商品数（按"已买过"处理）
     total_items = 0        # 通过配置检查、真正参与采购的商品数
+    done_items = _load_done_monthly_items(eff_flow_key)
+    scroll_finder = _resolve_shop_scroll_finder(step)
 
     # 采购前留一张货架截图：「看不到商品算已买过」的判定要靠它事后复核
     capture_shop_evidence(logger, hwnd, flow_label=log_label, stage="采购前")
@@ -1365,6 +1921,7 @@ def buy_shop_groups(  # noqa: C901
         group_name = str(group.get("name", "未命名组") or "未命名组")
         tab_template = _abs_template(str(group.get("tab_template", "") or ""))
         tab_selected_template = _abs_template(str(group.get("tab_selected_template", "") or ""))
+        tab_confirmed = True
 
         # 1) 确认当前已在目标页签（哨站后勤：打开商店默认就在此页）
         if tab_selected_template and os.path.isfile(tab_selected_template):
@@ -1372,6 +1929,7 @@ def buy_shop_groups(  # noqa: C901
                        TAB_SELECTED_TIMEOUT_SEC, stop_check):
                 logger.info('[商店采购] %s 已在目标页签', group_name)
             else:
+                tab_confirmed = False
                 logger.warning('[商店采购] %s 未确认到选中态页签，继续尝试商品匹配', group_name)
 
         # 2) 需要时点击页签切换（协会物资）
@@ -1380,6 +1938,7 @@ def buy_shop_groups(  # noqa: C901
             if center is not None:
                 _click_window_local(hwnd, center[0], center[1], clicks=1)
                 logger.info('[商店采购] %s 已点击页签切换', group_name)
+                tab_confirmed = True
                 if not _sleep(TAB_SWITCH_SETTLE_SEC, stop_check):
                     return False, '用户停止'
             else:
@@ -1412,17 +1971,38 @@ def buy_shop_groups(  # noqa: C901
                 logger.info('[商店采购] %s/%s 无模板，使用 OCR 文字定位: %s', group_name, item_name, ocr_text)
 
             total_items += 1
+            item_key = f"{group_name}/{item_name}"
+            pre_done = tab_confirmed and item_key in done_items
+            probe_item = item
+            if pre_done and "_locate_timeout_sec" not in item:
+                probe_item = dict(item)
+                probe_item["_locate_timeout_sec"] = 2
 
             bought = 0
             reason = ""
+            item_scroll = None if pre_done else scroll_finder
             for _ in range(count):
+                buy_detail: Dict = {}
                 result = _buy_once(
-                    logger, hwnd, item, confirm_template,
+                    logger, hwnd, probe_item, confirm_template,
                     scales, confidences, stop_check,
-                    step=step,
+                    scroll_finder=item_scroll,
+                    step=step, detail_out=buy_detail,
                 )
                 if result == BOUGHT:
-                    bought += 1
+                    # 2027-01-01：数量控件一次买 N 个时 _buy_once 在 detail_out 里回报
+                    # 实际买到的个数；旧口径/未配数量控件时缺省 1，行为不变。
+                    try:
+                        units = max(1, int(buy_detail.get("bought_units") or 1))
+                    except (TypeError, ValueError):
+                        units = 1
+                    bought += units
+                    if bought >= count:
+                        break
+                    if buy_detail.get("limit_reached"):
+                        # 弹窗「月剩余」本来就少于 count：这次已把剩余买光，不再空转下一轮
+                        reason = "月度券已售罄，按本月已完成处理"
+                        break
                     continue
                 if result == STOPPED:
                     stopped = True
@@ -1440,6 +2020,9 @@ def buy_shop_groups(  # noqa: C901
                     break
                 if result == ITEM_MISSING:
                     if bought == 0:
+                        if pre_done:
+                            reason = "本月前次已买完，按已购买处理"
+                            break
                         # 2026-11-07 异环事故收口：一次都没定位到就判失败（不写月度
                         # 标记），不能把"看不到"硬说成"已购买"——布局变化时那是错的。
                         reason = "商品未在页面找到（模板/OCR 均未命中），不能按已购买处理"
@@ -1456,8 +2039,12 @@ def buy_shop_groups(  # noqa: C901
                 if result == PURCHASE_UNVERIFIED:
                     reason = "点完确认但限购/库存数字未变，疑似假成功"
                     break
+                if result == QUANTITY_MISMATCH:
+                    reason = str(buy_detail.get("reason") or "兑换数量未设到目标值，未点确认")
+                    break
 
             if bought >= count:
+                _record_done_monthly_item(eff_flow_key, item_key)
                 logger.info('[商店采购] %s/%s 完成 %s/%s', group_name, item_name, bought, count)
                 summaries.append(f"{group_name}/{item_name}: {bought}/{count}")
             else:
@@ -1469,6 +2056,8 @@ def buy_shop_groups(  # noqa: C901
                 if reason not in ALREADY_BOUGHT_REASONS:
                     # 已达上限 / 页面没看到商品 = 本月已买过，正常业务状态，不计失败
                     all_ok = False
+                elif not stopped:
+                    _record_done_monthly_item(eff_flow_key, item_key)
 
     if total_items and missing_count == total_items:
         # 整张清单一件都没看到：按口径算"本月已买完"，但留一条可排查的日志

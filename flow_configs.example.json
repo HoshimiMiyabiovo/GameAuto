@@ -1406,6 +1406,10 @@
           "以世界之名"
         ],
         "confirm_template": "assets/templates/崩铁-兑换确认.png",
+        "card_badge_dy_range_frac": [
+          -0.22,
+          -0.08
+        ],
         "exit_marker_template": "assets/templates/崩铁-主界面.png",
         "timeout_sec": 600,
         "post_delay_sec": 2.0,
@@ -1550,6 +1554,20 @@
       {
         "name": "信号残响每月兑换",
         "action": "monthly_exchange",
+        "quantity_control": {
+          "anchor_text": "兑换数量",
+          "remaining_text": "月剩余",
+          "plus_point_frac": [
+            0.6628,
+            0.6233
+          ],
+          "minus_point_frac": [
+            0.3364,
+            0.6233
+          ],
+          "click_interval_sec": 0.15
+        },
+        "_comment_quantity_control": "2027-01-01 用户反馈「绝区零商店你一个一个买啊」：兑换确认弹窗带数量滑条+减/加圆钮，弹窗默认×1，旧实现买 N 个开 N 次弹窗。现按商品 count（不超过弹窗「月剩余」）连点加号把数量设到位、OCR 读回「兑换数量×N」校验后一次确认（zzz_monthly_shop._apply_quantity_control）。比例坐标实测自 2026-11-01 实机弹窗参考图 data/artifacts/ref_zzz_signal_resonance_dialog_20261101.png（1919x1079：兑换数量×1 @952,605；加号圆钮 @1272,672；减号圆钮 @645,672；月剩余×5 @960,700），16:9 分辨率通用。读不到数量或读回失准时退回旧的一轮一个口径；读回超过目标绝不点确认（QUANTITY_MISMATCH）。未实机验证：首跑看日志「数量调整第 N 轮」与摘要「N/N」校准。",
         "purchase_verify": {
           "labels": [
             "月剩余"
@@ -1682,12 +1700,31 @@
       {
         "name": "后勤商店采购",
         "action": "zzz_shop_buy",
+        "quantity_control": {
+          "anchor_text": "兑换数量",
+          "remaining_text": "月剩余",
+          "plus_point_frac": [
+            0.6628,
+            0.6233
+          ],
+          "minus_point_frac": [
+            0.3364,
+            0.6233
+          ],
+          "click_interval_sec": 0.15
+        },
+        "_comment_quantity_control": "2027-01-01 用户反馈「绝区零商店你一个一个买啊」：兑换确认弹窗带数量滑条+减/加圆钮，弹窗默认×1，旧实现买 N 个开 N 次弹窗（音擎残芯×6/日常业绩×10 各要开 6/10 次）。现按商品 count（不超过弹窗「月剩余」）连点加号把数量设到位、OCR 读回「兑换数量×N」校验后一次确认（zzz_monthly_shop._apply_quantity_control）。比例坐标实测自 2026-11-01 实机弹窗参考图 data/artifacts/ref_zzz_signal_resonance_dialog_20261101.png（1919x1079：兑换数量×1 @952,605；加号圆钮 @1272,672；减号圆钮 @645,672；月剩余×5 @960,700），16:9 分辨率通用。读不到数量或读回失准时退回旧的一轮一个口径；读回超过目标绝不点确认（QUANTITY_MISMATCH）。未实机验证：首跑看日志「数量调整第 N 轮」与摘要「N/N」校准。",
         "purchase_verify": {
           "labels": [
             "月剩余"
           ]
         },
         "confirm_template": "assets/templates\\绝区零-商店-确认.png",
+        "card_badge_dy_range_frac": [
+          0.02,
+          0.34
+        ],
+        "item_scroll_search": true,
         "timeout_sec": 1800,
         "post_delay_sec": 3.0,
         "on_fail": "fail",
@@ -1700,16 +1737,19 @@
               {
                 "name": "音擎残芯",
                 "template": "assets/templates\\绝区零-商店-音擎残芯.png",
+                "ocr_text": "音擎残芯",
                 "count": 6
               },
               {
                 "name": "原装母带",
                 "template": "assets/templates\\绝区零-商店-原装母带.png",
+                "ocr_text": "原装母带",
                 "count": 2
               },
               {
                 "name": "日常业绩",
                 "template": "assets/templates\\绝区零-商店-日常业绩.png",
+                "ocr_text": "日常业绩",
                 "count": 10
               }
             ]
@@ -1721,16 +1761,19 @@
               {
                 "name": "调律校音器",
                 "template": "assets/templates\\绝区零-商店-调律校音器.png",
+                "ocr_text": "调律校音器",
                 "count": 1
               },
               {
                 "name": "仓鼠笼访问器",
                 "template": "assets/templates\\绝区零-商店-仓鼠笼访问器.png",
+                "ocr_text": "访问器",
                 "count": 1
               },
               {
                 "name": "日常业绩",
                 "template": "assets/templates\\绝区零-商店-日常业绩.png",
+                "ocr_text": "日常业绩",
                 "count": 10
               }
             ]
@@ -1837,6 +1880,20 @@
       {
         "name": "邦布币每月兑换",
         "action": "monthly_exchange",
+        "quantity_control": {
+          "anchor_text": "兑换数量",
+          "remaining_text": "月剩余",
+          "plus_point_frac": [
+            0.6628,
+            0.6233
+          ],
+          "minus_point_frac": [
+            0.3364,
+            0.6233
+          ],
+          "click_interval_sec": 0.15
+        },
+        "_comment_quantity_control": "2027-01-01 用户反馈「绝区零商店你一个一个买啊」：兑换确认弹窗带数量滑条+减/加圆钮，弹窗默认×1，旧实现买邦布券×5 开 5 次弹窗。现按商品 count（不超过弹窗「月剩余」）连点加号把数量设到位、OCR 读回「兑换数量×N」校验后一次确认（zzz_monthly_shop._apply_quantity_control）。比例坐标实测自 2026-11-01 实机弹窗参考图 data/artifacts/ref_zzz_signal_resonance_dialog_20261101.png（1919x1079：兑换数量×1 @952,605；加号圆钮 @1272,672；减号圆钮 @645,672；月剩余×5 @960,700），16:9 分辨率通用。读不到数量或读回失准时退回旧的一轮一个口径；读回超过目标绝不点确认（QUANTITY_MISMATCH）。未实机验证：首跑看日志「数量调整第 N 轮」与摘要「N/N」校准。",
         "purchase_verify": {
           "labels": [
             "月剩余"

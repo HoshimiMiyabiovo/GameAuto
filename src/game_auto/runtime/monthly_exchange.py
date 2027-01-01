@@ -52,6 +52,7 @@ from .zzz_monthly_shop import (
     NON_MONTHLY_CARD,
     NOT_FULL,
     PURCHASE_UNVERIFIED,
+    QUANTITY_MISMATCH,
     REWARD_POPUP_STUCK,
     SOLD_OUT,
     STOPPED,
@@ -1341,7 +1342,13 @@ def _buy_items(  # noqa: C901
             if result != STOPPED:
                 _close_item_panel(logger, hwnd, step, label, stop_check)
             if result == BOUGHT:
-                bought += 1
+                # 2027-01-01：step.quantity_control 一次买 N 个时，_buy_once 在
+                # detail_out 里回报本次实际买到的个数；旧口径缺省 1，行为不变。
+                try:
+                    units = max(1, int(detail.get("bought_units") or 1))
+                except (TypeError, ValueError):
+                    units = 1
+                bought += units
                 if max_mode:
                     # 买满模式：重新定位卡片并读「本月限购」剩余数，>0 继续买。
                     # 读不到（卡片消失/角标隐藏/OCR 失败）按买满收口，避免无限重买。
@@ -1357,6 +1364,13 @@ def _buy_items(  # noqa: C901
                     if remain is None or remain <= 0:
                         break
                     logger.info('[%s] %s 还剩 %s 个，继续兑换', label, name, remain)
+                    continue
+                if bought >= count:
+                    break
+                if detail.get("limit_reached"):
+                    # 弹窗「月剩余」本来就少于 count：这次已把剩余买光，不再空转下一轮
+                    reason = "月度券已售罄，按本月已完成处理"
+                    break
                 continue
             if result == STOPPED:
                 return False, summaries + [f"{name}: 用户停止"]
@@ -1398,6 +1412,9 @@ def _buy_items(  # noqa: C901
                 break
             if result == PURCHASE_UNVERIFIED:
                 reason = "点完确认但限购/库存数字未变，疑似假成功"
+                break
+            if result == QUANTITY_MISMATCH:
+                reason = detail.get("reason") or "兑换数量未设到目标值，未点确认"
                 break
             if result == SOLD_OUT:
                 # 2026-12-13 蓝原实锤：卡片自己挂着「已售罄」= 本月份额买完（含手动买完），
