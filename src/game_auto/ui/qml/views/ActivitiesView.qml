@@ -40,7 +40,8 @@ Item {
             end: act.end || "",
             context: act.context || "",
             stage_label: act.stage_label || "",
-            is_ignored: !!act.is_ignored
+            is_ignored: !!act.is_ignored,
+            end_estimated: !!act.end_estimated
         }]
     }
 
@@ -66,7 +67,7 @@ Item {
         }
     }
 
-    readonly property var knownGameOrder: ["原神", "崩坏：星穹铁道", "绝区零", "无限暖暖", "终末地", "异环", "鸣潮"]
+    readonly property var knownGameOrder: ["原神", "崩坏：星穹铁道", "绝区零", "无限暖暖", "终末地", "异环", "鸣潮", "蓝色星原：旅谣", "白银之城"]
     readonly property bool hasActiveFilter: root.urgencyFilter !== "all"
                                          || root.gameFilter !== "all"
                                          || root.searchQuery.trim() !== ""
@@ -142,17 +143,29 @@ Item {
         return "muted"
     }
 
+    // 同一篇公告按 [活动名] 拆出的条目：活动名放最前（列表标题会右侧省略），后面跟公告标题
+    function activityTitle(item) {
+        if (!item) return ""
+        var name = String(item.activity_name || "")
+        var title = String(item.title || "")
+        if (!name) return title
+        return title ? (name + " · " + title) : name
+    }
+
     function friendlySource(act) {
         if (!act) return "官方公告"
         if (act.source_label) return String(act.source_label)
         var s = String(act.source || "")
         if (s === "miyoushe") return "米游社官方公告"
         if (s === "nikki_official") return "无限暖暖官网"
+        if (s === "nikki_official_ocr") return "无限暖暖官网（长图识别）"
         if (s === "endfield_official") return "终末地官网"
         if (s === "tajiduo_official") return "塔吉多官方社区"
         if (s === "tajiduo_calendar") return "塔吉多活动日历"
         if (s === "wuwa_cms") return "鸣潮官网"
         if (s === "wuwa_cms_ocr") return "鸣潮官网（长图识别）"
+        if (s === "azur_promilia_official") return "蓝色星原官方公告"
+        if (s === "silver_palace_official") return "白银之城官网"
         return s || "官方公告"
     }
 
@@ -186,6 +199,8 @@ Item {
         if (g === "终末地") return "明日方舟 终末地 endfield zmd"
         if (g === "异环") return "nte yh"
         if (g === "鸣潮") return "ww wuwa mc"
+        if (g === "蓝色星原：旅谣") return "蓝色星原 蓝原 azur promilia ok-ap"
+        if (g === "白银之城") return "白银之城 白银 silver palace sp ok-sp"
         return ""
     }
 
@@ -196,6 +211,7 @@ Item {
         var haystack = (
             game + "\n" +
             gameSearchAliases(game) + "\n" +
+            String(item.activity_name || "") + "\n" +
             String(item.title || "") + "\n" +
             String(item.context || "")
         ).toLowerCase()
@@ -956,7 +972,7 @@ Item {
 
                                     HusText {
                                         Layout.fillWidth: true
-                                        text: actListItem.modelData.title || ""
+                                        text: root.activityTitle(actListItem.modelData)
                                         font.pixelSize: root.fsPx(12)
                                         font.bold: actListItem.isSelected
                                         color: actListItem.isSelected ? Theme.accentStrong : Theme.text
@@ -980,7 +996,10 @@ Item {
                                         text: (actListItem.modelData.game || "游戏")
                                               + (actListItem.modelData.is_community ? " · 社区" : "")
                                               + (actListItem.modelData.is_noise ? " · 宣发/礼包" : "")
-                                              + (actListItem.modelData.end ? (" · " + String(actListItem.modelData.end).slice(5)) : "")
+                                              + (actListItem.modelData.end
+                                                 ? (" · " + String(actListItem.modelData.end).slice(5)
+                                                    + (actListItem.modelData.end_estimated ? "（预计）" : ""))
+                                                 : "")
                                         font.pixelSize: 11
                                         color: Theme.textTertiary
                                         elide: Text.ElideRight
@@ -1081,6 +1100,9 @@ Item {
                 readonly property string effStart: stg.start || act.start || ""
                 readonly property string effKey: stg.key || act.key || ""
                 readonly property string effContext: stg.context || act.context || ""
+                // 终末地「版本更新维护前」在没有官方日期时按历次更新均值估算（43 天）
+                readonly property bool effEstimated: stg.end_estimated !== undefined
+                                                     ? !!stg.end_estimated : !!act.end_estimated
                 readonly property var rem: isIgnored ? { text: "已处理", level: 0 } : root.remainingLabel(effEnd)
 
                 ScrollView {
@@ -1133,7 +1155,7 @@ Item {
 
                                     HusText {
                                         Layout.fillWidth: true
-                                        text: activityDetailPanel.act.title || ""
+                                        text: root.activityTitle(activityDetailPanel.act)
                                         font.pixelSize: root.fsPx(17)
                                         font.bold: true
                                         color: Theme.text
@@ -1156,6 +1178,7 @@ Item {
                                         StatusPill {
                                             visible: !activityDetailPanel.isIgnored && !!activityDetailPanel.effEnd
                                             text: "截止 " + String(activityDetailPanel.effEnd).slice(5)
+                                                  + (activityDetailPanel.effEstimated ? "（预计）" : "")
                                             tone: root.levelTone(activityDetailPanel.rem.level)
                                             showDot: true
                                         }
@@ -1260,13 +1283,25 @@ Item {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 2
-                                    HusText { text: "截止时间"; font.pixelSize: 11; color: Theme.textTertiary }
+                                    HusText {
+                                        text: activityDetailPanel.effEstimated ? "截止时间（预计）" : "截止时间"
+                                        font.pixelSize: 11
+                                        color: Theme.textTertiary
+                                    }
                                     HusText {
                                         Layout.fillWidth: true
                                         text: activityDetailPanel.effEnd || "未知"
                                         font.pixelSize: root.fsPx(12)
                                         font.bold: true
                                         color: activityDetailPanel.rem.level === 3 ? Theme.danger : Theme.text
+                                        elide: Text.ElideRight
+                                    }
+                                    HusText {
+                                        visible: activityDetailPanel.effEstimated
+                                        Layout.fillWidth: true
+                                        text: "版本更新维护前（预计）"
+                                        font.pixelSize: 10
+                                        color: Theme.textTertiary
                                         elide: Text.ElideRight
                                     }
                                 }
@@ -1379,6 +1414,7 @@ Item {
                                                 Layout.fillWidth: true
                                                 text: (modelData.start ? (modelData.start + " ~ ") : "版本更新后 ~ ")
                                                       + (modelData.end || "未知")
+                                                      + (modelData.end_estimated ? "（预计）" : "")
                                                 font.pixelSize: 11
                                                 color: Theme.textSecondary
                                                 elide: Text.ElideRight

@@ -191,7 +191,9 @@ Item {
                                 }
 
                                 HusText {
-                                    text: rowCard.modelData.title || ""
+                                    text: (rowCard.modelData.activity_name
+                                           ? (String(rowCard.modelData.activity_name) + " · ") : "")
+                                          + (rowCard.modelData.title || "")
                                     font.pixelSize: root.fsPx(13)
                                     font.bold: true
                                     color: Theme.text

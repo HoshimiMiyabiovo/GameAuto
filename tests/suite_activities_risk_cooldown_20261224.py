@@ -97,11 +97,16 @@ def main():
          mock.patch.object(ga, "fetch_miyousho_game") as m_miy, \
          mock.patch.object(ga, "fetch_nikki") as m_nikki, \
          mock.patch.object(ga, "fetch_wuwa") as m_wuwa, \
+         mock.patch.object(ga, "fetch_azur_promilia") as m_azur, \
+         mock.patch.object(ga, "fetch_silver_palace") as m_sp, \
          mock.patch.object(ga.time, "sleep"):
         cooled = ga.fetch_all(force=True, today=today)
     check("冷却期内不发米游社请求", m_miy.call_count == 0, f"got {m_miy.call_count}")
-    check("冷却期内整体不发请求", m_nikki.call_count == 0 and m_wuwa.call_count == 0,
-          f"nikki={m_nikki.call_count} wuwa={m_wuwa.call_count}")
+    check("冷却期内整体不发请求",
+          m_nikki.call_count == 0 and m_wuwa.call_count == 0
+          and m_azur.call_count == 0 and m_sp.call_count == 0,
+          f"nikki={m_nikki.call_count} wuwa={m_wuwa.call_count} "
+          f"azur={m_azur.call_count} sp={m_sp.call_count}")
     check("冷却期内返回缓存原文",
           [a["title"] for a in cooled["activities"]] == ["冷却前抓到的活动"])
     check("冷却期内不改写缓存 fetched_at",
@@ -118,6 +123,8 @@ def main():
          mock.patch.object(ga, "fetch_endfield", return_value=[]), \
          mock.patch.object(ga, "fetch_nte", return_value=[]), \
          mock.patch.object(ga, "fetch_wuwa", return_value=[]), \
+         mock.patch.object(ga, "fetch_azur_promilia", return_value=[]), \
+         mock.patch.object(ga, "fetch_silver_palace", return_value=[]), \
          mock.patch.object(ga.time, "sleep"):
         doc4 = ga.fetch_all(force=True, today=today)
     check("冷却到期后恢复三款米哈游抓取", m_miy2.call_count == 3, f"got {m_miy2.call_count}")
@@ -134,6 +141,8 @@ def main():
          mock.patch.object(ga, "fetch_endfield", return_value=[]), \
          mock.patch.object(ga, "fetch_nte", return_value=[]), \
          mock.patch.object(ga, "fetch_wuwa", return_value=[]), \
+         mock.patch.object(ga, "fetch_azur_promilia", return_value=[]), \
+         mock.patch.object(ga, "fetch_silver_palace", return_value=[]), \
          mock.patch.object(ga.time, "sleep"):
         doc5 = ga.fetch_all(force=True, today=today)
     expected_until = ga._iso(today + timedelta(hours=2))
@@ -150,10 +159,15 @@ def main():
     with mock.patch.object(ga, "GAME_ACTIVITIES_CACHE", cache_path), \
          mock.patch.object(ga, "fetch_miyousho_game") as m_after, \
          mock.patch.object(ga, "fetch_nikki") as m_after_nikki, \
+         mock.patch.object(ga, "fetch_azur_promilia") as m_after_azur, \
+         mock.patch.object(ga, "fetch_silver_palace") as m_after_sp, \
          mock.patch.object(ga.time, "sleep"):
         doc5b = ga.fetch_all(force=True, today=today + timedelta(minutes=30))
-    check("冷却期内下一轮零请求", m_after.call_count == 0 and m_after_nikki.call_count == 0,
-          f"miy={m_after.call_count} nikki={m_after_nikki.call_count}")
+    check("冷却期内下一轮零请求",
+          m_after.call_count == 0 and m_after_nikki.call_count == 0
+          and m_after_azur.call_count == 0 and m_after_sp.call_count == 0,
+          f"miy={m_after.call_count} nikki={m_after_nikki.call_count} "
+          f"azur={m_after_azur.call_count} sp={m_after_sp.call_count}")
     check("冷却期内下一轮沿用缓存", doc5b.get(ga.COOLDOWN_UNTIL_KEY) == expected_until)
 
     # ── 6) 增量复用：同标题+摘要不重复抓正文，标题变化才重抓 ──
@@ -264,6 +278,8 @@ def main():
          mock.patch.object(ga, "fetch_endfield", return_value=[]), \
          mock.patch.object(ga, "fetch_nte", return_value=[]), \
          mock.patch.object(ga, "fetch_wuwa", return_value=[]), \
+         mock.patch.object(ga, "fetch_azur_promilia", return_value=[]), \
+         mock.patch.object(ga, "fetch_silver_palace", return_value=[]), \
          mock.patch.object(ga.time, "sleep"):
         ga.fetch_all(force=True, today=today)
     check("5 参数打桩仍可用", m_sig.call_count == 3, f"got {m_sig.call_count}")
@@ -282,6 +298,8 @@ def main():
             "终末地": "ok",
             "异环": "ok",
             "鸣潮": "ok",
+            "蓝色星原：旅谣": "ok",
+            "白银之城": "ok",
         },
         "activities": [{
             "game": "原神", "title": "原神既有活动", "source": "miyoushe",
@@ -304,12 +322,15 @@ def main():
          mock.patch.object(ga, "fetch_endfield", return_value=[]) as m_e10, \
          mock.patch.object(ga, "fetch_nte", return_value=[]) as m_t10, \
          mock.patch.object(ga, "fetch_wuwa", return_value=[]) as m_w10, \
+         mock.patch.object(ga, "fetch_azur_promilia", return_value=[]) as m_a10, \
+         mock.patch.object(ga, "fetch_silver_palace", return_value=[]) as m_s10, \
          mock.patch.object(ga.time, "sleep"):
         doc10 = ga.fetch_all(force=True, today=today, skip_fresh_games=True)
     check("仅抓取绝区零", called_games == ["绝区零"], f"got {called_games}")
     check("其余新鲜源均跳过",
           m_n10.call_count == 0 and m_e10.call_count == 0
-          and m_t10.call_count == 0 and m_w10.call_count == 0)
+          and m_t10.call_count == 0 and m_w10.call_count == 0
+          and m_a10.call_count == 0 and m_s10.call_count == 0)
     check("跳过源保持 ok 不误标红",
           doc10["sources"].get("原神") == "ok" and doc10["sources"].get("崩坏：星穹铁道") == "ok")
     check("绝区零更新为 ok 且写入成功时间",
@@ -326,9 +347,13 @@ def main():
     with mock.patch.object(ga, "GAME_ACTIVITIES_CACHE", cache_path), \
          mock.patch.object(ga, "fetch_miyousho_game") as m_m11, \
          mock.patch.object(ga, "fetch_nikki") as m_n11, \
+         mock.patch.object(ga, "fetch_azur_promilia") as m_a11, \
+         mock.patch.object(ga, "fetch_silver_palace") as m_s11, \
          mock.patch.object(ga.time, "sleep"):
         doc11 = ga.fetch_all(force=True, today=today + timedelta(hours=1), skip_fresh_games=True)
-    check("全部新鲜时零请求", m_m11.call_count == 0 and m_n11.call_count == 0)
+    check("全部新鲜时零请求",
+          m_m11.call_count == 0 and m_n11.call_count == 0 and m_a11.call_count == 0
+          and m_s11.call_count == 0)
     check("全部新鲜时不改写 fetched_at", doc11.get("fetched_at") == ga._iso(today))
 
     # ── 12) 米游社动态优先级排序：最久未成功/从未成功排最前 ──
@@ -352,6 +377,8 @@ def main():
          mock.patch.object(ga, "fetch_endfield", return_value=[]), \
          mock.patch.object(ga, "fetch_nte", return_value=[]), \
          mock.patch.object(ga, "fetch_wuwa", return_value=[]), \
+         mock.patch.object(ga, "fetch_azur_promilia", return_value=[]), \
+         mock.patch.object(ga, "fetch_silver_palace", return_value=[]), \
          mock.patch.object(ga.time, "sleep"):
         ga.fetch_all(force=True, today=today, skip_fresh_games=True)
     check("最久未成功者排最前",
@@ -443,6 +470,8 @@ def main():
          mock.patch.object(ga, "fetch_endfield", return_value=[]), \
          mock.patch.object(ga, "fetch_nte", return_value=[]), \
          mock.patch.object(ga, "fetch_wuwa", return_value=[]), \
+         mock.patch.object(ga, "fetch_azur_promilia", return_value=[]), \
+         mock.patch.object(ga, "fetch_silver_palace", return_value=[]), \
          mock.patch.object(ga.time, "sleep", side_effect=lambda s: sleeps14.append(s)):
         ga.fetch_all(force=True, today=today)
     check("跨游戏累计满 20 条插入 1 次长暂停",

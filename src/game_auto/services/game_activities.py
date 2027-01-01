@@ -4,14 +4,21 @@
 数据流：
     fetch_all(force) ── 各游戏 fetcher（独立 try，失败不影响其他游戏）
         ├─ 米哈游三款：米游社版区公告列表（翻页）→ getPostFull 正文 → 正则提取时间区间
-        ├─ 无限暖暖：官网 /api/news 列表 → SSR 详情页正文 → 正则提取
+        ├─ 无限暖暖：官网 /api/news 列表 → SSR 详情页正文 → 正则提取；
+        │   正文没有日期（3.1 起活动说明把时间写进长图）时对内容图走 RapidOCR 兜底
         ├─ 终末地：鹰角 bulletin 列表 → /api/bulletin/{cid} 详情正文 → 正则提取
         │   （详情拉取失败时回退列表 brief 摘要，能提多少算多少）
         ├─ 异环：塔吉多社区官方账号流（免登录，正文全文内嵌）→ 正则提取
         │   ＋ 版本活动日历海报（services/nte_calendar.py：OCR 海报 → 精确区间，
         │     补公告流漏掉的无公告活动）
-        └─ 鸣潮：库洛官网 CMS（内容说明/活动开启）→ 文字正则提取，
-           文字命不中的长图走 RapidOCR（CPU）兜底（services/announcement_ocr.py）
+        ├─ 鸣潮：库洛官网 CMS（内容说明/活动开启）→ 文字正则提取，
+        │   文字命不中的长图走 RapidOCR（CPU）兜底（services/announcement_ocr.py）
+        ├─ 蓝色星原：蛮啾客户端内置公告接口（/version/client/v1_0/announce，
+        │   client_sign=sha256(请求体JSON+launchSecret)，固定参数组）→ 取活动
+        │   tab 的公告正文静态 HTML（patch CDN）→ 文本正则提取
+        └─ 白银之城：乐元素官网 CMS（/server/index.php 免登录：
+            /home/news_list?lang=zh-cn&type=events → /home/news_detail 正文 HTML）
+            → 文本正则提取；列表按 publish_date 过滤 45 天外旧公告
     → 聚合（只保留截止时间在今天及以后的条目）→ data/cache/game_activities.json
 
 不变量与坑（2026-12-05 实测，别重复踩）：
@@ -35,8 +42,17 @@
 - 终末地 bulletin 列表的 brief 只有约 100 字且在句中截断，时间对常被截掉右半边
   （2026-12-31 实测），不能当正文用；详情正文要从 /api/bulletin/{cid} 单独取
   （data.data 是富文本 HTML）。详情失败才回退 brief，仍解析不出的条目丢弃——
-  宁缺毋滥（定案口径：数据缺乏可靠依据宁可不做）。正文里「X - 版本更新维护前」
-  这类相对截止时间目前没有可靠维护时刻可换算，同样跳过。
+  宁缺毋滥（定案口径：数据缺乏可靠依据宁可不做）。
+- 终末地的活动时间大量写成「<日期时间> - 版本更新维护前」（2027-01-01 实测
+  当前版本在跑的分拣/寻访/赛季活动全被漏掉）：先把窗内正文收齐（带发布日期），
+  抽出公告里全部维护开始时刻与版本开启日，逐条按发布日定相对截止——发布日之后
+  有公告的维护时刻取最近一个（精确），否则取研发通讯的版本开启日（当日 04:00
+  保守），都没有时按「本版本维护日 + 43 天」估算并标 end_estimated（官方
+  2026-03-12~2027-01-07 七段间隔 36~49 天、均值 43 天；版本开启后 32~38 天
+  内通常没有下个版本公告，用户 2027-01-01 确认接受 ±1 周误差的估算兜底，
+  界面标「版本更新维护前（预计）」，官方公告出来后自动改用确切日期）。
+  标注「发放时间」的邮件发放窗口（如感恩答谢邮件 12/12~12/14 实际发完、却写
+  「- 版本更新维护前」）不是活动，即使相对截止可换算也一律跳过。
 - 鸣潮/绝区零大量公告正文是长图，文字提取天然拿不到；OCR 兜底是后续独立
   增量（详见 docs/changelog 2026-12-05），本模块不掺图片逻辑。
 - 异环公告主阵地是塔吉多社区而不是官网：官网 gameevent 频道只有线下/
@@ -46,6 +62,13 @@
 - 鸣潮 CMS（库洛 CDN）免登录无风控：「X.X版本内容说明」正文是整版本
   活动时间表（实测 7~17 个时间对，主要数据源）；「全平台活动开启」
   正文只有一张长图 → RapidOCR（CPU）兜底，详见 fetch_wuwa 注释。
+- 蓝色星原公告接口靠客户端签名（client_sign=sha256(请求体原文+launchSecret)）
+  与固定参数组（zoneId=22/serverId=3/channel=C000/buildPipe=1/subChannel=SC000）；
+  实测空 subChannel 少 2 条资讯、换 serverId/channel 返回空 data（2027-01-01）。
+  正文时间常带「（UTC+8）」时区注记（括号里含数字，_PAIR_SLASH 的注记分组不认），
+  解析前必须先剥掉；「开服后/版本维护后」起点由 [^0-9]{0,6} 吃掉、起点落当日
+  00:00（不是真实开服/维护时刻）；「商店上新说明」只有折扣/在售时间，按标题跳过；
+  接口字段 endTime 与正文截止并不总是同一口径，起止一律以正文「活动时间」为准。
 """
 
 import contextlib
@@ -74,8 +97,9 @@ from .file_ownership import ensure_owner_full_control
 
 logger = logging.getLogger("GameAutomation.GameActivities")
 
-# 缓存新鲜窗口：6 小时内直接用缓存，不重复抓（活动数据一天变一次足够）
-CACHE_FRESH_HOURS = 6
+# 缓存新鲜窗口（小时）：48h 内直接用缓存不重复抓（活动周期以周计，6h 太短；
+# 也作为非米游社来源的逐游戏新鲜期，米游社三款另按 MIYOUSHO_GAME_FRESH_HOURS）
+CACHE_FRESH_HOURS = 48
 # 米游社正文请求间隔（秒）：0.22s 在 30+ 连发后触发 429；0.75s 仍会在
 # "每天两轮全量抓取"的节奏下被 IP 级 1034 盯上（2026-12-24 复盘），
 # 放缓到 1.5~2s 区间取 1.75
@@ -192,31 +216,53 @@ def _get_client() -> httpx.Client:
 _PAIR_SLASH = re.compile(
     r"(\d{4})[/.\-年](\d{1,2})[/.\-月](\d{1,2})日?\s*"
     r"(?:(\d{1,2}):(\d{2})(?::\d{2})?)?"
-    r"(?:\s*[（(][^0-9（()）]{1,12}[）)])?\s*[^0-9]{0,6}[-~～至到]\s*"
+    r"(?:\s*[（(][^0-9（()）]{1,12}[）)])?\s*[^0-9]{0,6}[-~～至到—–]\s*"
     r"(\d{4})[/.\-年](\d{1,2})[/.\-月](\d{1,2})日?\s*(\d{1,2}):(\d{2})"
 )
 # 「12月5日 10:00 - 12月25日 23:59」（不带年份，跨年按候选年推断；起点允许带秒）
 _PAIR_CN = re.compile(
-    r"(\d{1,2})月(\d{1,2})日\s*(?:(\d{1,2}):(\d{2})(?::\d{2})?)?\s*[^0-9]{0,4}[-~～至到]\s*"
+    r"(\d{1,2})月(\d{1,2})日\s*(?:(\d{1,2}):(\d{2})(?::\d{2})?)?\s*[^0-9]{0,4}[-~～至到—–]\s*"
     r"(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d{2})"
 )
 # 「11月12日～12月21日」（无年份无时刻，鸣潮全平台活动长图 OCR 实测写法）：
 # 起止都只到日粒度，截止按活动惯例取 23:59；终点「日」后禁止数字/「时」防吃下一字段
 _PAIR_CN_LOOSE = re.compile(
-    r"(\d{1,2})月(\d{1,2})日\s*[-~～至到]\s*(\d{1,2})月(\d{1,2})日(?![\d时])"
+    r"(\d{1,2})月(\d{1,2})日\s*[-~～至到—–]\s*(\d{1,2})月(\d{1,2})日(?![\d时])"
 )
-# 「3.4版本更新后 ~ 2027/01/12 03:59」：起点是版本描述（可含版本号数字），只取右侧截止
+# 「3.4版本更新后 ~ 2027/01/12 03:59」「服务器开放后 ~ 2027年1月4日 11:59:59」
+# 「1.0版本更新后 ~ 2027年1月25日5:59:59（UTC+8）」：起点是版本/开服描述
+# （可含版本号数字），只取右侧截止；不吞「开服后」——带前置日期的
+# 「2026年11月26日 开服后 - …」由 _PAIR_SLASH 处理，重复匹配会多出一条空起点条目
 _PAIR_OPEN_END = re.compile(
-    r".{0,15}版本更新[后後]\s*[^0-9]{0,4}[-~～至到]\s*"
+    r".{0,15}(?:版本更新|版本开启|服务器开放)[后後]\s*[^0-9]{0,4}[-~～至到—–]\s*"
     r"(\d{4})[/\.\-年](\d{1,2})[/\.\-月](\d{1,2})日?\s*(\d{1,2}):(\d{2})"
 )
+# 终末地「2026/12/16 12:00（服务器时间） - 版本更新维护前」：截止是相对表述，
+# 需要外部给出下一次版本更新时刻（relative_end）才能换算成具体日期；
+# 日期/括号注记/分隔符写法和 _PAIR_SLASH 对齐
+_PAIR_REL_END = re.compile(
+    r"(\d{4})[/.\-年](\d{1,2})[/.\-月](\d{1,2})日?\s*"
+    r"(?:(\d{1,2}):(\d{2}))?"
+    r"(?:\s*[（(][^0-9（()）]{1,12}[）)])?\s*"
+    r"[-~～至到—–]\s*(?:下次)?版本更新维护前"
+)
+# 「发放时间：<日期> - 版本更新维护前」是邮件发放窗口而不是活动（实际邮件
+# 可能几天内就发完，如感恩答谢 12/12~12/14），命中该标签的相对截止跳过
+_REL_END_SKIP_LABEL = "发放时间"
+_REL_END_LABEL_WINDOW = 16
 
 
-def _parse_time_pairs(text: str, today: datetime) -> List[Dict[str, Any]]:  # noqa: C901
+def _parse_time_pairs(text: str, today: datetime,  # noqa: C901
+                      relative_end: Optional[datetime] = None,
+                      relative_estimated: bool = False) -> List[Dict[str, Any]]:
     """从纯文本提取时间区间。
 
     返回 [{"start": datetime|None, "end": datetime, "raw": str, "pos": int}]。
     区间跨度超过 400 天视为误匹配丢弃（公告不会有活动开一整年多）。
+    `relative_end` 是「版本更新维护前」的换算截止（官方公布的维护时刻/版本开启日，
+    或按平均版本周期估算的兜底日期）：给出时才解析这类相对截止；None 时维持
+    旧口径直接跳过。`relative_estimated=True` 时相对条目带 estimated=True，
+    供上层写 end_estimated 标记并在界面标注「预计」。
     """
     out: List[Dict[str, Any]] = []
 
@@ -257,6 +303,12 @@ def _parse_time_pairs(text: str, today: datetime) -> List[Dict[str, Any]]:  # no
             out.append({"start": s, "end": e, "raw": m.group(0), "pos": m.start()})
 
     for m in _PAIR_OPEN_END.finditer(text):
+        # 「2026年12月16日版本更新后 — 2027年1月6日03:49」带前置日期时交给
+        # _PAIR_SLASH 出带起点条目，这里跳过避免重复补一条空起点条目
+        prefix = re.split(r"版本更新|版本开启|服务器开放", m.group(0), maxsplit=1)[0]
+        if re.search(r"\d{4}\s*[/.\-年]\s*\d{1,2}\s*[/.\-月]\s*\d{1,2}",
+                     prefix):
+            continue
         try:
             end = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
                            int(m.group(4)), int(m.group(5)))
@@ -292,6 +344,22 @@ def _parse_time_pairs(text: str, today: datetime) -> List[Dict[str, Any]]:  # no
         if (e - s).total_seconds() < 200 * 86400:
             out.append({"start": s, "end": e, "raw": m.group(0), "pos": m.start()})
 
+    if relative_end is not None:
+        for m in _PAIR_REL_END.finditer(text):
+            prefix = text[max(0, m.start() - _REL_END_LABEL_WINDOW):m.start()]
+            if _REL_END_SKIP_LABEL in prefix:
+                continue
+            try:
+                start = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                                 int(m.group(4)) if m.group(4) else 0,
+                                 int(m.group(5)) if m.group(5) else 0)
+            except ValueError:
+                continue
+            if start <= relative_end and (relative_end - start).total_seconds() < 400 * 86400:
+                out.append({"start": start, "end": relative_end,
+                            "raw": m.group(0), "pos": m.start(),
+                            "estimated": bool(relative_estimated)})
+
     return out
 
 
@@ -313,6 +381,10 @@ _SENTENCE_END_CHARS = frozenset("。！？；")
 _EXCERPT_BEFORE_MAX = 140
 _EXCERPT_AFTER_MAX = 200
 _EXCERPT_TOTAL_MAX = 320
+# 鸣潮「活动块 + 时间行」式向前回溯上限（活动说明一般百余字）
+_EXCERPT_PRECEDING_MAX = 260
+_WUWA_ACT_HEADING_RE = re.compile(r"(?m)^\s*\[([^\[\]\n]{2,20})\]\s*[^\n]{0,10}活动")
+_WUWA_ACT_INLINE_RE = re.compile(r"\[([^\[\]\n]{2,20})\][^\n]{0,8}活动")
 
 
 def _clean_excerpt_text(raw: str) -> str:
@@ -387,21 +459,96 @@ def _extract_excerpt(text: str, pos: int, raw_len: int) -> str:
     return excerpt
 
 
-def _extract_future(text: str, today: datetime) -> List[Dict[str, Any]]:
-    """提取截止在今天及以后的时间区间，去重并附干净断句上下文。"""
-    seen: Dict[str, Dict[str, Any]] = {}
-    for item in _parse_time_pairs(text, today):
-        seen.setdefault(item["raw"], item)
-    out = []
-    for item in seen.values():
-        if item["end"] >= today:
+def _extract_excerpt_preceding(text: str, pos: int, raw_len: int) -> str:
+    """鸣潮公告版式摘录：时间行写在活动块（[活动名]+说明）之后，取之前那块。
+
+    仅当时间所在行以分节标记（「✦活动时间：」这类）开头时生效，其余版式退回
+    `_extract_excerpt`。往回收集到上一个分节行 / 【小节】 / 空行为止，摘录即
+    「[活动名] 分类活动 + 说明 + ✦活动时间：...」，不再串进下一个活动。
+    """
+    n = len(text)
+    if n == 0:
+        return ""
+    line_start = text.rfind("\n", 0, pos) + 1
+    if not _SECTION_MARK_RE.match(text[line_start:line_start + 1]):
+        return _extract_excerpt(text, pos, raw_len)
+    nl = text.find("\n", pos + raw_len)
+    line_end = n if nl < 0 else nl
+    block_start = line_start
+    cursor = line_start
+    floor = max(0, line_start - _EXCERPT_PRECEDING_MAX)
+    while cursor > floor:
+        prev_nl = text.rfind("\n", 0, cursor - 1)
+        prev_start = 0 if prev_nl < 0 else prev_nl + 1
+        if prev_start <= floor:
+            break
+        prev_line = text[prev_start:cursor - 1].strip()
+        if (not prev_line or _SECTION_MARK_RE.match(prev_line)
+                or prev_line.startswith("【")):
+            break
+        block_start = prev_start
+        cursor = prev_start
+    excerpt = _clean_excerpt_text(text[block_start:line_end])
+    if len(excerpt) > _EXCERPT_TOTAL_MAX:
+        excerpt = excerpt[-_EXCERPT_TOTAL_MAX:]
+        cut = excerpt.find("\n")
+        if 0 <= cut < len(excerpt) - 1:
+            excerpt = excerpt[cut + 1:]
+        excerpt = excerpt.lstrip()
+    return excerpt
+
+
+def _extract_activity_name(excerpt: str) -> str:
+    """从活动块摘录里取 [活动名]（鸣潮同公告逐活动拆条用）；没有返回空串。"""
+    txt = _clean_excerpt_text(excerpt)
+    if not txt:
+        return ""
+    m = _WUWA_ACT_HEADING_RE.search(txt) or _WUWA_ACT_INLINE_RE.search(txt)
+    return m.group(1).strip() if m else ""
+
+
+def _extract_future(text: str, today: datetime,
+                    relative_end: Optional[datetime] = None, *,
+                    relative_estimated: bool = False,
+                    preceding_block: bool = False,
+                    with_activity_name: bool = False) -> List[Dict[str, Any]]:
+    """提取截止在今天及以后的时间区间，去重并附干净断句上下文。
+
+    `relative_end` 透传给 _parse_time_pairs：终末地「版本更新维护前」相对截止的
+    换算依据（官方日期或按均值估算的兜底日期）；None 时不解析相对截止。
+    `relative_estimated`：relative_end 为估算值时置 True，命中的条目写
+    `end_estimated=True`（界面据此标注「预计」）。
+    `preceding_block=True`：时间行归属它前面的活动块（鸣潮 CMS 版式，时间写在
+    [活动名]+说明之后），摘录取活动块 + 时间行本身而不是下一块。
+    `with_activity_name=True`：从摘录提取 [活动名] 写入 activity_name，供缓存
+    合并与同公告拆条使用。
+    """
+    seen: Dict[tuple, Dict[str, Any]] = {}
+    for item in _parse_time_pairs(text, today, relative_end=relative_end,
+                                  relative_estimated=relative_estimated):
+        if item["end"] < today:
+            continue
+        if preceding_block:
+            ctx = _extract_excerpt_preceding(text, item["pos"], len(item["raw"]))
+        else:
             ctx = _extract_excerpt(text, item["pos"], len(item["raw"]))
-            out.append({
-                "start": item["start"].strftime("%Y-%m-%d %H:%M") if item["start"] else "",
-                "end": item["end"].strftime("%Y-%m-%d %H:%M"),
-                "context": ctx,
-            })
-    return out
+        act_name = _extract_activity_name(ctx) if with_activity_name else ""
+        # 同一时间串可能属于不同活动（同公告里两个活动同起止），按活动名区分；
+        # 其余来源不带活动名，等价于旧的按 raw 去重。
+        dedup_key = (item["raw"], act_name)
+        if dedup_key in seen:
+            continue
+        row: Dict[str, Any] = {
+            "start": item["start"].strftime("%Y-%m-%d %H:%M") if item["start"] else "",
+            "end": item["end"].strftime("%Y-%m-%d %H:%M"),
+            "context": ctx,
+        }
+        if item.get("estimated"):
+            row["end_estimated"] = True
+        if act_name:
+            row["activity_name"] = act_name
+        seen[dedup_key] = row
+    return list(seen.values())
 
 
 # ── 米哈游三款（米游社公告） ─────────────────────────────────────
@@ -425,7 +572,7 @@ def _http_get_retry(client: httpx.Client, url: str, params: Optional[dict] = Non
 
 
 def _game_fresh_hours(label: str) -> float:
-    """按游戏返回新鲜期：米游社限流敏感取 24h，其余免风控源取 6h。"""
+    """按游戏返回新鲜期：米游社限流敏感取 24h，其余免风控源取 48h。"""
     if label in MIYOUSHO_GAME_NAMES:
         return MIYOUSHO_GAME_FRESH_HOURS
     return float(CACHE_FRESH_HOURS)
@@ -602,27 +749,209 @@ def fetch_miyousho_game(client: httpx.Client, name: str, gid: int, forum_id: int
     return rows
 
 
-# ── 无限暖暖（叠纸官网，SSR 详情页） ─────────────────────────────
+# ── 无限暖暖（叠纸官网，SSR 详情页；无文字时间时长图 OCR 兜底） ──
+
+# 3.1 版本起官网活动说明正文只写「活动期间」，每个活动的开放时间放在长图里
+# （2027-01-01 实测 3.1 活动说明 5 张内容图，3 张含 5 个限时活动 + 1 个永久玩法）；
+# 与鸣潮同口径：OCR 用 CPU RapidOCR，单轮最多识别 N 张内容图（导航静态图排除）
+NIKKI_MAX_OCR_IMAGES = 6
+# 只抓 45 天内的资讯：更早的版本活动必然已结束（与其余免风控源同口径）
+NIKKI_MAX_AGE_DAYS = 45
+# OCR 写法「2027年1月6日3.1版本更新后\n2027年1月28日03：49（UTC+8）」：
+# 左侧日期是版本更新日（开服时刻官方未公布，条目 start 留空），OCR 会把分隔符
+# 认成「一」、把冒号认成全角；「版本更新后永久开放」没有截止日期，不匹配
+_NIKKI_OCR_RANGE_RE = re.compile(
+    r"(\d{4})年(\d{1,2})月(\d{1,2})日[^\n]{0,24}?版本更新后[^\n]{0,8}\n?\s*"
+    r"(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2})[:：](\d{2})"
+)
+# 正文小标题「「校对昨日之声」限时风物任务」「「音浪！跟着节奏出发」限时玩法」：
+# 抓引号里的活动名，供 OCR 时间段按标题配对（避免把 OCR 错字带进界面）
+_NIKKI_ACT_TITLE_RE = re.compile(r"「([^」\n]{2,24})」\s*(?:限时|玩法|活动)")
+_NIKKI_CONTENT_IMG_RE = re.compile(r'<img[^>]+src="(https?://[^"]+)"')
+
+
+def _nikki_content_images(html_text: str) -> List[str]:
+    """详情页内容图（排除 _next/static 站点导航图标），保持正文出现顺序。"""
+    return [
+        u for u in _NIKKI_CONTENT_IMG_RE.findall(html_text or "")
+        if "/_next/static/" not in u
+    ]
+
+
+def _nikki_activity_titles(text: str) -> List[str]:
+    """从正文抽取活动小标题（引号内活动名），按出现顺序去重。"""
+    out: List[str] = []
+    for m in _NIKKI_ACT_TITLE_RE.finditer(text or ""):
+        name = m.group(1).strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def _nikki_match_ocr_title(block: str, titles: List[str]) -> str:
+    """把 OCR 活动块匹配到正文小标题：字符重合率 ≥0.5 取最优（容忍 OCR 个别错字）。"""
+    tail = re.sub(r"\s+", "", block or "")[-200:]
+    if not tail:
+        return ""
+    best, best_score = "", 0.0
+    for title in titles:
+        chars = set(re.sub(r"\s+", "", title))
+        if not chars:
+            continue
+        score = sum(1 for ch in chars if ch in tail) / len(chars)
+        if score > best_score:
+            best, best_score = title, score
+    return best if best_score >= 0.5 else ""
+
+
+def _extract_nikki_ocr_rows(ocr_text: str, titles: List[str], news_title: str,
+                            url: str, today: datetime) -> List[Dict[str, Any]]:
+    """从单张长图 OCR 文本提取带活动名的限时条目（3.1 活动说明版式）。"""
+    rows: List[Dict[str, Any]] = []
+    prev_end = 0
+    for m in _NIKKI_OCR_RANGE_RE.finditer(ocr_text or ""):
+        try:
+            start = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            end = datetime(int(m.group(4)), int(m.group(5)), int(m.group(6)),
+                           int(m.group(7)), int(m.group(8)))
+        except ValueError:
+            continue
+        block = ocr_text[prev_end:m.start()]
+        prev_end = m.end()
+        # 版本更新日还没到的活动（下个版本的活动说明提前发布）不提前上提醒页：
+        # 只列当前版本进行中的活动，等版本更新当天再纳入
+        if start > today:
+            continue
+        if end < today or (end - start).total_seconds() >= 400 * 86400:
+            continue
+        act_name = _nikki_match_ocr_title(block, titles)
+        ctx = _clean_excerpt_text(f"{block}\n{m.group(0)}")
+        if len(ctx) > _EXCERPT_TOTAL_MAX:
+            ctx = ctx[-_EXCERPT_TOTAL_MAX:]
+        rows.append({
+            "game": "无限暖暖",
+            "title": news_title,
+            "activity_name": act_name,
+            "source": "nikki_official_ocr",
+            "url": url,
+            # 官方只写「<日期>版本更新后」，开服时刻以维护公告为准，
+            # 起点留空（与鸣潮「版本更新后」条目同口径，界面显示详见公告正文）
+            "start": "",
+            "end": end.strftime("%Y-%m-%d %H:%M"),
+            "context": ctx,
+        })
+    return rows
+
+
+# 官网分页资讯接口（/api/news?offset=&limit=）每页条数/翻页上限：45 天窗口内
+# 约 30~40 条公告，2 页 30 条足够覆盖，避免漏掉被 5 条快讯挤下去的当期活动说明
+NIKKI_LIST_PAGE_SIZE = 30
+NIKKI_MAX_LIST_PAGES = 2
+# 活动提醒类正文版式「「盗心奇幻夜」 ● 活动时间：…」：按「活动名 + 活动时间」拆条
+_NIKKI_TEXT_HEADING_RE = re.compile(r"「([^」\n]{2,24})」[^「」\n]{0,24}?活动时间")
+
+
+def _nikki_parse_publish(item: Dict[str, Any]) -> Optional[datetime]:
+    """资讯发布时间：兼容 ISO 字符串与秒/毫秒时间戳。"""
+    raw = item.get("publish_time")
+    if isinstance(raw, (int, float)):
+        try:
+            ts = float(raw)
+            if ts > 1e12:
+                ts /= 1000.0
+            return datetime.fromtimestamp(ts)
+        except (OverflowError, OSError, ValueError):
+            return None
+    try:
+        return datetime.strptime(str(raw or "")[:10], "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def _extract_nikki_text_rows(text: str, news_title: str, url: str,
+                             today: datetime) -> List[Dict[str, Any]]:
+    """正文提时间：多活动「活动开启提醒」按活动名拆条，并过滤未到开启日的条目。"""
+    headings = list(_NIKKI_TEXT_HEADING_RE.finditer(text or ""))
+    rows: List[Dict[str, Any]] = []
+    if headings:
+        for idx, h in enumerate(headings):
+            stop = headings[idx + 1].start() if idx + 1 < len(headings) else len(text)
+            seg = text[h.start():stop]
+            for iv in _extract_future(seg, today):
+                rows.append({
+                    "game": "无限暖暖",
+                    "title": news_title,
+                    "activity_name": h.group(1).strip(),
+                    "source": "nikki_official",
+                    "url": url,
+                    **iv,
+                })
+    else:
+        for iv in _extract_future(text, today):
+            rows.append({
+                "game": "无限暖暖",
+                "title": news_title,
+                "source": "nikki_official",
+                "url": url,
+                **iv,
+            })
+    kept: List[Dict[str, Any]] = []
+    for row in rows:
+        start_s = str(row.get("start") or "")
+        if start_s:
+            try:
+                if datetime.strptime(start_s, "%Y-%m-%d %H:%M") > today:
+                    continue  # 下个版本/尚未开启的活动不提前上提醒页
+            except ValueError:
+                pass
+        kept.append(row)
+    return kept
+
 
 def fetch_nikki(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
-    """无限暖暖：官网新闻列表（固定返回最新 5 条）+ SSR 详情页正文提取。
+    """无限暖暖：官网分页资讯列表（45 天窗口）+ SSR 详情页正文提取。
 
-    /api/news 的 pageSize 参数被服务端忽略且翻页重复返回同页，近期公告
-    超出 5 条时靠列表本身的新鲜度保证（活动提醒不需要历史公告）。
+    /api/news 默认只返回最新 5 条快讯，当期版本活动开启提醒/活动说明会被新
+    PV 挤出前 5；改用分页参数（offset/limit，响应 data.data 列表）翻页取
+    45 天内资讯，避免在跑活动被截断。
+    正文文字命不中时间时（3.1 起活动说明把时间写进长图），对详情页内容图走
+    RapidOCR 兜底：按正文引号小标题匹配活动名，解析「<日期>版本更新后 →
+    <日期>时:分」区间；永久开放无截止日期的、版本更新日还没到的都不收。
     """
-    r = client.get("https://infinitynikki.nuanpaper.com/api/news",
-                   params={"page": 1, "pageSize": 30}).json()
-    items = (r.get("data") or {}).get("allNews") or []
+    cutoff = today - timedelta(days=NIKKI_MAX_AGE_DAYS)
+    items: List[Dict[str, Any]] = []
+    seen_ids = set()
+    for page in range(NIKKI_MAX_LIST_PAGES):
+        r = client.get(
+            "https://infinitynikki.nuanpaper.com/api/news",
+            params={"offset": page * NIKKI_LIST_PAGE_SIZE,
+                    "limit": NIKKI_LIST_PAGE_SIZE}).json()
+        data = r.get("data") or {}
+        batch = data.get("data") if isinstance(data.get("data"), list) \
+            else data.get("allNews") or []
+        if not batch:
+            break
+        stop = False
+        for it in batch:
+            if not isinstance(it, dict):
+                continue
+            pub = _nikki_parse_publish(it)
+            if pub is not None and pub < cutoff:
+                stop = True
+                break
+            nid = it.get("id")
+            if nid in seen_ids:
+                continue
+            seen_ids.add(nid)
+            items.append(it)
+        if stop or len(batch) < NIKKI_LIST_PAGE_SIZE:
+            break
     rows: List[Dict[str, Any]] = []
+    ocr_budget = NIKKI_MAX_OCR_IMAGES
     for it in items:
         nid = it.get("id")
         title = str(it.get("title") or "").strip()
-        pt = str(it.get("publish_time") or "")[:10]
-        # 只抓 45 天内的公告：更早的版本活动必然已结束
-        try:
-            if datetime.strptime(pt, "%Y-%m-%d") < today - timedelta(days=45):
-                continue
-        except ValueError:
+        if _nikki_parse_publish(it) is None:
             continue
         try:
             html = client.get(f"https://infinitynikki.nuanpaper.com/news/{nid}").text
@@ -633,14 +962,26 @@ def fetch_nikki(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
         t = re.sub(r"<style[^>]*>.*?</style>", " ", t, flags=re.S)
         t = re.sub(r"<[^>]+>", " ", t)
         t = re.sub(r"\s+", " ", t)
-        for iv in _extract_future(t, today):
-            rows.append({
-                "game": "无限暖暖",
-                "title": title,
-                "source": "nikki_official",
-                "url": f"https://infinitynikki.nuanpaper.com/news/{nid}",
-                **iv,
-            })
+        url = f"https://infinitynikki.nuanpaper.com/news/{nid}"
+        hits = _extract_nikki_text_rows(t, title, url, today)
+        if hits:
+            rows.extend(hits)
+            continue
+        titles = _nikki_activity_titles(t)
+        for img_url in _nikki_content_images(html):
+            if ocr_budget <= 0:
+                break
+            ocr_budget -= 1
+            try:
+                img_resp = client.get(img_url)
+                data = getattr(img_resp, "content", b"") or b""
+            except Exception as exc:  # noqa: BLE001 - 单图失败不影响其余
+                logger.debug("[Activities] 暖暖长图 %s 下载失败: %s", img_url, exc)
+                continue
+            ocr_text = ocr_image_text(data)
+            if not ocr_text:
+                continue
+            rows.extend(_extract_nikki_ocr_rows(ocr_text, titles, title, url, today))
     return rows
 
 
@@ -649,6 +990,93 @@ def fetch_nikki(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
 ENDFIELD_BULLETIN_API = "https://web-news.hypergryph.com/api/bulletin"
 # 详情正文逐条请求间隔（秒）：列表 2 页里 45 天内的条目约 10~15 条，缓和连发
 ENDFIELD_DETAIL_GAP = 0.3
+# 下一次版本更新时刻的公告来源（2027-01-01 实测）：
+# - 《版本预下载与更新预告》《版本更新说明》：「版本维护时间 2026/11/25 06:00」
+#   「更新维护时间 2026/11/25 06:00 - 2026/11/25 12:00（UTC+8）」→ 精确维护开始时刻；
+# - 《版本研发通讯》：「2.0版本「苍白的终结者」也将于2027年1月7日开启」→ 只有日期。
+_ENDFIELD_MAINT_RE = re.compile(
+    r"(?:版本维护时间|更新维护时间)\s*[:：]?\s*"
+    r"(\d{4})[/.\-年](\d{1,2})[/.\-月](\d{1,2})日?\s*(\d{1,2}):(\d{2})"
+)
+_ENDFIELD_VERSION_OPEN_RE = re.compile(
+    r"版本[^。；\n]{0,24}?于\s*(\d{4})年(\d{1,2})月(\d{1,2})日\s*(?:开启|上线)"
+)
+# 只有版本日期没有维护时刻时按服务器每日 04:00 刷新点保守截止（同期公告实测：
+# 「理智补给」「新版本导览预约」都写 2027/01/07 04:00 截止，宁可早 2 小时结束，
+# 也不把已结束的活动挂到停服之后）
+ENDFIELD_VERSION_DAY_CUTOFF_HOUR = 4
+# 下一版本公告（研发通讯/更新预告）还没发布时的兜底估算周期（天）：官方
+# 2026-03-12 ~ 2027-01-07 共 8 个维护日，七段间隔 36/49/41/48/43/41/43 天，
+# 均值与中位数均为 43 天（最短 36 / 最长 49，单段偏离最多 7 天）。版本开启后
+# 32~38 天内通常没有下个版本日期，这段时间按「本版本维护日 + 43 天」估算，
+# 条目带 end_estimated 标记、界面标注「版本更新维护前（预计）」，官方公告发布
+# 后改用确切维护时刻/开启日（2027-01-01 与用户确认的口径，接受 ±1 周误差）。
+ENDFIELD_VERSION_CYCLE_DAYS = 43
+
+
+def _extract_endfield_version_times(texts: List[str]) -> tuple:
+    """从终末地公告正文抽出全部维护开始时刻与版本开启日（版本日按 04:00 折算）。
+
+    返回 (maint_times, open_dates)，均为 datetime 列表（含已过去的，供按公告
+    发布日判断「它说的下一次维护」是哪一次）。
+    """
+    maint: List[datetime] = []
+    opens: List[datetime] = []
+    for text in texts:
+        if not text:
+            continue
+        for m in _ENDFIELD_MAINT_RE.finditer(text):
+            try:
+                maint.append(datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                                      int(m.group(4)), int(m.group(5))))
+            except ValueError:
+                continue
+        for m in _ENDFIELD_VERSION_OPEN_RE.finditer(text):
+            try:
+                opens.append(datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                                      ENDFIELD_VERSION_DAY_CUTOFF_HOUR))
+            except ValueError:
+                continue
+    return maint, opens
+
+
+def _resolve_endfield_next_update(texts: List[str], today: datetime) -> Optional[datetime]:
+    """从终末地公告正文里找下一次版本更新时刻；只认公告明示的未来时间。
+
+    维护时间（精确时刻）与版本开启日期（当日 04:00 保守换算）分两组候选：
+    有未来维护时间就用它（最接近「版本更新维护前」的字面含义）；否则退回
+    版本开启日期；都没有返回 None。
+    """
+    maint, opens = _extract_endfield_version_times(texts)
+    fut_maint = [dt for dt in maint if dt > today]
+    if fut_maint:
+        return min(fut_maint)
+    fut_open = [dt for dt in opens if dt > today]
+    return min(fut_open) if fut_open else None
+
+
+def _resolve_endfield_entry_boundary(pub: datetime, maint_times: List[datetime],
+                                     open_dates: List[datetime]) -> tuple:
+    """单条终末地公告的「版本更新维护前」截止：(boundary, estimated)。
+
+    以公告发布日 pub 为界，按优先级：
+    1. 发布日之后已有公告的维护开始时刻 → 取最近一个（确切时刻，非估算）；
+    2. 否则有研发通讯的版本开启日 → 取最近一个（当日 04:00，非估算）；
+    3. 否则按「本版本维护日（pub 之前最近一次维护）+ 43 天」估算（estimated=True）；
+    4. 连本版本维护日都没有 → (None, False)，调用方照旧跳过相对截止。
+    以上一版本旧公告在新版本维护公告出现后取到那次真实维护（步骤 1），不会
+    被算成「最新维护 + 43 天」而拖到再下一个版本。
+    """
+    after_maint = [m for m in maint_times if m > pub]
+    if after_maint:
+        return min(after_maint), False
+    after_open = [d for d in open_dates if d > pub]
+    if after_open:
+        return min(after_open), False
+    before = [m for m in maint_times if m <= pub]
+    if not before:
+        return None, False
+    return max(before) + timedelta(days=ENDFIELD_VERSION_CYCLE_DAYS), True
 
 
 def fetch_endfield(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
@@ -658,9 +1086,15 @@ def fetch_endfield(client: httpx.Client, today: datetime) -> List[Dict[str, Any]
     「开放时间2026/12/…」「2026/12/23 12:00 - 版本更新维护前」），必须再取
     详情正文（data.data 为富文本 HTML，_strip_html 转纯文本）。单条详情抓取
     失败回退该条 brief，正文里仍解析不出完整时间对的条目丢弃（宁缺毋滥）。
+
+    当前版本活动普遍把截止写成「<日期时间> - 版本更新维护前」（2027-01-01
+    实测在跑的分拣/寻访/赛季活动全漏）：先收齐窗内正文（带发布日期），抽全
+    维护时刻/版本开启日，再逐条用 _resolve_endfield_entry_boundary 定相对截止：
+    官方公告优先；下一版本公告还没发时按「本版本维护日 + 43 天」估算并标
+    end_estimated（界面显示「版本更新维护前（预计）」）。
     """
-    rows: List[Dict[str, Any]] = []
     params = {"lang": "zh-cn", "code": "endfield_web"}
+    entries: List[Dict[str, Any]] = []
     for page in (1, 2):
         r = client.get(ENDFIELD_BULLETIN_API,
                        params={**params, "page": page, "pageSize": 20}).json()
@@ -683,15 +1117,30 @@ def fetch_endfield(client: httpx.Client, today: datetime) -> List[Dict[str, Any]
                 logger.debug("[Activities] 终末地详情 %s 抓取失败，回退摘要: %s", cid, exc)
             if not text.strip():
                 text = str(it.get("brief") or "")
-            for iv in _extract_future(text, today):
-                rows.append({
-                    "game": "终末地",
-                    "title": title,
-                    "source": "endfield_official",
-                    "url": f"https://endfield.hypergryph.com/news/detail/{cid}",
-                    **iv,
-                })
+            entries.append({"cid": cid, "title": title, "pub": pub, "text": text})
             time.sleep(ENDFIELD_DETAIL_GAP)
+
+    maint_times, open_dates = _extract_endfield_version_times([e["text"] for e in entries])
+    rows: List[Dict[str, Any]] = []
+    estimated_entries = 0
+    for e in entries:
+        boundary, estimated = _resolve_endfield_entry_boundary(
+            e["pub"], maint_times, open_dates)
+        if estimated:
+            estimated_entries += 1
+        for iv in _extract_future(e["text"], today, relative_end=boundary,
+                                  relative_estimated=estimated):
+            rows.append({
+                "game": "终末地",
+                "title": e["title"],
+                "source": "endfield_official",
+                "url": f"https://endfield.hypergryph.com/news/detail/{e['cid']}",
+                **iv,
+            })
+    if estimated_entries:
+        logger.info("[Activities] 终末地 %d 条公告的「版本更新维护前」按均值 %d 天估算"
+                    "版本更新日（界面标「预计」，官方公告发布后自动改用确切日期）",
+                    estimated_entries, ENDFIELD_VERSION_CYCLE_DAYS)
     return rows
 
 
@@ -803,6 +1252,9 @@ def fetch_wuwa(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
       维护预告），53=活动（全平台活动开启）；
     - 「X.X版本内容说明」正文是整版本活动时间表（实测 7~17 个时间对，
       写法「✦活动时间：3.8版本更新后 ~ 2026年12月21日11:59」）——主要数据源；
+      版式是每个活动一行「[活动名]分类活动 + 说明 + ✦活动时间」（时间写在活动
+      之后），所以摘录取时间行之前的活动块，并把 [活动名] 写进 activity_name
+      按活动拆成独立条目（否则整篇只会聚成一张多阶段卡、同截止的还会互吞）；
     - type=53 全平台活动正文只有一张长图（各平台时间/规则全在图里）：
       文字命不中时走 RapidOCR（CPU）兜底，识别「11月12日～12月21日」
       这类无年份无时刻写法（截止按惯例取 23:59，见 _PAIR_CN_LOOSE）；
@@ -843,7 +1295,8 @@ def fetch_wuwa(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
             logger.debug("[Activities] 鸣潮文章 %s 拉取失败: %s", aid, exc)
             continue
         content = str(d.get("articleContent") or "")
-        hits = _extract_future(_strip_html(content), today)
+        hits = _extract_future(_strip_html(content), today,
+                               preceding_block=True, with_activity_name=True)
         for iv in hits:
             rows.append({
                 "game": "鸣潮",
@@ -881,6 +1334,246 @@ def fetch_wuwa(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
     return rows
 
 
+# ── 蓝色星原：旅谣（客户端内置公告接口 + 官方静态正文页） ─────────
+
+AZUR_ANNOUNCE_API = (
+    "https://prod-version-all-p3-cn.manjuu.com/version/client/v1_0/announce"
+)
+# 字段顺序即签名原文顺序（服务端对 JSON 原文+launchSecret 做 sha256），不能重排；
+# 参数值来自客户端日志与 launcher 渠道配置，实测空 subChannel 少 2 条资讯、
+# 换 serverId/channel 返回空 data（2027-01-01）。
+AZUR_ANNOUNCE_BODY = {
+    "zoneId": 22,
+    "serverId": 3,
+    "channel": "C000",
+    "buildPipe": 1,
+    "subChannel": "SC000",
+}
+# 客户端 resources.assets 内嵌的 launchSecret（客户端常量，不是账号凭据）
+AZUR_LAUNCH_SECRET = "abc123456"
+AZUR_DETAIL_BASE = "https://prod-patch-all-p3-cn.manjuu.com/"
+# 公告列表 tabId：0=活动，1=公告（维护/处罚），2=资讯；只抓活动 tab
+AZUR_ACTIVITY_TAB_ID = 0
+AZUR_DETAIL_GAP = 0.2
+# 正文页逐条抓取上限（活动 tab 实测约 18 条，留裕量防接口异常返回海量条目）
+AZUR_MAX_DETAILS = 40
+# 时区注记括号里含数字（UTC+8），_PAIR_SLASH 的 [^0-9] 注记分组匹配不到，先剥掉
+_AZUR_TZ_NOTE_RE = re.compile(r"[（(]\s*UTC\s*[+＋]\s*\d{1,2}\s*[）)]", re.I)
+# 商店上新只有「折扣时间/在售时间」，不是玩法活动
+_AZUR_SHOP_TITLE_RE = re.compile(r"^商店上新")
+# 正文里转义过的 <mj ...> 富文本标记在 html.unescape 后变字面文本，需再去掉
+_MJ_TAG_RE = re.compile(r"</?mj[^>]*>", re.I)
+
+
+def azur_client_sign(body_json: str) -> str:
+    """蓝色星原公告接口签名：sha256(请求体 JSON 原文 + launchSecret) 小写十六进制。"""
+    return hashlib.sha256((body_json + AZUR_LAUNCH_SECRET).encode("utf-8")).hexdigest()
+
+
+def _clean_azur_detail_text(html_text: str) -> str:
+    """蓝色星原公告正文 HTML → 纯文本，并剥掉 <mj> 标记与（UTC+8）时区注记。"""
+    text = _strip_html(html_text)
+    text = _MJ_TAG_RE.sub(" ", text)
+    text = _AZUR_TZ_NOTE_RE.sub("", text)
+    return re.sub(r"[ \t]{2,}", " ", text)
+
+
+def fetch_azur_promilia(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
+    """蓝色星原：旅谣：客户端内置公告接口取活动列表 → 正文静态 HTML 提取时间区间。
+
+    接口与坑（2027-01-01 实测）：
+    - POST /version/client/v1_0/announce，请求体必须带固定参数组（见 AZUR_ANNOUNCE_BODY），
+      头部 client_sign = sha256(请求体 JSON 原文 + AZUR_LAUNCH_SECRET)；参数不对时
+      服务端返回 code 0 但 data 为空对象，这里按接口异常处理（宁可标 failed 送空结果）；
+    - 只取 tabId=0（活动）且 hide=False 的公告；tabId=1 是维护/处罚公告、2 是资讯；
+    - 正文页是 patch CDN 上的公开静态 HTML，内容是 &lt;mj ...&gt; 转义富文本，
+      时间写法「2027年1月1日 4:00（UTC+8） - 2027年2月16日 3:59（UTC+8）」
+      需先剥时区注记才匹配 _PAIR_SLASH；「开服后/版本维护后」起点落当日 00:00；
+    - 「商店上新说明」只有折扣/在售时间，按标题跳过；
+    - 单条正文抓取失败只记 debug 跳过，不拖垮其余条目（宁缺毋滥）。
+    """
+    body_json = json.dumps(AZUR_ANNOUNCE_BODY, separators=(",", ":"))
+    headers = {
+        "User-Agent": "BestHTTP/2 v2.7.0",
+        "Content-Type": "application/json",
+        "client_sign": azur_client_sign(body_json),
+    }
+    try:
+        resp = client.post(AZUR_ANNOUNCE_API, content=body_json.encode("utf-8"),
+                           headers=headers)
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception as exc:  # noqa: BLE001 - 统一转成带来源名的失败，由 fetch_all 记 failed
+        raise RuntimeError(f"蓝色星原公告接口请求失败: {exc}") from exc
+    if not isinstance(payload, dict) or int(payload.get("code") or 0) != 0:
+        raise RuntimeError(
+            f"蓝色星原公告接口返回错误: {str(payload)[:120]}"
+        )
+    data = payload.get("data")
+    if not isinstance(data, dict) or "infos" not in data:
+        raise RuntimeError("蓝色星原公告接口返回结构异常（data.infos 缺失，参数或接口变更）")
+    infos = data.get("infos") or []
+
+    rows: List[Dict[str, Any]] = []
+    fetched_details = 0
+    for info in infos:
+        if not isinstance(info, dict) or info.get("hide"):
+            continue
+        try:
+            tab_id = int(info.get("tabId"))
+        except (TypeError, ValueError):
+            continue
+        if tab_id != AZUR_ACTIVITY_TAB_ID:
+            continue
+        metas = info.get("meta") or []
+        meta = metas[0] if isinstance(metas, list) and metas and isinstance(metas[0], dict) else {}
+        title = str(meta.get("title") or "").strip()
+        content = str(meta.get("content") or "").strip().lstrip("/")
+        if not title or not content or _AZUR_SHOP_TITLE_RE.search(title):
+            continue
+        if fetched_details >= AZUR_MAX_DETAILS:
+            break
+        fetched_details += 1
+        url = AZUR_DETAIL_BASE + content
+        try:
+            detail = _http_get_retry(client, url)
+            raw = getattr(detail, "content", None)
+            html_text = (raw.decode("utf-8", "replace")
+                         if isinstance(raw, (bytes, bytearray))
+                         else str(getattr(detail, "text", "") or ""))
+        except Exception as exc:  # noqa: BLE001 - 单篇失败不影响其余活动
+            logger.debug("[Activities] 蓝色星原公告正文 %s 抓取失败: %s", content, exc)
+            continue
+        text = _clean_azur_detail_text(html_text)
+        for iv in _extract_future(text, today):
+            rows.append({
+                "game": "蓝色星原：旅谣",
+                "title": title,
+                "source": "azur_promilia_official",
+                "url": url,
+                **iv,
+            })
+        time.sleep(AZUR_DETAIL_GAP)
+    return rows
+
+
+# ── 白银之城（乐元素官网 CMS：活动列表 + 详情正文） ─────────────
+
+SILVER_PALACE_API_BASE = "https://silverpalace.leyuansu.com/server/index.php"
+SILVER_PALACE_LANG = "zh-cn"
+# 官网「新闻」页签：events=活动、news=新闻、announcements=公告；只抓活动
+SILVER_PALACE_ACTIVITY_TYPE = "events"
+SILVER_PALACE_PAGE_SIZE = 20
+# 活动 tab 实测约 9 条（1 页）；给 4 页裕量防接口异常返回海量条目
+SILVER_PALACE_MAX_PAGES = 4
+SILVER_PALACE_DETAIL_URL = "https://silverpalace.leyuansu.com/zh-cn/newsDetail?id={}"
+# 与其它免风控源同口径：只抓 45 天内发布的公告，更早的版本活动必然已结束
+SILVER_PALACE_POST_MAX_AGE_DAYS = 45
+SILVER_PALACE_DETAIL_GAP = 0.2
+
+
+def _silver_palace_publish_time(item: Dict[str, Any]) -> Optional[datetime]:
+    """列表项发布时间：publish_date（YYYY-MM-DD）优先，缺失回退 show_time 秒级时间戳。"""
+    raw = str(item.get("publish_date") or "").strip()
+    if raw:
+        try:
+            return datetime.strptime(raw[:10], "%Y-%m-%d")
+        except ValueError:
+            pass
+    try:
+        return datetime.fromtimestamp(int(item.get("show_time") or 0))
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+def fetch_silver_palace(client: httpx.Client, today: datetime) -> List[Dict[str, Any]]:
+    """白银之城：官网 CMS 活动列表 → 详情正文 HTML 提取时间区间。
+
+    结构与坑（2027-01-01 实测）：
+    - GET {base}/home/news_list?lang=zh-cn&type=events&page=&size= 免登录，
+      返回 code=0 + data.list（id/title/category/publish_date/show_time）；
+      type=events 是官网「活动」页签（news=新闻、announcements=公告）；
+    - GET {base}/home/news_detail?id= 正文是 HTML（<p>/<h1>/<li>），
+      时间写法「◆ 2026年12月31日 4:00:00（服务器时间） ~ 2027年1月14日 3:59:59（服务器时间）」
+      与「◆ 服务器开放后 ~ 2027年1月4日 11:59:59（服务器时间）」；
+    - 列表按 publish_date 过滤 45 天外旧公告：老测试活动的「1月13日」
+      无年份写法会被 _PAIR_CN 落到今年而误报成当下活动；
+    - 「版本日历」正文只有海报图（无文字时间），本函数不 OCR（宁缺毋滥）；
+    - 单条详情失败只记 debug 跳过；列表接口 code 非 0 / 结构异常抛错标 failed。
+    """
+    rows: List[Dict[str, Any]] = []
+    seen_ids = set()
+    cutoff = today - timedelta(days=SILVER_PALACE_POST_MAX_AGE_DAYS)
+    detail_fetched = 0
+    headers = {"Referer": "https://silverpalace.leyuansu.com/"}
+    for page in range(1, SILVER_PALACE_MAX_PAGES + 1):
+        try:
+            resp = _http_get_retry(
+                client, SILVER_PALACE_API_BASE + "/home/news_list",
+                {"lang": SILVER_PALACE_LANG, "type": SILVER_PALACE_ACTIVITY_TYPE,
+                 "page": page, "size": SILVER_PALACE_PAGE_SIZE},
+                headers=headers)
+            payload = resp.json()
+        except Exception as exc:  # noqa: BLE001 - 统一转成带来源名的失败
+            raise RuntimeError(f"白银之城官网列表请求失败: {exc}") from exc
+        if not isinstance(payload, dict) or int(payload.get("code") or 0) != 0:
+            raise RuntimeError(f"白银之城官网接口返回错误: {str(payload)[:120]}")
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise RuntimeError("白银之城官网接口返回结构异常（data 缺失）")
+        items = data.get("list") or []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            sid = str(it.get("id") or "").strip()
+            if not sid or sid in seen_ids:
+                continue
+            seen_ids.add(sid)
+            category = str(it.get("category") or "").strip()
+            if category and category != SILVER_PALACE_ACTIVITY_TYPE:
+                continue
+            pub = _silver_palace_publish_time(it)
+            if pub is not None and pub < cutoff:
+                continue
+            title = str(it.get("title") or "").strip()
+            try:
+                detail = _http_get_retry(
+                    client, SILVER_PALACE_API_BASE + "/home/news_detail",
+                    {"id": sid}, headers=headers)
+                dpayload = detail.json()
+            except Exception as exc:  # noqa: BLE001 - 单篇失败不影响其余活动
+                logger.debug("[Activities] 白银之城公告 %s 正文获取失败: %s", sid, exc)
+                continue
+            if not isinstance(dpayload, dict) or int(dpayload.get("code") or 0) != 0:
+                logger.debug("[Activities] 白银之城公告 %s 返回异常: %s",
+                             sid, str(dpayload)[:120])
+                continue
+            content = str((dpayload.get("data") or {}).get("content") or "")
+            if not content.strip():
+                continue
+            detail_fetched += 1
+            text = _strip_html(content)
+            for iv in _extract_future(text, today):
+                rows.append({
+                    "game": "白银之城",
+                    "title": title,
+                    "source": "silver_palace_official",
+                    "url": SILVER_PALACE_DETAIL_URL.format(sid),
+                    **iv,
+                })
+            time.sleep(SILVER_PALACE_DETAIL_GAP)
+        try:
+            total_page = int(data.get("total_page") or 1)
+        except (TypeError, ValueError):
+            total_page = 1
+        if page >= total_page or not items:
+            break
+    if detail_fetched:
+        logger.debug("[Activities] 白银之城拉取正文 %d 条，提取活动 %d 条",
+                     detail_fetched, len(rows))
+    return rows
+
+
 # ── 聚合与缓存 ───────────────────────────────────────────────────
 
 def _fetch_all_unlocked(force: bool, today: datetime,
@@ -890,7 +1583,7 @@ def _fetch_all_unlocked(force: bool, today: datetime,
     `force` 只跳过全局"新鲜窗口"这一层，跳不过风控冷却：1034 是 IP 级持久状态，
     冷却期内发请求既拿不到数据、又把冷却续上（2026-12-24 复盘）。
     `skip_fresh_games=True` 时开启按游戏智能补抓：跳过近期已成功源（米游社 24h、
-    其余 6h），并把从未成功/上次成功最久的游戏排在米游社队列最前面，避免绝区零
+    其余 48h），并把从未成功/上次成功最久的游戏排在米游社队列最前面，避免绝区零
     永远排在最后挨 1034。
     """
     cached_doc = load_cache()
@@ -903,7 +1596,9 @@ def _fetch_all_unlocked(force: bool, today: datetime,
         return cached_doc
 
     # 初始化各游戏最近成功时间（兼容没有 game_fetched_at 字段的老缓存）
-    all_labels = [name for name, _, _ in MIYOUSHO_GAMES] + ["无限暖暖", "终末地", "异环", "鸣潮"]
+    all_labels = [name for name, _, _ in MIYOUSHO_GAMES] + [
+        "无限暖暖", "终末地", "异环", "鸣潮", "蓝色星原：旅谣", "白银之城",
+    ]
     game_fetched_at: Dict[str, str] = {}
     for lbl in all_labels:
         prev_ok = _game_fetched_at(cached_doc, lbl)
@@ -952,6 +1647,8 @@ def _fetch_all_unlocked(force: bool, today: datetime,
         (lambda: fetch_endfield(client, today), "终末地"),
         (lambda: fetch_nte(client, today), "异环"),
         (lambda: fetch_wuwa(client, today), "鸣潮"),
+        (lambda: fetch_azur_promilia(client, today), "蓝色星原：旅谣"),
+        (lambda: fetch_silver_palace(client, today), "白银之城"),
     ]
     try:
         for fn, label in tasks:
@@ -993,9 +1690,12 @@ def _fetch_all_unlocked(force: bool, today: datetime,
     # 合并旧缓存：风控/失败/智能跳过轮的残缺结果不覆盖上一轮的好数据（只增不减），
     # 再按当前时间滤掉已过期条目。
     old_acts = (load_cache() or {}).get("activities") or []
+    # 合并键含 activity_name + start + end：同一篇公告里不同活动、或同截止不同
+    # 起点的区间不再互相覆盖（旧键 (game, title, end) 会把它们吃掉）
     merged: Dict[tuple, Dict[str, Any]] = {}
     for a in old_acts + activities:
-        merged[(a.get("game"), a.get("title"), a.get("end"))] = a
+        merged[(a.get("game"), a.get("title"), a.get("activity_name") or "",
+                a.get("start"), a.get("end"))] = a
     now = datetime.now()
 
     def _still_valid(a: Dict[str, Any]) -> bool:
@@ -1038,7 +1738,7 @@ _COMMUNITY_TITLE_RE = re.compile(
 )
 # 明显非游戏内玩法/活动的商业/宣发噪音帖
 _NOISE_TITLE_RE = re.compile(
-    r"礼包.*上架|限时上架|商城上新|商品上新|周边上新|米游币兑换中心"
+    r"礼包.*上[架新]|限时上架|商城上新|商品上新|周边上新|米游币兑换中心"
     r"|展示视频|角色展示|音擎展示|演示视频|动画短片|角色\s*PV|前瞻特别节目"
 )
 SOURCE_LABELS: Dict[str, str] = {
@@ -1049,6 +1749,9 @@ SOURCE_LABELS: Dict[str, str] = {
     "tajiduo_calendar": "塔吉多活动日历",
     "wuwa_cms": "鸣潮官网",
     "wuwa_cms_ocr": "鸣潮官网（长图识别）",
+    "azur_promilia_official": "蓝色星原官方公告",
+    "silver_palace_official": "白银之城官网",
+    "nikki_official_ocr": "无限暖暖官网（长图识别）",
 }
 _GENERIC_GROUP_URLS = frozenset({"https://www.tajiduo.com/", "https://www.tajiduo.com"})
 _STAGE_SKIP_WORDS = frozenset({
@@ -1134,21 +1837,30 @@ def is_noise_activity(item: Dict[str, Any]) -> bool:
 
 
 def _activity_group_key(item: Dict[str, Any]) -> tuple:
-    """同公告聚合键：按游戏 + 标题（有独立文章链接时优先按游戏 + 链接 + 标题）。"""
+    """同公告同活动聚合键：游戏 + 标题 + [活动名]（有独立文章链接时含链接）。
+
+    同一篇公告按 [活动名] 拆出的活动 activity_name 不同 → 各自独立成卡；
+    无 activity_name 的来源（米游社/异环等）仍按整篇公告聚合多阶段。
+    """
     game = str((item or {}).get("game") or "").strip()
     title = str((item or {}).get("title") or "").strip()
     url = str((item or {}).get("url") or "").strip()
+    act_name = str((item or {}).get("activity_name") or "").strip()
     if url and url not in _GENERIC_GROUP_URLS:
-        return (game, url, title)
-    return (game, "", title)
+        return (game, url, title, act_name)
+    return (game, "", title, act_name)
 
 
 def group_activities(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """将同一篇公告拆出的多个时间段合并为一条，阶段列表挂在 stages 字段。
 
     规则：
-    - 组内按 (end, start) 升序排列，去掉完全相同的 (start, end) 重复阶段；
+    - 分组键含 activity_name：同一公告按 [活动名] 拆出的不同活动各自成组，
+      无 activity_name 的来源（米游社/异环等）仍按整篇公告聚合；
+    - 组内按 (end, start) 升序排列，去掉完全相同的 (start, end) 重复阶段
+      （同一对时刻估算/官方并存时优先官方那条）；
     - 顶层 key/start/end/context/stage_label 取首个未忽略阶段（全忽略时取首个）；
+    - end_estimated（终末地按均值估算的预计截止）随阶段与顶层一并下发；
     - is_ignored 仅当组内所有阶段均已忽略时为 True，便于忽略阶段 1 后自动推进阶段 2。
     """
     buckets: Dict[tuple, List[Dict[str, Any]]] = {}
@@ -1168,7 +1880,14 @@ def group_activities(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         dedup: Dict[tuple, Dict[str, Any]] = {}
         for row in raw_list:
             pair = (str(row.get("start") or ""), str(row.get("end") or ""))
-            if pair not in dedup or (row.get("is_ignored") is False and dedup[pair].get("is_ignored")):
+            prev = dedup.get(pair)
+            replace = (
+                prev is None
+                or (row.get("is_ignored") is False and prev.get("is_ignored"))
+                or (not prev.get("is_ignored") and not row.get("is_ignored")
+                    and prev.get("end_estimated") and not row.get("end_estimated"))
+            )
+            if replace:
                 dedup[pair] = row
         sorted_rows = sorted(
             dedup.values(),
@@ -1195,6 +1914,7 @@ def group_activities(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "context": _clean_excerpt_text(str(row.get("context") or "")),
                 "stage_label": lbl,
                 "is_ignored": bool(row.get("is_ignored", False)),
+                "end_estimated": bool(row.get("end_estimated", False)),
             })
         active_stages = [s for s in stages if not s["is_ignored"]]
         primary = active_stages[0] if active_stages else stages[0]
@@ -1204,6 +1924,7 @@ def group_activities(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         base["end"] = primary["end"]
         base["context"] = primary["context"]
         base["stage_label"] = primary["stage_label"]
+        base["end_estimated"] = primary["end_estimated"]
         base["source_label"] = str(base.get("source_label") or source_label(base.get("source")))
         base["is_ignored"] = not bool(active_stages)
         base["stages"] = stages
@@ -1241,7 +1962,7 @@ def fetch_all(force: bool = False, today: Optional[datetime] = None,
 
     force=False 时缓存新鲜（≤CACHE_FRESH_HOURS）直接返回缓存，不联网。
     skip_fresh_games=True 时启用智能补抓：按游戏跳过新鲜期内已成功源（米游社 24h、
-    其他 6h），并优先抓取从未成功或最久未成功的米游社游戏。
+    其他 48h），并优先抓取从未成功或最久未成功的米游社游戏。
     任何游戏的抓取失败不影响其他游戏（结果里 sources 标记失败原因）。
     """
     today = today or datetime.now()
@@ -1288,11 +2009,13 @@ def filter_ending_soon(doc: Dict[str, Any], hours: float = 24.0,
 
 
 def activity_key(item: Dict[str, Any]) -> str:
-    """生成活动唯一稳定键（与 fetch_all 去重三元组一一对应）。"""
+    """生成活动唯一稳定键（与 fetch_all 去重五元组一一对应）。"""
     game = str((item or {}).get("game") or "").strip()
     title = str((item or {}).get("title") or "").strip()
+    act_name = str((item or {}).get("activity_name") or "").strip()
+    start = str((item or {}).get("start") or "").strip()
     end = str((item or {}).get("end") or "").strip()
-    raw = f"{game}\u001f{title}\u001f{end}"
+    raw = f"{game}\u001f{title}\u001f{act_name}\u001f{start}\u001f{end}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -1520,6 +2243,7 @@ def build_activity_reminder_payload(
             "key": g["key"],
             "game": str(g.get("game") or ""),
             "title": str(g.get("title") or ""),
+            "activity_name": str(g.get("activity_name") or ""),
             "start": str(g.get("start") or ""),
             "end": str(g.get("end") or ""),
             "url": str(g.get("url") or ""),
@@ -1527,6 +2251,7 @@ def build_activity_reminder_payload(
             "source_label": str(g.get("source_label") or source_label(g.get("source"))),
             "stage_label": str(g.get("stage_label") or ""),
             "stage_count": int(g.get("stage_count") or 1),
+            "end_estimated": bool(g.get("end_estimated")),
             "tier": tier,
             "hours_left": round(hours_left, 1),
             "remaining_text": _format_remaining_label(hours_left),
@@ -1558,7 +2283,10 @@ def build_activity_reminder_payload(
     summary_text = "、".join(parts)
     if items:
         first = items[0]
-        summary_text += f"（最近：{first['game']}「{first['title'][:14]}」{first['remaining_text']}）"
+        label = first["title"]
+        if first.get("activity_name"):
+            label = f"{first['activity_name']}·{label}"
+        summary_text += f"（最近：{first['game']}「{label[:14]}」{first['remaining_text']}）"
 
     return {
         "remind_days": remind_days,
