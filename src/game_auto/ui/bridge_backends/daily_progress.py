@@ -292,6 +292,7 @@ def _run_daily_check_backend(bridge, game_keys: List[str]):
                         "progress_percent": game.progress_percent,
                         "tasks": tasks_data,
                         "errors": list(game.errors or []),
+                        "checked_at": getattr(game, "checked_at", 0.0),
                         "is_workflow": get_profile(gk) is None,
                     })
                     present.add(gk)
@@ -482,6 +483,10 @@ def _load_daily_progress_backend(bridge):
                 existing = merged_games[gk]
                 existing["tasks"].extend(tasks_data)
                 existing["errors"].extend(game.errors or [])
+                existing["checked_at"] = max(
+                    float(existing.get("checked_at") or 0.0),
+                    float(getattr(game, "checked_at", 0.0) or 0.0),
+                )
                 # 取更优状态
                 if game.is_all_success:
                     existing["is_all_success"] = True
@@ -498,6 +503,7 @@ def _load_daily_progress_backend(bridge):
                     "progress_percent": game.progress_percent,
                     "tasks": tasks_data,
                     "errors": list(game.errors or []),
+                    "checked_at": getattr(game, "checked_at", 0.0),
                 }
         games_data = list(merged_games.values())
 

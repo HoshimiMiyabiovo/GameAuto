@@ -2118,17 +2118,8 @@ def _persist_task_outcome(
             "warning": "skipped",  # 运行时间过短，记为跳过
             "skipped": "skipped",  # 游戏更新中 / 薅羊毛整批更新跳过（外部原因，非失败）
         }
-        _progress_status = _progress_status_map.get(state, "failed")
-        _tracker.record_script_run(
-            game_key=resolve_game_key(app_key),
-            game_name=display_name,
-            script_name=script_name,
-            status=_progress_status,
-            message=message,
-        )
-        # 模块任务子项明细（ok-hna DailyItems：精力作战/每日目标/今日活跃/里程碑/
-        # 帮会助力/邮件），优先取随 TaskOutcome 返回的 module_info；
-        # 仅当控制器未实现 execute_task_outcome（旧测试替身）时回退读属性。
+        # 模块任务子项明细（ok-hna / ok-sp DailyItems），优先取随 TaskOutcome 返回的
+        # module_info；仅当控制器未实现 execute_task_outcome（旧测试替身）时回退读属性。
         if module_info:
             _module_info = module_info
         elif not _manages_task_run(controller):
@@ -2136,6 +2127,27 @@ def _persist_task_outcome(
         else:
             _module_info = None
         _module_items = _module_info.get("DailyItems") if isinstance(_module_info, dict) else None
+
+        _script_msg = message
+        if state == "success" and isinstance(_module_items, list) and _module_items:
+            _unfinished = [
+                str(it.get("name") or it.get("key") or "").strip()
+                for it in _module_items
+                if isinstance(it, dict) and str(it.get("status") or "").strip() in ("failed", "pending")
+            ]
+            _unfinished = [u for u in _unfinished if u]
+            if _unfinished:
+                _shown = "、".join(_unfinished[:3]) + (" 等" if len(_unfinished) > 3 else "")
+                _script_msg = f"已收工（{len(_unfinished)} 项未完成：{_shown}）"
+
+        _progress_status = _progress_status_map.get(state, "failed")
+        _tracker.record_script_run(
+            game_key=resolve_game_key(app_key),
+            game_name=display_name,
+            script_name=script_name,
+            status=_progress_status,
+            message=_script_msg,
+        )
         if isinstance(_module_items, list) and _module_items:
             _recorded = _record_module_daily_items(
                 _tracker, resolve_game_key(app_key), display_name,

@@ -31,6 +31,7 @@ from .wuwa_kujiequ import (
     fetch_base_data,
 )
 from ..services.credential_store import load_wuwa_kujiequ_profile
+from ..services.ok_sp_daily_parser import record_ok_sp_script_tasks
 
 LOGGER = logging.getLogger("GameAutomation")
 
@@ -1451,6 +1452,13 @@ def check_games_progress(  # noqa: C901
     elif requested_games is not None and _wants("nte"):
         result.games.append(_build_missing_config_status(
             "nte", "未配置塔吉多 token / deviceid，无法查询异环每日任务"))
+
+    # --- 白银之城 ---
+    if tracker is not None and (requested_games is None or _wants("silver_palace")):
+        try:
+            record_ok_sp_script_tasks(tracker)
+        except Exception:
+            LOGGER.debug("[每日检查] ok-sp 脚本任务落库跳过", exc_info=True)
 
     # --- 无限暖暖 ---
     # 2026-10-24 定案：Pearpal notebook 的 5 项任务（每日心愿/周常奖励/

@@ -199,8 +199,11 @@ PROFILE = GameProfile(
     disk_root_up_levels=4,
     # 海外名 Silver Palace；目录/可执行文件名是无空格的 SilverPalace 写法
     aliases=("Silver Palace", "silverpalace", "白银之城"),
-    # 暂无任何外部日志源与第三方脚本：不设 daily_parser / daily_tool，
-    # 每日进度里不会出现这张卡片（有日志源后再补，别先塞占位假数据）。
+    # 2027-01-01 起接入 ok-sp 分步明细解析与回填（module 模式由 DailyItems 直落，
+    # 独立运行 ok-sp 或补读历史/旧记录时由 daily_parser/daily_merge 补全步骤卡片）。
+    daily_tool="ok-sp",
+    daily_parser="game_auto.services.ok_sp_daily_parser:parse_latest_ok_sp_log",
+    daily_merge="game_auto.games.silver_palace:merge_daily_log",
     hint=(
         "白银之城已接入 ok-sp 工程（独立 ok-script 3.0.13 工程，module 模式默认关）："
         "启动链整条提权，需管理员运行 GameAuto；默认任务为一条龙 OneDragonTask"
@@ -274,3 +277,69 @@ PROFILE = GameProfile(
 )
 
 register(PROFILE)
+
+
+def merge_daily_log(bridge, game, data, tool_name, game_key):
+    """将 ok-sp 日志解析出的分步明细合入白银之城每日进度卡片（原地更新 game，DB 已有新鲜明细时优先保留）。"""
+    del bridge, tool_name  # 接口保留字段；本逻辑仅依赖 game / data / game_key
+    if not data or not data.get("tasks"):
+        return game
+
+    from ..services.ok_sp_daily_parser import (
+        format_unfinished_script_message,
+        log_report_timestamp,
+        should_apply_parsed_log,
+    )
+
+    target = game if isinstance(game, dict) else {}
+    db_tasks = list(target.get("tasks") or [])
+    checked_at = float(target.get("checked_at") or 0.0)
+    if not should_apply_parsed_log(db_tasks, checked_at, data):
+        return game
+
+    sign_tasks = [t for t in db_tasks if str(t.get("task_key") or "").startswith("sign_")]
+    script_rows = [dict(t) for t in db_tasks if str(t.get("task_key") or "").startswith("script_")]
+    log_ts = log_report_timestamp(data)
+    unfinished_msg = format_unfinished_script_message(data["tasks"])
+    for row in script_rows:
+        if log_ts > checked_at + 15.0:
+            row["status"] = "failed" if data.get("has_failed") else "success"
+            row["message"] = unfinished_msg or ("失败" if data.get("has_failed") else "成功")
+        elif unfinished_msg and row.get("status") == "success":
+            row["message"] = unfinished_msg
+
+    parsed_rows = [
+        {
+            "task_key": item.get("task_key") or item["key"],
+            "task_name": item.get("task_name") or item["name"],
+            "source": "script",
+            "status": item["status"],
+            "message": item.get("message") or "",
+            "current": item.get("current"),
+            "total": item.get("total"),
+        }
+        for item in data["tasks"]
+    ]
+    merged_tasks = sign_tasks + script_rows + parsed_rows
+    completed = sum(1 for t in merged_tasks if t.get("status") in ("success", "already"))
+    active = sum(1 for t in merged_tasks if t.get("status") != "skipped")
+    denom = active if active > 0 else len(merged_tasks)
+    progress = int(round(completed / denom * 100)) if denom > 0 else 0
+
+    # _inject_external_log_progress 忽略返回值、依赖原地更新 target dict
+    target.update({
+        "game_key": target.get("game_key") or game_key,
+        "game_name": target.get("game_name") or "白银之城",
+        "uid": target.get("uid") or "",
+        "nickname": target.get("nickname") or "",
+        "is_all_success": bool(merged_tasks) and all(
+            t.get("status") in ("success", "already", "skipped") for t in merged_tasks
+        ),
+        "has_failed": any(t.get("status") == "failed" for t in merged_tasks),
+        "progress_percent": progress,
+        "tasks": merged_tasks,
+        "errors": list(target.get("errors") or []),
+        "is_workflow": bool(target.get("is_workflow", False)),
+    })
+    return target
+

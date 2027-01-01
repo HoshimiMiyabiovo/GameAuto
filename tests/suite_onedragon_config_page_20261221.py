@@ -670,6 +670,7 @@ def test_ok_sp(tmp: Path):
         ({"training_multiplier": "triple"}, "非法倍率被拒绝"),
         ({"training_max_runs": 9}, "场次越界被拒绝"),
         ({"training_stamina_budget": 241}, "预算越界被拒绝"),
+        ({"training_goal_fallback": "不存在的副本"}, "非法培养目标兜底副本被拒绝"),
         ({"od_not_exist": True}, "未知字段被拒绝"),
     ):
         try:
@@ -678,6 +679,26 @@ def test_ok_sp(tmp: Path):
         except ConfigError:
             check(label, one_dragon.read_text(encoding="utf-8") == before_od
                   and stamina.read_text(encoding="utf-8") == before_stamina)
+
+    # 培养目标无副本时兜底：写 StaminaTask.json「无目标兜底副本」，缺键回显「自动」，不受分类隐藏限制
+    check("培养目标兜底字段在 stamina 组、常显、写 StaminaTask.json 且默认自动",
+          by_key.get("training_goal_fallback", {}).get("file") == "stamina"
+          and by_key.get("training_goal_fallback", {}).get("depends_on") is None
+          and obj["values"].get("training_goal_fallback") == "自动 (队列或日常筹备副本)"
+          and "仅跳过 (不兜底)" in by_key["training_goal_fallback"]["options"]
+          and len(by_key["training_goal_fallback"]["options"]) == 23,
+          by_key.get("training_goal_fallback"))
+    adapter.write({
+        "training_category": "培养目标",
+        "training_goal_fallback": "日常筹备 / 实战锻炼",
+    })
+    fb_stamina = json.loads(stamina.read_text(encoding="utf-8"))
+    check("培养目标兜底写入 StaminaTask.json 中文键",
+          fb_stamina.get("历练分类") == "培养目标"
+          and fb_stamina.get("无目标兜底副本") == "日常筹备 / 实战锻炼"
+          and adapter.read()["values"]["training_goal_fallback"] == "日常筹备 / 实战锻炼",
+          fb_stamina)
+    adapter.write({"training_goal_fallback": "自动 (队列或日常筹备副本)"})
 
     # module_close_game 走 update_config 锁内写，不产生脚本文件备份
     captured = {}

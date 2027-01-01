@@ -67,6 +67,15 @@ TRAINING_DUNGEON_OPTIONS = tuple(name for _cat, names in TRAINING_DUNGEONS for n
 TRAINING_DUNGEON_LABELS = tuple(
     f"{cat} / {name}" for cat, names in TRAINING_DUNGEONS for name in names
 )
+# ok-sp tasks/training_goal.py GOAL_FALLBACK_LABELS：培养目标无可刷体力副本时的兜底目标。
+# 「自动」用 StaminaTask 已配的基础目标副本（日常筹备副本等，默认实战锻炼）或队列清体力。
+TRAINING_GOAL_FALLBACK_AUTO_LABEL = "自动 (队列或日常筹备副本)"
+TRAINING_GOAL_FALLBACK_NONE_LABEL = "仅跳过 (不兜底)"
+TRAINING_GOAL_FALLBACK_OPTIONS = (
+    TRAINING_GOAL_FALLBACK_AUTO_LABEL,
+    *TRAINING_DUNGEON_LABELS,
+    TRAINING_GOAL_FALLBACK_NONE_LABEL,
+)
 # ok-sp 的 StaminaTask.json 按分类各存一个副本键（tasks/ui_config.py TRAINING_CATEGORY_DUNGEON_KEYS）。
 TRAINING_DUNGEON_KEYS = {
     "日常筹备": "日常筹备副本",
@@ -115,6 +124,7 @@ LEGACY_ONEDRAGON_TRAINING_KEYS = (
     "Training Queue",
     "Training Repeat In Place",
     "Fight In Dungeon",
+    "Training Goal Fallback",
 )
 
 
@@ -197,6 +207,17 @@ class OkSpConfigAdapter(JsonConfigAdapter):
                 default="实战锻炼",
             ),
             FieldSpec(
+                "training_goal_fallback", "培养目标无副本时兜底", "str", "stamina",
+                ("无目标兜底副本",), allow_empty=False,
+                help=(
+                    "历练分类为「培养目标」且当前目标没有可消耗精力的副本（如只剩采集/大世界击败）时："
+                    "选「自动」则回退刷已配置的各分类基础副本（默认日常筹备/实战锻炼，或队列）清空体力；"
+                    "也可直接指定固定副本，或选「仅跳过」不刷"
+                ),
+                options=TRAINING_GOAL_FALLBACK_OPTIONS,
+                default=TRAINING_GOAL_FALLBACK_AUTO_LABEL,
+            ),
+            FieldSpec(
                 "training_difficulty", "历练难度", "str", "one_dragon",
                 ("Training Difficulty",), allow_empty=False,
                 help=(
@@ -275,6 +296,20 @@ class OkSpConfigAdapter(JsonConfigAdapter):
                 if raw in STAMINA_MULTIPLIER_TO_INTERNAL:
                     return STAMINA_MULTIPLIER_TO_INTERNAL[raw]
                 raise KeyError("领奖倍率")
+            if spec.key == "training_goal_fallback":
+                raw = str(stamina.get("无目标兜底副本") or "").strip()
+                if raw in ("auto", "自动", ""):
+                    return TRAINING_GOAL_FALLBACK_AUTO_LABEL
+                if raw in ("none", "skip"):
+                    return TRAINING_GOAL_FALLBACK_NONE_LABEL
+                if raw in TRAINING_GOAL_FALLBACK_OPTIONS:
+                    return raw
+                compact = raw.replace(" ", "").replace("／", "/")
+                for cat, names in TRAINING_DUNGEONS:
+                    for name in names:
+                        if compact in (f"{cat}/{name}", name):
+                            return f"{cat} / {name}"
+                return TRAINING_GOAL_FALLBACK_AUTO_LABEL
         return super()._read_value(data, spec)
 
     def _apply(self, data: Dict[str, Any], spec: FieldSpec, value: Any) -> None:
