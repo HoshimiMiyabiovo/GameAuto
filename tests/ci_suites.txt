@@ -94,6 +94,7 @@ suite_nikki_calendar_20261101.py
 suite_nikki_calendar_retry_20261102.py
 suite_nikki_instance_exit_20261109.py
 suite_nikki_launcher_20261022.py
+suite_nikki_resonance_shop_scroll_20270102.py
 suite_nikki_shop_scancode_20261105.py
 suite_nikki_tab_fingerprint_20261106.py
 suite_nikki_update_prompt_20261121.py

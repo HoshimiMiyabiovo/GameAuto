@@ -75,16 +75,16 @@
         "template": "assets/templates\\XM登录.png",
         "target_text": "登录",
         "enable_ocr_fallback": true,
-        "confirm_type": "template_match",
+        "confirm_type": "disappear",
         "timeout_sec": 240,
         "clicks": 1,
         "post_delay_sec": 2.0,
         "confirm_templates": [
-          "assets/templates\\XM开始.png"
+          "assets/templates\\XM退出.png"
         ],
         "confirm_timeout_sec": 20,
         "on_fail": "retry_step",
-        "max_attempts": 3
+        "max_attempts": 5
       },
       {
         "name": "同步限时活动勾选",
@@ -92,9 +92,9 @@
         "checklist_tab": "Unity",
         "row_prefix": "限时活动",
         "pre_click_wait_sec": 12,
-        "login_retry_attempts": 3,
+        "login_retry_attempts": 5,
         "login_button_text": "登录",
-        "login_fail_texts": ["服务器登录失败"],
+        "login_fail_texts": ["服务器登录失败", "服务器连接失败"],
         "login_retry_wait_sec": 20,
         "timeout_sec": 420
       },

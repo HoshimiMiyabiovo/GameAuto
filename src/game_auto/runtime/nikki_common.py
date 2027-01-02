@@ -52,6 +52,9 @@ def _sleep(seconds: float, stop_check=None) -> bool:
 CALENDAR_TITLE = "奇想日历"
 
 CONTINUE_TEXTS = ("空白区域继续", "空白区域", "点击屏幕继续")
+REWARD_TITLE_TEXTS = ("恭喜获得",)
+CONTINUE_WAIT_TIMEOUT = 3.0
+CONTINUE_POLL_INTERVAL = 0.5
 
 CONFIRM_TEXTS = ("确认兑换", "确认", "确定", "购买")
 CANCEL_TEXTS = ("取消",)
@@ -82,6 +85,11 @@ LIMIT_DX = 0.026
 LIMIT_BAND_DX = 0.10
 LIMIT_DY_MIN = -0.26
 LIMIT_DY_MAX = -0.10
+
+# 售罄角标/提示严格限定在单张商品卡宽高内（横向列间距 ~0.144，纵向行距 ~0.289）
+SOLD_OUT_MARKERS = ("已售罄", "售罄", "已兑完", "已买完", "已达上限")
+SOLD_OUT_BAND_DX = 0.075
+SOLD_OUT_DY_MAX = 0.08
 
 # 商品名匹配阈值
 NAME_MIN_CONF = 0.45
@@ -494,7 +502,9 @@ def _dismiss_continue_screens(
 ) -> int:
     """暖暖奖励界面通用收尾：识别「空白区域继续」→ 点屏幕下方空白处。
 
-    多次出现（连续领奖）时循环处理；没有该提示就立即返回 0。
+    多次出现（连续领奖）时循环处理；「恭喜获得」已出现但右下提示还在淡入时，
+    短等它渲染出来后再点（避免 2027-01-01 实机中误判成 unconfirmed）；
+    两者都没看到就立即返回 0。
     """
     dismissed = 0
     for _ in range(max(1, int(max_rounds))):
@@ -502,6 +512,15 @@ def _dismiss_continue_screens(
             break
         items = _ocr_full(logger, hwnd)
         hit = _pick(items, CONTINUE_TEXTS, min_conf=0.5)
+        if not hit and _pick(items, REWARD_TITLE_TEXTS, min_conf=0.5):
+            deadline = time.time() + CONTINUE_WAIT_TIMEOUT
+            while time.time() < deadline:
+                if not _sleep(CONTINUE_POLL_INTERVAL, stop_check):
+                    return dismissed
+                items = _ocr_full(logger, hwnd)
+                hit = _pick(items, CONTINUE_TEXTS, min_conf=0.5)
+                if hit or not _pick(items, REWARD_TITLE_TEXTS, min_conf=0.5):
+                    break
         if not hit:
             break
         if not _click_ratio(logger, hwnd, BLANK_CONTINUE_POINT, "「空白区域继续」空白处"):
@@ -684,6 +703,35 @@ def _read_limit_near(items: List[Dict], name_center, rect) -> Optional[Tuple[int
     return None
 
 
+def _has_sold_out_near(items: List[Dict], name_center, rect) -> Optional[str]:
+    """检查商品卡自身区域（严限同卡宽高内）是否有「已售罄/已达上限」等文字。"""
+    if not rect or not name_center:
+        return None
+    _, _, width, height = rect
+    nx, ny = int(name_center[0]), int(name_center[1])
+    for item in items or []:
+        raw = str(item.get("text") or "").strip()
+        norm = _norm(raw)
+        if not norm:
+            continue
+        try:
+            conf = float(item.get("confidence") or 0.0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if conf < 0.45:
+            continue
+        if not any(_norm(marker) in norm for marker in SOLD_OUT_MARKERS):
+            continue
+        center = item.get("center")
+        if not center:
+            continue
+        dx = (int(center[0]) - nx) / float(width)
+        dy = (int(center[1]) - ny) / float(height)
+        if -SOLD_OUT_BAND_DX <= dx <= SOLD_OUT_BAND_DX and LIMIT_DY_MIN <= dy <= SOLD_OUT_DY_MAX:
+            return raw
+    return None
+
+
 def _wait_confirm(logger: logging.Logger, hwnd: int, timeout: float, stop_check=None) -> Optional[Dict]:
     """等商品兑换弹窗的确认按钮（「确认兑换/兑换/购买/确认」）。"""
     rect = _window_rect(hwnd)
@@ -736,6 +784,12 @@ def _buy_one(
         out.update(state="sold_out", detail=f"本月限购已为 0（{limit[2] if limit else ''}）")
         logger.info("[无限暖暖·晶石兑换] %s 本月已换完", name)
         return out
+    if before is None:
+        sold_marker = _has_sold_out_near(items, name_center, rect)
+        if sold_marker:
+            out.update(state="sold_out", detail=f"卡片已标「{sold_marker}」")
+            logger.info("[无限暖暖·晶石兑换] %s 本月已换完（%s）", name, sold_marker)
+            return out
     logger.info(
         "[无限暖暖·晶石兑换] 点击商品 %r（OCR %r conf %.2f）@ %s%s",
         name,
@@ -764,6 +818,14 @@ def _buy_one(
         out['detail'] = '用户停止'
         return out
     fresh = _ocr_full(logger, hwnd)
+    if confirm and _pick(fresh, CONTINUE_TEXTS + REWARD_TITLE_TEXTS, min_conf=0.5):
+        extra = _dismiss_continue_screens(logger, hwnd, stop_check, max_rounds=2)
+        dismissed += extra
+        if extra:
+            if not _sleep(0.8, stop_check):
+                out["detail"] = "用户停止"
+                return out
+            fresh = _ocr_full(logger, hwnd)
     after_limit = _read_limit_near(fresh, name_center, rect)
     after = after_limit[0] if after_limit else None
     out["after"] = after
@@ -784,6 +846,131 @@ def _buy_one(
     return out
 
 
+def _buy_item_qty(
+    logger: logging.Logger,
+    hwnd: int,
+    item: Dict,
+    stop_check,
+    grid_frac,
+    label: str,
+) -> Tuple[int, Optional[Dict], bool]:
+    """购买单条清单项（最多 qty 件），返回 (已买件数, 最后未成交结果, 是否用户停止)。"""
+    name = item["name"]
+    qty = int(item.get("qty") or 1)
+    bought = 0
+    last: Optional[Dict] = None
+    stopped = False
+    for _ in range(qty):
+        if _stop(stop_check):
+            stopped = True
+            break
+        out = _buy_one(logger, hwnd, name, stop_check=stop_check, grid_frac=grid_frac)
+        if out.get("state") == "purchased":
+            bought += 1
+            continue
+        last = out
+        break
+    logger.info("[无限暖暖·%s] %s → 买到 %s/%s", label, name, bought, qty)
+    return bought, last, stopped
+
+
+def _run_plan_sequential(
+    logger: logging.Logger,
+    hwnd: int,
+    items: List[Dict],
+    stop_check,
+    grid_frac,
+    label: str,
+) -> Tuple[Dict[int, Tuple[int, Optional[Dict]]], bool]:
+    """不翻页的顺序购买路径（晶石兑换等单屏网格）。"""
+    results: Dict[int, Tuple[int, Optional[Dict]]] = {}
+    for idx, item in enumerate(items):
+        bought, last, stopped = _buy_item_qty(logger, hwnd, item, stop_check, grid_frac, label)
+        results[idx] = (bought, last)
+        if stopped:
+            return results, True
+    return results, False
+
+
+def _run_plan_with_scroll(
+    logger: logging.Logger,
+    hwnd: int,
+    items: List[Dict],
+    stop_check,
+    grid_frac,
+    label: str,
+    scroll_fn: Callable[[int], bool],
+    max_scrolls: int,
+) -> Tuple[Dict[int, Tuple[int, Optional[Dict]]], bool]:
+    """带向下翻页的购买路径：优先处理当前屏可见项，全部不可见才翻页再扫。"""
+    results: Dict[int, Tuple[int, Optional[Dict]]] = {}
+    pending = list(enumerate(items))
+    scrolls = 0
+    while pending and not _stop(stop_check):
+        rect = _window_rect(hwnd)
+        screen_items = _ocr_full(logger, hwnd) if rect else []
+        hit_pos = next(
+            (
+                pos
+                for pos, (_idx, it) in enumerate(pending)
+                if rect and _find_item_name(screen_items, it["name"], rect, grid_frac)
+            ),
+            None,
+        )
+        if hit_pos is not None:
+            idx, item = pending.pop(hit_pos)
+            bought, last, stopped = _buy_item_qty(
+                logger, hwnd, item, stop_check, grid_frac, label
+            )
+            results[idx] = (bought, last)
+            if stopped:
+                return results, True
+            continue
+        if scrolls >= max(0, int(max_scrolls)) or not scroll_fn(-1):
+            break
+        scrolls += 1
+    if _stop(stop_check):
+        return results, True
+    for idx, item in pending:
+        bought, last, stopped = _buy_item_qty(logger, hwnd, item, stop_check, grid_frac, label)
+        results[idx] = (bought, last)
+        if stopped:
+            return results, True
+    return results, False
+
+
+def _collect_plan_outcomes(
+    items: List[Dict],
+    results: Dict[int, Tuple[int, Optional[Dict]]],
+) -> Tuple[int, List[str], List[str], List[str], List[str]]:
+    """把逐项购买结果按原始清单顺序聚合成计数与分类明细。"""
+    purchased = 0
+    bought_labels: List[str] = []
+    missing: List[str] = []
+    failed: List[str] = []
+    shortfall: List[str] = []
+    for idx, item in enumerate(items):
+        if idx not in results:
+            continue
+        name = item["name"]
+        qty = int(item.get("qty") or 1)
+        bought, last = results[idx]
+        if bought:
+            purchased += bought
+            bought_labels.append(f"{name}×{bought}" if qty > 1 else name)
+            if bought < qty:
+                shortfall.append(f"{name} {bought}/{qty}（{(last or {}).get('state') or 'stopped'}）")
+            continue
+        state = (last or {}).get("state") or "failed"
+        if state == "sold_out":
+            missing.append(f"{name}(已买完)")
+        elif state == "missing":
+            missing.append(f"{name}(未找到)")
+        else:
+            failed.append(f"{name}({state})")
+    return purchased, bought_labels, missing, failed, shortfall
+
+
 def _buy_plan_items(
     logger: logging.Logger,
     hwnd: int,
@@ -792,50 +979,26 @@ def _buy_plan_items(
     grid_frac,
     meta_key: str,
     label: str,
+    scroll_fn: Optional[Callable[[int], bool]] = None,
+    max_scrolls: int = 6,
 ) -> str:
     """在已打开的商店页按清单逐件购买（点商品→确认→空白区域继续），返回摘要。
 
     到账只认「本月限购 N/M」递减或奖励页出现；部分买到但有硬失败/没买满（非售罄）
     时不写月度标记，留给下次重试；售罄导致的差额视为正常完成。
+    提供 `scroll_fn` 时：优先买当前屏可见项；当前屏一个都不见就向下翻页再扫，
+    直到命中或触底（共鸣商店买满重进后，已售罄道具会移到滚动列表底部）。
     """
-    purchased = 0
-    bought_labels: List[str] = []
-    missing: List[str] = []
-    failed: List[str] = []
-    shortfall: List[str] = []
-    stopped = False
-    for item in plan["items"]:
-        name = item["name"]
-        qty = int(item.get("qty") or 1)
-        bought = 0
-        last: Optional[Dict] = None
-        for _ in range(qty):
-            if _stop(stop_check):
-                stopped = True
-                break
-            out = _buy_one(logger, hwnd, name, stop_check=stop_check, grid_frac=grid_frac)
-            state = out.get("state")
-            if state == "purchased":
-                bought += 1
-                continue
-            last = out
-            break
-        if bought:
-            purchased += bought
-            bought_labels.append(f"{name}×{bought}" if qty > 1 else name)
-            if bought < qty:
-                shortfall.append(f"{name} {bought}/{qty}（{(last or {}).get('state') or 'stopped'}）")
-        else:
-            state = (last or {}).get("state") or "failed"
-            if state == "sold_out":
-                missing.append(f"{name}(已买完)")
-            elif state == "missing":
-                missing.append(f"{name}(未找到)")
-            else:
-                failed.append(f"{name}({state})")
-        logger.info("[无限暖暖·%s] %s → 买到 %s/%s", label, name, bought, qty)
-        if stopped:
-            break
+    items = plan["items"]
+    if scroll_fn is None:
+        results, stopped = _run_plan_sequential(
+            logger, hwnd, items, stop_check, grid_frac, label
+        )
+    else:
+        results, stopped = _run_plan_with_scroll(
+            logger, hwnd, items, stop_check, grid_frac, label, scroll_fn, max_scrolls
+        )
+    purchased, bought_labels, missing, failed, shortfall = _collect_plan_outcomes(items, results)
 
     if stopped:
         logger.info("[无限暖暖·%s] 用户停止（已买 %s 件，不写月度标记）", label, purchased)
@@ -850,9 +1013,13 @@ def _buy_plan_items(
             detail += f"；未买到：{'、'.join(missing)}"
         if failed:
             detail += f"；失败：{'、'.join(failed)}"
-        # 只有「库存不足（sold_out）」可以接受为完成；点了没反应/没确认到账要下轮重试，
-        # 否则本月剩下的库存会被月度标记永久锁死。
-        retry_needed = bool(failed) or any("sold_out" not in s for s in shortfall)
+        # 只有「库存不足（sold_out）」可以接受为完成；未找到/点了没反应/没确认到账
+        # 都要下轮重试，否则本月剩下的库存会被月度标记永久锁死。
+        retry_needed = (
+            bool(failed)
+            or any("sold_out" not in s for s in shortfall)
+            or any("已买完" not in m for m in missing)
+        )
         if retry_needed:
             detail += "；未写月度标记（下次运行重试）"
             logger.warning("[无限暖暖·%s] %s", label, detail)

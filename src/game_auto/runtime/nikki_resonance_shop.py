@@ -30,8 +30,10 @@ from .nikki_common import (
     _dismiss_continue_screens,
     _focus,
     _focus_and_press,
+    _in_abs,
     _markers_present,
     _monthly_done,
+    _norm,
     _ocr_full,
     _pick,
     _record_failure,
@@ -86,6 +88,16 @@ SHOP_GRID_REGION = (0.15, 0.14, 0.92, 0.95)
 # 后面全被吞（22:19 分 30 小步时拖 3 次才滚到底，22:22 一次大位移就够）。
 SHOP_MENU_DRAG = (0.08, 0.88, 0.23)  # x / y起点 / y终点，窗口比例
 SHOP_MENU_DRAG_TIMES = 3             # 最多拖 3 次，每次复扫 OCR
+
+# 右侧商品网格翻页（2027-01-02 实机 #1147：买满重进后，已售罄道具会移到滚动列表底部，
+# 不在首屏）。先在网格中部发逐格滚轮，若列表未动则改在第 1/2 列间空白缝（1920x1080
+# 实测 x=691..715 纯底色）做 UE5 单次大位移拖动，避免误点商品卡弹出购买框。
+SHOP_GRID_WHEEL_ANCHOR = (0.55, 0.55)
+SHOP_GRID_WHEEL_TICKS = 12
+SHOP_GRID_WHEEL_PAUSE = 0.06
+SHOP_GRID_DRAG = (0.366, 0.85, 0.25)
+SHOP_GRID_SCROLL_MAX = 6
+GRID_SHIFT_MIN_FRAC = 0.04
 
 
 def _resonance_entry_point(entry: Dict, rect) -> Tuple[int, int]:
@@ -164,6 +176,157 @@ def _drag_menu_up(logger: logging.Logger, hwnd: int, rect, times: int = 1) -> No
         time.sleep(0.6)
     logger.info("[无限暖暖·共鸣商店] 左列上拖 %s 次 @ x=%s y %s→%s",
                 times, x, y0, y1)
+
+
+def _grid_items_snapshot(items: List[Dict], region) -> Dict[str, List[int]]:
+    """提取商品网格内的 {归一化文本: [中心y, ...]}，用于判断翻页是否真的移动了列表。"""
+    snap: Dict[str, List[int]] = {}
+    for item in items or []:
+        try:
+            conf = float(item.get("confidence") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        center = item.get("center")
+        if conf < 0.45 or not _in_abs(center, region):
+            continue
+        text = _norm(item.get("text") or "")
+        if len(text) < 2:
+            continue
+        snap.setdefault(text, []).append(int(center[1]))
+    return snap
+
+
+def _grid_changed(before: Dict[str, List[int]], after: Dict[str, List[int]], height: int) -> bool:
+    """结合文本集合变化（≥2 项）与共有文本的纵向位移中位数判断是否真的翻动了页面。"""
+    if not before or not after:
+        return bool(before) != bool(after)
+    keys_before = set(before)
+    keys_after = set(after)
+    if len(keys_before ^ keys_after) >= 2:
+        return True
+    shifts = sorted(
+        abs(after[k][0] - before[k][0])
+        for k in (keys_before & keys_after)
+        if len(before[k]) == 1 and len(after[k]) == 1
+    )
+    if not shifts:
+        return False
+    min_shift = max(12, int(max(1, int(height)) * GRID_SHIFT_MIN_FRAC))
+    return shifts[len(shifts) // 2] >= min_shift
+
+
+def _scroll_grid_wheel(
+    logger: logging.Logger,
+    hwnd: int,
+    rect,
+    direction: int = -1,
+    stop_check=None,
+) -> bool:
+    """在共鸣商店右侧商品网格内逐格发滚轮事件；True=执行完成，False=中断或异常。"""
+    import pyautogui
+
+    from .foreground_flow_runner import FailSafeAborted
+
+    left, top, width, height = rect
+    x = left + int(width * SHOP_GRID_WHEEL_ANCHOR[0])
+    y = top + int(height * SHOP_GRID_WHEEL_ANCHOR[1])
+    step = -1 if int(direction) < 0 else 1
+    _focus(hwnd)
+    try:
+        pyautogui.moveTo(x, y)
+        for _ in range(SHOP_GRID_WHEEL_TICKS):
+            if _stop(stop_check):
+                return False
+            pyautogui.scroll(step)
+            if not _sleep(SHOP_GRID_WHEEL_PAUSE, stop_check):
+                return False
+    except pyautogui.FailSafeException as exc:
+        raise FailSafeAborted(
+            "PyAutoGUI 紧急停止已触发：鼠标位于屏幕左上角 (0,0)。"
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - 滚轮异常交由上层退回列缝拖动兜底
+        logger.debug("[无限暖暖·共鸣商店] 商品网格滚轮异常: %s", exc)
+        return False
+    return _sleep(0.5, stop_check)
+
+
+def _drag_grid_vertical(
+    logger: logging.Logger,
+    hwnd: int,
+    rect,
+    direction: int = -1,
+    stop_check=None,
+) -> bool:
+    """在商品列间空白缝上做单次大位移拖动（UE5 列表对滚轮不响应时的兜底）。"""
+    import pyautogui
+
+    from .foreground_flow_runner import FailSafeAborted
+
+    left, top, width, height = rect
+    fx, fy_low, fy_high = SHOP_GRID_DRAG
+    x = left + int(width * fx)
+    y0 = top + int(height * (fy_low if int(direction) < 0 else fy_high))
+    y1 = top + int(height * (fy_high if int(direction) < 0 else fy_low))
+    _focus(hwnd)
+    try:
+        pyautogui.moveTo(x, y0)
+        if not _sleep(0.15, stop_check):
+            return False
+        pyautogui.mouseDown()
+        try:
+            if not _sleep(0.15, stop_check):
+                return False
+            pyautogui.moveTo(x, y1)
+            _sleep(0.25, stop_check)
+        finally:
+            pyautogui.mouseUp()
+    except pyautogui.FailSafeException as exc:
+        raise FailSafeAborted(
+            "PyAutoGUI 紧急停止已触发：鼠标位于屏幕左上角 (0,0)。"
+        ) from exc
+    if _stop(stop_check):
+        return False
+    return _sleep(0.6, stop_check)
+
+
+def _make_grid_scroller(logger: logging.Logger, hwnd: int, stop_check=None):
+    """构造共鸣商店商品网格翻页器：优先滚轮、不动则改用列缝拖动，到底返回 False。"""
+    state = {"use_drag": False}
+
+    def _scroll(direction: int = -1) -> bool:
+        if _stop(stop_check):
+            return False
+        rect = _window_rect(hwnd)
+        if not rect:
+            return False
+        region = _abs_region(rect, SHOP_GRID_REGION)
+        height = int(rect[3])
+        before = _grid_items_snapshot(_ocr_full(logger, hwnd), region)
+
+        if not state["use_drag"] and _scroll_grid_wheel(
+            logger, hwnd, rect, direction=direction, stop_check=stop_check
+        ):
+            after_wheel = _grid_items_snapshot(_ocr_full(logger, hwnd), region)
+            if _grid_changed(before, after_wheel, height):
+                logger.info("[无限暖暖·共鸣商店] 商品网格滚轮翻页生效")
+                return True
+            logger.info("[无限暖暖·共鸣商店] 商品网格滚轮未生效，切换列缝拖动翻页")
+            state["use_drag"] = True
+
+        if _stop(stop_check):
+            return False
+        if not _drag_grid_vertical(
+            logger, hwnd, rect, direction=direction, stop_check=stop_check
+        ):
+            return False
+        after_drag = _grid_items_snapshot(_ocr_full(logger, hwnd), region)
+        if _grid_changed(before, after_drag, height):
+            logger.info("[无限暖暖·共鸣商店] 商品网格拖动翻页生效")
+            return True
+        logger.info("[无限暖暖·共鸣商店] 商品网格翻页后内容无变化（已到底部）")
+        return False
+
+    return _scroll
 
 
 def _open_shop(logger: logging.Logger, hwnd: int, stop_check=None) -> bool:
@@ -311,5 +474,13 @@ def _run_resonance_shop(logger: logging.Logger, hwnd: int, stop_check=None) -> s
     logger.info("[无限暖暖·共鸣商店] 购买前货币复核通过：静谧独占=%s",
                 sorted(serene))
     return _buy_plan_items(
-        logger, hwnd, plan, stop_check, SHOP_GRID_REGION, RESONANCE_META_KEY, "共鸣商店"
+        logger,
+        hwnd,
+        plan,
+        stop_check,
+        SHOP_GRID_REGION,
+        RESONANCE_META_KEY,
+        "共鸣商店",
+        scroll_fn=_make_grid_scroller(logger, hwnd, stop_check),
+        max_scrolls=SHOP_GRID_SCROLL_MAX,
     )

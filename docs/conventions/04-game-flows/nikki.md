@@ -128,6 +128,15 @@
   默认 启示水晶×5 + 共鸣水晶×5。参考图 `ref_nikki_shop_20261101.png` /
   `ref_nikki_shop_menu_scrolled_20261101.png` / `ref_nikki_resonance_surge_20261101.png` /
   `ref_nikki_resonance_serene_20261101.png`。
+- **奖励浮层淡入竞态与买满重进滚底（2027-01-02，失败 #1147）**：
+  ① 点击兑换「确认」后若「恭喜获得」已淡入但右下「空白区域继续」尚未渲染出来，
+  `_dismiss_continue_screens` 短等（≤3s，每 0.5s 轮询）再点；`_buy_one` 复扫限购时若仍
+  见奖励浮层则补清并重扫，防止最后一件被误判 `unconfirmed` 而漏写月度标记。
+  ② 实机核对「静谧水滴兑换」内已买满的商品重进后会**移到滚动列表底部**（首屏顺次前移）：
+  `_buy_plan_items` 接入 `scroll_fn`，优先处理当前屏可见商品、全部不可见时向下翻页
+  （滚轮优先、未动则改第 1/2 列间空白缝 `x_frac=0.366` 单次大位移上拖兜底）并在底部识别
+  `本月限购 0/5` 或同卡「已售罄」后正常写月度标记；若 `purchased>0` 但仍有非售罄项未找到
+  同样不写标记。回归 `tests/suite_nikki_resonance_shop_scroll_20270102.py`。
 - **失败策略**：领奖/兑换失败只记 ERROR + flow_failures（flow_key=NikkiLauncher），
   **不阻断**后续 whimbox；日历打不开、未识别主界面也返回「继续」，避免一个附加功能
   把整条暖暖任务拖死。流程内部异常吞成警告（FailSafeAborted 仍向上抛）。

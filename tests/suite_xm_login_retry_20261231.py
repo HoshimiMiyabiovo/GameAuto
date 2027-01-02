@@ -1,29 +1,37 @@
-"""XM 登录失败重试回归（2026-12-31 建）。
+"""XM 登录失败重试回归（2026-12-31 建；2027-01-02 #1144 补连接失败与登录确认收紧）。
 
-背景：12-31 07:39 XM 首跑，步骤5 点完「登录」后脚本日志面板打
-「[07:39:41]:游戏服务器登录失败！」并停在登录页（失败帧
-`20261231_074104_XM_同步限时活动勾选.jpg` 可证：左上仍是账号/密码/登录，
-左侧任务清单为空），步骤6 清单同步照旧滚了四轮空表后判失败 #1126。
-用户建议「多点几次登录也许就登上了」——现在清单同步开始前（以及某轮滚完
-整表仍无行时）先 OCR 找登录失败标记，命中就再点 OCR 定位到的「登录」按钮，
-等 `login_retry_wait_sec` 秒复查，最多 `login_retry_attempts` 次；未配该键
-的流程（CJ 等）行为零变化。
+背景：
+- 12-31 07:39 XM 首跑（#1126）：步骤5 点完「登录」后脚本日志面板打
+  「[07:39:41]:[Flash]服务器连接失败」与「[07:39:41]:游戏服务器登录失败！」，
+  步骤5 确认模板 `XM开始.png` 在未登录时也会命中灰色「开始」按钮，步骤6 滚四轮
+  空表判死。当时只配了「服务器登录失败」且步骤5 仍是 template_match。
+- 2027-01-02 08:09 XM 2.7.3（#1144）：只打出「[08:09:58]:[Flash]服务器连接失败」
+  （OCR 识为 `[F1ash]服务器连接失败`），没有「游戏服务器登录失败！」一行，导致
+  `login_fail_texts` 漏判、步骤6 再次滚四轮空表报错。
+
+修法：
+1. `DEFAULT_LOGIN_FAIL_TEXTS` 与双份配置 `login_fail_texts` 补上「服务器连接失败」，
+   并将重试次数上调至 5（应对网络抖动）；
+2. 步骤5「登录」改为 `confirm_type="disappear"` + `confirm_templates=["assets/templates\\XM退出.png"]`
+   （`max_attempts=5`），不再拿灰色也会命中的 `XM开始.png` 当登录成功判据。
 
 断言（mock `_ocr_scan` / `_click_tab` / `_wait_seconds` / 点击打桩）：
-  1. 首帧登录失败 → 点「登录」→ 等待 → 再扫干净 → 清单同步成功
+  1. 首帧登录/连接失败 → 点「登录」→ 等待 → 再扫干净 → 清单同步成功（含仅报连接失败）
   2. 重试用尽仍失败 → (False, 明确说明)，点击次数 = 配置次数，不点标签
   3. 未配置 login_retry_attempts（CJ 等旧流程）→ 零变化，不查不点
   4. 配置开启但无失败文字 → 不点登录，直接进清单扫描
   5. 有失败文字但 OCR 找不到「登录」按钮 → 明确失败，不盲点
   6. 等待期间 stop_check → (False, 用户停止)
   7. 失败标记 / 登录按钮定位：去空白归一化、整词优先、最靠上优先
-  8. 双份 flow_configs XM 步骤已配 3 次重试（防配置漂移）
+  8. 双份 flow_configs XM 步骤5 收紧确认（disappear + XM退出.png）与重试次数 & 步骤6 双失败标记
   9. 静态：sync_checklist 两处接入、点击仍走前台防护守卫
+ 10. 步骤5 confirm_disappear 行为：登录仍在重试、登录消失且退出出现才确认成功 + schema 校验
 
 跑法：.venv\\Scripts\\python.exe tests/suite_xm_login_retry_20261231.py
 """
 
 import inspect
+import itertools
 import json
 import logging
 import sys
@@ -62,7 +70,11 @@ FAIL_MAIN = {
     "center": [1245.0, 607.0], "box": (1130, 598, 1370, 616),
 }
 FAIL_FLASH = {
-    "text": "[07:39:41]:[Flash] 服务器登录失败", "confidence": 0.95,
+    "text": "[08:09:58]:[Flash]服务器连接失败", "confidence": 0.99,
+    "center": [1230.0, 592.0], "box": (1120, 584, 1350, 600),
+}
+FAIL_FLASH_OCR_NOISE = {
+    "text": "[08:09:58]:[F1ash]服务器连接失败", "confidence": 0.99,
     "center": [1230.0, 592.0], "box": (1120, 584, 1350, 600),
 }
 ROW_ACTIVITY = {
@@ -166,6 +178,33 @@ def test_relogin_then_success():
     check("点了 1 次登录按钮 (596,364)", calls["clicks"] == [(596, 364)], calls["clicks"])
     check("等待 20s 复查", 20.0 in calls["waits"], calls["waits"])
     check("只滚了一轮标签", calls["click_tab"] == 1, calls["click_tab"])
+
+
+def test_connect_fail_only_relogin():
+    print("[1b] 仅报「[F1ash]服务器连接失败」（无登录失败字样）→ 同样触发重试并同步成功")
+    clean = [LOGIN_BTN, ROW_ACTIVITY]
+    frames = [
+        [FAIL_FLASH_OCR_NOISE, LOGIN_BTN],
+        clean,
+        clean, clean, clean,
+    ]
+    tmp, _state_file, step, calls, patchers = _sync_env(
+        frames, step_extra={
+            "login_retry_attempts": 5,
+            "login_button_text": "登录",
+            "login_fail_texts": ["服务器登录失败", "服务器连接失败"],
+            "login_retry_wait_sec": 20,
+        })
+    for p in patchers:
+        p.start()
+    try:
+        ok, msg = _run_sync(step)
+    finally:
+        mock.patch.stopall()
+        tmp.cleanup()
+    check("返回成功", ok is True, msg)
+    check("点了 1 次登录按钮 (596,364)", calls["clicks"] == [(596, 364)], calls["clicks"])
+    check("等待 20s 复查", 20.0 in calls["waits"], calls["waits"])
 
 
 def test_relogin_exhausted():
@@ -284,8 +323,10 @@ def test_detection_helpers():
     fails = tuple(scl._norm_text(x) for x in scl.DEFAULT_LOGIN_FAIL_TEXTS)
     check("默认标记命中「游戏服务器登录失败！」",
           scl._find_login_fail_text([FAIL_MAIN], fails) == FAIL_MAIN["text"])
-    check("默认标记命中「[Flash] 服务器登录失败」",
+    check("默认标记命中「[Flash]服务器连接失败」",
           scl._find_login_fail_text([FAIL_FLASH], fails) == FAIL_FLASH["text"])
+    check("默认标记命中 OCR 噪点「[F1ash]服务器连接失败」",
+          scl._find_login_fail_text([FAIL_FLASH_OCR_NOISE], fails) == FAIL_FLASH_OCR_NOISE["text"])
     check("正常文字不误报",
           scl._find_login_fail_text(
               [{"text": "游戏数据加载完", "center": [0, 0]}], fails) is None)
@@ -305,17 +346,35 @@ def test_detection_helpers():
     check("有整词命中时不被更靠上的包含项带走",
           picked2 is not None and picked2["center"] == [596.0, 364.0], picked2)
     check("无候选返回 None", scl._find_login_button([{"text": "取消", "center": [1, 1]}], "登录") is None)
-    check("日志面板「游戏服务器登录失败！」不被当成登录按钮",
-          scl._find_login_button([FAIL_MAIN, FAIL_FLASH], "登录") is None)
+    check("日志面板「游戏服务器登录失败！」/「服务器连接失败」不被当成登录按钮",
+          scl._find_login_button([FAIL_MAIN, FAIL_FLASH, FAIL_FLASH_OCR_NOISE], "登录") is None)
 
 
 def test_flow_config_lock():
-    print("[8] 双份 flow_configs XM 步骤已配置登录失败重试")
+    print("[8] 双份 flow_configs XM 步骤5 登录确认与步骤6 登录重试配置")
+    logout_tpl = PROJECT_ROOT / "assets/templates/XM退出.png"
+    check("XM退出.png 模板存在", logout_tpl.is_file(), str(logout_tpl))
     for name in ("flow_configs.json", "flow_configs.example.json"):
-        cfg = json.loads((PROJECT_ROOT / name).read_text(encoding="utf-8"))
+        cfg_path = PROJECT_ROOT / name
+        if name == "flow_configs.json" and not cfg_path.is_file():
+            continue
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         xm = cfg.get("XM") or {}
+        steps = xm.get("steps", [])
+        login_step = next((s for s in steps if s.get("name") == "登录"), None)
+        check(f"{name} 有登录步骤", login_step is not None)
+        if login_step:
+            check(f"{name} 登录 confirm_type=disappear",
+                  login_step.get("confirm_type") == "disappear",
+                  login_step.get("confirm_type"))
+            ctpls = login_step.get("confirm_templates") or []
+            check(f"{name} 登录 confirm_templates 使用 XM退出.png（不再用 XM开始.png）",
+                  ctpls == ["assets/templates\\XM退出.png"], ctpls)
+            check(f"{name} 登录 max_attempts>=5",
+                  int(login_step.get("max_attempts", 0)) >= 5,
+                  login_step.get("max_attempts"))
         step = next(
-            (s for s in xm.get("steps", []) if s.get("name") == "同步限时活动勾选"),
+            (s for s in steps if s.get("name") == "同步限时活动勾选"),
             None,
         )
         check(f"{name} 有同步限时活动勾选步骤", step is not None)
@@ -323,14 +382,15 @@ def test_flow_config_lock():
             continue
         check(f"{name} action=script_checklist_sync",
               step.get("action") == "script_checklist_sync", step.get("action"))
-        check(f"{name} login_retry_attempts>=2",
-              int(step.get("login_retry_attempts", 0)) >= 2,
+        check(f"{name} login_retry_attempts>=5",
+              int(step.get("login_retry_attempts", 0)) >= 5,
               step.get("login_retry_attempts"))
         check(f"{name} 登录按钮文字=登录",
               step.get("login_button_text") == "登录", step.get("login_button_text"))
         texts = step.get("login_fail_texts") or []
-        check(f"{name} 失败标记含服务器登录失败",
-              any("服务器登录失败" in str(t) for t in texts), texts)
+        check(f"{name} 失败标记含服务器登录失败与服务器连接失败",
+              any("服务器登录失败" in str(t) for t in texts)
+              and any("服务器连接失败" in str(t) for t in texts), texts)
         check(f"{name} 重试等待 >=10s",
               float(step.get("login_retry_wait_sec", 0)) >= 10,
               step.get("login_retry_wait_sec"))
@@ -351,8 +411,57 @@ def test_static_wiring():
     check("模块文档记录登录失败重试口径", "游戏服务器登录失败" in doc)
 
 
+def test_step5_login_disappear_behavior():
+    print("[10] 步骤5 登录 disappear+XM退出.png 确认语义 & schema 校验")
+    from game_auto.runtime import flow_config_schema as schema
+
+    login_step = {
+        "name": "登录",
+        "action": "click_template",
+        "template": "assets/templates\\XM登录.png",
+        "target_text": "登录",
+        "enable_ocr_fallback": True,
+        "confirm_type": "disappear",
+        "confirm_templates": ["assets/templates\\XM退出.png"],
+        "confirm_timeout_sec": 2,
+        "on_fail": "retry_step",
+        "max_attempts": 5,
+    }
+    with mock.patch.object(ffr, "_check_element_exists", return_value=(True, "template")), \
+            mock.patch.object(ffr, "_wait_any_template") as wait_tpl, \
+            mock.patch.object(ffr, "_sleep_interruptible", return_value=True), \
+            mock.patch.object(ffr, "_heartbeat_beat"), \
+            mock.patch("time.time", side_effect=itertools.chain([0.0, 0.5], itertools.repeat(2.5))):
+        ok, reason = ffr.execute_confirm_strategy(
+            logging.getLogger("test"), 1, login_step, [1.0], [0.8], True,
+        )
+    check("登录按钮仍在 → 确认失败触发重试", ok is False and "仍存在" in reason, (ok, reason))
+    check("登录未消失时不查确认模板", not wait_tpl.called)
+
+    with mock.patch.object(ffr, "_check_element_exists", return_value=(False, None)), \
+            mock.patch.object(ffr, "_wait_any_template", return_value=False), \
+            mock.patch.object(ffr, "_heartbeat_beat"):
+        ok, reason = ffr.execute_confirm_strategy(
+            logging.getLogger("test"), 1, login_step, [1.0], [0.8], True,
+        )
+    check("登录消失但未见退出模板 → 仍失败不放行", ok is False and "未出现" in reason, (ok, reason))
+
+    with mock.patch.object(ffr, "_check_element_exists", return_value=(False, None)), \
+            mock.patch.object(ffr, "_wait_any_template", return_value=True), \
+            mock.patch.object(ffr, "_heartbeat_beat"):
+        ok, reason = ffr.execute_confirm_strategy(
+            logging.getLogger("test"), 1, login_step, [1.0], [0.8], True,
+        )
+    check("登录消失且见退出模板 → 确认成功", ok is True, (ok, reason))
+
+    example_cfg = json.loads((PROJECT_ROOT / "flow_configs.example.json").read_text(encoding="utf-8"))
+    errs = schema.errors(schema.validate_flow_config(example_cfg.get("XM"), "XM"))
+    check("XM 流程配置通过 schema 校验（含 XM退出.png 存在性）", errs == [], errs)
+
+
 def main():
     test_relogin_then_success()
+    test_connect_fail_only_relogin()
     test_relogin_exhausted()
     test_disabled_keeps_old_behavior()
     test_enabled_but_no_fail_text()
@@ -361,6 +470,7 @@ def main():
     test_detection_helpers()
     test_flow_config_lock()
     test_static_wiring()
+    test_step5_login_disappear_behavior()
     print("-" * 60)
     if FAILURES:
         print(f"FAILED: {len(FAILURES)} -> {FAILURES}")
